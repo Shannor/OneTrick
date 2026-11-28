@@ -96,6 +96,8 @@ const (
 	finalCompRankTimeout             = 5 * time.Second
 	finalStoreWriteTimeout           = 5 * time.Second
 	defaultSessionListLimit          = 10
+	maxSessionListLimit              = 100
+	maxSessionListOffset             = 3000
 )
 
 func (s service) now() time.Time {
@@ -279,9 +281,13 @@ func (s service) GetAll(ctx context.Context, userID *string, characterID *string
 
 	limit := defaultSessionListLimit
 	if count > 0 {
-		limit = count
+		limit = min(count, maxSessionListLimit)
 	}
 	offset = max(offset, 0)
+	if offset > maxSessionListOffset {
+		clog.WithGroupField(ctx, "sessionService.getAll", "returnedCount", 0)
+		return []api.Session{}, nil
+	}
 
 	result, err := s.store.ListDocs(ctx, userID, characterID, status, limit, offset)
 	if err != nil {

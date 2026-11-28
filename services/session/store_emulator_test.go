@@ -157,6 +157,27 @@ func TestFirestoreEmulatorSessionStore_ListDocsAndGetDoc(t *testing.T) {
 		}
 	})
 
+	t.Run("characterId + status filter without userId", func(t *testing.T) {
+		complete := api.SessionComplete
+		got, err := store.ListDocs(ctx, nil, &charA1, &complete, 10, 0)
+		if err != nil {
+			t.Fatalf("ListDocs failed: %v", err)
+		}
+		if len(got) != 3 || got[0].ID != s4 || got[1].ID != s3 || got[2].ID != s1 {
+			t.Fatalf("expected [%s, %s, %s], got %+v", s4, s3, s1, got)
+		}
+	})
+
+	t.Run("unfiltered ListDocs returns newest across all statuses and users", func(t *testing.T) {
+		got, err := store.ListDocs(ctx, nil, nil, nil, 2, 0)
+		if err != nil {
+			t.Fatalf("ListDocs failed: %v", err)
+		}
+		if len(got) != 2 || got[0].ID != s6OtherUser || got[1].ID != s5Pending {
+			t.Fatalf("expected top 2 global [%s, %s], got %+v", s6OtherUser, s5Pending, got)
+		}
+	})
+
 	t.Run("GetDoc returns ErrNotFound on missing document", func(t *testing.T) {
 		_, err := store.GetDoc(ctx, "missing-"+runID)
 		if !errors.Is(err, ErrNotFound) {

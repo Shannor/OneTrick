@@ -5036,4 +5036,27 @@ func TestGetAllPaginationAndSorting(t *testing.T) {
 			t.Fatalf("expected returnedCount=0, got %d (ok=%v)", v, ok)
 		}
 	})
+
+	t.Run("clamps excessive count and short-circuits offset beyond maxSessionListOffset", func(t *testing.T) {
+		userID := "user-1"
+		if _, err := svc.GetAll(clog.NewContext(context.Background()), &userID, nil, nil, 500, 0); err != nil {
+			t.Fatalf("GetAll failed: %v", err)
+		}
+		if store.lastListLimit.Load() != maxSessionListLimit {
+			t.Fatalf("expected limit clamped to %d, got %d", maxSessionListLimit, store.lastListLimit.Load())
+		}
+
+		store.lastListOffset.Store(-1)
+		ctx := clog.NewContext(context.Background())
+		got, err := svc.GetAll(ctx, &userID, nil, nil, 20, maxSessionListOffset+1)
+		if err != nil {
+			t.Fatalf("GetAll failed: %v", err)
+		}
+		if got == nil || len(got) != 0 {
+			t.Fatalf("expected empty non-nil slice, got %#v", got)
+		}
+		if store.lastListOffset.Load() != -1 {
+			t.Fatalf("expected ListDocs not called when offset exceeds maxSessionListOffset, got offset=%d", store.lastListOffset.Load())
+		}
+	})
 }

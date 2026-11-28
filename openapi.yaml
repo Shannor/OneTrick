@@ -475,6 +475,7 @@ paths:
             type: integer
             format: int64
             minimum: 0
+            maximum: 100
         - name: characterId
           x-go-name: characterID
           in: query
@@ -1190,6 +1191,7 @@ paths:
           schema:
             type: integer
             minimum: 0
+            maximum: 100
         - name: characterId
           x-go-name: characterID
           in: query

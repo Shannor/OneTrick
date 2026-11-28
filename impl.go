@@ -276,8 +276,8 @@ func (s Server) StartUserSession(ctx context.Context, request api.StartUserSessi
 
 func (s Server) GetUserSessions(ctx context.Context, request api.GetUserSessionsRequestObject) (api.GetUserSessionsResponseObject, error) {
 	offset := 0
-	if request.Params.Page > 1 {
-		offset = int(request.Params.Count) * int(request.Params.Page-1)
+	if request.Params.Page > 0 {
+		offset = int(request.Params.Page) * int(request.Params.Count)
 	}
 	clog.WithGroupFields(ctx, "request", clog.Fields{
 		"userId":      request.UserID,
@@ -507,8 +507,8 @@ func (s Server) Search(ctx context.Context, request api.SearchRequestObject) (ap
 
 func (s Server) GetSessions(ctx context.Context, request api.GetSessionsRequestObject) (api.GetSessionsResponseObject, error) {
 	offset := 0
-	if request.Params.Page > 1 {
-		offset = int((request.Params.Page - 1) * request.Params.Count)
+	if request.Params.Page > 0 {
+		offset = int(request.Params.Page) * int(request.Params.Count)
 	}
 	clog.WithGroupFields(ctx, "request", clog.Fields{
 		"count":  request.Params.Count,

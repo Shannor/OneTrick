@@ -300,12 +300,20 @@ func TestLoginNewUserNoCrossSave(t *testing.T) {
 type mockSessionService struct {
 	session.Service
 	capturedCharID *string
+	capturedCount  int
+	capturedOffset int
 }
 
 func (m *mockSessionService) GetAll(ctx context.Context, userID *string, characterID *string, status *api.SessionStatus, count int, offset int) ([]api.Session, error) {
 	m.capturedCharID = characterID
+	m.capturedCount = count
+	m.capturedOffset = offset
+	uid := ""
+	if userID != nil {
+		uid = *userID
+	}
 	return []api.Session{
-		{ID: "session1", UserID: *userID},
+		{ID: "session1", UserID: uid},
 	}, nil
 }
 
@@ -333,6 +341,59 @@ func TestGetUserSessionsEmptyCharacterID(t *testing.T) {
 
 	if sessionMock.capturedCharID != nil {
 		t.Errorf("expected capturedCharID to be nil when CharacterID parameter is empty, got %v", *sessionMock.capturedCharID)
+	}
+}
+
+func TestGetSessionsZeroIndexedPageOffset(t *testing.T) {
+	tests := []struct {
+		name           string
+		page           int
+		count          int
+		expectedOffset int
+	}{
+		{name: "page 0 uses offset 0", page: 0, count: 12, expectedOffset: 0},
+		{name: "page 1 uses offset 12", page: 1, count: 12, expectedOffset: 12},
+		{name: "page 2 uses offset 24", page: 2, count: 12, expectedOffset: 24},
+	}
+
+	for _, tt := range tests {
+		t.Run("GetSessions/"+tt.name, func(t *testing.T) {
+			sessionMock := &mockSessionService{}
+			server := Server{SessionService: sessionMock}
+
+			_, err := server.GetSessions(context.Background(), api.GetSessionsRequestObject{
+				Params: api.GetSessionsParams{
+					Count: tt.count,
+					Page:  tt.page,
+				},
+			})
+			if err != nil {
+				t.Fatalf("GetSessions failed: %v", err)
+			}
+			if sessionMock.capturedCount != tt.count || sessionMock.capturedOffset != tt.expectedOffset {
+				t.Fatalf("expected count=%d offset=%d, got count=%d offset=%d", tt.count, tt.expectedOffset, sessionMock.capturedCount, sessionMock.capturedOffset)
+			}
+		})
+
+		t.Run("GetUserSessions/"+tt.name, func(t *testing.T) {
+			sessionMock := &mockSessionService{}
+			server := Server{SessionService: sessionMock}
+
+			_, err := server.GetUserSessions(context.Background(), api.GetUserSessionsRequestObject{
+				UserID: "user-1",
+				Params: api.GetUserSessionsParams{
+					CharacterID: "char-1",
+					Count:       int64(tt.count),
+					Page:        int64(tt.page),
+				},
+			})
+			if err != nil {
+				t.Fatalf("GetUserSessions failed: %v", err)
+			}
+			if sessionMock.capturedCount != tt.count || sessionMock.capturedOffset != tt.expectedOffset {
+				t.Fatalf("expected count=%d offset=%d, got count=%d offset=%d", tt.count, tt.expectedOffset, sessionMock.capturedCount, sessionMock.capturedOffset)
+			}
+		})
 	}
 }
 

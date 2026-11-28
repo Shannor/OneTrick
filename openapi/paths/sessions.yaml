@@ -87,6 +87,7 @@ get:
       schema:
         type: integer
         minimum: 0
+        maximum: 100
     - name: characterId
       x-go-name: characterID
       in: query
