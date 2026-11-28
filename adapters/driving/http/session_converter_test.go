@@ -50,6 +50,24 @@ func TestToAPISessionAggregatesResponse(t *testing.T) {
 	})
 }
 
+func TestToAPIGetSessionError(t *testing.T) {
+	notFound, ok := ToAPIGetSessionError(session.ErrNotFound).(api.GetSession404JSONResponse)
+	if !ok {
+		t.Fatalf("expected 404 response for session.ErrNotFound")
+	}
+	if notFound.Message != "session not found" || notFound.Status != api.ErrUnknownError {
+		t.Fatalf("unexpected 404 payload: %+v", notFound)
+	}
+
+	serverErr, ok := ToAPIGetSessionError(errors.New("boom")).(api.GetSession500JSONResponse)
+	if !ok {
+		t.Fatalf("expected 500 response for generic error")
+	}
+	if serverErr.Message != "boom" || serverErr.Status != api.ErrInternalSystemDown {
+		t.Fatalf("unexpected 500 payload: %+v", serverErr)
+	}
+}
+
 func TestToAPISessionAggregatesError(t *testing.T) {
 	if _, ok := ToAPISessionAggregatesError(session.ErrNotFound).(api.GetSessionAggregates404JSONResponse); !ok {
 		t.Fatalf("expected 404 response for session.ErrNotFound")

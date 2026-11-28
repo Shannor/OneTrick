@@ -300,12 +300,20 @@ func TestLoginNewUserNoCrossSave(t *testing.T) {
 type mockSessionService struct {
 	session.Service
 	capturedCharID *string
+	capturedCount  int
+	capturedOffset int
 }
 
 func (m *mockSessionService) GetAll(ctx context.Context, userID *string, characterID *string, status *api.SessionStatus, count int, offset int) ([]api.Session, error) {
 	m.capturedCharID = characterID
+	m.capturedCount = count
+	m.capturedOffset = offset
+	uid := ""
+	if userID != nil {
+		uid = *userID
+	}
 	return []api.Session{
-		{ID: "session1", UserID: *userID},
+		{ID: "session1", UserID: uid},
 	}, nil
 }
 
@@ -333,6 +341,59 @@ func TestGetUserSessionsEmptyCharacterID(t *testing.T) {
 
 	if sessionMock.capturedCharID != nil {
 		t.Errorf("expected capturedCharID to be nil when CharacterID parameter is empty, got %v", *sessionMock.capturedCharID)
+	}
+}
+
+func TestGetSessionsZeroIndexedPageOffset(t *testing.T) {
+	tests := []struct {
+		name           string
+		page           int
+		count          int
+		expectedOffset int
+	}{
+		{name: "page 0 uses offset 0", page: 0, count: 12, expectedOffset: 0},
+		{name: "page 1 uses offset 12", page: 1, count: 12, expectedOffset: 12},
+		{name: "page 2 uses offset 24", page: 2, count: 12, expectedOffset: 24},
+	}
+
+	for _, tt := range tests {
+		t.Run("GetSessions/"+tt.name, func(t *testing.T) {
+			sessionMock := &mockSessionService{}
+			server := Server{SessionService: sessionMock}
+
+			_, err := server.GetSessions(context.Background(), api.GetSessionsRequestObject{
+				Params: api.GetSessionsParams{
+					Count: tt.count,
+					Page:  tt.page,
+				},
+			})
+			if err != nil {
+				t.Fatalf("GetSessions failed: %v", err)
+			}
+			if sessionMock.capturedCount != tt.count || sessionMock.capturedOffset != tt.expectedOffset {
+				t.Fatalf("expected count=%d offset=%d, got count=%d offset=%d", tt.count, tt.expectedOffset, sessionMock.capturedCount, sessionMock.capturedOffset)
+			}
+		})
+
+		t.Run("GetUserSessions/"+tt.name, func(t *testing.T) {
+			sessionMock := &mockSessionService{}
+			server := Server{SessionService: sessionMock}
+
+			_, err := server.GetUserSessions(context.Background(), api.GetUserSessionsRequestObject{
+				UserID: "user-1",
+				Params: api.GetUserSessionsParams{
+					CharacterID: "char-1",
+					Count:       int64(tt.count),
+					Page:        int64(tt.page),
+				},
+			})
+			if err != nil {
+				t.Fatalf("GetUserSessions failed: %v", err)
+			}
+			if sessionMock.capturedCount != tt.count || sessionMock.capturedOffset != tt.expectedOffset {
+				t.Fatalf("expected count=%d offset=%d, got count=%d offset=%d", tt.count, tt.expectedOffset, sessionMock.capturedCount, sessionMock.capturedOffset)
+			}
+		})
 	}
 }
 
@@ -531,12 +592,22 @@ func TestGetSnapshotsZeroIndexedPageOffset(t *testing.T) {
 type mockSessionAggregatesService struct {
 	session.Service
 	capturedSessionID string
+	getResult         *api.Session
+	getErr            error
 	aggResult         session.SessionAggregatesResult
 	aggErr            error
 	capturedDryRun    bool
 	backfillCalled    bool
 	backfillResult    session.BackfillSessionSummariesResult
 	backfillErr       error
+}
+
+func (m *mockSessionAggregatesService) Get(_ context.Context, id string) (*api.Session, error) {
+	m.capturedSessionID = id
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
+	return m.getResult, nil
 }
 
 func (m *mockSessionAggregatesService) GetSessionAggregates(_ context.Context, sessionID string) (session.SessionAggregatesResult, error) {
@@ -554,6 +625,74 @@ func (m *mockSessionAggregatesService) BackfillSessionSummaries(_ context.Contex
 		return session.BackfillSessionSummariesResult{}, m.backfillErr
 	}
 	return m.backfillResult, nil
+}
+
+func TestGetSessionHandler(t *testing.T) {
+	t.Run("returns 200 when session exists", func(t *testing.T) {
+		svcMock := &mockSessionAggregatesService{
+			getResult: &api.Session{
+				ID:          "ses-42",
+				UserID:      "user-1",
+				CharacterID: "char-1",
+			},
+		}
+		server := Server{SessionService: svcMock}
+
+		resp, err := server.GetSession(context.Background(), api.GetSessionRequestObject{
+			SessionId: "ses-42",
+		})
+		if err != nil {
+			t.Fatalf("expected nil error, got %v", err)
+		}
+		if svcMock.capturedSessionID != "ses-42" {
+			t.Fatalf("expected capturedSessionID=ses-42, got %q", svcMock.capturedSessionID)
+		}
+		okResp, ok := resp.(api.GetSession200JSONResponse)
+		if !ok {
+			t.Fatalf("expected GetSession200JSONResponse, got %T", resp)
+		}
+		if okResp.ID != "ses-42" {
+			t.Fatalf("expected session ID ses-42, got %q", okResp.ID)
+		}
+	})
+
+	t.Run("maps session.ErrNotFound to 404 JSON response", func(t *testing.T) {
+		svcMock := &mockSessionAggregatesService{
+			getErr: fmt.Errorf("lookup failed: %w", session.ErrNotFound),
+		}
+		server := Server{SessionService: svcMock}
+
+		resp, err := server.GetSession(context.Background(), api.GetSessionRequestObject{
+			SessionId: "missing-session",
+		})
+		if err != nil {
+			t.Fatalf("expected handled 404 response with nil error, got %v", err)
+		}
+		notFoundResp, ok := resp.(api.GetSession404JSONResponse)
+		if !ok {
+			t.Fatalf("expected GetSession404JSONResponse, got %T", resp)
+		}
+		if notFoundResp.Message != "session not found" {
+			t.Fatalf("unexpected 404 message: %q", notFoundResp.Message)
+		}
+	})
+
+	t.Run("maps unexpected errors to 500 JSON response", func(t *testing.T) {
+		svcMock := &mockSessionAggregatesService{
+			getErr: errors.New("firestore unavailable"),
+		}
+		server := Server{SessionService: svcMock}
+
+		resp, err := server.GetSession(context.Background(), api.GetSessionRequestObject{
+			SessionId: "ses-500",
+		})
+		if err != nil {
+			t.Fatalf("expected handled 500 response with nil error, got %v", err)
+		}
+		if _, ok := resp.(api.GetSession500JSONResponse); !ok {
+			t.Fatalf("expected GetSession500JSONResponse, got %T", resp)
+		}
+	})
 }
 
 func TestGetSessionAggregatesHandler(t *testing.T) {

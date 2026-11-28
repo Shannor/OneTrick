@@ -475,6 +475,7 @@ paths:
             type: integer
             format: int64
             minimum: 0
+            maximum: 100
         - name: characterId
           x-go-name: characterID
           in: query
@@ -1190,6 +1191,7 @@ paths:
           schema:
             type: integer
             minimum: 0
+            maximum: 100
         - name: characterId
           x-go-name: characterID
           in: query
@@ -1238,6 +1240,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Session'
+        '404':
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
     put:
       parameters:
         - $ref: '#/components/parameters/X-User-ID'

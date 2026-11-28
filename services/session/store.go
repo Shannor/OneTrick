@@ -33,7 +33,7 @@ type Store interface {
 	GetActiveDoc(ctx context.Context, userID, characterID string) (*api.Session, error)
 	GetDoc(ctx context.Context, sessionID string) (*api.Session, error)
 	GetDocWithMeta(ctx context.Context, sessionID string) (*TickCandidate, error)
-	ListDocs(ctx context.Context, userID, characterID *string, st *api.SessionStatus) ([]api.Session, error)
+	ListDocs(ctx context.Context, userID, characterID *string, st *api.SessionStatus, limit, offset int) ([]api.Session, error)
 	ListCompletedInWindow(ctx context.Context, since, until time.Time) ([]api.Session, error)
 	GetTickCandidates(ctx context.Context, completedSince time.Time) ([]TickCandidate, error)
 	UpdateFields(ctx context.Context, sessionID string, updates []firestore.Update) error
@@ -196,7 +196,7 @@ func parseTickCandidate(doc *firestore.DocumentSnapshot) (TickCandidate, error) 
 	}, nil
 }
 
-func (f *FirestoreStore) ListDocs(ctx context.Context, userID, characterID *string, st *api.SessionStatus) ([]api.Session, error) {
+func (f *FirestoreStore) ListDocs(ctx context.Context, userID, characterID *string, st *api.SessionStatus, limit, offset int) ([]api.Session, error) {
 	query := f.db.Collection(collection).Query
 	if userID != nil && *userID != "" {
 		query = query.Where("userId", "==", *userID)
@@ -207,13 +207,32 @@ func (f *FirestoreStore) ListDocs(ctx context.Context, userID, characterID *stri
 	if st != nil && *st != "" {
 		query = query.Where("status", "==", *st)
 	}
+	query = query.OrderBy("startedAt", firestore.Desc)
+	if offset > 0 {
+		query = query.Offset(offset)
+	}
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+
 	docs, err := query.Documents(ctx).GetAll()
 	if err != nil {
 		return nil, fmt.Errorf("failed to query sessions: %w", err)
 	}
-	result, err := fsutil.GetAllToStructs[api.Session](docs)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse sessions: %w", err)
+
+	result := make([]api.Session, 0, len(docs))
+	for _, doc := range docs {
+		if doc == nil || !doc.Exists() {
+			continue
+		}
+		var item api.Session
+		if err := doc.DataTo(&item); err != nil {
+			return nil, fmt.Errorf("failed to parse session %s: %w", doc.Ref.ID, err)
+		}
+		if item.ID == "" {
+			item.ID = doc.Ref.ID
+		}
+		result = append(result, item)
 	}
 	return result, nil
 }

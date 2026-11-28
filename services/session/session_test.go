@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,6 +42,8 @@ type memorySessionStore struct {
 	getActiveByUserIDsErr        error
 	writes                       atomic.Int32
 	lastCompletedWindowCount     atomic.Int32
+	lastListLimit                atomic.Int32
+	lastListOffset               atomic.Int32
 	lastSnapshotWriteHasDeadline atomic.Bool
 	compEndWriteHasDeadline      atomic.Bool
 }
@@ -169,9 +172,11 @@ func (m *memorySessionStore) GetDocWithMeta(_ context.Context, sessionID string)
 	}, nil
 }
 
-func (m *memorySessionStore) ListDocs(_ context.Context, userID, characterID *string, st *api.SessionStatus) ([]api.Session, error) {
+func (m *memorySessionStore) ListDocs(_ context.Context, userID, characterID *string, st *api.SessionStatus, limit, offset int) ([]api.Session, error) {
+	m.lastListLimit.Store(int32(limit))
+	m.lastListOffset.Store(int32(offset))
+
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	out := make([]api.Session, 0, len(m.docs))
 	for _, s := range m.docs {
 		if userID != nil && *userID != "" && s.UserID != *userID {
@@ -184,6 +189,24 @@ func (m *memorySessionStore) ListDocs(_ context.Context, userID, characterID *st
 			continue
 		}
 		out = append(out, cloneSession(s))
+	}
+	m.mu.Unlock()
+
+	slices.SortFunc(out, func(a, b api.Session) int {
+		if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+
+	if offset > 0 {
+		if offset >= len(out) {
+			return []api.Session{}, nil
+		}
+		out = out[offset:]
+	}
+	if limit > 0 && limit < len(out) {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -2295,7 +2318,7 @@ type unfilteredWindowSessionStore struct {
 
 func (u *unfilteredWindowSessionStore) ListCompletedInWindow(ctx context.Context, _, _ time.Time) ([]api.Session, error) {
 	completed := api.SessionComplete
-	return u.memorySessionStore.ListDocs(ctx, nil, nil, &completed)
+	return u.memorySessionStore.ListDocs(ctx, nil, nil, &completed, 0, 0)
 }
 
 func TestCleanupEmptyCompleted_SymmetricGuard(t *testing.T) {
@@ -4925,3 +4948,115 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 	})
 }
 
+func TestGetAllPaginationAndSorting(t *testing.T) {
+	base := time.Date(2026, 6, 1, 18, 0, 0, 0, time.UTC)
+	store := newMemorySessionStore()
+	for i := 1; i <= 15; i++ {
+		id := fmt.Sprintf("ses-%02d", i)
+		st := api.SessionComplete
+		if i == 15 {
+			st = api.SessionPending
+		}
+		var aggIDs []string
+		if i%2 == 0 {
+			aggIDs = []string{fmt.Sprintf("agg-%02d", i)}
+		}
+		store.docs[id] = &api.Session{
+			ID:           id,
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			StartedAt:    base.Add(time.Duration(i) * time.Minute),
+			Status:       &st,
+			AggregateIDs: aggIDs,
+		}
+	}
+	store.docs["ses-other-user"] = &api.Session{
+		ID:          "ses-other-user",
+		UserID:      "user-2",
+		CharacterID: "char-2",
+		StartedAt:   base.Add(20 * time.Minute),
+		Status:      new(api.SessionComplete),
+	}
+
+	svc := &service{store: store}
+
+	t.Run("pushes default limit=10 and clamped offset=0 when count<=0 and offset<0", func(t *testing.T) {
+		userID := "user-1"
+		status := api.SessionComplete
+		got, err := svc.GetAll(clog.NewContext(context.Background()), &userID, nil, &status, 0, -5)
+		if err != nil {
+			t.Fatalf("GetAll failed: %v", err)
+		}
+		if store.lastListLimit.Load() != 10 {
+			t.Fatalf("expected pushed limit=10, got %d", store.lastListLimit.Load())
+		}
+		if store.lastListOffset.Load() != 0 {
+			t.Fatalf("expected clamped offset=0, got %d", store.lastListOffset.Load())
+		}
+		if len(got) != 10 {
+			t.Fatalf("expected 10 sessions, got %d", len(got))
+		}
+		if got[0].ID != "ses-14" || got[9].ID != "ses-05" {
+			t.Fatalf("expected newest-first ses-14..ses-05, got first=%s last=%s", got[0].ID, got[9].ID)
+		}
+		for _, ses := range got {
+			if ses.AggregateIDs == nil {
+				t.Fatalf("expected non-nil AggregateIDs on %s", ses.ID)
+			}
+		}
+	})
+
+	t.Run("pushes explicit count and offset across pages", func(t *testing.T) {
+		userID := "user-1"
+		charID := "char-1"
+		status := api.SessionComplete
+		got, err := svc.GetAll(clog.NewContext(context.Background()), &userID, &charID, &status, 4, 12)
+		if err != nil {
+			t.Fatalf("GetAll failed: %v", err)
+		}
+		if store.lastListLimit.Load() != 4 || store.lastListOffset.Load() != 12 {
+			t.Fatalf("expected limit=4 offset=12, got limit=%d offset=%d", store.lastListLimit.Load(), store.lastListOffset.Load())
+		}
+		if len(got) != 2 || got[0].ID != "ses-02" || got[1].ID != "ses-01" {
+			t.Fatalf("expected [ses-02, ses-01], got %+v", got)
+		}
+	})
+
+	t.Run("returns empty non-nil slice when offset exceeds total", func(t *testing.T) {
+		ctx := clog.NewContext(context.Background())
+		userID := "user-1"
+		got, err := svc.GetAll(ctx, &userID, nil, nil, 5, 100)
+		if err != nil {
+			t.Fatalf("GetAll failed: %v", err)
+		}
+		if got == nil || len(got) != 0 {
+			t.Fatalf("expected empty non-nil slice, got %#v", got)
+		}
+		if v, ok := findIntAttr(clog.BagFromContext(ctx).Attrs(), "returnedCount"); !ok || v != 0 {
+			t.Fatalf("expected returnedCount=0, got %d (ok=%v)", v, ok)
+		}
+	})
+
+	t.Run("clamps excessive count and short-circuits offset beyond maxSessionListOffset", func(t *testing.T) {
+		userID := "user-1"
+		if _, err := svc.GetAll(clog.NewContext(context.Background()), &userID, nil, nil, 500, 0); err != nil {
+			t.Fatalf("GetAll failed: %v", err)
+		}
+		if store.lastListLimit.Load() != maxSessionListLimit {
+			t.Fatalf("expected limit clamped to %d, got %d", maxSessionListLimit, store.lastListLimit.Load())
+		}
+
+		store.lastListOffset.Store(-1)
+		ctx := clog.NewContext(context.Background())
+		got, err := svc.GetAll(ctx, &userID, nil, nil, 20, maxSessionListOffset+1)
+		if err != nil {
+			t.Fatalf("GetAll failed: %v", err)
+		}
+		if got == nil || len(got) != 0 {
+			t.Fatalf("expected empty non-nil slice, got %#v", got)
+		}
+		if store.lastListOffset.Load() != -1 {
+			t.Fatalf("expected ListDocs not called when offset exceeds maxSessionListOffset, got offset=%d", store.lastListOffset.Load())
+		}
+	})
+}
