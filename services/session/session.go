@@ -11,7 +11,6 @@ import (
 	"oneTrick/services/snapshot"
 	"oneTrick/services/user"
 	"oneTrick/utils"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,6 +119,9 @@ const (
 	finalLoadoutCheckInTimeout       = 5 * time.Second
 	finalCompRankTimeout             = 5 * time.Second
 	finalStoreWriteTimeout           = 5 * time.Second
+	defaultSessionListLimit          = 10
+	maxSessionListLimit              = 100
+	maxSessionListOffset             = 3000
 )
 
 func (s service) now() time.Time {
@@ -301,38 +303,25 @@ func (s service) GetAll(ctx context.Context, userID *string, characterID *string
 	}
 	clog.WithGroupFields(ctx, "sessionService.getAll", fields)
 
-	result, err := s.store.ListDocs(ctx, userID, characterID, status)
+	limit := defaultSessionListLimit
+	if count > 0 {
+		limit = min(count, maxSessionListLimit)
+	}
+	offset = max(offset, 0)
+	if offset > maxSessionListOffset {
+		clog.WithGroupField(ctx, "sessionService.getAll", "returnedCount", 0)
+		return []api.Session{}, nil
+	}
+
+	result, err := s.store.ListDocs(ctx, userID, characterID, status, limit, offset)
 	if err != nil {
 		return nil, err
 	}
-
-	// Sort by StartedAt descending (newest first)
-	slices.SortFunc(result, func(a, b api.Session) int {
-		return b.StartedAt.Compare(a.StartedAt)
-	})
 
 	for i := range result {
 		if result[i].AggregateIDs == nil {
 			result[i].AggregateIDs = make([]string, 0)
 		}
-	}
-
-	// Apply offset
-	if offset > 0 {
-		if offset >= len(result) {
-			clog.WithGroupField(ctx, "sessionService.getAll", "returnedCount", 0)
-			return []api.Session{}, nil
-		}
-		result = result[offset:]
-	}
-
-	// Apply limit
-	limit := 10
-	if count > 0 {
-		limit = count
-	}
-	if limit < len(result) {
-		result = result[:limit]
 	}
 
 	clog.WithGroupField(ctx, "sessionService.getAll", "returnedCount", len(result))
