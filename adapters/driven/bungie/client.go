@@ -248,6 +248,9 @@ func (rt *bungieRoundTripper) inspectThrottle(resp *http.Response) (bool, time.D
 	}
 
 	var env bungieEnvelope
+	if resp.StatusCode == http.StatusOK && retryAfter == 0 && isHealthySuccessEnvelope(raw) {
+		return false, 0, nil
+	}
 	if unmarshalErr := json.Unmarshal(raw, &env); unmarshalErr != nil {
 		return false, 0, nil
 	}
@@ -258,6 +261,87 @@ func (rt *bungieRoundTripper) inspectThrottle(resp *http.Response) (bool, time.D
 		retryAfter = time.Duration(*env.ThrottleSeconds) * time.Second
 	}
 	return true, rt.clampBackoff(retryAfter), nil
+}
+
+const envelopeEdgeScanBytes = 512
+
+var (
+	jsonErrorCodeKey       = []byte(`"ErrorCode"`)
+	jsonThrottleSecondsKey = []byte(`"ThrottleSeconds"`)
+)
+
+// isHealthySuccessEnvelope avoids lexing 100-600 KB GetProfile/PGCR bodies via json.Unmarshal
+// on healthy HTTP 200 responses by inspecting the leading/trailing envelope fields first.
+func isHealthySuccessEnvelope(raw []byte) bool {
+	code, ok := findEnvelopeInt(raw, jsonErrorCodeKey)
+	if !ok || code != bungieErrorCodeSuccess {
+		return false
+	}
+	if throttle, tok := findEnvelopeInt(raw, jsonThrottleSecondsKey); tok {
+		return throttle <= 0
+	}
+	return !bytes.Contains(raw, jsonThrottleSecondsKey)
+}
+
+func findEnvelopeInt(raw, key []byte) (int32, bool) {
+	if len(raw) > envelopeEdgeScanBytes {
+		if v, ok := parseIntAfterKey(raw[:envelopeEdgeScanBytes], key); ok {
+			return v, true
+		}
+		if v, ok := parseIntAfterKey(raw[len(raw)-envelopeEdgeScanBytes:], key); ok {
+			return v, true
+		}
+	}
+	return parseIntAfterKey(raw, key)
+}
+
+func parseIntAfterKey(buf, key []byte) (int32, bool) {
+	idx := bytes.Index(buf, key)
+	if idx < 0 {
+		return 0, false
+	}
+	i := idx + len(key)
+	for i < len(buf) && isJSONSpace(buf[i]) {
+		i++
+	}
+	if i >= len(buf) || buf[i] != ':' {
+		return 0, false
+	}
+	i++
+	for i < len(buf) && isJSONSpace(buf[i]) {
+		i++
+	}
+	neg := false
+	if i < len(buf) && buf[i] == '-' {
+		neg = true
+		i++
+	}
+	start := i
+	var n int64
+	for i < len(buf) && buf[i] >= '0' && buf[i] <= '9' {
+		n = n*10 + int64(buf[i]-'0')
+		if n > 1<<30 {
+			return 0, false
+		}
+		i++
+	}
+	if i == start {
+		return 0, false
+	}
+	for i < len(buf) && isJSONSpace(buf[i]) {
+		i++
+	}
+	if i >= len(buf) || (buf[i] != ',' && buf[i] != '}') {
+		return 0, false
+	}
+	if neg {
+		n = -n
+	}
+	return int32(n), true
+}
+
+func isJSONSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
 }
 
 func (rt *bungieRoundTripper) clampBackoff(requested time.Duration) time.Duration {

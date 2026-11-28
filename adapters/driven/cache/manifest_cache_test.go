@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"oneTrick/core/domain"
 	"slices"
 	"sync"
@@ -32,6 +33,7 @@ type spyManifestReader struct {
 	perksStore              map[int64]domain.PerkManifest
 	activitiesStore         map[int64]domain.ActivityManifest
 	activityModesStore      map[int64]domain.ActivityModeManifest
+	activityModeByHashErr   error
 }
 
 func (s *spyManifestReader) GetClasses(_ context.Context) (map[int64]domain.ClassManifest, error) {
@@ -94,6 +96,9 @@ func (s *spyManifestReader) GetActivity(_ context.Context, hash int64) (domain.A
 
 func (s *spyManifestReader) GetActivityModeByHash(_ context.Context, hash int64) (domain.ActivityModeManifest, bool, error) {
 	s.activityModeCalls.Add(1)
+	if s.activityModeByHashErr != nil {
+		return domain.ActivityModeManifest{}, false, s.activityModeByHashErr
+	}
 	if s.activityModesStore != nil {
 		def, ok := s.activityModesStore[hash]
 		return def, ok, nil
@@ -278,5 +283,24 @@ func TestManifestCache_BatchedCachingAndModeTypeFallback(t *testing.T) {
 	mode, ok, err := c.GetActivityMode(ctx, 9999999, 84)
 	if err != nil || !ok || mode.Name != "Trials of Osiris" {
 		t.Fatalf("expected fallback to modeType=84, got %+v ok=%v err=%v", mode, ok, err)
+	}
+}
+
+func TestManifestCache_GetActivityModePropagatesHashLookupError(t *testing.T) {
+	ctx := context.Background()
+	storeErr := errors.New("firestore unavailable")
+	spy := &spyManifestReader{
+		activityModeByHashErr: storeErr,
+	}
+	c := NewManifestCache(spy)
+
+	if _, ok, err := c.GetActivityMode(ctx, 1164760504, 0); !errors.Is(err, storeErr) || ok {
+		t.Fatalf("expected store error propagated when modeType=0, got ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := c.GetActivityMode(ctx, 1164760504, 84); !errors.Is(err, storeErr) || ok {
+		t.Fatalf("expected store error propagated when modeType!=0, got ok=%v err=%v", ok, err)
+	}
+	if spy.modesCalls.Load() != 0 {
+		t.Fatalf("expected 0 GetActivityModes fallback scans on hash lookup error, got %d", spy.modesCalls.Load())
 	}
 }

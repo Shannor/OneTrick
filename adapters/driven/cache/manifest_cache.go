@@ -324,7 +324,10 @@ func (c *ManifestCache) GetActivityModeByHash(ctx context.Context, hash int64) (
 func (c *ManifestCache) GetActivityMode(ctx context.Context, hash int64, modeType int) (domain.ActivityModeManifest, bool, error) {
 	if hash != 0 {
 		def, ok, err := c.GetActivityModeByHash(ctx, hash)
-		if err == nil && ok {
+		if err != nil {
+			return domain.ActivityModeManifest{}, false, err
+		}
+		if ok {
 			return def, true, nil
 		}
 	}

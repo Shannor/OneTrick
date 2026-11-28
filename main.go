@@ -24,6 +24,7 @@ import (
 	"oneTrick/services/user"
 	"oneTrick/validator"
 	"os"
+	"time"
 
 	clog "github.com/Shannor/canonical-logger"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -32,6 +33,8 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/oapi-codegen/gin-middleware"
 )
+
+const defaultBungieHTTPTimeout = 30 * time.Second
 
 func main() {
 	_ = godotenv.Load()
@@ -46,7 +49,7 @@ func main() {
 
 	slog.Info("Starting Up", "env", string(env.Environment))
 
-	hc := http.Client{}
+	hc := http.Client{Timeout: defaultBungieHTTPTimeout}
 	tokenRefresher := bungiedriven.NewTokenRefresher(&hc, env.D2ClientID, env.D2ClientSecret)
 	bungieClient, err := bungiedriven.NewClient(
 		env.ApiKey,

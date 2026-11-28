@@ -281,29 +281,3 @@ func (g *OAuthGateway) GetCurrentAccount(ctx context.Context, accessToken string
 	})
 	return account, nil
 }
-
-func (g *OAuthGateway) HasAccess(ctx context.Context, membershipID, accessToken string) (bool, error) {
-	clog.WithGroupField(ctx, "bungieOAuth.hasAccess", "targetMembershipId", membershipID)
-	resp, err := g.bungieClient.UserGetMembershipDataForCurrentUserWithResponse(ctx, func(_ context.Context, req *http.Request) error {
-		req.Header.Set("Authorization", "Bearer "+accessToken)
-		return nil
-	})
-	if err != nil {
-		return false, err
-	}
-	if resp == nil || resp.JSON200 == nil || resp.JSON200.MembershipData == nil || resp.JSON200.MembershipData.BungieNetUser == nil || resp.JSON200.MembershipData.BungieNetUser.MembershipId == nil {
-		statusCode := 0
-		if resp != nil {
-			statusCode = resp.StatusCode()
-		}
-		clog.WithGroupFields(ctx, "bungieOAuth.hasAccess", clog.Fields{
-			"statusCode": statusCode,
-			"warning":    "incomplete bungie user data",
-		})
-		return false, nil
-	}
-
-	hasAccess := *resp.JSON200.MembershipData.BungieNetUser.MembershipId == membershipID
-	clog.WithGroupField(ctx, "bungieOAuth.hasAccess", "hasAccess", hasAccess)
-	return hasAccess, nil
-}

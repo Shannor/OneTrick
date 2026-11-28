@@ -236,7 +236,7 @@ func TestOAuthGateway(t *testing.T) {
 		}
 	})
 
-	t.Run("GetCurrentAccount and HasAccess translate Bungie membership data cleanly", func(t *testing.T) {
+	t.Run("GetCurrentAccount translates Bungie membership data cleanly", func(t *testing.T) {
 		fake := &fakeAuthBungieClient{
 			resp: &bungie.UserGetMembershipDataForCurrentUserResponse{
 				HTTPResponse: &http.Response{StatusCode: http.StatusOK},
@@ -272,15 +272,6 @@ func TestOAuthGateway(t *testing.T) {
 		if acct.BungieNetMembershipID != "bnet-1" || acct.PrimaryMembershipID != "4611686018467484863" || len(acct.DestinyMemberships) != 1 {
 			t.Fatalf("unexpected BungieAccount: %+v", acct)
 		}
-
-		ok, err := gw.HasAccess(context.Background(), "bnet-1", "tok-abc")
-		if err != nil || !ok {
-			t.Fatalf("expected HasAccess=true, got ok=%v err=%v", ok, err)
-		}
-		ok, err = gw.HasAccess(context.Background(), "other-bnet", "tok-abc")
-		if err != nil || ok {
-			t.Fatalf("expected HasAccess=false, got ok=%v err=%v", ok, err)
-		}
 	})
 
 	t.Run("MaskOAuthCode masks short and long codes", func(t *testing.T) {
@@ -292,6 +283,110 @@ func TestOAuthGateway(t *testing.T) {
 		}
 		if got := MaskOAuthCode("abcd12345678wxyz"); got != "abcd...wxyz" {
 			t.Fatalf("expected abcd...wxyz, got %q", got)
+		}
+	})
+}
+
+func TestBungieErrorCodes_ThrottleClassificationAndNonPGCR404(t *testing.T) {
+	t.Run("matches exact Bungie PlatformErrorCodes throttle values and rejects 38 and 39", func(t *testing.T) {
+		for _, code := range []int32{31, 35, 36, 37, 51, 54, 55, 56, 57, 1672} {
+			if !isThrottleErrorCode(code) {
+				t.Errorf("expected PlatformErrorCode %d to be classified as throttle", code)
+			}
+			err := checkBungieResponse(context.Background(), "test", http.StatusOK, nil, bungieEnvelope{
+				ErrorCode: &code,
+			})
+			if !errors.Is(err, domain.ErrBungieThrottled) {
+				t.Errorf("expected ErrorCode %d to map to ErrBungieThrottled, got %v", code, err)
+			}
+		}
+
+		// 38 = ExternalServiceUnknown, 39 = ValidationWordLengthError
+		for _, nonThrottle := range []int32{1, 5, 38, 39, 1653, 1665} {
+			if isThrottleErrorCode(nonThrottle) {
+				t.Errorf("expected PlatformErrorCode %d NOT to be classified as throttle", nonThrottle)
+			}
+		}
+
+		var calls39 atomic.Int32
+		srv39 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls39.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"ErrorCode":39,"ThrottleSeconds":0,"ErrorStatus":"ValidationWordLengthError","Message":"Word too short"}`)
+		}))
+		defer srv39.Close()
+
+		cli, err := NewClient("test-key", srv39.Client(), WithBaseURL(srv39.URL), WithThrottleRetry(2, 5*time.Millisecond))
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		_, err = NewPartyGateway(cli).GetPartyMembershipIDs(context.Background(), 1001, 3)
+		if err == nil || errors.Is(err, domain.ErrBungieThrottled) {
+			t.Fatalf("expected non-throttle error for ErrorCode 39, got %v", err)
+		}
+		if calls39.Load() != 1 {
+			t.Fatalf("expected ErrorCode 39 not to be retried, got %d calls", calls39.Load())
+		}
+	})
+
+	t.Run("generic HTTP 404 on non-PGCR gateway does not return ErrActivityNotFound", func(t *testing.T) {
+		srv404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, `{"ErrorCode":217,"ErrorStatus":"UserCannotFindRequestedUser","Message":"Not found"}`)
+		}))
+		defer srv404.Close()
+
+		cli, err := NewClient("test-key", srv404.Client(), WithBaseURL(srv404.URL))
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		_, err = NewPartyGateway(cli).GetPartyMembershipIDs(context.Background(), 1001, 3)
+		if err == nil {
+			t.Fatal("expected error on 404 response")
+		}
+		if errors.Is(err, domain.ErrActivityNotFound) {
+			t.Fatalf("expected non-PGCR 404 NOT to map to ErrActivityNotFound, got %v", err)
+		}
+	})
+
+	t.Run("healthy 200 OK fast-path handles large trailing envelope and does not confuse ErrorCode 1672 with 1", func(t *testing.T) {
+		padding := make([]byte, 64*1024)
+		for i := range padding {
+			padding[i] = 'a'
+		}
+		largeHealthy := []byte(fmt.Sprintf(
+			`{"Response":{"blob":"%s"},"ErrorCode":1,"ThrottleSeconds":0,"ErrorStatus":"Success","Message":"Ok"}`,
+			string(padding),
+		))
+		if !isHealthySuccessEnvelope(largeHealthy) {
+			t.Fatal("expected large healthy trailing-envelope response to match fast-path")
+		}
+		if isHealthySuccessEnvelope([]byte(`{"ErrorCode":1672,"ThrottleSeconds":0}`)) {
+			t.Fatal("expected ErrorCode 1672 NOT to match ErrorCode 1 fast-path")
+		}
+		if isHealthySuccessEnvelope([]byte(`{"ErrorCode":1,"ThrottleSeconds":2}`)) {
+			t.Fatal("expected positive ThrottleSeconds NOT to match healthy fast-path")
+		}
+
+		var calls1672 atomic.Int32
+		srv1672 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			n := calls1672.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_, _ = fmt.Fprint(w, `{"ErrorCode":1672,"ThrottleSeconds":0,"ErrorStatus":"DestinyThrottledByGameServer"}`)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"Response":{"profileTransitoryData":{"data":{"partyMembers":[{"membershipId":"77"}]}}},"ErrorCode":1,"ThrottleSeconds":0}`)
+		}))
+		defer srv1672.Close()
+
+		cli, err := NewClient("test-key", srv1672.Client(), WithBaseURL(srv1672.URL), WithThrottleRetry(1, 5*time.Millisecond))
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		ids, err := NewPartyGateway(cli).GetPartyMembershipIDs(context.Background(), 1001, 3)
+		if err != nil || len(ids) != 1 || ids[0] != "77" || calls1672.Load() != 2 {
+			t.Fatalf("expected ErrorCode 1672 retry to succeed on attempt 2, got ids=%v calls=%d err=%v", ids, calls1672.Load(), err)
 		}
 	})
 }

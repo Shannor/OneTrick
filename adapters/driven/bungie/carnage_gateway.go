@@ -3,7 +3,9 @@ package bungie
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"oneTrick/clients/bungie"
 	"oneTrick/core/activity"
 	"oneTrick/core/domain"
@@ -62,6 +64,12 @@ func (g *CarnageGateway) GetPostGameCarnageReport(ctx context.Context, activityI
 		}
 	}
 	if err := checkBungieResponse(ctx, "bungieCarnage.getPostGameCarnageReport", resp.StatusCode(), resp.Body, env); err != nil {
+		if resp.StatusCode() == http.StatusNotFound &&
+			!errors.Is(err, domain.ErrDestinyUnavailable) &&
+			!errors.Is(err, domain.ErrBungieThrottled) &&
+			!errors.Is(err, domain.ErrPrivateProfile) {
+			return activity.CarnageReport{}, domain.ErrActivityNotFound
+		}
 		return activity.CarnageReport{}, err
 	}
 	if resp.JSON200 == nil || resp.JSON200.PostGameCarnageReportData == nil {

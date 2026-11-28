@@ -12,15 +12,20 @@ import (
 )
 
 const (
-	bungieErrorCodeSuccess                            int32 = 1
-	bungieErrorCodeSystemDisabled                     int32 = 5
-	bungieErrorCodeThrottleLimitExceeded              int32 = 35
-	bungieErrorCodeThrottleLimitExceededMinutes       int32 = 36
-	bungieErrorCodeThrottleLimitExceededMomentarily   int32 = 37
-	bungieErrorCodeThrottleLimitExceededSeconds       int32 = 38
-	bungieErrorCodePerEndpointRequestThrottleExceeded int32 = 39
-	bungieErrorCodePGCRNotFound                       int32 = 1653
-	bungieErrorCodePrivacyRestriction                 int32 = 1665
+	bungieErrorCodeSuccess                                     int32 = 1
+	bungieErrorCodeSystemDisabled                              int32 = 5
+	bungieErrorCodeThrottleLimitExceeded                       int32 = 31
+	bungieErrorCodeThrottleLimitExceededMinutes                int32 = 35
+	bungieErrorCodeThrottleLimitExceededMomentarily            int32 = 36
+	bungieErrorCodeThrottleLimitExceededSeconds                int32 = 37
+	bungieErrorCodePerEndpointRequestThrottleExceeded          int32 = 51
+	bungieErrorCodePerApplicationThrottleExceeded              int32 = 54
+	bungieErrorCodePerApplicationAnonymousThrottleExceeded     int32 = 55
+	bungieErrorCodePerApplicationAuthenticatedThrottleExceeded int32 = 56
+	bungieErrorCodePerUserThrottleExceeded                     int32 = 57
+	bungieErrorCodePGCRNotFound                                int32 = 1653
+	bungieErrorCodePrivacyRestriction                          int32 = 1665
+	bungieErrorCodeDestinyThrottledByGameServer                int32 = 1672
 )
 
 type bungieEnvelope struct {
@@ -31,8 +36,21 @@ type bungieEnvelope struct {
 }
 
 func isThrottleErrorCode(code int32) bool {
-	return code >= bungieErrorCodeThrottleLimitExceeded &&
-		code <= bungieErrorCodePerEndpointRequestThrottleExceeded
+	switch code {
+	case bungieErrorCodeThrottleLimitExceeded,
+		bungieErrorCodeThrottleLimitExceededMinutes,
+		bungieErrorCodeThrottleLimitExceededMomentarily,
+		bungieErrorCodeThrottleLimitExceededSeconds,
+		bungieErrorCodePerEndpointRequestThrottleExceeded,
+		bungieErrorCodePerApplicationThrottleExceeded,
+		bungieErrorCodePerApplicationAnonymousThrottleExceeded,
+		bungieErrorCodePerApplicationAuthenticatedThrottleExceeded,
+		bungieErrorCodePerUserThrottleExceeded,
+		bungieErrorCodeDestinyThrottledByGameServer:
+		return true
+	default:
+		return false
+	}
 }
 
 func isThrottleEnvelope(env bungieEnvelope) bool {
@@ -81,8 +99,6 @@ func checkBungieResponse(
 			return domain.ErrDestinyUnavailable
 		case http.StatusTooManyRequests:
 			return domain.ErrBungieThrottled
-		case http.StatusNotFound:
-			return domain.ErrActivityNotFound
 		}
 		if env.ErrorCode != nil && *env.ErrorCode != 0 && *env.ErrorCode != bungieErrorCodeSuccess {
 			return fmt.Errorf("bungie api error %d (%s): %s", *env.ErrorCode, ptr.Deref(env.ErrorStatus), ptr.Deref(env.Message))
