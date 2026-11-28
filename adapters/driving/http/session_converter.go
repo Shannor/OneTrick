@@ -33,6 +33,19 @@ func ToAPISessionAggregatesResponse(res session.SessionAggregatesResult) api.Get
 	}
 }
 
+func ToAPIGetSessionError(err error) api.GetSessionResponseObject {
+	if errors.Is(err, session.ErrNotFound) {
+		return api.GetSession404JSONResponse{
+			Message: "session not found",
+			Status:  api.ErrUnknownError,
+		}
+	}
+	return api.GetSession500JSONResponse{
+		Message: err.Error(),
+		Status:  api.ErrInternalSystemDown,
+	}
+}
+
 func ToAPISessionAggregatesError(err error) api.GetSessionAggregatesResponseObject {
 	if errors.Is(err, session.ErrNotFound) {
 		return api.GetSessionAggregates404JSONResponse{

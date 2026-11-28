@@ -471,7 +471,7 @@ func (s Server) GetSession(ctx context.Context, request api.GetSessionRequestObj
 	clog.WithGroupField(ctx, "request", "sessionId", sessionID)
 	ses, err := s.SessionService.Get(ctx, sessionID)
 	if err != nil {
-		return nil, err
+		return httpadapter.ToAPIGetSessionError(err), nil
 	}
 	return api.GetSession200JSONResponse(*ses), nil
 }
