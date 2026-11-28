@@ -83,31 +83,11 @@ func (g *CarnageGateway) GetPostGameCarnageReport(ctx context.Context, activityI
 	}
 
 	report := activity.CarnageReport{
-		Teams: teams,
+		Teams:           teams,
+		ActivityDetails: toCarnageActivityDetails(data.ActivityDetails),
 	}
 	if data.Period != nil {
 		report.Period = *data.Period
-	}
-	if data.ActivityDetails != nil {
-		d := data.ActivityDetails
-		details := activity.CarnageActivityDetails{
-			InstanceID: ptr.Deref(d.InstanceId),
-			ModeName:   activityModeTypeToString((*bungie.CurrentActivityModeType)(d.Mode)),
-		}
-		if d.ReferenceId != nil {
-			details.ReferenceID = int64(*d.ReferenceId)
-		}
-		if d.DirectorActivityHash != nil {
-			details.DirectorActivityHash = int64(*d.DirectorActivityHash)
-		}
-		if d.Mode != nil {
-			details.Mode = int(*d.Mode)
-		}
-		if d.IsPrivate != nil {
-			details.IsPrivate = *d.IsPrivate
-			details.HasIsPrivate = true
-		}
-		report.ActivityDetails = details
 	}
 
 	if data.Entries != nil {
@@ -300,6 +280,30 @@ func carnageEntryToPerformance(
 		}
 	}
 	return result
+}
+
+func toCarnageActivityDetails(d *bungie.HistoricalStatsActivity) activity.CarnageActivityDetails {
+	if d == nil {
+		return activity.CarnageActivityDetails{}
+	}
+	details := activity.CarnageActivityDetails{
+		InstanceID: ptr.Deref(d.InstanceId),
+		ModeName:   activityModeTypeToString((*bungie.CurrentActivityModeType)(d.Mode)),
+	}
+	if d.ReferenceId != nil {
+		details.ReferenceID = int64(*d.ReferenceId)
+	}
+	if d.DirectorActivityHash != nil {
+		details.DirectorActivityHash = int64(*d.DirectorActivityHash)
+	}
+	if d.Mode != nil {
+		details.Mode = int(*d.Mode)
+	}
+	if d.IsPrivate != nil {
+		details.IsPrivate = *d.IsPrivate
+		details.HasIsPrivate = true
+	}
+	return details
 }
 
 func toCarnageEntry(entry bungie.PostGameCarnageReportEntry) activity.CarnageEntry {

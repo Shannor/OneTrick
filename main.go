@@ -24,7 +24,6 @@ import (
 	"oneTrick/services/user"
 	"oneTrick/validator"
 	"os"
-	"time"
 
 	clog "github.com/Shannor/canonical-logger"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -33,8 +32,6 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/oapi-codegen/gin-middleware"
 )
-
-const defaultBungieHTTPTimeout = 30 * time.Second
 
 func main() {
 	_ = godotenv.Load()
@@ -49,7 +46,7 @@ func main() {
 
 	slog.Info("Starting Up", "env", string(env.Environment))
 
-	hc := http.Client{Timeout: defaultBungieHTTPTimeout}
+	hc := http.Client{Timeout: bungiedriven.DefaultHTTPTimeout}
 	tokenRefresher := bungiedriven.NewTokenRefresher(&hc, env.D2ClientID, env.D2ClientSecret)
 	bungieClient, err := bungiedriven.NewClient(
 		env.ApiKey,
@@ -64,8 +61,7 @@ func main() {
 	firestore := gcp.CreateFirestore(context.Background())
 	defer firestore.Close()
 
-	manifestStore := firestoredriven.NewManifestStore(firestore)
-	manifestCache := cachedriven.NewManifestCache(manifestStore)
+	manifestCache := cachedriven.NewManifestCache(firestoredriven.NewManifestStore(firestore))
 
 	oauthGateway := bungiedriven.NewOAuthGateway(&hc, bungieClient, env.D2ClientID, env.D2ClientSecret)
 	partyGateway := bungiedriven.NewPartyGateway(bungieClient)

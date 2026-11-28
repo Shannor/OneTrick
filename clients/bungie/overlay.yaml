@@ -196,6 +196,9 @@ actions:
   - target: '$.components.schemas["Destiny.HistoricalStats.DestinyHistoricalStatsValue"]'
     update:
       x-go-name: "HistoricalStatsValue"
+  - target: '$.components.schemas["Destiny.HistoricalStats.DestinyHistoricalStatsValuePair"]'
+    update:
+      x-go-name: "HistoricalStatsValuePair"
   - target: '$.components.schemas["Destiny.HistoricalStats.DestinyPlayer"]'
     update:
       x-go-type-name: "DestinyPlayer"

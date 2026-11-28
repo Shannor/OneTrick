@@ -57,6 +57,10 @@ type BungieAccount struct {
 	DestinyMemberships    []Membership
 }
 
+func (a BungieAccount) IsEmpty() bool {
+	return a.BungieNetMembershipID == "" && len(a.DestinyMemberships) == 0
+}
+
 type BungieUserSearchResult struct {
 	BungieNetMembershipID string
 	PrimaryMembershipID   string

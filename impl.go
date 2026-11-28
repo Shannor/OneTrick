@@ -8,7 +8,6 @@ import (
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/core/activity"
-	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 	"oneTrick/core/telemetry"
 	"oneTrick/services/aggregate"
@@ -25,32 +24,14 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
-type CharacterReader interface {
-	GetCharacters(ctx context.Context, primaryMembershipID int64, membershipType int64) ([]domain.Character, error)
-}
-
-type ActivityHistoryReader interface {
-	GetActivityHistory(ctx context.Context, membershipID string, membershipType int64, characterID string, mode domain.ActivityQueryMode, count int64, page int64) ([]domain.ActivityInfo, error)
-}
-
-type OAuthClient interface {
-	ExchangeCode(ctx context.Context, code string) (domain.OAuthToken, error)
-	RefreshAccessToken(ctx context.Context, refreshToken string) (domain.OAuthToken, error)
-	GetCurrentAccount(ctx context.Context, accessToken string) (domain.BungieAccount, error)
-}
-
-type ItemManifestLookup interface {
-	GetItem(ctx context.Context, id int64) (domain.ItemManifest, bool, error)
-}
-
 // ensure that we've conformed to the `ServerInterface` with a compile-time check
 var _ api.StrictServerInterface = (*Server)(nil)
 
 type Server struct {
-	CharacterReader   CharacterReader
-	ActivityHistory   ActivityHistoryReader
-	D2AuthService     OAuthClient
-	D2ManifestService ItemManifestLookup
+	CharacterReader   user.CharacterReader
+	ActivityHistory   activity.HistoryReader
+	D2AuthService     httpadapter.OAuthClient
+	D2ManifestService httpadapter.ItemManifestLookup
 	UserService       user.Service
 	SnapshotService   snapshot.Service
 	AggregateService  aggregate.Service
@@ -63,15 +44,15 @@ type Server struct {
 }
 
 func NewServer(
-	characterReader CharacterReader,
-	activityHistory ActivityHistoryReader,
-	authService OAuthClient,
+	characterReader user.CharacterReader,
+	activityHistory activity.HistoryReader,
+	authService httpadapter.OAuthClient,
 	userService user.Service,
 	snapshotService snapshot.Service,
 	aggregateService aggregate.Service,
 	sessionService session.Service,
 	fireteamService fireteam.Service,
-	manifestService ItemManifestLookup,
+	manifestService httpadapter.ItemManifestLookup,
 	statsService stats.Service,
 	telemetrySvc telemetry.Service,
 	activitySvc activity.Service,
@@ -723,18 +704,7 @@ func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.
 				return s.UserService.UpdateSearchFields(bgCtx, uID, dName, uName)
 			})
 		}
-		now := time.Now()
-		result := api.AuthResponse{
-			AccessToken:         resp.AccessToken,
-			ExpiresIn:           resp.ExpiresIn,
-			MembershipId:        resp.MembershipID,
-			RefreshExpiresIn:    resp.RefreshExpiresIn,
-			RefreshToken:        resp.RefreshToken,
-			TokenType:           resp.TokenType,
-			Id:                  existingUser.ID,
-			PrimaryMembershipId: existingUser.PrimaryMembershipID,
-			Timestamp:           now,
-		}
+		result := httpadapter.ToAPIAuthResponse(resp, existingUser.ID, existingUser.PrimaryMembershipID, time.Now())
 		return api.Login200JSONResponse(result), nil
 	}
 
@@ -742,58 +712,17 @@ func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.
 	if err != nil {
 		return nil, err
 	}
-	if bUser.BungieNetMembershipID == "" && len(bUser.DestinyMemberships) == 0 {
+	if bUser.IsEmpty() {
 		return nil, fmt.Errorf("failed to fetch user data")
 	}
 
-	m := make([]user.Membership, 0, len(bUser.DestinyMemberships))
-	u := user.User{
-		MemberID:            bUser.BungieNetMembershipID,
-		DisplayName:         bUser.DisplayName,
-		UniqueName:          bUser.UniqueName,
-		PrimaryMembershipID: bUser.PrimaryMembershipID,
-	}
-	if u.MemberID == "" {
-		u.MemberID = resp.MembershipID
-	}
-
-	membershipType := int64(0)
-	for _, mem := range bUser.DestinyMemberships {
-		if mem.ID == "" || mem.Type == 0 {
-			continue
-		}
-		m = append(m, user.Membership{
-			ID:          mem.ID,
-			Type:        mem.Type,
-			DisplayName: mem.DisplayName,
-		})
-
-		if u.PrimaryMembershipID != "" && mem.ID == u.PrimaryMembershipID {
-			membershipType = mem.Type
-		}
-
-		if u.PrimaryMembershipID == "" {
-			u.PrimaryMembershipID = mem.ID
-			membershipType = mem.Type
-		}
-	}
-
-	if membershipType == 0 && len(m) > 0 {
-		membershipType = m[0].Type
-		if u.PrimaryMembershipID == "" {
-			u.PrimaryMembershipID = m[0].ID
-		}
-	}
-
-	if u.DisplayName == "" && len(m) > 0 {
-		u.DisplayName = m[0].DisplayName
-	}
+	u, membershipType := httpadapter.ToUserFromBungieAccount(bUser, resp.MembershipID)
 
 	clog.WithGroupFields(ctx, "actor", clog.Fields{
 		"membershipId":        resp.MembershipID,
 		"primaryMembershipId": u.PrimaryMembershipID,
 		"membershipType":      membershipType,
-		"numMemberships":      len(m),
+		"numMemberships":      len(u.Memberships),
 		"isNewUser":           true,
 	})
 
@@ -816,7 +745,6 @@ func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.
 	for _, char := range chars {
 		charIDs = append(charIDs, char.Id)
 	}
-	u.Memberships = m
 	u.CharacterIDs = charIDs
 	u.Characters = chars
 	u.LastUpdatedCharacters = time.Now()
@@ -827,18 +755,7 @@ func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.
 	}
 
 	clog.WithGroupField(ctx, "actor", "userId", newUser.ID)
-	now := time.Now()
-	result := api.AuthResponse{
-		AccessToken:         resp.AccessToken,
-		ExpiresIn:           resp.ExpiresIn,
-		MembershipId:        resp.MembershipID,
-		RefreshExpiresIn:    resp.RefreshExpiresIn,
-		RefreshToken:        resp.RefreshToken,
-		TokenType:           resp.TokenType,
-		Id:                  newUser.ID,
-		PrimaryMembershipId: newUser.PrimaryMembershipID,
-		Timestamp:           now,
-	}
+	result := httpadapter.ToAPIAuthResponse(resp, newUser.ID, newUser.PrimaryMembershipID, time.Now())
 	return api.Login200JSONResponse(result), nil
 }
 
@@ -855,18 +772,7 @@ func (s Server) RefreshToken(ctx context.Context, request api.RefreshTokenReques
 		"userId":       existingUser.ID,
 		"membershipId": resp.MembershipID,
 	})
-	now := time.Now()
-	result := api.AuthResponse{
-		AccessToken:         resp.AccessToken,
-		ExpiresIn:           resp.ExpiresIn,
-		MembershipId:        resp.MembershipID,
-		RefreshExpiresIn:    resp.RefreshExpiresIn,
-		RefreshToken:        resp.RefreshToken,
-		TokenType:           resp.TokenType,
-		Id:                  existingUser.ID,
-		PrimaryMembershipId: existingUser.PrimaryMembershipID,
-		Timestamp:           now,
-	}
+	result := httpadapter.ToAPIAuthResponse(resp, existingUser.ID, existingUser.PrimaryMembershipID, time.Now())
 	return api.RefreshToken200JSONResponse(result), nil
 }
 

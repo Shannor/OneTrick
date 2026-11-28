@@ -42,17 +42,17 @@ type service struct {
 	store           Store
 	snapshotService snapshot.Service
 	userService     user.Service
-	manifestService ItemManifestReader
+	itemManifest    ItemManifestReader
 }
 
 // NewService creates a new Stats service instance.
-func NewService(db *firestore.Client, store Store, snapshotService snapshot.Service, userService user.Service, manifestService ItemManifestReader) Service {
+func NewService(db *firestore.Client, store Store, snapshotService snapshot.Service, userService user.Service, itemManifest ItemManifestReader) Service {
 	return &service{
 		DB:              db,
 		store:           store,
 		snapshotService: snapshotService,
 		userService:     userService,
-		manifestService: manifestService,
+		itemManifest:    itemManifest,
 	}
 }
 
@@ -542,14 +542,14 @@ func (s *service) batchResolveItemTiers(
 	allSnapshots []api.CharacterSnapshot,
 	candidateIndices []int,
 ) map[int64]int32 {
-	if len(candidateIndices) == 0 || s.manifestService == nil {
+	if len(candidateIndices) == 0 || s.itemManifest == nil {
 		return nil
 	}
 	missingHashes := collectMissingArmorTierHashes(target, allSnapshots, candidateIndices)
 	if len(missingHashes) == 0 {
 		return nil
 	}
-	defs, err := s.manifestService.GetItemsByIDs(ctx, missingHashes)
+	defs, err := s.itemManifest.GetItemsByIDs(ctx, missingHashes)
 	if err != nil {
 		clog.WithGroupField(ctx, "statsService.getSimilarSnapshots", "manifestLookupError", err.Error())
 		return nil

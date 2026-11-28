@@ -71,7 +71,7 @@ const (
 type service struct {
 	store            snapshotStore
 	UserService      user.Service
-	D2Service        LiveLoadoutReader
+	liveLoadout      LiveLoadoutReader
 	aggregateService aggregate.Service
 	nowFn            func() time.Time
 }
@@ -85,11 +85,11 @@ func (s *service) now() time.Time {
 	return time.Now()
 }
 
-func NewService(db *firestore.Client, userService user.Service, d2Service LiveLoadoutReader, aggregateService aggregate.Service) Service {
+func NewService(db *firestore.Client, userService user.Service, liveLoadout LiveLoadoutReader, aggregateService aggregate.Service) Service {
 	return &service{
 		store:            &firestoreStore{db: db},
 		UserService:      userService,
-		D2Service:        d2Service,
+		liveLoadout:      liveLoadout,
 		aggregateService: aggregateService,
 	}
 }
@@ -634,7 +634,7 @@ func (s *service) generateSnapshot(ctx context.Context, userID, membershipID, ch
 		return nil, fmt.Errorf("invalid membership id: %w", err)
 	}
 
-	live, err := s.D2Service.GetLiveLoadout(ctx, memID, membershipType, characterID)
+	live, err := s.liveLoadout.GetLiveLoadout(ctx, memID, membershipType, characterID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch profile data: %w", err)
 	}

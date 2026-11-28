@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	DefaultHTTPTimeout       = 30 * time.Second
 	defaultBungiePlatformURL = "https://www.bungie.net/Platform"
 	bungieAssetBaseURL       = "https://www.bungie.net"
 	defaultMaxThrottleRetry  = 2
@@ -163,12 +164,7 @@ func (rt *bungieRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 			return nil, err
 		}
 
-		if resp.StatusCode == http.StatusUnauthorized &&
-			!refreshed &&
-			hasCreds &&
-			creds.RefreshToken != "" &&
-			rt.refresher != nil &&
-			canReplayRequest(req) {
+		if rt.shouldRefreshUnauthorized(resp, req, creds, hasCreds, refreshed) {
 			refreshed = true
 			newTok, refreshErr := rt.refresher.RefreshAccessToken(ctx, creds.RefreshToken)
 			if refreshErr == nil && newTok.AccessToken != "" {
@@ -198,6 +194,21 @@ func (rt *bungieRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 			return nil, err
 		}
 	}
+}
+
+func (rt *bungieRoundTripper) shouldRefreshUnauthorized(
+	resp *http.Response,
+	req *http.Request,
+	creds AuthCredentials,
+	hasCreds bool,
+	refreshed bool,
+) bool {
+	return resp.StatusCode == http.StatusUnauthorized &&
+		!refreshed &&
+		hasCreds &&
+		creds.RefreshToken != "" &&
+		rt.refresher != nil &&
+		canReplayRequest(req)
 }
 
 func canReplayRequest(req *http.Request) bool {
@@ -489,7 +500,7 @@ func parseOptionalInt64(value *string) *int64 {
 	return &parsed
 }
 
-func toDomainStatPair(pair *bungie.DestinyHistoricalStatsDestinyHistoricalStatsValuePair) domain.StatValuePair {
+func toDomainStatPair(pair *bungie.HistoricalStatsValuePair) domain.StatValuePair {
 	if pair == nil {
 		return domain.StatValuePair{}
 	}

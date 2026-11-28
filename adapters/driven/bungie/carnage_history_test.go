@@ -122,16 +122,16 @@ func TestCarnageGateway_RawEntriesConversionPerformancesAndErrors(t *testing.T) 
 					},
 				},
 				Values: &map[string]bungie.HistoricalStatsValue{
-					"kills":     {Basic: &bungie.DestinyHistoricalStatsDestinyHistoricalStatsValuePair{Value: new(14.0), DisplayValue: new("14")}},
-					"completed": {Basic: &bungie.DestinyHistoricalStatsDestinyHistoricalStatsValuePair{Value: new(1.0), DisplayValue: new("Yes")}},
-					"score":     {Basic: &bungie.DestinyHistoricalStatsDestinyHistoricalStatsValuePair{Value: new(28.0), DisplayValue: new("28")}},
+					"kills":     {Basic: &bungie.HistoricalStatsValuePair{Value: new(14.0), DisplayValue: new("14")}},
+					"completed": {Basic: &bungie.HistoricalStatsValuePair{Value: new(1.0), DisplayValue: new("Yes")}},
+					"score":     {Basic: &bungie.HistoricalStatsValuePair{Value: new(28.0), DisplayValue: new("28")}},
 				},
 				Extended: &bungie.PostGameCarnageReportExtendedData{
 					Weapons: &[]bungie.HistoricalWeaponStats{
 						{
 							ReferenceId: &weaponHash,
 							Values: &map[string]bungie.HistoricalStatsValue{
-								"uniqueWeaponKills": {Basic: &bungie.DestinyHistoricalStatsDestinyHistoricalStatsValuePair{Value: new(9.0), DisplayValue: new("9")}},
+								"uniqueWeaponKills": {Basic: &bungie.HistoricalStatsValuePair{Value: new(9.0), DisplayValue: new("9")}},
 								"nilBasic":          {StatId: new("nilBasic"), Basic: nil},
 							},
 						},
@@ -174,8 +174,8 @@ func TestCarnageGateway_RawEntriesConversionPerformancesAndErrors(t *testing.T) 
 							{
 								TeamID:   new(int32(16)),
 								TeamName: new("Alpha"),
-								Standing: &bungie.HistoricalStatsValue{Basic: &bungie.DestinyHistoricalStatsDestinyHistoricalStatsValuePair{DisplayValue: new("Victory")}},
-								Score:    &bungie.HistoricalStatsValue{Basic: &bungie.DestinyHistoricalStatsDestinyHistoricalStatsValuePair{DisplayValue: new("150")}},
+								Standing: &bungie.HistoricalStatsValue{Basic: &bungie.HistoricalStatsValuePair{DisplayValue: new("Victory")}},
+								Score:    &bungie.HistoricalStatsValue{Basic: &bungie.HistoricalStatsValuePair{DisplayValue: new("150")}},
 							},
 						},
 					},

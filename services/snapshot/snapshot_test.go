@@ -1120,7 +1120,7 @@ func TestCloneSnapshotAndSaveRoundTripArmorSetBonuses(t *testing.T) {
 		svc := &service{
 			store:       store,
 			UserService: &fakeSnapshotUserService{membershipType: 3},
-			D2Service: &fakeSnapshotD2Service{
+			liveLoadout: &fakeSnapshotD2Service{
 				loadout: loadout,
 				stats:   map[string]api.ClassStat{},
 				bonuses: bonuses,
@@ -1162,7 +1162,7 @@ func TestCloneSnapshotAndSaveRoundTripArmorSetBonuses(t *testing.T) {
 		svc := &service{
 			store:       store,
 			UserService: &fakeSnapshotUserService{membershipType: 3},
-			D2Service: &fakeSnapshotD2Service{
+			liveLoadout: &fakeSnapshotD2Service{
 				loadout: loadout,
 				stats:   map[string]api.ClassStat{},
 				bonuses: []api.ArmorSetBonus{},
@@ -1191,7 +1191,7 @@ func TestCloneSnapshotAndSaveRoundTripArmorSetBonuses(t *testing.T) {
 		svc := &service{
 			store:       store,
 			UserService: &fakeSnapshotUserService{membershipType: 3},
-			D2Service:   d2Fake,
+			liveLoadout: d2Fake,
 		}
 
 		initial, err := svc.Save(context.Background(), "user-1", "4611686018467484863", "char-1")
@@ -1546,7 +1546,7 @@ func TestSaveSessionCheckIn_ThrottlingAndMultiHourFindBestFit(t *testing.T) {
 		svc := &service{
 			store:       store,
 			UserService: &fakeSnapshotUserService{membershipType: 3},
-			D2Service:   d2Fake,
+			liveLoadout: d2Fake,
 			nowFn:       func() time.Time { return now },
 		}
 
@@ -1613,7 +1613,7 @@ func TestSaveSessionCheckIn_ThrottlingAndMultiHourFindBestFit(t *testing.T) {
 		svc := &service{
 			store:       store,
 			UserService: &fakeSnapshotUserService{membershipType: 3},
-			D2Service:   d2Fake,
+			liveLoadout: d2Fake,
 			nowFn:       func() time.Time { return now },
 		}
 
@@ -1680,7 +1680,7 @@ func TestSaveSessionCheckIn_ThrottlingAndMultiHourFindBestFit(t *testing.T) {
 		svc := &service{
 			store:       store,
 			UserService: &fakeSnapshotUserService{membershipType: 3},
-			D2Service:   d2Fake,
+			liveLoadout: d2Fake,
 			nowFn: func() time.Time {
 				// Simulate 200ms elapsing on each clock read during s.create / createHistoryEntry.
 				ts := start.Add(time.Duration(calls) * 200 * time.Millisecond)
@@ -1729,7 +1729,7 @@ func TestSaveSessionCheckIn_ThrottlingAndMultiHourFindBestFit(t *testing.T) {
 		svc := &service{
 			store:       store,
 			UserService: userFake,
-			D2Service:   d2Fake,
+			liveLoadout: d2Fake,
 			nowFn:       func() time.Time { return start },
 		}
 

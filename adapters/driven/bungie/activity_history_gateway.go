@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"oneTrick/clients/bungie"
+	"oneTrick/core/activity"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
 	"strconv"
@@ -16,6 +17,8 @@ type ActivityHistoryManifestReader interface {
 	GetActivityModesByIDs(ctx context.Context, ids []int64) (map[int64]domain.ActivityModeManifest, error)
 	GetActivityModes(ctx context.Context) (map[int64]domain.ActivityModeManifest, error)
 }
+
+var _ activity.HistoryReader = (*ActivityHistoryGateway)(nil)
 
 type ActivityHistoryGateway struct {
 	client   bungie.ClientWithResponsesInterface

@@ -188,9 +188,14 @@ type CarnageEntry struct {
 type ItemManifest = domain.ItemManifest
 type ActivityManifest = domain.ActivityManifest
 type ActivityModeManifest = domain.ActivityModeManifest
+type ActivityQueryMode = domain.ActivityQueryMode
 
 type CarnageReportGateway interface {
 	GetPostGameCarnageReport(ctx context.Context, activityID string) (CarnageReport, error)
+}
+
+type HistoryReader interface {
+	GetActivityHistory(ctx context.Context, membershipID string, membershipType int64, characterID string, mode ActivityQueryMode, count int64, page int64) ([]ActivityInfo, error)
 }
 
 type ManifestLookup interface {
