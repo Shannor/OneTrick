@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"oneTrick/api"
+	"oneTrick/core/domain"
 	"oneTrick/services/snapshot"
 	"oneTrick/services/user"
 	"oneTrick/set"
@@ -428,7 +429,7 @@ func (r *tickRunner) getUser(tickCtx context.Context, userID string) (*user.User
 }
 
 func (r *tickRunner) resolveMembership(tickCtx context.Context, ses api.Session) (tickMembership, error) {
-	if r.svc.userService == nil || r.svc.d2Service == nil {
+	if r.svc.userService == nil || r.svc.activityHistory == nil || r.svc.performances == nil {
 		return tickMembership{}, fmt.Errorf("session tick dependencies not configured")
 	}
 
@@ -488,10 +489,11 @@ func (r *tickRunner) saveLoadoutIfNeeded(ctx context.Context, cand TickCandidate
 }
 
 func (r *tickRunner) fetchNewActivities(ctx context.Context, cand TickCandidate, membership tickMembership) (string, []api.ActivityHistory, error) {
-	rawActivities, err := r.svc.d2Service.GetAllPVPActivity(ctx, membership.id, membership.membershipType, cand.Session.CharacterID, 5, 0)
+	rawInfos, err := r.svc.activityHistory.GetActivityHistory(ctx, membership.id, membership.membershipType, cand.Session.CharacterID, domain.ActivityQueryAllPvP, 5, 0)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to get activities for session %s: %w", cand.Session.ID, err)
 	}
+	rawActivities := toAPIActivityHistories(rawInfos)
 
 	activityHistories := filterTickActivities(rawActivities)
 	if len(activityHistories) == 0 {
@@ -587,7 +589,6 @@ func (r *tickRunner) getPerformances(tickCtx context.Context, activityID string)
 		r.pgcrCacheHits.Add(1)
 		return cached, nil
 	}
-
 	fetchedByCaller := false
 	val, err, _ := r.pgcrFlight.Do(activityID, func() (any, error) {
 		r.pgcrMu.RLock()
@@ -597,10 +598,11 @@ func (r *tickRunner) getPerformances(tickCtx context.Context, activityID string)
 			return cached, nil
 		}
 
-		performances, err := r.svc.d2Service.GetPerformances(clog.NewContext(tickCtx), activityID, r.candidateCharacterIDs)
+		domainPerfs, err := r.svc.performances.GetPerformances(clog.NewContext(tickCtx), activityID, r.candidateCharacterIDs)
 		if err != nil {
 			return nil, err
 		}
+		performances := toAPIInstancePerformances(domainPerfs)
 		fetchedByCaller = true
 
 		r.pgcrMu.Lock()

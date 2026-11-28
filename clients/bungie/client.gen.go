@@ -1529,20 +1529,20 @@ type HistoricalStatsValue struct {
 	ActivityId *string `json:"activityId"`
 
 	// Basic Basic stat value.
-	Basic *DestinyHistoricalStatsDestinyHistoricalStatsValuePair `json:"basic,omitempty"`
+	Basic *HistoricalStatsValuePair `json:"basic,omitempty"`
 
 	// Pga Per game average for the statistic, if applicable
-	Pga *DestinyHistoricalStatsDestinyHistoricalStatsValuePair `json:"pga,omitempty"`
+	Pga *HistoricalStatsValuePair `json:"pga,omitempty"`
 
 	// StatId Unique ID for this stat
 	StatId *string `json:"statId,omitempty"`
 
 	// Weighted Weighted value of the stat if a weight greater than 1 has been assigned.
-	Weighted *DestinyHistoricalStatsDestinyHistoricalStatsValuePair `json:"weighted,omitempty"`
+	Weighted *HistoricalStatsValuePair `json:"weighted,omitempty"`
 }
 
-// DestinyHistoricalStatsDestinyHistoricalStatsValuePair defines model for Destiny.HistoricalStats.DestinyHistoricalStatsValuePair.
-type DestinyHistoricalStatsDestinyHistoricalStatsValuePair struct {
+// HistoricalStatsValuePair defines model for Destiny.HistoricalStats.DestinyHistoricalStatsValuePair.
+type HistoricalStatsValuePair struct {
 	// DisplayValue Localized formated version of the value.
 	DisplayValue *string `json:"displayValue,omitempty"`
 
