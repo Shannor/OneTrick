@@ -47,11 +47,9 @@ func (s *service) Search(ctx context.Context, query string, page int) ([]SearchR
 		wg             sync.WaitGroup
 	)
 	if page == 0 && s.store != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			firestoreUsers, firestoreErr = s.store.FindByPrefix(ctx, qLower, trimmed)
-		}()
+		})
 	}
 
 	var (
@@ -107,41 +105,150 @@ func (s *service) Search(ctx context.Context, query string, page int) ([]SearchR
 		}
 	}
 
-	recordedByPrimary := make(map[string]domain.User, len(firestoreUsers)+len(crossRefUsers))
-	recordedByMember := make(map[string]domain.User, len(firestoreUsers)+len(crossRefUsers))
-	indexUser := func(u domain.User) {
-		if u.PrimaryMembershipID != "" {
-			recordedByPrimary[u.PrimaryMembershipID] = u
+	results, recordedCount := newSearchResultSet(
+		trimmed,
+		withBungieHits(bungieResults),
+		withRecordedEnrichment(crossRefUsers),
+		withRecordedUsers(firestoreUsers),
+	).ranked()
+
+	clog.WithGroupFields(ctx, "userService.search", clog.Fields{
+		"firestoreMatches": len(firestoreUsers),
+		"bungieMatches":    len(bungieResults),
+		"recordedCount":    recordedCount,
+		"returnedCount":    len(results),
+		"hasMore":          hasMore,
+	})
+	return results, hasMore, nil
+}
+
+type rankedSearchResult struct {
+	result      SearchResult
+	bungieIndex int
+}
+
+type searchResultSet struct {
+	query         string
+	items         []rankedSearchResult
+	byUserID      map[string]int
+	byPrimaryID   map[string]int
+	byBungieNetID map[string]int
+}
+
+type searchStep func(searchResultSet) searchResultSet
+
+func newSearchResultSet(query string, steps ...searchStep) searchResultSet {
+	s := searchResultSet{
+		query:         query,
+		items:         make([]rankedSearchResult, 0),
+		byUserID:      make(map[string]int),
+		byPrimaryID:   make(map[string]int),
+		byBungieNetID: make(map[string]int),
+	}
+	for _, step := range steps {
+		s = step(s)
+	}
+	return s
+}
+
+func withBungieHits(hits []SearchResult) searchStep {
+	return func(s searchResultSet) searchResultSet {
+		for idx, hit := range hits {
+			s.addOrMerge(hit, idx)
 		}
-		if u.MemberID != "" {
-			recordedByMember[u.MemberID] = u
+		return s
+	}
+}
+
+func withRecordedEnrichment(users []domain.User) searchStep {
+	return func(s searchResultSet) searchResultSet {
+		for _, u := range users {
+			s.mergeExisting(userToSearchResult(u))
+		}
+		return s
+	}
+}
+
+func withRecordedUsers(users []domain.User) searchStep {
+	return func(s searchResultSet) searchResultSet {
+		for _, u := range users {
+			s.addOrMerge(userToSearchResult(u), -1)
+		}
+		return s
+	}
+}
+
+func (s *searchResultSet) findIndex(r SearchResult) (int, bool) {
+	if r.UserID != "" {
+		if idx, ok := s.byUserID[r.UserID]; ok {
+			return idx, true
 		}
 	}
-	for _, u := range firestoreUsers {
-		indexUser(u)
-	}
-	for _, u := range crossRefUsers {
-		indexUser(u)
-	}
-
-	deduper := newSearchResultDeduper()
-
-	for idx, hit := range bungieResults {
-		matchedUser, matched := matchRecordedUser(hit, recordedByPrimary, recordedByMember)
-		if matched {
-			hit = mergeBungieWithUser(hit, matchedUser)
+	if r.PrimaryMembershipID != "" {
+		if idx, ok := s.byPrimaryID[r.PrimaryMembershipID]; ok {
+			return idx, true
 		}
-		deduper.addOrMerge(hit, idx)
+	}
+	if r.BungieNetMembershipID != "" {
+		if idx, ok := s.byBungieNetID[r.BungieNetMembershipID]; ok {
+			return idx, true
+		}
+	}
+	return -1, false
+}
+
+func (s *searchResultSet) registerKeys(r SearchResult, idx int) {
+	if r.UserID != "" {
+		s.byUserID[r.UserID] = idx
+	}
+	if r.PrimaryMembershipID != "" {
+		s.byPrimaryID[r.PrimaryMembershipID] = idx
+	}
+	if r.BungieNetMembershipID != "" {
+		s.byBungieNetID[r.BungieNetMembershipID] = idx
+	}
+}
+
+func (s *searchResultSet) mergeExisting(r SearchResult) {
+	if r.AlternateNames == nil {
+		r.AlternateNames = []string{}
+	}
+	existingIdx, found := s.findIndex(r)
+	if !found {
+		return
+	}
+	merged := mergeSearchResults(s.items[existingIdx].result, r)
+	s.items[existingIdx].result = merged
+	s.registerKeys(merged, existingIdx)
+}
+
+func (s *searchResultSet) addOrMerge(r SearchResult, bungieIndex int) {
+	if r.AlternateNames == nil {
+		r.AlternateNames = []string{}
+	}
+	if existingIdx, found := s.findIndex(r); found {
+		merged := mergeSearchResults(s.items[existingIdx].result, r)
+		s.items[existingIdx].result = merged
+		if s.items[existingIdx].bungieIndex < 0 && bungieIndex >= 0 {
+			s.items[existingIdx].bungieIndex = bungieIndex
+		}
+		s.registerKeys(merged, existingIdx)
+		return
 	}
 
-	for _, u := range firestoreUsers {
-		deduper.addOrMerge(userToSearchResult(u), -1)
-	}
+	idx := len(s.items)
+	s.items = append(s.items, rankedSearchResult{
+		result:      r,
+		bungieIndex: bungieIndex,
+	})
+	s.registerKeys(r, idx)
+}
 
-	ranked := deduper.items
+func (s searchResultSet) ranked() ([]SearchResult, int) {
+	ranked := slices.Clone(s.items)
 	slices.SortStableFunc(ranked, func(a, b rankedSearchResult) int {
-		ra := rankTier(a.result, trimmed)
-		rb := rankTier(b.result, trimmed)
+		ra := rankTier(a.result, s.query)
+		rb := rankTier(b.result, s.query)
 		if ra != rb {
 			return ra - rb
 		}
@@ -167,103 +274,7 @@ func (s *service) Search(ctx context.Context, query string, page int) ([]SearchR
 		}
 		results = append(results, item.result)
 	}
-
-	clog.WithGroupFields(ctx, "userService.search", clog.Fields{
-		"firestoreMatches": len(firestoreUsers),
-		"bungieMatches":    len(bungieResults),
-		"recordedCount":    recordedCount,
-		"returnedCount":    len(results),
-		"hasMore":          hasMore,
-	})
-	return results, hasMore, nil
-}
-
-type rankedSearchResult struct {
-	result      SearchResult
-	bungieIndex int
-}
-
-type searchResultDeduper struct {
-	items         []rankedSearchResult
-	byUserID      map[string]int
-	byPrimaryID   map[string]int
-	byBungieNetID map[string]int
-}
-
-func newSearchResultDeduper() *searchResultDeduper {
-	return &searchResultDeduper{
-		items:         make([]rankedSearchResult, 0),
-		byUserID:      make(map[string]int),
-		byPrimaryID:   make(map[string]int),
-		byBungieNetID: make(map[string]int),
-	}
-}
-
-func (d *searchResultDeduper) findIndex(r SearchResult) (int, bool) {
-	if r.UserID != "" {
-		if idx, ok := d.byUserID[r.UserID]; ok {
-			return idx, true
-		}
-	}
-	if r.PrimaryMembershipID != "" {
-		if idx, ok := d.byPrimaryID[r.PrimaryMembershipID]; ok {
-			return idx, true
-		}
-	}
-	if r.BungieNetMembershipID != "" {
-		if idx, ok := d.byBungieNetID[r.BungieNetMembershipID]; ok {
-			return idx, true
-		}
-	}
-	return -1, false
-}
-
-func (d *searchResultDeduper) registerKeys(r SearchResult, idx int) {
-	if r.UserID != "" {
-		d.byUserID[r.UserID] = idx
-	}
-	if r.PrimaryMembershipID != "" {
-		d.byPrimaryID[r.PrimaryMembershipID] = idx
-	}
-	if r.BungieNetMembershipID != "" {
-		d.byBungieNetID[r.BungieNetMembershipID] = idx
-	}
-}
-
-func (d *searchResultDeduper) addOrMerge(r SearchResult, bungieIndex int) {
-	if r.AlternateNames == nil {
-		r.AlternateNames = []string{}
-	}
-	if existingIdx, found := d.findIndex(r); found {
-		merged := mergeSearchResults(d.items[existingIdx].result, r)
-		d.items[existingIdx].result = merged
-		if d.items[existingIdx].bungieIndex < 0 && bungieIndex >= 0 {
-			d.items[existingIdx].bungieIndex = bungieIndex
-		}
-		d.registerKeys(merged, existingIdx)
-		return
-	}
-
-	idx := len(d.items)
-	d.items = append(d.items, rankedSearchResult{
-		result:      r,
-		bungieIndex: bungieIndex,
-	})
-	d.registerKeys(r, idx)
-}
-
-func matchRecordedUser(hit SearchResult, byPrimary map[string]domain.User, byMember map[string]domain.User) (domain.User, bool) {
-	if hit.PrimaryMembershipID != "" {
-		if u, ok := byPrimary[hit.PrimaryMembershipID]; ok {
-			return u, true
-		}
-	}
-	if hit.BungieNetMembershipID != "" {
-		if u, ok := byMember[hit.BungieNetMembershipID]; ok {
-			return u, true
-		}
-	}
-	return domain.User{}, false
+	return results, recordedCount
 }
 
 func userToSearchResult(u domain.User) SearchResult {
@@ -286,10 +297,6 @@ func userToSearchResult(u domain.User) SearchResult {
 		AlternateNames:        collectUserAlternateNames(u.Memberships),
 		Characters:            chars,
 	}
-}
-
-func mergeBungieWithUser(bungieHit SearchResult, u domain.User) SearchResult {
-	return mergeSearchResults(bungieHit, userToSearchResult(u))
 }
 
 func mergeSearchResults(a SearchResult, b SearchResult) SearchResult {

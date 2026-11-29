@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"oneTrick/adapters/driven/firestore/fsutil"
 	coreactivity "oneTrick/core/activity"
 	"oneTrick/core/domain"
@@ -194,20 +195,23 @@ func (s *UserStore) GetByCharacterID(ctx context.Context, characterID string) (d
 	return fromUserDoc(raw, docs[0].Ref.ID), true, nil
 }
 
+func mergeUsersByID(existing map[string]domain.User, users []domain.User) map[string]domain.User {
+	merged := make(map[string]domain.User, len(existing)+len(users))
+	maps.Copy(merged, existing)
+	for _, u := range users {
+		if u.ID != "" {
+			merged[u.ID] = u
+		}
+	}
+	return merged
+}
+
 func (s *UserStore) FindByPrefix(ctx context.Context, queryLower string, rawTrimmed string) ([]domain.User, error) {
 	if s.db == nil || queryLower == "" {
 		return nil, nil
 	}
 
 	byID := make(map[string]domain.User)
-	addUsers := func(users []domain.User) {
-		for _, u := range users {
-			if u.ID != "" {
-				byID[u.ID] = u
-			}
-		}
-	}
-
 	endBound := queryLower + userPrefixHighEnd
 
 	displayDocs, err := s.db.Collection(usersCollection).
@@ -223,7 +227,7 @@ func (s *UserStore) FindByPrefix(ctx context.Context, queryLower string, rawTrim
 	if err != nil {
 		return nil, err
 	}
-	addUsers(displayUsers)
+	byID = mergeUsersByID(byID, displayUsers)
 
 	uniqueDocs, err := s.db.Collection(usersCollection).
 		Where("uniqueNameLower", ">=", queryLower).
@@ -238,7 +242,7 @@ func (s *UserStore) FindByPrefix(ctx context.Context, queryLower string, rawTrim
 	if err != nil {
 		return nil, err
 	}
-	addUsers(uniqueUsers)
+	byID = mergeUsersByID(byID, uniqueUsers)
 
 	if isASCIIDigits(rawTrimmed) {
 		orFilter := firestore.OrFilter{
@@ -259,15 +263,13 @@ func (s *UserStore) FindByPrefix(ctx context.Context, queryLower string, rawTrim
 		if err != nil {
 			return nil, err
 		}
-		addUsers(idUsers)
+		byID = mergeUsersByID(byID, idUsers)
 	}
 
 	// Fallback for legacy Firestore user documents created before displayNameLower / uniqueNameLower existed.
 	legacyUsers, err := s.getLegacyUnindexedUsers(ctx)
 	if err == nil && len(legacyUsers) > 0 {
-		for _, u := range matchLegacyUsers(legacyUsers, queryLower, byID, userPrefixLimit) {
-			byID[u.ID] = u
-		}
+		byID = mergeUsersByID(byID, matchLegacyUsers(legacyUsers, queryLower, byID, userPrefixLimit))
 	}
 
 	results := make([]domain.User, 0, len(byID))
@@ -283,13 +285,6 @@ func (s *UserStore) FindByMembershipIDs(ctx context.Context, bungieNetIDs []stri
 	}
 
 	byID := make(map[string]domain.User)
-	addUsers := func(users []domain.User) {
-		for _, u := range users {
-			if u.ID != "" {
-				byID[u.ID] = u
-			}
-		}
-	}
 
 	for _, chunk := range utils.Chunk(utils.UniqueTrimmedStrings(bungieNetIDs), userInBatchLimit) {
 		docs, err := s.db.Collection(usersCollection).
@@ -303,7 +298,7 @@ func (s *UserStore) FindByMembershipIDs(ctx context.Context, bungieNetIDs []stri
 		if err != nil {
 			return nil, err
 		}
-		addUsers(users)
+		byID = mergeUsersByID(byID, users)
 	}
 
 	for _, chunk := range utils.Chunk(utils.UniqueTrimmedStrings(primaryMembershipIDs), userInBatchLimit) {
@@ -318,7 +313,7 @@ func (s *UserStore) FindByMembershipIDs(ctx context.Context, bungieNetIDs []stri
 		if err != nil {
 			return nil, err
 		}
-		addUsers(users)
+		byID = mergeUsersByID(byID, users)
 	}
 
 	results := make([]domain.User, 0, len(byID))

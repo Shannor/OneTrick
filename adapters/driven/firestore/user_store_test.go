@@ -192,6 +192,25 @@ func TestUserDocRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMergeUsersByID(t *testing.T) {
+	initial := map[string]domain.User{
+		"u-1": {ID: "u-1", DisplayName: "Alpha"},
+	}
+
+	merged := mergeUsersByID(initial, []domain.User{
+		{ID: "", DisplayName: "Ignored"},
+		{ID: "u-2", DisplayName: "Beta"},
+		{ID: "u-1", DisplayName: "AlphaUpdated"},
+	})
+
+	if len(initial) != 1 || initial["u-1"].DisplayName != "Alpha" {
+		t.Fatalf("expected original map to remain unmodified, got %+v", initial)
+	}
+	if len(merged) != 2 || merged["u-1"].DisplayName != "AlphaUpdated" || merged["u-2"].DisplayName != "Beta" {
+		t.Fatalf("unexpected merged map: %+v", merged)
+	}
+}
+
 func TestFirestoreEmulatorUserStoreWireCompatibility(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST not set; skipping Firestore emulator integration test")

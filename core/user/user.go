@@ -36,7 +36,6 @@ type service struct {
 	characters               CharacterGateway
 	searcher                 UserSearcher
 	bungieTimeout            time.Duration
-	now                      func() time.Time
 	inFlightCharacterUpdates sync.Map
 }
 
@@ -47,15 +46,7 @@ func NewService(store Store, characters CharacterGateway, searcher UserSearcher)
 		store:      store,
 		characters: characters,
 		searcher:   searcher,
-		now:        time.Now,
 	}
-}
-
-func (s *service) currentTime() time.Time {
-	if s.now != nil {
-		return s.now()
-	}
-	return time.Now()
 }
 
 func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User, error) {
@@ -79,7 +70,7 @@ func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User,
 		if len(chars) > 0 {
 			u.Characters = chars
 			u.CharacterIDs = domain.CharacterIDsFrom(chars)
-			u.LastUpdatedCharacters = s.currentTime()
+			u.LastUpdatedCharacters = time.Now()
 			if updateErr := s.UpdateCharacters(ctx, u.ID, chars); updateErr != nil {
 				clog.WithGroupField(ctx, "userService.getProfile", "warning", fmt.Sprintf("failed to persist refreshed characters: %v", updateErr))
 			}
@@ -87,7 +78,7 @@ func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User,
 		return u, nil
 	}
 
-	if u.LastUpdatedCharacters.Add(CharacterRefreshTTL).Before(s.currentTime()) {
+	if u.LastUpdatedCharacters.Add(CharacterRefreshTTL).Before(time.Now()) {
 		if _, loaded := s.inFlightCharacterUpdates.LoadOrStore(u.ID, struct{}{}); !loaded {
 			userSnapshot := u
 			clog.Go(ctx, "update-user-characters-bg", func(bgCtx context.Context) error {
@@ -165,7 +156,7 @@ func (s *service) CreateUser(ctx context.Context, u domain.User) (domain.User, e
 		return domain.User{}, errors.New("user store not configured")
 	}
 
-	u.CreatedAt = s.currentTime()
+	u.CreatedAt = time.Now()
 	u.DisplayNameLower = strings.ToLower(strings.TrimSpace(u.DisplayName))
 	u.UniqueNameLower = strings.ToLower(strings.TrimSpace(u.UniqueName))
 
@@ -256,7 +247,7 @@ func (s *service) backfillUserCharacters(ctx context.Context, u domain.User) err
 		return fmt.Errorf("failed to fetch characters: %w", err)
 	}
 	charIDs := domain.CharacterIDsFrom(chars)
-	if err := s.store.UpdateCharacters(ctx, u.ID, chars, charIDs, s.currentTime()); err != nil {
+	if err := s.store.UpdateCharacters(ctx, u.ID, chars, charIDs, time.Now()); err != nil {
 		return fmt.Errorf("failed to update user character ids: %w", err)
 	}
 	clog.WithGroupField(ctx, "userService.backfillCharacters", "characterCount", len(charIDs))
@@ -272,7 +263,7 @@ func (s *service) UpdateCharacters(ctx context.Context, userID string, character
 		return errors.New("user store not configured")
 	}
 	charIDs := domain.CharacterIDsFrom(characters)
-	if err := s.store.UpdateCharacters(ctx, userID, characters, charIDs, s.currentTime()); err != nil {
+	if err := s.store.UpdateCharacters(ctx, userID, characters, charIDs, time.Now()); err != nil {
 		return fmt.Errorf("failed to update user characters: %w", err)
 	}
 	return nil

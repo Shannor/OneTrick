@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	clog "github.com/Shannor/canonical-logger"
@@ -92,7 +93,6 @@ type fakeStore struct {
 	updatedCharacters []domain.Character
 	updatedCharIDs    []string
 	updateCharErr     error
-	updateCharDone    chan struct{}
 
 	updateSearchUserID string
 	updateDisplayLower string
@@ -205,14 +205,7 @@ func (f *fakeStore) UpdateCharacters(_ context.Context, userID string, character
 	f.updatedUserID = userID
 	f.updatedCharacters = characters
 	f.updatedCharIDs = characterIDs
-	done := f.updateCharDone
 	f.mu.Unlock()
-	if done != nil {
-		select {
-		case done <- struct{}{}:
-		default:
-		}
-	}
 	return f.updateCharErr
 }
 
@@ -224,8 +217,6 @@ func (f *fakeStore) UpdateSearchFields(_ context.Context, userID string, display
 }
 
 func TestGetProfileCharacterRefreshAndFallback(t *testing.T) {
-	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-
 	t.Run("returns ErrNotFound when user does not exist", func(t *testing.T) {
 		svc := NewService(&fakeStore{}, &fakeCharacterGateway{}, nil)
 		_, err := svc.GetProfile(context.Background(), "missing")
@@ -235,123 +226,132 @@ func TestGetProfileCharacterRefreshAndFallback(t *testing.T) {
 	})
 
 	t.Run("populates and persists characters synchronously when user has no characters", func(t *testing.T) {
-		store := &fakeStore{
-			usersByLookupID: map[string]domain.User{
-				"u-empty": {
-					ID:                  "u-empty",
-					PrimaryMembershipID: "4611686018499886480",
-					Memberships:         []domain.Membership{{ID: "4611686018499886480", Type: 3}},
+		synctest.Test(t, func(t *testing.T) {
+			now := time.Now()
+			store := &fakeStore{
+				usersByLookupID: map[string]domain.User{
+					"u-empty": {
+						ID:                  "u-empty",
+						PrimaryMembershipID: "4611686018499886480",
+						Memberships:         []domain.Membership{{ID: "4611686018499886480", Type: 3}},
+					},
 				},
-			},
-		}
-		chars := &fakeCharacterGateway{
-			chars: []domain.Character{{ID: "char-1", Class: "Hunter", Light: 2010}},
-		}
-		svc := &service{store: store, characters: chars, now: func() time.Time { return now }}
+			}
+			chars := &fakeCharacterGateway{
+				chars: []domain.Character{{ID: "char-1", Class: "Hunter", Light: 2010}},
+			}
+			svc := NewService(store, chars, nil)
 
-		u, err := svc.GetProfile(context.Background(), "u-empty")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(u.Characters) != 1 || u.Characters[0].ID != "char-1" {
-			t.Fatalf("expected hydrated characters, got %+v", u.Characters)
-		}
-		if store.updateCharCalls.Load() != 1 || !reflect.DeepEqual(store.updatedCharIDs, []string{"char-1"}) {
-			t.Fatalf("expected 1 UpdateCharacters call with [char-1], got calls=%d ids=%v", store.updateCharCalls.Load(), store.updatedCharIDs)
-		}
+			u, err := svc.GetProfile(context.Background(), "u-empty")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(u.Characters) != 1 || u.Characters[0].ID != "char-1" {
+				t.Fatalf("expected hydrated characters, got %+v", u.Characters)
+			}
+			if !u.LastUpdatedCharacters.Equal(now) {
+				t.Fatalf("expected LastUpdatedCharacters=%v, got %v", now, u.LastUpdatedCharacters)
+			}
+			if store.updateCharCalls.Load() != 1 || !reflect.DeepEqual(store.updatedCharIDs, []string{"char-1"}) {
+				t.Fatalf("expected 1 UpdateCharacters call with [char-1], got calls=%d ids=%v", store.updateCharCalls.Load(), store.updatedCharIDs)
+			}
+		})
 	})
 
 	t.Run("skips background refresh when characters were updated within 6h TTL", func(t *testing.T) {
-		store := &fakeStore{
-			usersByLookupID: map[string]domain.User{
-				"u-fresh": {
-					ID:                    "u-fresh",
-					PrimaryMembershipID:   "4611686018499886480",
-					Memberships:           []domain.Membership{{ID: "4611686018499886480", Type: 3}},
-					Characters:            []domain.Character{{ID: "char-existing", Class: "Hunter", Light: 2010}},
-					LastUpdatedCharacters: now.Add(-2 * time.Hour),
+		synctest.Test(t, func(t *testing.T) {
+			now := time.Now()
+			store := &fakeStore{
+				usersByLookupID: map[string]domain.User{
+					"u-fresh": {
+						ID:                    "u-fresh",
+						PrimaryMembershipID:   "4611686018499886480",
+						Memberships:           []domain.Membership{{ID: "4611686018499886480", Type: 3}},
+						Characters:            []domain.Character{{ID: "char-existing", Class: "Hunter", Light: 2010}},
+						LastUpdatedCharacters: now.Add(-2 * time.Hour),
+					},
 				},
-			},
-		}
-		chars := &fakeCharacterGateway{
-			chars: []domain.Character{{ID: "char-new", Class: "Hunter", Light: 2020}},
-		}
-		svc := &service{store: store, characters: chars, now: func() time.Time { return now }}
+			}
+			chars := &fakeCharacterGateway{
+				chars: []domain.Character{{ID: "char-new", Class: "Hunter", Light: 2020}},
+			}
+			svc := NewService(store, chars, nil)
 
-		_, err := svc.GetProfile(context.Background(), "u-fresh")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		time.Sleep(25 * time.Millisecond)
-		if chars.calls.Load() != 0 || store.updateCharCalls.Load() != 0 {
-			t.Fatalf("expected 0 refreshes within 6h TTL, got gateway=%d store=%d", chars.calls.Load(), store.updateCharCalls.Load())
-		}
+			_, err := svc.GetProfile(context.Background(), "u-fresh")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			synctest.Wait()
+			if chars.calls.Load() != 0 || store.updateCharCalls.Load() != 0 {
+				t.Fatalf("expected 0 refreshes within 6h TTL, got gateway=%d store=%d", chars.calls.Load(), store.updateCharCalls.Load())
+			}
+		})
 	})
 
 	t.Run("triggers background refresh when characters exceed 6h TTL", func(t *testing.T) {
-		done := make(chan struct{}, 1)
-		store := &fakeStore{
-			usersByLookupID: map[string]domain.User{
-				"u-stale": {
-					ID:                    "u-stale",
-					PrimaryMembershipID:   "4611686018499886480",
-					Memberships:           []domain.Membership{{ID: "4611686018499886480", Type: 3}},
-					Characters:            []domain.Character{{ID: "char-old", Class: "Hunter", Light: 2000}},
-					LastUpdatedCharacters: now.Add(-7 * time.Hour),
+		synctest.Test(t, func(t *testing.T) {
+			now := time.Now()
+			store := &fakeStore{
+				usersByLookupID: map[string]domain.User{
+					"u-stale": {
+						ID:                    "u-stale",
+						PrimaryMembershipID:   "4611686018499886480",
+						Memberships:           []domain.Membership{{ID: "4611686018499886480", Type: 3}},
+						Characters:            []domain.Character{{ID: "char-old", Class: "Hunter", Light: 2000}},
+						LastUpdatedCharacters: now.Add(-7 * time.Hour),
+					},
 				},
-			},
-			updateCharDone: done,
-		}
-		chars := &fakeCharacterGateway{
-			chars: []domain.Character{{ID: "char-refreshed", Class: "Hunter", Light: 2020}},
-		}
-		svc := &service{store: store, characters: chars, now: func() time.Time { return now }}
+			}
+			chars := &fakeCharacterGateway{
+				chars: []domain.Character{{ID: "char-refreshed", Class: "Hunter", Light: 2020}},
+			}
+			svc := NewService(store, chars, nil)
 
-		u, err := svc.GetProfile(context.Background(), "u-stale")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(u.Characters) != 1 || u.Characters[0].ID != "char-old" {
-			t.Fatalf("expected stale cached characters returned immediately, got %+v", u.Characters)
-		}
+			u, err := svc.GetProfile(context.Background(), "u-stale")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(u.Characters) != 1 || u.Characters[0].ID != "char-old" {
+				t.Fatalf("expected stale cached characters returned immediately, got %+v", u.Characters)
+			}
 
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("timed out waiting for background character refresh")
-		}
-		if store.updateCharCalls.Load() != 1 || !reflect.DeepEqual(store.updatedCharIDs, []string{"char-refreshed"}) {
-			t.Fatalf("expected background refresh to persist [char-refreshed], got calls=%d ids=%v", store.updateCharCalls.Load(), store.updatedCharIDs)
-		}
+			synctest.Wait()
+			if store.updateCharCalls.Load() != 1 || !reflect.DeepEqual(store.updatedCharIDs, []string{"char-refreshed"}) {
+				t.Fatalf("expected background refresh to persist [char-refreshed], got calls=%d ids=%v", store.updateCharCalls.Load(), store.updatedCharIDs)
+			}
+		})
 	})
 
 	t.Run("deduplicates concurrent in-flight background refreshes", func(t *testing.T) {
-		store := &fakeStore{
-			usersByLookupID: map[string]domain.User{
-				"u-inflight": {
-					ID:                    "u-inflight",
-					PrimaryMembershipID:   "4611686018499886480",
-					Memberships:           []domain.Membership{{ID: "4611686018499886480", Type: 3}},
-					Characters:            []domain.Character{{ID: "char-existing", Class: "Warlock", Light: 2010}},
-					LastUpdatedCharacters: now.Add(-12 * time.Hour),
+		synctest.Test(t, func(t *testing.T) {
+			now := time.Now()
+			store := &fakeStore{
+				usersByLookupID: map[string]domain.User{
+					"u-inflight": {
+						ID:                    "u-inflight",
+						PrimaryMembershipID:   "4611686018499886480",
+						Memberships:           []domain.Membership{{ID: "4611686018499886480", Type: 3}},
+						Characters:            []domain.Character{{ID: "char-existing", Class: "Warlock", Light: 2010}},
+						LastUpdatedCharacters: now.Add(-12 * time.Hour),
+					},
 				},
-			},
-		}
-		chars := &fakeCharacterGateway{
-			chars: []domain.Character{{ID: "char-new", Class: "Warlock", Light: 2020}},
-		}
-		svc := &service{store: store, characters: chars, now: func() time.Time { return now }}
-		svc.inFlightCharacterUpdates.Store("u-inflight", struct{}{})
-		defer svc.inFlightCharacterUpdates.Delete("u-inflight")
+			}
+			chars := &fakeCharacterGateway{
+				chars: []domain.Character{{ID: "char-new", Class: "Warlock", Light: 2020}},
+			}
+			svc := &service{store: store, characters: chars}
+			svc.inFlightCharacterUpdates.Store("u-inflight", struct{}{})
+			defer svc.inFlightCharacterUpdates.Delete("u-inflight")
 
-		_, err := svc.GetProfile(context.Background(), "u-inflight")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		time.Sleep(25 * time.Millisecond)
-		if chars.calls.Load() != 0 || store.updateCharCalls.Load() != 0 {
-			t.Fatalf("expected in-flight guard to suppress duplicate background update, got gateway=%d store=%d", chars.calls.Load(), store.updateCharCalls.Load())
-		}
+			_, err := svc.GetProfile(context.Background(), "u-inflight")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			synctest.Wait()
+			if chars.calls.Load() != 0 || store.updateCharCalls.Load() != 0 {
+				t.Fatalf("expected in-flight guard to suppress duplicate background update, got gateway=%d store=%d", chars.calls.Load(), store.updateCharCalls.Load())
+			}
+		})
 	})
 }
 
@@ -397,29 +397,31 @@ func TestBackfillAllUsersCharacters(t *testing.T) {
 }
 
 func TestCreateUserAndSearchFieldNormalization(t *testing.T) {
-	fixedNow := time.Date(2026, 11, 28, 15, 0, 0, 0, time.UTC)
-	store := &fakeStore{}
-	svc := &service{store: store, now: func() time.Time { return fixedNow }}
+	synctest.Test(t, func(t *testing.T) {
+		fixedNow := time.Now()
+		store := &fakeStore{}
+		svc := NewService(store, nil, nil)
 
-	created, err := svc.CreateUser(context.Background(), domain.User{
-		MemberID:            "bnet-1",
-		PrimaryMembershipID: "pm-1",
-		DisplayName:         "  Weegee ",
-		UniqueName:          " Weegee#1234 ",
+		created, err := svc.CreateUser(context.Background(), domain.User{
+			MemberID:            "bnet-1",
+			PrimaryMembershipID: "pm-1",
+			DisplayName:         "  Weegee ",
+			UniqueName:          " Weegee#1234 ",
+		})
+		if err != nil {
+			t.Fatalf("CreateUser failed: %v", err)
+		}
+		if created.ID != "created-id" || created.DisplayNameLower != "weegee" || created.UniqueNameLower != "weegee#1234" || !created.CreatedAt.Equal(fixedNow) {
+			t.Fatalf("unexpected created user: %+v", created)
+		}
+
+		if err := svc.UpdateSearchFields(context.Background(), "u-1", "  NewName ", " NewName#9999 "); err != nil {
+			t.Fatalf("UpdateSearchFields failed: %v", err)
+		}
+		if store.updateSearchUserID != "u-1" || store.updateDisplayLower != "newname" || store.updateUniqueLower != "newname#9999" {
+			t.Fatalf("unexpected UpdateSearchFields capture: id=%q d=%q u=%q", store.updateSearchUserID, store.updateDisplayLower, store.updateUniqueLower)
+		}
 	})
-	if err != nil {
-		t.Fatalf("CreateUser failed: %v", err)
-	}
-	if created.ID != "created-id" || created.DisplayNameLower != "weegee" || created.UniqueNameLower != "weegee#1234" || !created.CreatedAt.Equal(fixedNow) {
-		t.Fatalf("unexpected created user: %+v", created)
-	}
-
-	if err := svc.UpdateSearchFields(context.Background(), "u-1", "  NewName ", " NewName#9999 "); err != nil {
-		t.Fatalf("UpdateSearchFields failed: %v", err)
-	}
-	if store.updateSearchUserID != "u-1" || store.updateDisplayLower != "newname" || store.updateUniqueLower != "newname#9999" {
-		t.Fatalf("unexpected UpdateSearchFields capture: id=%q d=%q u=%q", store.updateSearchUserID, store.updateDisplayLower, store.updateUniqueLower)
-	}
 }
 
 func TestUserServiceSearch(t *testing.T) {
@@ -833,4 +835,56 @@ func TestFindByCharacterIDsAndGetByIDs(t *testing.T) {
 			t.Fatalf("expected %v, got %v", wantErr, err)
 		}
 	})
+}
+
+func TestSearchResultSetPipeline(t *testing.T) {
+	bungieHits := []SearchResult{
+		{
+			PrimaryMembershipID:   "pm-1",
+			BungieNetMembershipID: "bnet-1",
+			DisplayName:           "Alpha",
+			UniqueName:            "Alpha#1111",
+			IconPath:              "/icons/alpha.png",
+		},
+	}
+	crossRef := []domain.User{
+		{
+			ID:                  "u-1",
+			MemberID:            "bnet-1",
+			PrimaryMembershipID: "pm-1",
+			DisplayName:         "Alpha",
+			UniqueName:          "Alpha",
+		},
+		{
+			ID:                  "u-unmatched",
+			MemberID:            "bnet-other",
+			PrimaryMembershipID: "pm-other",
+			DisplayName:         "UnmatchedCrossRef",
+		},
+	}
+	recorded := []domain.User{
+		{
+			ID:                  "u-local-only",
+			PrimaryMembershipID: "pm-local",
+			DisplayName:         "AlphaLocal",
+			UniqueName:          "AlphaLocal#2222",
+		},
+	}
+
+	results, recordedCount := newSearchResultSet(
+		"Alpha",
+		withBungieHits(bungieHits),
+		withRecordedEnrichment(crossRef),
+		withRecordedUsers(recorded),
+	).ranked()
+
+	if recordedCount != 2 || len(results) != 2 {
+		t.Fatalf("expected 2 recorded results (ignoring unmatched crossRef), got len=%d recorded=%d results=%+v", len(results), recordedCount, results)
+	}
+	if results[0].UserID != "u-1" || results[0].IconPath != "/icons/alpha.png" || results[0].UniqueName != "Alpha#1111" {
+		t.Fatalf("expected enriched Bungie hit first, got %+v", results[0])
+	}
+	if results[1].UserID != "u-local-only" {
+		t.Fatalf("expected local-only recorded user second, got %+v", results[1])
+	}
 }
