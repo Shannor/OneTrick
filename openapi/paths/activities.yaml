@@ -43,6 +43,12 @@ get:
         application/json:
           schema:
             $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: Destiny 2 activity history is private
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
     '404':
       description: User not found
       content:

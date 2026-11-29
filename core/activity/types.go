@@ -24,6 +24,8 @@ var (
 	ErrUserNotFound       = errors.New("user not found")
 	ErrActivityNotFound   = domain.ErrActivityNotFound
 	ErrDestinyUnavailable = domain.ErrDestinyUnavailable
+	ErrPrivateProfile     = domain.ErrPrivateProfile
+	ErrBungieThrottled    = domain.ErrBungieThrottled
 )
 
 type ConfidenceLevel string
@@ -257,14 +259,14 @@ func (q ActivityHistoryQuery) Normalize() (ActivityHistoryQuery, error) {
 	if normalized.MembershipID == "" {
 		return ActivityHistoryQuery{}, fmt.Errorf("%w: membershipId is required", ErrInvalidQuery)
 	}
-	if _, err := strconv.ParseInt(normalized.MembershipID, 10, 64); err != nil {
-		return ActivityHistoryQuery{}, fmt.Errorf("%w: invalid membershipId: %v", ErrInvalidQuery, err)
+	if id, err := strconv.ParseInt(normalized.MembershipID, 10, 64); err != nil || id <= 0 {
+		return ActivityHistoryQuery{}, fmt.Errorf("%w: invalid membershipId", ErrInvalidQuery)
 	}
 	if normalized.CharacterID == "" {
 		return ActivityHistoryQuery{}, fmt.Errorf("%w: characterId is required", ErrInvalidQuery)
 	}
-	if _, err := strconv.ParseInt(normalized.CharacterID, 10, 64); err != nil {
-		return ActivityHistoryQuery{}, fmt.Errorf("%w: invalid characterId: %v", ErrInvalidQuery, err)
+	if id, err := strconv.ParseInt(normalized.CharacterID, 10, 64); err != nil || id <= 0 {
+		return ActivityHistoryQuery{}, fmt.Errorf("%w: invalid characterId", ErrInvalidQuery)
 	}
 	if normalized.Count < MinHistoryCount || normalized.Count > MaxHistoryCount {
 		return ActivityHistoryQuery{}, fmt.Errorf("%w: count must be between %d and %d", ErrInvalidQuery, MinHistoryCount, MaxHistoryCount)
@@ -287,8 +289,12 @@ func (q ActivityHistoryQuery) Normalize() (ActivityHistoryQuery, error) {
 }
 
 func (u User) MembershipTypeFor(membershipID string) (int64, bool) {
+	target := strings.TrimSpace(membershipID)
+	if target == "" {
+		return 0, false
+	}
 	for _, m := range u.Memberships {
-		if m.ID == membershipID && m.Type > 0 {
+		if strings.TrimSpace(m.ID) == target && m.Type > 0 {
 			return m.Type, true
 		}
 	}

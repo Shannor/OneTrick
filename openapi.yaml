@@ -1035,6 +1035,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Destiny 2 activity history is private
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
         '404':
           description: User not found
           content:

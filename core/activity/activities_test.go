@@ -157,6 +157,40 @@ func TestGetActivities_ResolvesMembershipDispatchesModeAndJoinsAggregates(t *tes
 			t.Fatalf("expected 0 aggregate batch queries for empty history, got %d", aggregates.batchCalls)
 		}
 	})
+
+	t.Run("trims whitespace on user memberships, activity instance IDs, and aggregate activity IDs", func(t *testing.T) {
+		users := &fakeUserLookup{
+			user: User{
+				ID:          "user-1",
+				Memberships: []Membership{{ID: " 222222 ", Type: 3}},
+			},
+		}
+		history := &fakeHistoryReader{
+			history: []ActivityInfo{
+				{InstanceID: " act-1 ", Location: "Javelin-4", Mode: "Control", Period: now},
+			},
+		}
+		aggregates := &fakeAggregateReader{
+			batchAggs: []Aggregate{
+				{ID: "agg-1", ActivityID: " act-1 "},
+			},
+		}
+
+		svc := NewService(nil, history, nil, aggregates, nil, users)
+		got, err := svc.GetActivities(context.Background(), ActivityHistoryQuery{
+			UserID:       " user-1 ",
+			MembershipID: " 222222 ",
+			CharacterID:  " 333333 ",
+			Count:        10,
+			Page:         0,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(got) != 1 || got[0].Aggregate == nil || got[0].Aggregate.ID != "agg-1" {
+			t.Fatalf("expected padded IDs to join agg-1, got %+v", got)
+		}
+	})
 }
 
 func TestGetActivities_ValidationAndErrors(t *testing.T) {
@@ -177,12 +211,28 @@ func TestGetActivities_ValidationAndErrors(t *testing.T) {
 			query: ActivityHistoryQuery{UserID: "u1", MembershipID: "abc", CharacterID: "456", Count: 10, Page: 0},
 		},
 		{
+			name:  "zero membershipId",
+			query: ActivityHistoryQuery{UserID: "u1", MembershipID: "0", CharacterID: "456", Count: 10, Page: 0},
+		},
+		{
+			name:  "negative membershipId",
+			query: ActivityHistoryQuery{UserID: "u1", MembershipID: "-1", CharacterID: "456", Count: 10, Page: 0},
+		},
+		{
 			name:  "missing characterId",
 			query: ActivityHistoryQuery{UserID: "u1", MembershipID: "123", Count: 10, Page: 0},
 		},
 		{
 			name:  "non-numeric characterId",
 			query: ActivityHistoryQuery{UserID: "u1", MembershipID: "123", CharacterID: "xyz", Count: 10, Page: 0},
+		},
+		{
+			name:  "zero characterId",
+			query: ActivityHistoryQuery{UserID: "u1", MembershipID: "123", CharacterID: "0", Count: 10, Page: 0},
+		},
+		{
+			name:  "negative characterId",
+			query: ActivityHistoryQuery{UserID: "u1", MembershipID: "123", CharacterID: "-5", Count: 10, Page: 0},
 		},
 		{
 			name:  "count below minimum",

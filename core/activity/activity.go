@@ -114,7 +114,9 @@ func (s *service) GetActivities(ctx context.Context, query ActivityHistoryQuery)
 		}
 		aggByActivityID = make(map[string]Aggregate, len(aggregates))
 		for _, agg := range aggregates {
-			aggByActivityID[agg.ActivityID] = agg
+			if id := strings.TrimSpace(agg.ActivityID); id != "" {
+				aggByActivityID[id] = agg
+			}
 		}
 	}
 
@@ -124,7 +126,7 @@ func (s *service) GetActivities(ctx context.Context, query ActivityHistoryQuery)
 		item := DetailedActivity{
 			Activity: h,
 		}
-		if agg, ok := aggByActivityID[h.InstanceID]; ok {
+		if agg, ok := aggByActivityID[strings.TrimSpace(h.InstanceID)]; ok {
 			aggCopy := agg
 			item.Aggregate = &aggCopy
 			matchedCount++

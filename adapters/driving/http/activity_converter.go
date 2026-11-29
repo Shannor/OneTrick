@@ -56,12 +56,17 @@ func ToAPIActivitiesError(err error) api.GetActivitiesResponseObject {
 			Message: err.Error(),
 			Status:  api.ErrUnknownError,
 		}
+	case errors.Is(err, activity.ErrPrivateProfile):
+		return api.GetActivities403JSONResponse{
+			Message: "Destiny 2 activity history is private",
+			Status:  api.ErrUnknownError,
+		}
 	case errors.Is(err, activity.ErrUserNotFound):
 		return api.GetActivities404JSONResponse{
 			Message: "user not found",
 			Status:  api.ErrUnknownError,
 		}
-	case errors.Is(err, activity.ErrDestinyUnavailable):
+	case errors.Is(err, activity.ErrDestinyUnavailable), errors.Is(err, activity.ErrBungieThrottled):
 		return api.GetActivities503JSONResponse{
 			Message: "Destiny 2 servers are currently unavailable",
 			Status:  api.ErrDestinyServerDown,

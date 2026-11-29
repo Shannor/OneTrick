@@ -43,11 +43,13 @@ func (f *fakeCarnageBungieClient) Destiny2GetActivityHistoryWithResponse(
 }
 
 type fakeCarnageAndHistoryManifest struct {
-	items        map[int64]domain.ItemManifest
-	activities   map[int64]domain.ActivityManifest
-	modesByID    map[int64]domain.ActivityModeManifest
-	allModes     map[int64]domain.ActivityModeManifest
-	allModesCall int
+	items           map[int64]domain.ItemManifest
+	activities      map[int64]domain.ActivityManifest
+	modesByID       map[int64]domain.ActivityModeManifest
+	allModes        map[int64]domain.ActivityModeManifest
+	activitiesCalls int
+	modesByIDCalls  int
+	allModesCall    int
 }
 
 func (m *fakeCarnageAndHistoryManifest) GetItemsByIDs(_ context.Context, ids []int64) (map[int64]domain.ItemManifest, error) {
@@ -61,6 +63,7 @@ func (m *fakeCarnageAndHistoryManifest) GetItemsByIDs(_ context.Context, ids []i
 }
 
 func (m *fakeCarnageAndHistoryManifest) GetActivitiesByIDs(_ context.Context, ids []int64) (map[int64]domain.ActivityManifest, error) {
+	m.activitiesCalls++
 	out := make(map[int64]domain.ActivityManifest, len(ids))
 	for _, id := range ids {
 		if def, ok := m.activities[id]; ok {
@@ -71,6 +74,7 @@ func (m *fakeCarnageAndHistoryManifest) GetActivitiesByIDs(_ context.Context, id
 }
 
 func (m *fakeCarnageAndHistoryManifest) GetActivityModesByIDs(_ context.Context, ids []int64) (map[int64]domain.ActivityModeManifest, error) {
+	m.modesByIDCalls++
 	out := make(map[int64]domain.ActivityModeManifest, len(ids))
 	for _, id := range ids {
 		if def, ok := m.modesByID[id]; ok {
@@ -335,16 +339,56 @@ func TestActivityHistoryGateway(t *testing.T) {
 		}
 	})
 
-	t.Run("maps HTTP 503 and ErrorCode 5 to domain.ErrDestinyUnavailable", func(t *testing.T) {
+	t.Run("returns empty slice and skips manifest lookups when Activities is nil or empty", func(t *testing.T) {
+		empty := []bungie.StatsPeriodGroup{}
+		for _, tc := range []struct {
+			name       string
+			activities *[]bungie.StatsPeriodGroup
+		}{
+			{name: "nil activities", activities: nil},
+			{name: "empty activities slice", activities: &empty},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				emptyManifest := &fakeCarnageAndHistoryManifest{}
+				emptyGW := NewActivityHistoryGateway(&fakeCarnageBungieClient{
+					activityResp: &bungie.Destiny2GetActivityHistoryResponse{
+						HTTPResponse: &http.Response{StatusCode: http.StatusOK},
+						JSON200: &bungie.DestinyActivityHistoryResults{
+							ErrorCode: new(int32(1)),
+							Response: &bungie.DestinyHistoricalStatsDestinyActivityHistoryResults{
+								Activities: tc.activities,
+							},
+						},
+					},
+				}, emptyManifest)
+
+				gotEmpty, err := emptyGW.GetActivityHistory(context.Background(), "12345", 3, "67890", domain.ActivityQueryAllPvP, 10, 0)
+				if err != nil {
+					t.Fatalf("expected nil error for %s, got %v", tc.name, err)
+				}
+				if gotEmpty == nil || len(gotEmpty) != 0 {
+					t.Fatalf("expected empty non-nil slice, got %#v", gotEmpty)
+				}
+				if emptyManifest.activitiesCalls != 0 || emptyManifest.modesByIDCalls != 0 || emptyManifest.allModesCall != 0 {
+					t.Fatalf("expected 0 manifest calls on empty history, got activities=%d modesByID=%d allModes=%d",
+						emptyManifest.activitiesCalls, emptyManifest.modesByIDCalls, emptyManifest.allModesCall)
+				}
+			})
+		}
+	})
+
+	t.Run("maps Bungie error responses to domain sentinels", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			resp *bungie.Destiny2GetActivityHistoryResponse
+			want error
 		}{
 			{
 				name: "HTTP 503",
 				resp: &bungie.Destiny2GetActivityHistoryResponse{
 					HTTPResponse: &http.Response{StatusCode: http.StatusServiceUnavailable},
 				},
+				want: domain.ErrDestinyUnavailable,
 			},
 			{
 				name: "ErrorCode 5",
@@ -352,12 +396,28 @@ func TestActivityHistoryGateway(t *testing.T) {
 					HTTPResponse: &http.Response{StatusCode: http.StatusOK},
 					JSON200:      &bungie.DestinyActivityHistoryResults{ErrorCode: new(int32(5))},
 				},
+				want: domain.ErrDestinyUnavailable,
+			},
+			{
+				name: "ErrorCode 1665 private profile",
+				resp: &bungie.Destiny2GetActivityHistoryResponse{
+					HTTPResponse: &http.Response{StatusCode: http.StatusOK},
+					JSON200:      &bungie.DestinyActivityHistoryResults{ErrorCode: new(int32(1665))},
+				},
+				want: domain.ErrPrivateProfile,
+			},
+			{
+				name: "HTTP 429 throttled",
+				resp: &bungie.Destiny2GetActivityHistoryResponse{
+					HTTPResponse: &http.Response{StatusCode: http.StatusTooManyRequests},
+				},
+				want: domain.ErrBungieThrottled,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				outageGW := NewActivityHistoryGateway(&fakeCarnageBungieClient{activityResp: tc.resp}, manifest)
-				if _, err := outageGW.GetActivityHistory(context.Background(), "12345", 3, "67890", domain.ActivityQueryAllPvP, 10, 0); !errors.Is(err, domain.ErrDestinyUnavailable) {
-					t.Fatalf("expected domain.ErrDestinyUnavailable, got %v", err)
+				errGW := NewActivityHistoryGateway(&fakeCarnageBungieClient{activityResp: tc.resp}, manifest)
+				if _, err := errGW.GetActivityHistory(context.Background(), "12345", 3, "67890", domain.ActivityQueryAllPvP, 10, 0); !errors.Is(err, tc.want) {
+					t.Fatalf("expected %v, got %v", tc.want, err)
 				}
 			})
 		}

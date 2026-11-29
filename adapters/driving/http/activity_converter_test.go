@@ -194,9 +194,13 @@ func TestGetActivitiesConverters(t *testing.T) {
 		}
 	})
 
-	t.Run("ToAPIActivitiesError maps domain sentinels to 400, 404, 503, and 500", func(t *testing.T) {
+	t.Run("ToAPIActivitiesError maps domain sentinels to 400, 403, 404, 503, and 500", func(t *testing.T) {
 		if _, ok := ToAPIActivitiesError(activity.ErrInvalidQuery).(api.GetActivities400JSONResponse); !ok {
 			t.Fatalf("expected 400 for ErrInvalidQuery")
+		}
+		res403, ok := ToAPIActivitiesError(activity.ErrPrivateProfile).(api.GetActivities403JSONResponse)
+		if !ok || res403.Status != api.ErrUnknownError {
+			t.Fatalf("expected 403 with ErrUnknownError for ErrPrivateProfile, got %#v", res403)
 		}
 		if _, ok := ToAPIActivitiesError(activity.ErrUserNotFound).(api.GetActivities404JSONResponse); !ok {
 			t.Fatalf("expected 404 for ErrUserNotFound")
@@ -204,6 +208,10 @@ func TestGetActivitiesConverters(t *testing.T) {
 		res503, ok := ToAPIActivitiesError(activity.ErrDestinyUnavailable).(api.GetActivities503JSONResponse)
 		if !ok || res503.Status != api.ErrDestinyServerDown {
 			t.Fatalf("expected 503 with ErrDestinyServerDown, got %#v", res503)
+		}
+		resThrottled, ok := ToAPIActivitiesError(activity.ErrBungieThrottled).(api.GetActivities503JSONResponse)
+		if !ok || resThrottled.Status != api.ErrDestinyServerDown {
+			t.Fatalf("expected 503 with ErrDestinyServerDown for ErrBungieThrottled, got %#v", resThrottled)
 		}
 		res500, ok := ToAPIActivitiesError(errors.New("boom")).(api.GetActivities500JSONResponse)
 		if !ok || res500.Status != api.ErrInternalSystemDown {

@@ -96,8 +96,9 @@ func (g *ActivityHistoryGateway) GetActivityHistory(
 	if resp.JSON200 == nil || resp.JSON200.Response == nil {
 		return nil, fmt.Errorf("no response found")
 	}
-	if resp.JSON200.Response.Activities == nil {
-		return nil, fmt.Errorf("no activities found")
+	if resp.JSON200.Response.Activities == nil || len(*resp.JSON200.Response.Activities) == 0 {
+		clog.WithGroupField(ctx, "bungieActivityHistory.getActivityHistory", "returnedCount", 0)
+		return []domain.ActivityInfo{}, nil
 	}
 
 	periods := *resp.JSON200.Response.Activities

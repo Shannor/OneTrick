@@ -2852,7 +2852,7 @@ func TestGetActivitiesHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("maps domain sentinel errors to 400, 404, 503, and 500 responses", func(t *testing.T) {
+	t.Run("maps domain sentinel errors to 400, 403, 404, 503, and 500 responses", func(t *testing.T) {
 		cases := []struct {
 			name   string
 			err    error
@@ -2868,6 +2868,19 @@ func TestGetActivitiesHandler(t *testing.T) {
 				},
 			},
 			{
+				name: "private profile -> 403",
+				err:  activity.ErrPrivateProfile,
+				assert: func(t *testing.T, resp api.GetActivitiesResponseObject) {
+					r, ok := resp.(api.GetActivities403JSONResponse)
+					if !ok {
+						t.Fatalf("expected GetActivities403JSONResponse, got %T", resp)
+					}
+					if r.Status != api.ErrUnknownError {
+						t.Fatalf("expected ErrUnknownError, got %q", r.Status)
+					}
+				},
+			},
+			{
 				name: "user not found -> 404",
 				err:  activity.ErrUserNotFound,
 				assert: func(t *testing.T, resp api.GetActivitiesResponseObject) {
@@ -2879,6 +2892,19 @@ func TestGetActivitiesHandler(t *testing.T) {
 			{
 				name: "destiny unavailable -> 503 with ErrDestinyServerDown",
 				err:  activity.ErrDestinyUnavailable,
+				assert: func(t *testing.T, resp api.GetActivitiesResponseObject) {
+					r, ok := resp.(api.GetActivities503JSONResponse)
+					if !ok {
+						t.Fatalf("expected GetActivities503JSONResponse, got %T", resp)
+					}
+					if r.Status != api.ErrDestinyServerDown {
+						t.Fatalf("expected ErrDestinyServerDown, got %q", r.Status)
+					}
+				},
+			},
+			{
+				name: "bungie throttled -> 503 with ErrDestinyServerDown",
+				err:  activity.ErrBungieThrottled,
 				assert: func(t *testing.T, resp api.GetActivitiesResponseObject) {
 					r, ok := resp.(api.GetActivities503JSONResponse)
 					if !ok {
