@@ -67,11 +67,49 @@ func (f *fakeManifestLookup) GetActivityMode(_ context.Context, _ int64, _ int) 
 	return f.mode, f.modeFound, nil
 }
 
+type fakeHistoryReader struct {
+	history        []ActivityInfo
+	err            error
+	calls          int
+	capturedMemID  string
+	capturedType   int64
+	capturedCharID string
+	capturedMode   ActivityQueryMode
+	capturedCount  int64
+	capturedPage   int64
+}
+
+func (f *fakeHistoryReader) GetActivityHistory(
+	_ context.Context,
+	membershipID string,
+	membershipType int64,
+	characterID string,
+	mode ActivityQueryMode,
+	count int64,
+	page int64,
+) ([]ActivityInfo, error) {
+	f.calls++
+	f.capturedMemID = membershipID
+	f.capturedType = membershipType
+	f.capturedCharID = characterID
+	f.capturedMode = mode
+	f.capturedCount = count
+	f.capturedPage = page
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.history, nil
+}
+
 type fakeAggregateReader struct {
-	agg   Aggregate
-	found bool
-	err   error
-	calls int
+	agg            Aggregate
+	found          bool
+	err            error
+	calls          int
+	batchAggs      []Aggregate
+	batchErr       error
+	batchCalls     int
+	capturedActIDs []string
 }
 
 func (f *fakeAggregateReader) GetByActivityID(_ context.Context, _ string) (Aggregate, bool, error) {
@@ -80,6 +118,15 @@ func (f *fakeAggregateReader) GetByActivityID(_ context.Context, _ string) (Aggr
 		return Aggregate{}, false, f.err
 	}
 	return f.agg, f.found, nil
+}
+
+func (f *fakeAggregateReader) GetByActivityIDs(_ context.Context, activityIDs []string) ([]Aggregate, error) {
+	f.batchCalls++
+	f.capturedActIDs = append(f.capturedActIDs, activityIDs...)
+	if f.batchErr != nil {
+		return nil, f.batchErr
+	}
+	return f.batchAggs, nil
 }
 
 type fakeSnapshotReader struct {
@@ -99,6 +146,11 @@ func (f *fakeSnapshotReader) GetByIDs(_ context.Context, snapshotIDs []string) (
 }
 
 type fakeUserLookup struct {
+	user             User
+	userErr          error
+	userCalls        int
+	capturedLookupID string
+
 	partyUsers        []User
 	partyErr          error
 	partyCalls        int
@@ -108,6 +160,15 @@ type fakeUserLookup struct {
 	byIDErr         error
 	byIDCalls       int
 	capturedUserIDs []string
+}
+
+func (f *fakeUserLookup) GetUser(_ context.Context, lookupID string) (User, error) {
+	f.userCalls++
+	f.capturedLookupID = lookupID
+	if f.userErr != nil {
+		return User{}, f.userErr
+	}
+	return f.user, nil
 }
 
 func (f *fakeUserLookup) FindByPartyMembershipIDs(_ context.Context, membershipIDs []string) ([]User, error) {
@@ -405,7 +466,7 @@ func TestGetActivity_TeamMatchFullRosterAndTrackingMetadata(t *testing.T) {
 		},
 	}
 
-	svc := NewService(carnage, manifest, aggReader, snapReader, userLookup)
+	svc := NewService(carnage, nil, manifest, aggReader, snapReader, userLookup)
 
 	ctx := clog.NewContext(context.Background())
 	report, err := svc.GetActivity(ctx, "999001")
@@ -583,7 +644,7 @@ func TestGetActivity_FFARumbleSortingAndTeamOmission(t *testing.T) {
 		},
 	}
 
-	svc := NewService(carnage, &fakeManifestLookup{}, &fakeAggregateReader{found: false}, &fakeSnapshotReader{}, &fakeUserLookup{})
+	svc := NewService(carnage, nil, &fakeManifestLookup{}, &fakeAggregateReader{found: false}, &fakeSnapshotReader{}, &fakeUserLookup{})
 	report, err := svc.GetActivity(context.Background(), "123456")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -664,7 +725,7 @@ func TestGetActivity_MissingAggregateFallbackToPGCRAndManifest(t *testing.T) {
 		},
 	}
 
-	svc := NewService(carnage, manifest, &fakeAggregateReader{found: false}, &fakeSnapshotReader{}, userLookup)
+	svc := NewService(carnage, nil, manifest, &fakeAggregateReader{found: false}, &fakeSnapshotReader{}, userLookup)
 	report, err := svc.GetActivity(context.Background(), "777888")
 	if err != nil {
 		t.Fatalf("expected 200 fallback when aggregate missing, got error: %v", err)
@@ -731,7 +792,7 @@ func TestGetActivity_BatchedFallbackUserLookupByIDForSessionAndSnapshot(t *testi
 		},
 	}
 
-	svc := NewService(carnage, &fakeManifestLookup{}, aggReader, &fakeSnapshotReader{}, userLookup)
+	svc := NewService(carnage, nil, &fakeManifestLookup{}, aggReader, &fakeSnapshotReader{}, userLookup)
 	report, err := svc.GetActivity(context.Background(), "555")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -753,7 +814,7 @@ func TestGetActivity_BatchedFallbackUserLookupByIDForSessionAndSnapshot(t *testi
 
 func TestGetActivity_ValidationAndErrors(t *testing.T) {
 	t.Run("empty activityId", func(t *testing.T) {
-		svc := NewService(&fakeCarnageGateway{}, nil, nil, nil, nil)
+		svc := NewService(&fakeCarnageGateway{}, nil, nil, nil, nil, nil)
 		_, err := svc.GetActivity(context.Background(), "   ")
 		if !errors.Is(err, ErrInvalidActivityID) {
 			t.Fatalf("expected ErrInvalidActivityID, got %v", err)
@@ -761,7 +822,7 @@ func TestGetActivity_ValidationAndErrors(t *testing.T) {
 	})
 
 	t.Run("non-numeric activityId", func(t *testing.T) {
-		svc := NewService(&fakeCarnageGateway{}, nil, nil, nil, nil)
+		svc := NewService(&fakeCarnageGateway{}, nil, nil, nil, nil, nil)
 		_, err := svc.GetActivity(context.Background(), "abc-not-an-int")
 		if !errors.Is(err, ErrInvalidActivityID) {
 			t.Fatalf("expected ErrInvalidActivityID, got %v", err)
@@ -769,7 +830,7 @@ func TestGetActivity_ValidationAndErrors(t *testing.T) {
 	})
 
 	t.Run("activity not found propagated", func(t *testing.T) {
-		svc := NewService(&fakeCarnageGateway{err: ErrActivityNotFound}, nil, nil, nil, nil)
+		svc := NewService(&fakeCarnageGateway{err: ErrActivityNotFound}, nil, nil, nil, nil, nil)
 		_, err := svc.GetActivity(context.Background(), "12345")
 		if !errors.Is(err, ErrActivityNotFound) {
 			t.Fatalf("expected ErrActivityNotFound, got %v", err)
@@ -789,7 +850,7 @@ func TestGetActivity_ValidationAndErrors(t *testing.T) {
 			},
 		}
 		manifest := &fakeManifestLookup{itemsErr: errors.New("firestore timeout")}
-		svc := NewService(carnage, manifest, &fakeAggregateReader{found: false}, &fakeSnapshotReader{}, &fakeUserLookup{})
+		svc := NewService(carnage, nil, manifest, &fakeAggregateReader{found: false}, &fakeSnapshotReader{}, &fakeUserLookup{})
 		report, err := svc.GetActivity(context.Background(), "12345")
 		if err != nil {
 			t.Fatalf("expected graceful degradation on manifest failure, got %v", err)
@@ -872,7 +933,7 @@ func TestGetActivity_BravoWinsAndHighScoreDNFSortsBehindCompletedTeammates(t *te
 		},
 	}
 
-	svc := NewService(carnage, &fakeManifestLookup{}, &fakeAggregateReader{found: false}, &fakeSnapshotReader{}, &fakeUserLookup{})
+	svc := NewService(carnage, nil, &fakeManifestLookup{}, &fakeAggregateReader{found: false}, &fakeSnapshotReader{}, &fakeUserLookup{})
 	report, err := svc.GetActivity(context.Background(), "777001")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -929,7 +990,7 @@ func TestGetActivity_DetachedSnapshotLinkOmitsStaleConfidenceLevel(t *testing.T)
 		partyUsers: []User{{ID: "user-1", PrimaryMembershipID: "mem-1", DisplayName: "DetachedPlayer"}},
 	}
 
-	svc := NewService(carnage, &fakeManifestLookup{}, aggReader, &fakeSnapshotReader{}, userLookup)
+	svc := NewService(carnage, nil, &fakeManifestLookup{}, aggReader, &fakeSnapshotReader{}, userLookup)
 	report, err := svc.GetActivity(context.Background(), "777002")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

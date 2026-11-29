@@ -1029,6 +1029,36 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/DetailActivity'
+        '400':
+          description: Invalid query parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Destiny 2 activity history is private
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '503':
+          description: Destiny 2 servers are currently unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /activities/{activityId}:
     get:
       operationId: GetActivity

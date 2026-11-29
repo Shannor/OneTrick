@@ -102,6 +102,7 @@ func main() {
 	)
 	activityService := activity.NewService(
 		carnageGateway,
+		activityHistoryGateway,
 		manifestCache,
 		activitydriven.NewAggregateReader(aggregateService),
 		activitydriven.NewSnapshotReader(snapshotService),
@@ -109,7 +110,6 @@ func main() {
 	)
 	server := NewServer(
 		characterGateway,
-		activityHistoryGateway,
 		oauthGateway,
 		userService,
 		snapshotService,

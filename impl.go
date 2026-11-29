@@ -29,7 +29,6 @@ var _ api.StrictServerInterface = (*Server)(nil)
 
 type Server struct {
 	CharacterReader   user.CharacterReader
-	ActivityHistory   activity.HistoryReader
 	D2AuthService     httpadapter.OAuthClient
 	D2ManifestService httpadapter.ItemManifestLookup
 	UserService       user.Service
@@ -45,7 +44,6 @@ type Server struct {
 
 func NewServer(
 	characterReader user.CharacterReader,
-	activityHistory activity.HistoryReader,
 	authService httpadapter.OAuthClient,
 	userService user.Service,
 	snapshotService snapshot.Service,
@@ -60,7 +58,6 @@ func NewServer(
 ) Server {
 	return Server{
 		CharacterReader:   characterReader,
-		ActivityHistory:   activityHistory,
 		D2AuthService:     authService,
 		UserService:       userService,
 		SnapshotService:   snapshotService,
@@ -928,67 +925,25 @@ func (s Server) CreateSnapshot(ctx context.Context, request api.CreateSnapshotRe
 
 func (s Server) GetActivities(ctx context.Context, request api.GetActivitiesRequestObject) (api.GetActivitiesResponseObject, error) {
 	params := request.Params
-
 	clog.WithGroupFields(ctx, "actor", clog.Fields{
 		"userId":       params.XUserID,
 		"membershipId": params.XMembershipID,
 	})
-
-	membershipType, err := s.UserService.GetMembershipType(ctx, params.XUserID, params.XMembershipID)
-	if err != nil {
-		return nil, err
-	}
-
-	mode := api.AllPvP
-	if request.Params.Mode != nil {
-		mode = *request.Params.Mode
-	}
-
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	reqFields := clog.Fields{
 		"characterId": params.CharacterID,
-		"mode":        string(mode),
 		"count":       params.Count,
 		"page":        params.Page,
-	})
+	}
+	if params.Mode != nil {
+		reqFields["mode"] = string(*params.Mode)
+	}
+	clog.WithGroupFields(ctx, "request", reqFields)
 
-	domainHistory, err := s.ActivityHistory.GetActivityHistory(
-		ctx,
-		params.XMembershipID,
-		membershipType,
-		params.CharacterID,
-		httpadapter.ToActivityQueryMode(mode),
-		params.Count,
-		params.Page,
-	)
+	activities, err := s.ActivityService.GetActivities(ctx, httpadapter.ToActivityHistoryQuery(request))
 	if err != nil {
-		return nil, err
+		return httpadapter.ToAPIActivitiesError(err), nil
 	}
-	history := httpadapter.ToAPIActivityHistories(domainHistory)
-	activityIDs := make([]string, 0)
-	for _, activityHistory := range history {
-		activityIDs = append(activityIDs, activityHistory.InstanceID)
-	}
-	aggregates, err := s.AggregateService.GetAggregatesByActivity(ctx, activityIDs)
-	if err != nil {
-		return nil, err
-	}
-	aggMap := make(map[string]api.Aggregate)
-	for _, agg := range aggregates {
-		aggMap[agg.ActivityID] = agg
-	}
-
-	result := make([]api.DetailActivity, 0)
-	for _, h := range history {
-		a := api.DetailActivity{
-			Activity: h,
-		}
-		agg, ok := aggMap[h.InstanceID]
-		if ok {
-			a.Aggregate = &agg
-		}
-		result = append(result, a)
-	}
-	return api.GetActivities200JSONResponse(result), nil
+	return httpadapter.ToAPIActivitiesResponse(activities), nil
 }
 
 func (s Server) GetActivity(ctx context.Context, request api.GetActivityRequestObject) (api.GetActivityResponseObject, error) {

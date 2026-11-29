@@ -4,8 +4,80 @@ import (
 	"errors"
 	"oneTrick/api"
 	"oneTrick/core/activity"
+	"oneTrick/core/domain"
 	"oneTrick/ptr"
 )
+
+func ToActivityHistoryQuery(req api.GetActivitiesRequestObject) activity.ActivityHistoryQuery {
+	var mode activity.ActivityQueryMode
+	if req.Params.Mode != nil {
+		switch *req.Params.Mode {
+		case api.Competitive:
+			mode = domain.ActivityQueryCompetitive
+		case api.Quickplay:
+			mode = domain.ActivityQueryQuickplay
+		case api.IronBanner:
+			mode = domain.ActivityQueryIronBanner
+		case api.AllPvP:
+			mode = domain.ActivityQueryAllPvP
+		default:
+			mode = activity.ActivityQueryMode(*req.Params.Mode)
+		}
+	}
+	return activity.ActivityHistoryQuery{
+		UserID:       req.Params.XUserID,
+		MembershipID: req.Params.XMembershipID,
+		CharacterID:  req.Params.CharacterID,
+		Mode:         mode,
+		Count:        req.Params.Count,
+		Page:         req.Params.Page,
+	}
+}
+
+func ToAPIActivitiesResponse(items []activity.DetailedActivity) api.GetActivities200JSONResponse {
+	result := make([]api.DetailActivity, 0, len(items))
+	for _, item := range items {
+		da := api.DetailActivity{
+			Activity: toAPIActivityHistory(item.Activity),
+		}
+		if item.Aggregate != nil {
+			agg := toAPIAggregate(*item.Aggregate)
+			da.Aggregate = &agg
+		}
+		result = append(result, da)
+	}
+	return api.GetActivities200JSONResponse(result)
+}
+
+func ToAPIActivitiesError(err error) api.GetActivitiesResponseObject {
+	switch {
+	case errors.Is(err, activity.ErrInvalidQuery):
+		return api.GetActivities400JSONResponse{
+			Message: err.Error(),
+			Status:  api.ErrUnknownError,
+		}
+	case errors.Is(err, activity.ErrPrivateProfile):
+		return api.GetActivities403JSONResponse{
+			Message: "Destiny 2 activity history is private",
+			Status:  api.ErrUnknownError,
+		}
+	case errors.Is(err, activity.ErrUserNotFound):
+		return api.GetActivities404JSONResponse{
+			Message: "user not found",
+			Status:  api.ErrUnknownError,
+		}
+	case errors.Is(err, activity.ErrDestinyUnavailable), errors.Is(err, activity.ErrBungieThrottled):
+		return api.GetActivities503JSONResponse{
+			Message: "Destiny 2 servers are currently unavailable",
+			Status:  api.ErrDestinyServerDown,
+		}
+	default:
+		return api.GetActivities500JSONResponse{
+			Message: err.Error(),
+			Status:  api.ErrInternalSystemDown,
+		}
+	}
+}
 
 func ToAPIActivityResponse(report activity.MatchReport) api.GetActivity200JSONResponse {
 	teams := make([]api.Team, 0, len(report.Teams))
