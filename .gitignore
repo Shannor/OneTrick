@@ -44,3 +44,5 @@ profile_data.json
 manifest.json
 reports/
 /skills/system/run-workflow/SKILL.md
+/.cloudflare/cache/cloudflare-account.json
+/.wrangler/cache/wrangler-account.json
