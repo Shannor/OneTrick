@@ -170,10 +170,6 @@ func (m *mockD2Service) GetCharacters(_ context.Context, primaryMembershipId int
 	}, nil
 }
 
-func (m *mockD2Service) GetActivityHistory(_ context.Context, _ string, _ int64, _ string, _ domain.ActivityQueryMode, _ int64, _ int64) ([]domain.ActivityInfo, error) {
-	return nil, nil
-}
-
 func TestLoginNewUserCrossSave(t *testing.T) {
 	primaryID := "4611686018499886480"
 	steamID := "4611686018499886480"
@@ -208,7 +204,6 @@ func TestLoginNewUserCrossSave(t *testing.T) {
 		D2AuthService:   authMock,
 		UserService:     userMock,
 		CharacterReader: d2Mock,
-		ActivityHistory: d2Mock,
 	}
 
 	req := api.LoginRequestObject{
@@ -269,7 +264,6 @@ func TestLoginNewUserNoCrossSave(t *testing.T) {
 		D2AuthService:   authMock,
 		UserService:     userMock,
 		CharacterReader: d2Mock,
-		ActivityHistory: d2Mock,
 	}
 
 	req := api.LoginRequestObject{
@@ -2772,8 +2766,10 @@ func TestCompleteSessionHandler(t *testing.T) {
 
 type mockActivityService struct {
 	report             activity.MatchReport
+	activities         []activity.DetailedActivity
 	err                error
 	capturedActivityID string
+	capturedQuery      activity.ActivityHistoryQuery
 }
 
 func (m *mockActivityService) GetActivity(_ context.Context, activityID string) (activity.MatchReport, error) {
@@ -2782,6 +2778,177 @@ func (m *mockActivityService) GetActivity(_ context.Context, activityID string) 
 		return activity.MatchReport{}, m.err
 	}
 	return m.report, nil
+}
+
+func (m *mockActivityService) GetActivities(_ context.Context, query activity.ActivityHistoryQuery) ([]activity.DetailedActivity, error) {
+	m.capturedQuery = query
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.activities, nil
+}
+
+func TestGetActivitiesHandler(t *testing.T) {
+	t.Run("returns 200 with detailed activities and enriches actor and request clog fields", func(t *testing.T) {
+		agg := activity.Aggregate{
+			ID:         "agg-1",
+			ActivityID: "999001",
+		}
+		actMock := &mockActivityService{
+			activities: []activity.DetailedActivity{
+				{
+					Activity: activity.ActivityInfo{
+						InstanceID: "999001",
+						Location:   "Javelin-4",
+						Mode:       "Control",
+					},
+					Aggregate: &agg,
+				},
+				{
+					Activity: activity.ActivityInfo{
+						InstanceID: "999002",
+						Location:   "Burnout",
+					},
+				},
+			},
+		}
+		server := Server{ActivityService: actMock}
+		ctx := clog.NewContext(context.Background())
+		mode := api.Competitive
+
+		resp, err := server.GetActivities(ctx, api.GetActivitiesRequestObject{
+			Params: api.GetActivitiesParams{
+				XUserID:       "user-1",
+				XMembershipID: "12345",
+				CharacterID:   "67890",
+				Mode:          &mode,
+				Count:         25,
+				Page:          1,
+			},
+		})
+		if err != nil {
+			t.Fatalf("GetActivities returned unexpected error: %v", err)
+		}
+		okResp, ok := resp.(api.GetActivities200JSONResponse)
+		if !ok {
+			t.Fatalf("expected GetActivities200JSONResponse, got %T", resp)
+		}
+		if actMock.capturedQuery.UserID != "user-1" ||
+			actMock.capturedQuery.MembershipID != "12345" ||
+			actMock.capturedQuery.CharacterID != "67890" ||
+			actMock.capturedQuery.Mode != domain.ActivityQueryCompetitive ||
+			actMock.capturedQuery.Count != 25 ||
+			actMock.capturedQuery.Page != 1 {
+			t.Fatalf("unexpected forwarded query: %+v", actMock.capturedQuery)
+		}
+		if len(okResp) != 2 || okResp[0].Activity.InstanceID != "999001" || okResp[0].Aggregate == nil || okResp[0].Aggregate.ID != "agg-1" {
+			t.Fatalf("unexpected first activity in response: %+v", okResp)
+		}
+		if okResp[1].Aggregate != nil {
+			t.Fatalf("expected nil aggregate on untracked activity, got %+v", okResp[1].Aggregate)
+		}
+		if !clog.BagFromContext(ctx).HasGroup("actor") || !clog.BagFromContext(ctx).HasGroup("request") {
+			t.Fatal("expected actor and request groups enriched on GetActivities")
+		}
+	})
+
+	t.Run("maps domain sentinel errors to 400, 403, 404, 503, and 500 responses", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			err    error
+			assert func(t *testing.T, resp api.GetActivitiesResponseObject)
+		}{
+			{
+				name: "invalid query -> 400",
+				err:  activity.ErrInvalidQuery,
+				assert: func(t *testing.T, resp api.GetActivitiesResponseObject) {
+					if _, ok := resp.(api.GetActivities400JSONResponse); !ok {
+						t.Fatalf("expected GetActivities400JSONResponse, got %T", resp)
+					}
+				},
+			},
+			{
+				name: "private profile -> 403",
+				err:  activity.ErrPrivateProfile,
+				assert: func(t *testing.T, resp api.GetActivitiesResponseObject) {
+					r, ok := resp.(api.GetActivities403JSONResponse)
+					if !ok {
+						t.Fatalf("expected GetActivities403JSONResponse, got %T", resp)
+					}
+					if r.Status != api.ErrUnknownError {
+						t.Fatalf("expected ErrUnknownError, got %q", r.Status)
+					}
+				},
+			},
+			{
+				name: "user not found -> 404",
+				err:  activity.ErrUserNotFound,
+				assert: func(t *testing.T, resp api.GetActivitiesResponseObject) {
+					if _, ok := resp.(api.GetActivities404JSONResponse); !ok {
+						t.Fatalf("expected GetActivities404JSONResponse, got %T", resp)
+					}
+				},
+			},
+			{
+				name: "destiny unavailable -> 503 with ErrDestinyServerDown",
+				err:  activity.ErrDestinyUnavailable,
+				assert: func(t *testing.T, resp api.GetActivitiesResponseObject) {
+					r, ok := resp.(api.GetActivities503JSONResponse)
+					if !ok {
+						t.Fatalf("expected GetActivities503JSONResponse, got %T", resp)
+					}
+					if r.Status != api.ErrDestinyServerDown {
+						t.Fatalf("expected ErrDestinyServerDown, got %q", r.Status)
+					}
+				},
+			},
+			{
+				name: "bungie throttled -> 503 with ErrDestinyServerDown",
+				err:  activity.ErrBungieThrottled,
+				assert: func(t *testing.T, resp api.GetActivitiesResponseObject) {
+					r, ok := resp.(api.GetActivities503JSONResponse)
+					if !ok {
+						t.Fatalf("expected GetActivities503JSONResponse, got %T", resp)
+					}
+					if r.Status != api.ErrDestinyServerDown {
+						t.Fatalf("expected ErrDestinyServerDown, got %q", r.Status)
+					}
+				},
+			},
+			{
+				name: "unexpected error -> 500 with ErrInternalSystemDown",
+				err:  errors.New("boom"),
+				assert: func(t *testing.T, resp api.GetActivitiesResponseObject) {
+					r, ok := resp.(api.GetActivities500JSONResponse)
+					if !ok {
+						t.Fatalf("expected GetActivities500JSONResponse, got %T", resp)
+					}
+					if r.Status != api.ErrInternalSystemDown {
+						t.Fatalf("expected ErrInternalSystemDown, got %q", r.Status)
+					}
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				server := Server{ActivityService: &mockActivityService{err: tc.err}}
+				resp, err := server.GetActivities(clog.NewContext(context.Background()), api.GetActivitiesRequestObject{
+					Params: api.GetActivitiesParams{
+						XUserID:       "user-1",
+						XMembershipID: "12345",
+						CharacterID:   "67890",
+						Count:         10,
+						Page:          0,
+					},
+				})
+				if err != nil {
+					t.Fatalf("expected nil Go error (typed HTTP response), got %v", err)
+				}
+				tc.assert(t, resp)
+			})
+		}
+	})
 }
 
 func TestGetActivityHandler(t *testing.T) {

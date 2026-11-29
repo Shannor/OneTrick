@@ -15,31 +15,6 @@ func ToAPICharacters(chars []domain.Character) []api.Character {
 	return out
 }
 
-func ToActivityQueryMode(mode api.ActivityMode) domain.ActivityQueryMode {
-	switch mode {
-	case api.Competitive:
-		return domain.ActivityQueryCompetitive
-	case api.Quickplay:
-		return domain.ActivityQueryQuickplay
-	case api.IronBanner:
-		return domain.ActivityQueryIronBanner
-	default:
-		return domain.ActivityQueryAllPvP
-	}
-}
-
-func ToAPIActivityHistory(info domain.ActivityInfo) api.ActivityHistory {
-	return toAPIActivityHistory(info)
-}
-
-func ToAPIActivityHistories(infos []domain.ActivityInfo) []api.ActivityHistory {
-	out := make([]api.ActivityHistory, 0, len(infos))
-	for _, info := range infos {
-		out = append(out, toAPIActivityHistory(info))
-	}
-	return out
-}
-
 func ToUserFromBungieAccount(acct domain.BungieAccount, fallbackMemberID string) (user.User, int64) {
 	memberships := make([]user.Membership, 0, len(acct.DestinyMemberships))
 	u := user.User{

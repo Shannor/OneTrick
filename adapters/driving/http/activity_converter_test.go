@@ -119,3 +119,103 @@ func TestToAPIActivityError(t *testing.T) {
 		t.Fatalf("expected 500 with ErrInternalSystemDown, got %#v", resGeneric)
 	}
 }
+
+func TestGetActivitiesConverters(t *testing.T) {
+	t.Run("ToActivityHistoryQuery maps modes and passes through unknown values", func(t *testing.T) {
+		qDefault := ToActivityHistoryQuery(api.GetActivitiesRequestObject{
+			Params: api.GetActivitiesParams{
+				XUserID:       "user-1",
+				XMembershipID: "123",
+				CharacterID:   "456",
+				Count:         20,
+				Page:          1,
+			},
+		})
+		if qDefault.UserID != "user-1" || qDefault.MembershipID != "123" || qDefault.CharacterID != "456" ||
+			qDefault.Mode != "" || qDefault.Count != 20 || qDefault.Page != 1 {
+			t.Fatalf("unexpected default query: %+v", qDefault)
+		}
+
+		for apiMode, want := range map[api.ActivityMode]activity.ActivityQueryMode{
+			api.AllPvP:      "allPvP",
+			api.Competitive: "competitive",
+			api.Quickplay:   "quickplay",
+			api.IronBanner:  "ironBanner",
+			"custom":        "custom",
+		} {
+			mode := apiMode
+			q := ToActivityHistoryQuery(api.GetActivitiesRequestObject{
+				Params: api.GetActivitiesParams{Mode: &mode},
+			})
+			if q.Mode != want {
+				t.Fatalf("mode %q: expected %q, got %q", apiMode, want, q.Mode)
+			}
+		}
+	})
+
+	t.Run("ToAPIActivitiesResponse maps tracked and untracked activities", func(t *testing.T) {
+		now := time.Date(2026, 11, 28, 19, 0, 0, 0, time.UTC)
+		agg := activity.Aggregate{
+			ID:         "agg-1",
+			ActivityID: "act-1",
+			SessionIDs: []string{"ses-1"},
+		}
+		resp := ToAPIActivitiesResponse([]activity.DetailedActivity{
+			{
+				Activity: activity.ActivityInfo{
+					InstanceID:        "act-1",
+					Location:          "Javelin-4",
+					Mode:              "Control",
+					EstimatedGameMode: "quickplay",
+					Period:            now,
+					HasIsPrivate:      true,
+					IsPrivate:         false,
+				},
+				Aggregate: &agg,
+			},
+			{
+				Activity: activity.ActivityInfo{
+					InstanceID: "act-2",
+					Location:   "Burnout",
+				},
+			},
+		})
+		if len(resp) != 2 {
+			t.Fatalf("expected 2 activities, got %d", len(resp))
+		}
+		if resp[0].Activity.InstanceID != "act-1" || resp[0].Activity.EstimatedGameMode == nil || *resp[0].Activity.EstimatedGameMode != api.GameModeQuickPlay {
+			t.Fatalf("unexpected first activity: %+v", resp[0].Activity)
+		}
+		if resp[0].Aggregate == nil || resp[0].Aggregate.ID != "agg-1" {
+			t.Fatalf("expected joined aggregate agg-1, got %+v", resp[0].Aggregate)
+		}
+		if resp[1].Aggregate != nil {
+			t.Fatalf("expected nil aggregate for untracked activity, got %+v", resp[1].Aggregate)
+		}
+	})
+
+	t.Run("ToAPIActivitiesError maps domain sentinels to 400, 403, 404, 503, and 500", func(t *testing.T) {
+		if _, ok := ToAPIActivitiesError(activity.ErrInvalidQuery).(api.GetActivities400JSONResponse); !ok {
+			t.Fatalf("expected 400 for ErrInvalidQuery")
+		}
+		res403, ok := ToAPIActivitiesError(activity.ErrPrivateProfile).(api.GetActivities403JSONResponse)
+		if !ok || res403.Status != api.ErrUnknownError {
+			t.Fatalf("expected 403 with ErrUnknownError for ErrPrivateProfile, got %#v", res403)
+		}
+		if _, ok := ToAPIActivitiesError(activity.ErrUserNotFound).(api.GetActivities404JSONResponse); !ok {
+			t.Fatalf("expected 404 for ErrUserNotFound")
+		}
+		res503, ok := ToAPIActivitiesError(activity.ErrDestinyUnavailable).(api.GetActivities503JSONResponse)
+		if !ok || res503.Status != api.ErrDestinyServerDown {
+			t.Fatalf("expected 503 with ErrDestinyServerDown, got %#v", res503)
+		}
+		resThrottled, ok := ToAPIActivitiesError(activity.ErrBungieThrottled).(api.GetActivities503JSONResponse)
+		if !ok || resThrottled.Status != api.ErrDestinyServerDown {
+			t.Fatalf("expected 503 with ErrDestinyServerDown for ErrBungieThrottled, got %#v", resThrottled)
+		}
+		res500, ok := ToAPIActivitiesError(errors.New("boom")).(api.GetActivities500JSONResponse)
+		if !ok || res500.Status != api.ErrInternalSystemDown {
+			t.Fatalf("expected 500 with ErrInternalSystemDown, got %#v", res500)
+		}
+	})
+}

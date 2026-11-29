@@ -14,10 +14,12 @@ import (
 
 type Service interface {
 	GetActivity(ctx context.Context, activityID string) (MatchReport, error)
+	GetActivities(ctx context.Context, query ActivityHistoryQuery) ([]DetailedActivity, error)
 }
 
 type service struct {
 	carnage    CarnageReportGateway
+	history    HistoryReader
 	manifest   ManifestLookup
 	aggregates AggregateReader
 	snapshots  SnapshotReader
@@ -28,6 +30,7 @@ var _ Service = (*service)(nil)
 
 func NewService(
 	carnage CarnageReportGateway,
+	history HistoryReader,
 	manifest ManifestLookup,
 	aggregates AggregateReader,
 	snapshots SnapshotReader,
@@ -35,11 +38,107 @@ func NewService(
 ) Service {
 	return &service{
 		carnage:    carnage,
+		history:    history,
 		manifest:   manifest,
 		aggregates: aggregates,
 		snapshots:  snapshots,
 		users:      users,
 	}
+}
+
+func (s *service) GetActivities(ctx context.Context, query ActivityHistoryQuery) ([]DetailedActivity, error) {
+	normalized, err := query.Normalize()
+	if err != nil {
+		return nil, err
+	}
+
+	clog.WithGroupFields(ctx, "activityService.getActivities", clog.Fields{
+		"userId":       normalized.UserID,
+		"membershipId": normalized.MembershipID,
+		"characterId":  normalized.CharacterID,
+		"mode":         string(normalized.Mode),
+		"count":        normalized.Count,
+		"page":         normalized.Page,
+	})
+
+	if s.users == nil {
+		return nil, fmt.Errorf("user lookup is not configured")
+	}
+	if s.history == nil {
+		return nil, fmt.Errorf("activity history reader is not configured")
+	}
+
+	u, err := s.users.GetUser(ctx, normalized.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("load user %s: %w", normalized.UserID, err)
+	}
+	membershipType, ok := u.MembershipTypeFor(normalized.MembershipID)
+	if !ok {
+		return nil, fmt.Errorf("%w: membership %s not found for user", ErrInvalidQuery, normalized.MembershipID)
+	}
+	clog.WithGroupField(ctx, "activityService.getActivities", "membershipType", membershipType)
+
+	history, err := s.history.GetActivityHistory(
+		ctx,
+		normalized.MembershipID,
+		membershipType,
+		normalized.CharacterID,
+		normalized.Mode,
+		normalized.Count,
+		normalized.Page,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if len(history) == 0 {
+		clog.WithGroupFields(ctx, "activityService.getActivities", clog.Fields{
+			"activityCount":         0,
+			"matchedAggregateCount": 0,
+		})
+		return []DetailedActivity{}, nil
+	}
+
+	idSet := set.NewOrdered[string]()
+	for _, item := range history {
+		if id := strings.TrimSpace(item.InstanceID); id != "" {
+			idSet.Add(id)
+		}
+	}
+	activityIDs := idSet.ToSlice()
+
+	var aggByActivityID map[string]Aggregate
+	if s.aggregates != nil && len(activityIDs) > 0 {
+		aggregates, err := s.aggregates.GetByActivityIDs(ctx, activityIDs)
+		if err != nil {
+			return nil, fmt.Errorf("load aggregates for activities: %w", err)
+		}
+		aggByActivityID = make(map[string]Aggregate, len(aggregates))
+		for _, agg := range aggregates {
+			if id := strings.TrimSpace(agg.ActivityID); id != "" {
+				aggByActivityID[id] = agg
+			}
+		}
+	}
+
+	result := make([]DetailedActivity, 0, len(history))
+	matchedCount := 0
+	for _, h := range history {
+		item := DetailedActivity{
+			Activity: h,
+		}
+		if agg, ok := aggByActivityID[strings.TrimSpace(h.InstanceID)]; ok {
+			aggCopy := agg
+			item.Aggregate = &aggCopy
+			matchedCount++
+		}
+		result = append(result, item)
+	}
+
+	clog.WithGroupFields(ctx, "activityService.getActivities", clog.Fields{
+		"activityCount":         len(result),
+		"matchedAggregateCount": matchedCount,
+	})
+	return result, nil
 }
 
 func (s *service) GetActivity(ctx context.Context, activityID string) (MatchReport, error) {
