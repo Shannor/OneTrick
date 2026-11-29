@@ -36,6 +36,12 @@ paths:
                   failed:
                     type: integer
                     format: int32
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /admin/backfill-snapshot-base-info:
     post:
       operationId: BackfillSnapshotInfo
@@ -317,6 +323,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Profile'
+        '404':
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
         '503':
           description: Server is down
           content:

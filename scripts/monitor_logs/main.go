@@ -646,7 +646,7 @@ func containsLocation(list []SourceLocation, target SourceLocation) bool {
 	return false
 }
 
-// buildSourceIndex scans impl.go and services/**/*.go to map clog events and service groups to files and line numbers.
+// buildSourceIndex scans impl.go and core/adapters/services Go files to map clog events and service groups to files and line numbers.
 func buildSourceIndex(repoRoot string) sourceIndex {
 	idx := sourceIndex{
 		handlersByEvent: make(map[string]SourceLocation),
@@ -657,18 +657,20 @@ func buildSourceIndex(repoRoot string) sourceIndex {
 	implPath := filepath.Join(repoRoot, "impl.go")
 	scanFileForSourceIndex(implPath, "impl.go", &idx)
 
-	servicesDir := filepath.Join(repoRoot, "services")
-	_ = filepath.WalkDir(servicesDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+	for _, dir := range []string{"core", "adapters", "services"} {
+		scanDir := filepath.Join(repoRoot, dir)
+		_ = filepath.WalkDir(scanDir, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			rel, relErr := filepath.Rel(repoRoot, path)
+			if relErr != nil {
+				rel = path
+			}
+			scanFileForSourceIndex(path, filepath.ToSlash(rel), &idx)
 			return nil
-		}
-		rel, relErr := filepath.Rel(repoRoot, path)
-		if relErr != nil {
-			rel = path
-		}
-		scanFileForSourceIndex(path, filepath.ToSlash(rel), &idx)
-		return nil
-	})
+		})
+	}
 
 	return idx
 }

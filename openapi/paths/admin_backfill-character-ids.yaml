@@ -17,3 +17,9 @@ post:
               failed:
                 type: integer
                 format: int32
+    '500':
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

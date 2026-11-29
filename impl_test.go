@@ -12,11 +12,11 @@ import (
 	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 	"oneTrick/core/telemetry"
+	"oneTrick/core/user"
 	"oneTrick/logger"
 	"oneTrick/services/session"
 	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
-	"oneTrick/services/user"
 	"oneTrick/validator"
 	"strings"
 	"sync/atomic"
@@ -55,49 +55,76 @@ func (m *mockAuthService) GetCurrentAccount(_ context.Context, _ string) (domain
 
 type mockUserService struct {
 	user.Service
-	existingUser          *user.User
-	createdUser           *user.User
-	updatedCharacters     []api.Character
+	existingUser          *domain.User
+	createdUser           *domain.User
+	profileUser           *domain.User
+	profileErr            error
+	capturedProfileID     string
+	updatedCharacters     []domain.Character
 	updateCalls           atomic.Int32
 	updateSearchFieldCall atomic.Int32
-	searchResults         []api.SearchUserResult
+	searchResults         []user.SearchResult
 	searchHasMore         bool
 	searchErr             error
 	capturedSearchQuery   string
 	capturedSearchPage    int
+	backfillResult        user.BackfillResult
+	backfillErr           error
 }
 
-func (m *mockUserService) GetUser(ctx context.Context, id string) (*user.User, error) {
+func (m *mockUserService) GetUser(_ context.Context, _ string) (domain.User, error) {
 	if m.existingUser != nil {
-		return m.existingUser, nil
+		return *m.existingUser, nil
 	}
-	return nil, user.NotFound
+	return domain.User{}, user.ErrNotFound
 }
 
-func (m *mockUserService) CreateUser(ctx context.Context, u *user.User) (*user.User, error) {
+func (m *mockUserService) GetProfile(_ context.Context, id string) (domain.User, error) {
+	m.capturedProfileID = id
+	if m.profileErr != nil {
+		return domain.User{}, m.profileErr
+	}
+	if m.profileUser != nil {
+		return *m.profileUser, nil
+	}
+	if m.existingUser != nil {
+		return *m.existingUser, nil
+	}
+	return domain.User{}, user.ErrNotFound
+}
+
+func (m *mockUserService) CreateUser(_ context.Context, u domain.User) (domain.User, error) {
 	u.ID = "created-id"
-	m.createdUser = u
+	created := u
+	m.createdUser = &created
 	return u, nil
 }
 
-func (m *mockUserService) UpdateCharacters(ctx context.Context, userID string, characters []api.Character) error {
+func (m *mockUserService) UpdateCharacters(_ context.Context, _ string, characters []domain.Character) error {
 	m.updateCalls.Add(1)
 	m.updatedCharacters = characters
 	return nil
 }
 
-func (m *mockUserService) UpdateSearchFields(ctx context.Context, userID string, displayName string, uniqueName string) error {
+func (m *mockUserService) UpdateSearchFields(_ context.Context, _ string, _ string, _ string) error {
 	m.updateSearchFieldCall.Add(1)
 	return nil
 }
 
-func (m *mockUserService) Search(ctx context.Context, query string, page int) ([]api.SearchUserResult, bool, error) {
+func (m *mockUserService) Search(_ context.Context, query string, page int) ([]user.SearchResult, bool, error) {
 	m.capturedSearchQuery = query
 	m.capturedSearchPage = page
 	if m.searchErr != nil {
 		return nil, false, m.searchErr
 	}
 	return m.searchResults, m.searchHasMore, nil
+}
+
+func (m *mockUserService) BackfillAllUsersCharacters(_ context.Context) (user.BackfillResult, error) {
+	if m.backfillErr != nil {
+		return user.BackfillResult{}, m.backfillErr
+	}
+	return m.backfillResult, nil
 }
 
 type mockFireteamService struct {
@@ -1210,81 +1237,106 @@ func TestHTTPRouterOpenAPIMiddlewareEndpoints(t *testing.T) {
 	})
 }
 
-func TestGetUserCharacterRefreshAndFallback(t *testing.T) {
-	t.Run("populates and persists characters synchronously when user has no characters", func(t *testing.T) {
+func TestGetUserEndpoint(t *testing.T) {
+	t.Run("delegates to UserService.GetProfile and returns 200 with mapped characters", func(t *testing.T) {
 		uMock := &mockUserService{
-			existingUser: &user.User{
-				ID:                  "u-empty",
+			profileUser: &domain.User{
+				ID:                  "u-1",
+				DisplayName:         "Guardian",
+				UniqueName:          "Guardian#1234",
 				PrimaryMembershipID: "4611686018499886480",
-				Memberships:         []user.Membership{{ID: "4611686018499886480", Type: 3}},
-				Characters:          nil,
+				Characters: []domain.Character{
+					{ID: "char1", Class: "Titan", Light: 2010},
+				},
 			},
 		}
-		d2Mock := &mockD2Service{}
-		server := Server{UserService: uMock, CharacterReader: d2Mock}
+		server := Server{UserService: uMock}
 
-		resp, err := server.GetUser(context.Background(), api.GetUserRequestObject{UserID: "u-empty"})
+		resp, err := server.GetUser(context.Background(), api.GetUserRequestObject{UserID: "u-1"})
 		if err != nil {
 			t.Fatalf("expected GetUser to succeed, got %v", err)
+		}
+		if uMock.capturedProfileID != "u-1" {
+			t.Fatalf("expected GetProfile to receive user ID u-1, got %q", uMock.capturedProfileID)
 		}
 		okResp, ok := resp.(api.GetUser200JSONResponse)
 		if !ok {
 			t.Fatalf("expected GetUser200JSONResponse, got %T", resp)
 		}
-		if len(okResp.Characters) != 1 || okResp.Characters[0].Id != "char1" {
-			t.Fatalf("expected synchronous fallback to populate response characters, got %+v", okResp.Characters)
-		}
-		if uMock.updateCalls.Load() != 1 || len(uMock.updatedCharacters) != 1 {
-			t.Fatalf("expected synchronous fallback to persist characters once, got calls=%d", uMock.updateCalls.Load())
+		if okResp.Id != "u-1" || okResp.MembershipId != "4611686018499886480" || len(okResp.Characters) != 1 || okResp.Characters[0].Id != "char1" {
+			t.Fatalf("unexpected GetUser 200 payload: %+v", okResp)
 		}
 	})
 
-	t.Run("skips background refresh when characters were updated within 6h TTL", func(t *testing.T) {
-		uMock := &mockUserService{
-			existingUser: &user.User{
-				ID:                    "u-fresh",
-				PrimaryMembershipID:   "4611686018499886480",
-				Memberships:           []user.Membership{{ID: "4611686018499886480", Type: 3}},
-				Characters:            []api.Character{{Id: "char-existing", Class: "Hunter", Light: 2010}},
-				LastUpdatedCharacters: time.Now().Add(-2 * time.Hour),
-			},
-		}
-		d2Mock := &mockD2Service{}
-		server := Server{UserService: uMock, CharacterReader: d2Mock}
+	t.Run("maps user.ErrNotFound to 404", func(t *testing.T) {
+		server := Server{UserService: &mockUserService{profileErr: user.ErrNotFound}}
 
-		_, err := server.GetUser(context.Background(), api.GetUserRequestObject{UserID: "u-fresh"})
+		resp, err := server.GetUser(context.Background(), api.GetUserRequestObject{UserID: "missing"})
 		if err != nil {
-			t.Fatalf("expected GetUser to succeed, got %v", err)
+			t.Fatalf("expected typed 404 response, got error: %v", err)
 		}
-		time.Sleep(30 * time.Millisecond)
-		if uMock.updateCalls.Load() != 0 {
-			t.Fatalf("expected 0 background character updates within 6h TTL, got %d", uMock.updateCalls.Load())
+		if _, ok := resp.(api.GetUser404JSONResponse); !ok {
+			t.Fatalf("expected GetUser404JSONResponse, got %T", resp)
 		}
 	})
 
-	t.Run("deduplicates concurrent in-flight background refreshes", func(t *testing.T) {
-		inFlightCharacterUpdates.Store("u-inflight", struct{}{})
-		defer inFlightCharacterUpdates.Delete("u-inflight")
+	t.Run("maps domain.ErrDestinyUnavailable to 503", func(t *testing.T) {
+		server := Server{UserService: &mockUserService{profileErr: domain.ErrDestinyUnavailable}}
 
-		uMock := &mockUserService{
-			existingUser: &user.User{
-				ID:                    "u-inflight",
-				PrimaryMembershipID:   "4611686018499886480",
-				Memberships:           []user.Membership{{ID: "4611686018499886480", Type: 3}},
-				Characters:            []api.Character{{Id: "char-existing", Class: "Warlock", Light: 2010}},
-				LastUpdatedCharacters: time.Now().Add(-12 * time.Hour),
+		resp, err := server.GetUser(context.Background(), api.GetUserRequestObject{UserID: "u-1"})
+		if err != nil {
+			t.Fatalf("expected typed 503 response, got error: %v", err)
+		}
+		if _, ok := resp.(api.GetUser503JSONResponse); !ok {
+			t.Fatalf("expected GetUser503JSONResponse, got %T", resp)
+		}
+	})
+
+	t.Run("maps unexpected errors to 500", func(t *testing.T) {
+		server := Server{UserService: &mockUserService{profileErr: errors.New("firestore boom")}}
+
+		resp, err := server.GetUser(context.Background(), api.GetUserRequestObject{UserID: "u-1"})
+		if err != nil {
+			t.Fatalf("expected typed 500 response, got error: %v", err)
+		}
+		if _, ok := resp.(api.GetUser500JSONResponse); !ok {
+			t.Fatalf("expected GetUser500JSONResponse, got %T", resp)
+		}
+	})
+}
+
+func TestBackfillAllUsersCharacterIdsEndpoint(t *testing.T) {
+	t.Run("returns 200 with updated and failed counts", func(t *testing.T) {
+		server := Server{
+			UserService: &mockUserService{
+				backfillResult: user.BackfillResult{Updated: 12, Failed: 2},
 			},
 		}
-		d2Mock := &mockD2Service{}
-		server := Server{UserService: uMock, CharacterReader: d2Mock}
-
-		_, err := server.GetUser(context.Background(), api.GetUserRequestObject{UserID: "u-inflight"})
+		resp, err := server.BackfillAllUsersCharacterIds(context.Background(), api.BackfillAllUsersCharacterIdsRequestObject{})
 		if err != nil {
-			t.Fatalf("expected GetUser to succeed, got %v", err)
+			t.Fatalf("expected nil error, got %v", err)
 		}
-		time.Sleep(30 * time.Millisecond)
-		if uMock.updateCalls.Load() != 0 {
-			t.Fatalf("expected in-flight guard to suppress duplicate background update, got %d calls", uMock.updateCalls.Load())
+		okResp, ok := resp.(api.BackfillAllUsersCharacterIds200JSONResponse)
+		if !ok {
+			t.Fatalf("expected BackfillAllUsersCharacterIds200JSONResponse, got %T", resp)
+		}
+		if okResp.Updated != 12 || okResp.Failed != 2 {
+			t.Fatalf("expected Updated=12 Failed=2, got %+v", okResp)
+		}
+	})
+
+	t.Run("maps errors to 500", func(t *testing.T) {
+		server := Server{
+			UserService: &mockUserService{
+				backfillErr: errors.New("list failed"),
+			},
+		}
+		resp, err := server.BackfillAllUsersCharacterIds(context.Background(), api.BackfillAllUsersCharacterIdsRequestObject{})
+		if err != nil {
+			t.Fatalf("expected typed 500 response, got error: %v", err)
+		}
+		if _, ok := resp.(api.BackfillAllUsersCharacterIds500JSONResponse); !ok {
+			t.Fatalf("expected BackfillAllUsersCharacterIds500JSONResponse, got %T", resp)
 		}
 	})
 }
@@ -1480,10 +1532,10 @@ func TestSearchEndpoint(t *testing.T) {
 	swagger.Servers = nil
 
 	userMock := &mockUserService{
-		searchResults: []api.SearchUserResult{
+		searchResults: []user.SearchResult{
 			{
 				IsRecorded:          true,
-				UserID:              new("user-1"),
+				UserID:              "user-1",
 				PrimaryMembershipID: "4611686018467484863",
 				DisplayName:         "Weegee",
 				UniqueName:          "Weegee#1234",

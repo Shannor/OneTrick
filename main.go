@@ -8,20 +8,19 @@ import (
 	bungiedriven "oneTrick/adapters/driven/bungie"
 	cachedriven "oneTrick/adapters/driven/cache"
 	firestoredriven "oneTrick/adapters/driven/firestore"
-	fireteamdriven "oneTrick/adapters/driven/fireteam"
 	telemetrydriven "oneTrick/adapters/driven/telemetry"
 	"oneTrick/api"
 	"oneTrick/clients/gcp"
 	"oneTrick/core/activity"
 	"oneTrick/core/fireteam"
 	"oneTrick/core/telemetry"
+	"oneTrick/core/user"
 	"oneTrick/envvars"
 	"oneTrick/logger"
 	"oneTrick/services/aggregate"
 	"oneTrick/services/session"
 	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
-	"oneTrick/services/user"
 	"oneTrick/validator"
 	"os"
 
@@ -72,8 +71,9 @@ func main() {
 	userSearchGateway := bungiedriven.NewUserSearchGateway(bungieClient)
 	activityHistoryGateway := bungiedriven.NewActivityHistoryGateway(bungieClient, manifestCache)
 
+	userStore := firestoredriven.NewUserStore(firestore)
 	sessionStore := session.NewFirestoreStore(firestore)
-	userService := user.NewUserService(firestore, characterGateway, userSearchGateway)
+	userService := user.NewService(userStore, characterGateway, userSearchGateway)
 	aggregateService := aggregate.NewService(firestore)
 	snapshotService := snapshot.NewService(firestore, userService, liveLoadoutGateway, aggregateService)
 	sessionService := session.NewService(
@@ -87,7 +87,7 @@ func main() {
 		manifestCache,
 	)
 	fireteamService := fireteam.NewService(
-		fireteamdriven.NewUserReader(userService),
+		userStore,
 		partyGateway,
 		firestoredriven.NewFireteamSessionStore(firestore),
 		compRankGateway,
@@ -95,7 +95,7 @@ func main() {
 	statsStore := firestoredriven.NewStatsStore(firestore)
 	statsService := stats.NewService(firestore, statsStore, snapshotService, userService, manifestCache)
 	telemetryService := telemetry.NewService(
-		telemetrydriven.NewUserReader(userService),
+		userStore,
 		telemetrydriven.NewSnapshotReader(snapshotService),
 		firestoredriven.NewTelemetryMatchStore(firestore),
 	)
@@ -105,7 +105,7 @@ func main() {
 		manifestCache,
 		activitydriven.NewAggregateReader(aggregateService),
 		activitydriven.NewSnapshotReader(snapshotService),
-		activitydriven.NewUserLookup(userService),
+		userStore,
 	)
 	server := NewServer(
 		characterGateway,

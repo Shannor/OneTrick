@@ -3,7 +3,7 @@ package session
 import (
 	"context"
 	"oneTrick/api"
-	"oneTrick/services/user"
+	"oneTrick/core/domain"
 	"testing"
 	"time"
 
@@ -304,21 +304,21 @@ func TestComputeSessionSummary_Companions(t *testing.T) {
 	t.Run("legacy unstamped links resolve via single batched FindByCharacterIDs lookup", func(t *testing.T) {
 		aggSvc := newFakeSessionAggregateService()
 		uSvc := &fakeSessionUserService{
-			users: map[string]*user.User{
+			users: map[string]*domain.User{
 				"user-B": {
 					ID:           "user-B",
 					DisplayName:  "LegacyBravo#2222",
 					CharacterIDs: []string{"char-B"},
-					Characters: []api.Character{
-						{Id: "char-B", Class: "Titan", EmblemURL: "/emblem/legacy-b.jpg"},
+					Characters: []domain.Character{
+						{ID: "char-B", Class: "Titan", EmblemURL: "/emblem/legacy-b.jpg"},
 					},
 				},
 				"user-C": {
 					ID:           "user-C",
 					DisplayName:  "LegacyCharlie#3333",
 					CharacterIDs: []string{"char-C"},
-					Characters: []api.Character{
-						{Id: "char-C", Class: "Warlock", EmblemURL: "/emblem/legacy-c.jpg"},
+					Characters: []domain.Character{
+						{ID: "char-C", Class: "Warlock", EmblemURL: "/emblem/legacy-c.jpg"},
 					},
 				},
 			},
@@ -404,22 +404,22 @@ func TestRunTick_TwoPhaseCompanionSync(t *testing.T) {
 		}
 
 		uSvc := &fakeSessionUserService{
-			users: map[string]*user.User{
+			users: map[string]*domain.User{
 				"user-A": {
 					ID:                  "user-A",
 					DisplayName:         "Alpha#1111",
 					PrimaryMembershipID: "1001",
-					Memberships:         []user.Membership{{ID: "1001", Type: 3}},
+					Memberships:         []domain.Membership{{ID: "1001", Type: 3}},
 					CharacterIDs:        []string{"char-A"},
-					Characters:          []api.Character{{Id: "char-A", Class: "Hunter", EmblemURL: "/emblem/a.jpg"}},
+					Characters:          []domain.Character{{ID: "char-A", Class: "Hunter", EmblemURL: "/emblem/a.jpg"}},
 				},
 				"user-B": {
 					ID:                  "user-B",
 					DisplayName:         "Bravo#2222",
 					PrimaryMembershipID: "1002",
-					Memberships:         []user.Membership{{ID: "1002", Type: 3}},
+					Memberships:         []domain.Membership{{ID: "1002", Type: 3}},
 					CharacterIDs:        []string{"char-B"},
-					Characters:          []api.Character{{Id: "char-B", Class: "Titan", EmblemURL: "/emblem/b.jpg"}},
+					Characters:          []domain.Character{{ID: "char-B", Class: "Titan", EmblemURL: "/emblem/b.jpg"}},
 				},
 			},
 		}

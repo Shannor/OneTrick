@@ -9,7 +9,7 @@ import (
 	"oneTrick/core/inventory"
 	"oneTrick/ptr"
 	"oneTrick/services/aggregate"
-	"oneTrick/services/user"
+	"oneTrick/core/user"
 	"oneTrick/utils"
 	"os"
 	"slices"

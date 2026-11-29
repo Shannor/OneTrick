@@ -9,7 +9,7 @@ import (
 	"oneTrick/generator"
 	"oneTrick/services/aggregate"
 	"oneTrick/services/snapshot"
-	"oneTrick/services/user"
+	"oneTrick/core/user"
 	"oneTrick/utils"
 	"strconv"
 	"strings"

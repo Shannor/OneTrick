@@ -5,10 +5,11 @@ import (
 	"fmt"
 	telemetrydriven "oneTrick/adapters/driven/telemetry"
 	"oneTrick/api"
+	"oneTrick/core/domain"
 	coretelemetry "oneTrick/core/telemetry"
+	coreuser "oneTrick/core/user"
 	"oneTrick/services/aggregate"
 	"oneTrick/services/snapshot"
-	"oneTrick/services/user"
 	"os"
 	"testing"
 	"time"
@@ -49,14 +50,14 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 		}
 	})
 
-	_, err = db.Collection("users").Doc(userID).Set(ctx, user.User{
+	_, err = db.Collection("users").Doc(userID).Set(ctx, toUserDoc(domain.User{
 		ID:                  userID,
 		MemberID:            "member-" + runID,
 		PrimaryMembershipID: "primary-" + runID,
 		DisplayName:         "TelemetryGuardian",
 		CharacterIDs:        []string{charID},
 		CreatedAt:           base,
-	})
+	}))
 	if err != nil {
 		t.Fatalf("failed seeding user: %v", err)
 	}
@@ -251,11 +252,12 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 		SnapshotLinks: map[string]api.SnapshotLink{},
 	})
 
-	userSvc := user.NewUserService(db, nil, nil)
+	userStore := NewUserStore(db)
+	userSvc := coreuser.NewService(userStore, nil, nil)
 	aggSvc := aggregate.NewService(db)
 	snapSvc := snapshot.NewService(db, userSvc, nil, aggSvc)
 	store := NewTelemetryMatchStore(db)
-	svc := coretelemetry.NewService(telemetrydriven.NewUserReader(userSvc), telemetrydriven.NewSnapshotReader(snapSvc), store)
+	svc := coretelemetry.NewService(userStore, telemetrydriven.NewSnapshotReader(snapSvc), store)
 
 	t.Run("character-wide fast path non-truncated skips corrupt doc and normalizes archived snapshot", func(t *testing.T) {
 		res, err := svc.GetCharacterTelemetry(ctx, coretelemetry.Query{

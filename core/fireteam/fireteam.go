@@ -60,7 +60,7 @@ func (s *service) bungiePartyTimeout() time.Duration {
 func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, error) {
 	clog.WithGroupField(ctx, "fireteamService.getFireteam", "userId", userID)
 
-	caller, err := s.users.GetPlayer(ctx, userID)
+	caller, err := s.users.GetUser(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch user: %w", err)
 	}
@@ -103,7 +103,7 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 
 	lookupIDs = utils.UniqueTrimmedStrings(lookupIDs)
 	if len(lookupIDs) > 0 {
-		matchedPlayers, err := s.users.FindPlayersByPartyMembershipIDs(ctx, lookupIDs)
+		matchedPlayers, err := s.users.FindByPartyMembershipIDs(ctx, lookupIDs)
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch fireteam users: %w", err)
 		}
