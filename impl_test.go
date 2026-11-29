@@ -60,8 +60,6 @@ type mockUserService struct {
 	profileUser           *domain.User
 	profileErr            error
 	capturedProfileID     string
-	updatedCharacters     []domain.Character
-	updateCalls           atomic.Int32
 	updateSearchFieldCall atomic.Int32
 	searchResults         []user.SearchResult
 	searchHasMore         bool
@@ -98,12 +96,6 @@ func (m *mockUserService) CreateUser(_ context.Context, u domain.User) (domain.U
 	created := u
 	m.createdUser = &created
 	return u, nil
-}
-
-func (m *mockUserService) UpdateCharacters(_ context.Context, _ string, characters []domain.Character) error {
-	m.updateCalls.Add(1)
-	m.updatedCharacters = characters
-	return nil
 }
 
 func (m *mockUserService) UpdateSearchFields(_ context.Context, _ string, _ string, _ string) error {

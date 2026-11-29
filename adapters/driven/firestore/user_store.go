@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"oneTrick/adapters/driven/firestore/fsutil"
 	coreactivity "oneTrick/core/activity"
 	"oneTrick/core/domain"
 	corefireteam "oneTrick/core/fireteam"
@@ -18,6 +17,8 @@ import (
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/api/iterator"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -106,7 +107,8 @@ type classStatDoc struct {
 }
 
 func (s *UserStore) GetUser(ctx context.Context, lookupID string) (domain.User, error) {
-	if s.db == nil || strings.TrimSpace(lookupID) == "" {
+	lookupID = strings.TrimSpace(lookupID)
+	if s.db == nil || lookupID == "" {
 		return domain.User{}, domain.ErrUserNotFound
 	}
 	orFilter := firestore.OrFilter{
@@ -117,7 +119,7 @@ func (s *UserStore) GetUser(ctx context.Context, lookupID string) (domain.User, 
 		},
 	}
 
-	iter := s.db.Collection(usersCollection).WhereEntity(orFilter).Documents(ctx)
+	iter := s.db.Collection(usersCollection).WhereEntity(orFilter).Limit(1).Documents(ctx)
 	defer iter.Stop()
 	for {
 		doc, err := iter.Next()
@@ -171,28 +173,6 @@ func (s *UserStore) GetAll(ctx context.Context) ([]domain.User, error) {
 		return nil, err
 	}
 	return decodeUserDocs(docs)
-}
-
-func (s *UserStore) GetByCharacterID(ctx context.Context, characterID string) (domain.User, bool, error) {
-	if s.db == nil || characterID == "" {
-		return domain.User{}, false, nil
-	}
-	docs, err := s.db.Collection(usersCollection).
-		Where("characterIds", "array-contains", characterID).
-		Limit(1).
-		Documents(ctx).
-		GetAll()
-	if err != nil {
-		return domain.User{}, false, err
-	}
-	if len(docs) == 0 {
-		return domain.User{}, false, nil
-	}
-	var raw userDoc
-	if err := docs[0].DataTo(&raw); err != nil {
-		return domain.User{}, false, err
-	}
-	return fromUserDoc(raw, docs[0].Ref.ID), true, nil
 }
 
 func mergeUsersByID(existing map[string]domain.User, users []domain.User) map[string]domain.User {
@@ -411,11 +391,19 @@ func (s *UserStore) UpdateCharacters(ctx context.Context, userID string, charact
 	if s.db == nil {
 		return errors.New("firestore client is nil")
 	}
-	if _, err := s.db.Collection(usersCollection).Doc(userID).Set(ctx, map[string]any{
-		"characterIds":          characterIDs,
-		"characters":            toCharacterDocs(characters),
-		"lastUpdatedCharacters": updatedAt,
-	}, firestore.MergeAll); err != nil {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return domain.ErrUserNotFound
+	}
+	updates := []firestore.Update{
+		{Path: "characterIds", Value: characterIDs},
+		{Path: "characters", Value: toCharacterDocs(characters)},
+		{Path: "lastUpdatedCharacters", Value: updatedAt},
+	}
+	if _, err := s.db.Collection(usersCollection).Doc(userID).Update(ctx, updates); err != nil {
+		if status.Code(err) == codes.NotFound {
+			return domain.ErrUserNotFound
+		}
 		return fmt.Errorf("failed to update user characters: %w", err)
 	}
 	return nil
@@ -425,10 +413,18 @@ func (s *UserStore) UpdateSearchFields(ctx context.Context, userID string, displ
 	if s.db == nil {
 		return errors.New("firestore client is nil")
 	}
-	if _, err := s.db.Collection(usersCollection).Doc(userID).Set(ctx, map[string]any{
-		"displayNameLower": displayNameLower,
-		"uniqueNameLower":  uniqueNameLower,
-	}, firestore.MergeAll); err != nil {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return domain.ErrUserNotFound
+	}
+	updates := []firestore.Update{
+		{Path: "displayNameLower", Value: displayNameLower},
+		{Path: "uniqueNameLower", Value: uniqueNameLower},
+	}
+	if _, err := s.db.Collection(usersCollection).Doc(userID).Update(ctx, updates); err != nil {
+		if status.Code(err) == codes.NotFound {
+			return domain.ErrUserNotFound
+		}
 		return fmt.Errorf("failed to update user search fields: %w", err)
 	}
 	s.evictLegacyUser(userID)
@@ -550,23 +546,16 @@ func isASCIIDigits(s string) bool {
 }
 
 func decodeUserDocs(docs []*firestore.DocumentSnapshot) ([]domain.User, error) {
-	rawDocs, err := fsutil.GetAllToStructs[userDoc](docs)
-	if err != nil {
-		return nil, err
-	}
-	existingIDs := make([]string, 0, len(rawDocs))
-	for _, d := range docs {
-		if d.Exists() {
-			existingIDs = append(existingIDs, d.Ref.ID)
+	out := make([]domain.User, 0, len(docs))
+	for _, doc := range docs {
+		if doc == nil || !doc.Exists() {
+			continue
 		}
-	}
-	out := make([]domain.User, 0, len(rawDocs))
-	for i, raw := range rawDocs {
-		docID := ""
-		if i < len(existingIDs) {
-			docID = existingIDs[i]
+		var raw userDoc
+		if err := doc.DataTo(&raw); err != nil {
+			return nil, fmt.Errorf("failed to convert doc %s: %w", doc.Ref.ID, err)
 		}
-		out = append(out, fromUserDoc(raw, docID))
+		out = append(out, fromUserDoc(raw, doc.Ref.ID))
 	}
 	return out, nil
 }

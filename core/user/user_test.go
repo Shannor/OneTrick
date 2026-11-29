@@ -114,39 +114,11 @@ func (f *fakeStore) GetUser(_ context.Context, id string) (domain.User, error) {
 	return domain.User{}, ErrNotFound
 }
 
-func (f *fakeStore) GetByIDs(_ context.Context, userIDs []string) ([]domain.User, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.lookupCalls++
-	f.capturedLookups = append([]string(nil), userIDs...)
-	if f.lookupErr != nil {
-		return nil, f.lookupErr
-	}
-	results := make([]domain.User, 0, len(userIDs))
-	for _, id := range userIDs {
-		if u, ok := f.usersByLookupID[id]; ok {
-			results = append(results, u)
-		}
-	}
-	return results, nil
-}
-
 func (f *fakeStore) GetAll(_ context.Context) ([]domain.User, error) {
 	if f.allErr != nil {
 		return nil, f.allErr
 	}
 	return f.allUsers, nil
-}
-
-func (f *fakeStore) GetByCharacterID(_ context.Context, characterID string) (domain.User, bool, error) {
-	for _, u := range f.usersByLookupID {
-		for _, cid := range u.CharacterIDs {
-			if cid == characterID {
-				return u, true, nil
-			}
-		}
-	}
-	return domain.User{}, false, nil
 }
 
 func (f *fakeStore) FindByPrefix(ctx context.Context, queryLower string, rawTrimmed string) ([]domain.User, error) {
@@ -168,15 +140,6 @@ func (f *fakeStore) FindByMembershipIDs(_ context.Context, bungieNetIDs []string
 		return nil, f.crossRefErr
 	}
 	return f.crossRefUsers, nil
-}
-
-func (f *fakeStore) FindByPartyMembershipIDs(_ context.Context, membershipIDs []string) ([]domain.User, error) {
-	f.partyLookupCalls++
-	f.capturedPartyMemIDs = append([]string(nil), membershipIDs...)
-	if f.partyErr != nil {
-		return nil, f.partyErr
-	}
-	return f.partyUsers, nil
 }
 
 func (f *fakeStore) FindByCharacterIDs(_ context.Context, characterIDs []string) ([]domain.User, error) {
@@ -350,6 +313,49 @@ func TestGetProfileCharacterRefreshAndFallback(t *testing.T) {
 			synctest.Wait()
 			if chars.calls.Load() != 0 || store.updateCharCalls.Load() != 0 {
 				t.Fatalf("expected in-flight guard to suppress duplicate background update, got gateway=%d store=%d", chars.calls.Load(), store.updateCharCalls.Load())
+			}
+		})
+	})
+
+	t.Run("bounds stalled background refresh with timeout and clears in-flight lock", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			now := time.Now()
+			store := &fakeStore{
+				usersByLookupID: map[string]domain.User{
+					"u-stall": {
+						ID:                    "u-stall",
+						PrimaryMembershipID:   "4611686018499886480",
+						Memberships:           []domain.Membership{{ID: "4611686018499886480", Type: 3}},
+						Characters:            []domain.Character{{ID: "char-old", Class: "Titan", Light: 2000}},
+						LastUpdatedCharacters: now.Add(-12 * time.Hour),
+					},
+				},
+			}
+			var gotErr atomic.Value
+			chars := &fakeCharacterGateway{
+				getFn: func(ctx context.Context, _ int64, _ int64) ([]domain.Character, error) {
+					<-ctx.Done()
+					gotErr.Store(ctx.Err())
+					return nil, ctx.Err()
+				},
+			}
+			svc := &service{store: store, characters: chars}
+
+			if _, err := svc.GetProfile(context.Background(), "u-stall"); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			time.Sleep(defaultBackgroundRefreshTimeout)
+			synctest.Wait()
+
+			if err, _ := gotErr.Load().(error); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected background refresh to fail with DeadlineExceeded, got %v", err)
+			}
+			if _, stillInFlight := svc.inFlightCharacterUpdates.Load("u-stall"); stillInFlight {
+				t.Fatalf("expected in-flight lock to be cleared after timeout")
+			}
+			if store.updateCharCalls.Load() != 0 {
+				t.Fatalf("expected 0 store updates after timed-out refresh, got %d", store.updateCharCalls.Load())
 			}
 		})
 	})
@@ -777,8 +783,8 @@ func TestUserServiceSearch(t *testing.T) {
 	})
 }
 
-func TestFindByCharacterIDsAndGetByIDs(t *testing.T) {
-	t.Run("FindByCharacterIDs deduplicates trimmed character IDs and skips store on empty input", func(t *testing.T) {
+func TestFindByCharacterIDs(t *testing.T) {
+	t.Run("deduplicates trimmed character IDs and skips store on empty input", func(t *testing.T) {
 		store := &fakeStore{
 			charUsers: []domain.User{
 				{ID: "u-1", DisplayName: "Alpha", CharacterIDs: []string{"char-1"}},
@@ -802,39 +808,6 @@ func TestFindByCharacterIDsAndGetByIDs(t *testing.T) {
 			t.Fatalf("unexpected users returned: %+v", got)
 		}
 	})
-
-	t.Run("GetByIDs short-circuits on blank input and deduplicates IDs", func(t *testing.T) {
-		store := &fakeStore{
-			usersByLookupID: map[string]domain.User{
-				"u-1": {ID: "u-1", DisplayName: "One"},
-				"u-2": {ID: "u-2", DisplayName: "Two"},
-			},
-		}
-		svc := NewService(store, nil, nil)
-
-		empty, err := svc.GetByIDs(context.Background(), []string{"", "   "})
-		if err != nil || len(empty) != 0 || store.lookupCalls != 0 {
-			t.Fatalf("expected 0 calls for blank input, got len=%d calls=%d err=%v", len(empty), store.lookupCalls, err)
-		}
-
-		got, err := svc.GetByIDs(context.Background(), []string{" u-1 ", "", "u-2", "u-1", "u-missing"})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if store.lookupCalls != 1 || !reflect.DeepEqual(store.capturedLookups, []string{"u-1", "u-2", "u-missing"}) || len(got) != 2 {
-			t.Fatalf("unexpected GetByIDs result: calls=%d lookups=%v len=%d", store.lookupCalls, store.capturedLookups, len(got))
-		}
-	})
-
-	t.Run("GetByIDs propagates store error", func(t *testing.T) {
-		wantErr := errors.New("firestore read failed")
-		store := &fakeStore{lookupErr: wantErr}
-		svc := NewService(store, nil, nil)
-
-		if _, err := svc.GetByIDs(context.Background(), []string{"u-1"}); !errors.Is(err, wantErr) {
-			t.Fatalf("expected %v, got %v", wantErr, err)
-		}
-	})
 }
 
 func TestSearchResultSetPipeline(t *testing.T) {
@@ -845,6 +818,7 @@ func TestSearchResultSetPipeline(t *testing.T) {
 			DisplayName:           "Alpha",
 			UniqueName:            "Alpha#1111",
 			IconPath:              "/icons/alpha.png",
+			Characters:            []domain.Character{},
 		},
 	}
 	crossRef := []domain.User{
@@ -854,6 +828,7 @@ func TestSearchResultSetPipeline(t *testing.T) {
 			PrimaryMembershipID: "pm-1",
 			DisplayName:         "Alpha",
 			UniqueName:          "Alpha",
+			Characters:          []domain.Character{{ID: "char-1", Class: "Hunter"}},
 		},
 		{
 			ID:                  "u-unmatched",
@@ -883,6 +858,9 @@ func TestSearchResultSetPipeline(t *testing.T) {
 	}
 	if results[0].UserID != "u-1" || results[0].IconPath != "/icons/alpha.png" || results[0].UniqueName != "Alpha#1111" {
 		t.Fatalf("expected enriched Bungie hit first, got %+v", results[0])
+	}
+	if len(results[0].Characters) != 1 || results[0].Characters[0].ID != "char-1" {
+		t.Fatalf("expected non-empty recorded Characters to merge over empty non-nil slice, got %+v", results[0].Characters)
 	}
 	if results[1].UserID != "u-local-only" {
 		t.Fatalf("expected local-only recorded user second, got %+v", results[1])

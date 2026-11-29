@@ -211,6 +211,16 @@ func TestMergeUsersByID(t *testing.T) {
 	}
 }
 
+func TestDecodeUserDocsHandlesNilSnapshots(t *testing.T) {
+	got, err := decodeUserDocs([]*firestore.DocumentSnapshot{nil})
+	if err != nil {
+		t.Fatalf("unexpected error for nil snapshot: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected 0 users, got %+v", got)
+	}
+}
+
 func TestFirestoreEmulatorUserStoreWireCompatibility(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST not set; skipping Firestore emulator integration test")
@@ -366,10 +376,10 @@ func TestFirestoreEmulatorUserStoreWireCompatibility(t *testing.T) {
 		t.Fatalf("expected capitalized wire field 'Stats' on characterDoc, got keys: %#v", rawChar)
 	}
 
-	// Verify GetByCharacterID, FindByCharacterIDs, GetByIDs, UpdateSearchFields, FindByPrefix.
-	byChar, found, err := store.GetByCharacterID(ctx, "char-fresh-"+runID)
-	if err != nil || !found || byChar.ID != createdID {
-		t.Fatalf("GetByCharacterID mismatch: found=%v id=%q err=%v", found, byChar.ID, err)
+	// Verify trimmed GetUser, FindByCharacterIDs, GetByIDs, UpdateSearchFields, FindByPrefix, and Update NotFound guards.
+	trimmedLookup, err := store.GetUser(ctx, "  "+legacyDocID+"  ")
+	if err != nil || trimmedLookup.ID != legacyDocID {
+		t.Fatalf("trimmed GetUser mismatch: id=%q err=%v", trimmedLookup.ID, err)
 	}
 	byChars, err := store.FindByCharacterIDs(ctx, []string{"char-fresh-" + runID, "char-legacy-" + runID})
 	if err != nil || len(byChars) != 2 {
@@ -382,6 +392,24 @@ func TestFirestoreEmulatorUserStoreWireCompatibility(t *testing.T) {
 	if err := store.UpdateSearchFields(ctx, legacyDocID, "legacywire", "legacywire#4321"); err != nil {
 		t.Fatalf("UpdateSearchFields failed: %v", err)
 	}
+
+	missingID := "missing-update-" + runID
+	if err := store.UpdateCharacters(ctx, "", updatedChars, []string{"char-x"}, now); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("expected ErrUserNotFound for empty userID in UpdateCharacters, got %v", err)
+	}
+	if err := store.UpdateCharacters(ctx, missingID, updatedChars, []string{"char-x"}, now); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("expected ErrUserNotFound for missing userID in UpdateCharacters, got %v", err)
+	}
+	if err := store.UpdateSearchFields(ctx, "   ", "x", "x"); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("expected ErrUserNotFound for blank userID in UpdateSearchFields, got %v", err)
+	}
+	if err := store.UpdateSearchFields(ctx, missingID, "x", "x"); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("expected ErrUserNotFound for missing userID in UpdateSearchFields, got %v", err)
+	}
+	if snap, getErr := db.Collection(usersCollection).Doc(missingID).Get(ctx); getErr == nil && snap.Exists() {
+		t.Fatalf("expected Update* on missing userID %q not to create a partial document", missingID)
+	}
+
 	prefixHits, err := store.FindByPrefix(ctx, "legacywire", "LegacyWire")
 	if err != nil {
 		t.Fatalf("FindByPrefix failed: %v", err)

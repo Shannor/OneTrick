@@ -245,22 +245,37 @@ func (s *searchResultSet) addOrMerge(r SearchResult, bungieIndex int) {
 }
 
 func (s searchResultSet) ranked() ([]SearchResult, int) {
-	ranked := slices.Clone(s.items)
-	slices.SortStableFunc(ranked, func(a, b rankedSearchResult) int {
-		ra := rankTier(a.result, s.query)
-		rb := rankTier(b.result, s.query)
-		if ra != rb {
-			return ra - rb
+	type sortEntry struct {
+		result       SearchResult
+		bungieIndex  int
+		tier         int
+		displayLower string
+		uniqueLower  string
+	}
+	ranked := make([]sortEntry, len(s.items))
+	for i, item := range s.items {
+		ranked[i] = sortEntry{
+			result:       item.result,
+			bungieIndex:  item.bungieIndex,
+			tier:         rankTier(item.result, s.query),
+			displayLower: strings.ToLower(item.result.DisplayName),
+			uniqueLower:  strings.ToLower(item.result.UniqueName),
+		}
+	}
+
+	slices.SortStableFunc(ranked, func(a, b sortEntry) int {
+		if a.tier != b.tier {
+			return a.tier - b.tier
 		}
 		if !a.result.IsRecorded && !b.result.IsRecorded {
 			if a.bungieIndex != b.bungieIndex {
 				return a.bungieIndex - b.bungieIndex
 			}
 		}
-		if c := strings.Compare(strings.ToLower(a.result.DisplayName), strings.ToLower(b.result.DisplayName)); c != 0 {
+		if c := strings.Compare(a.displayLower, b.displayLower); c != 0 {
 			return c
 		}
-		if c := strings.Compare(strings.ToLower(a.result.UniqueName), strings.ToLower(b.result.UniqueName)); c != 0 {
+		if c := strings.Compare(a.uniqueLower, b.uniqueLower); c != 0 {
 			return c
 		}
 		return strings.Compare(a.result.PrimaryMembershipID, b.result.PrimaryMembershipID)
@@ -278,10 +293,6 @@ func (s searchResultSet) ranked() ([]SearchResult, int) {
 }
 
 func userToSearchResult(u domain.User) SearchResult {
-	chars := u.Characters
-	if chars == nil {
-		chars = []domain.Character{}
-	}
 	uniqueName := strings.TrimSpace(u.UniqueName)
 	if uniqueName == "" {
 		uniqueName = strings.TrimSpace(u.DisplayName)
@@ -295,7 +306,7 @@ func userToSearchResult(u domain.User) SearchResult {
 		DisplayName:           u.DisplayName,
 		UniqueName:            uniqueName,
 		AlternateNames:        collectUserAlternateNames(u.Memberships),
-		Characters:            chars,
+		Characters:            u.Characters,
 	}
 }
 
@@ -307,7 +318,7 @@ func mergeSearchResults(a SearchResult, b SearchResult) SearchResult {
 	if out.UserID == "" && b.UserID != "" {
 		out.UserID = b.UserID
 	}
-	if out.Characters == nil && b.Characters != nil {
+	if len(out.Characters) == 0 && len(b.Characters) > 0 {
 		out.Characters = b.Characters
 	}
 	if out.PrimaryMembershipID == "" && b.PrimaryMembershipID != "" {

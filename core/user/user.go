@@ -13,21 +13,17 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
+const defaultBackgroundRefreshTimeout = 15 * time.Second
+
 type Service interface {
 	GetProfile(ctx context.Context, lookupID string) (domain.User, error)
 	GetUser(ctx context.Context, lookupID string) (domain.User, error)
-	GetByIDs(ctx context.Context, userIDs []string) ([]domain.User, error)
-	FindByPartyMembershipIDs(ctx context.Context, membershipIDs []string) ([]domain.User, error)
 	FindByCharacterIDs(ctx context.Context, characterIDs []string) ([]domain.User, error)
 	CreateUser(ctx context.Context, u domain.User) (domain.User, error)
 	GetMembershipType(ctx context.Context, userID string, membershipID string) (int64, error)
 	GetPrimaryMembership(ctx context.Context, userID string) (int64, int64, error)
-	BackfillCharacters(ctx context.Context, userID string) error
 	BackfillAllUsersCharacters(ctx context.Context) (BackfillResult, error)
-	UpdateCharacters(ctx context.Context, userID string, characters []domain.Character) error
 	UpdateSearchFields(ctx context.Context, userID string, displayName string, uniqueName string) error
-	GetAll(ctx context.Context) ([]domain.User, error)
-	GetByCharacterID(ctx context.Context, characterID string) (domain.User, bool, error)
 	Search(ctx context.Context, query string, page int) ([]SearchResult, bool, error)
 }
 
@@ -71,7 +67,7 @@ func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User,
 			u.Characters = chars
 			u.CharacterIDs = domain.CharacterIDsFrom(chars)
 			u.LastUpdatedCharacters = time.Now()
-			if updateErr := s.UpdateCharacters(ctx, u.ID, chars); updateErr != nil {
+			if updateErr := s.updateCharacters(ctx, u.ID, chars); updateErr != nil {
 				clog.WithGroupField(ctx, "userService.getProfile", "warning", fmt.Sprintf("failed to persist refreshed characters: %v", updateErr))
 			}
 		}
@@ -83,7 +79,9 @@ func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User,
 			userSnapshot := u
 			clog.Go(ctx, "update-user-characters-bg", func(bgCtx context.Context) error {
 				defer s.inFlightCharacterUpdates.Delete(userSnapshot.ID)
-				clog.WithGroupFields(bgCtx, "userService.refreshCharacters", clog.Fields{
+				refreshCtx, cancel := context.WithTimeout(bgCtx, defaultBackgroundRefreshTimeout)
+				defer cancel()
+				clog.WithGroupFields(refreshCtx, "userService.refreshCharacters", clog.Fields{
 					"userId":              userSnapshot.ID,
 					"primaryMembershipId": userSnapshot.PrimaryMembershipID,
 				})
@@ -91,15 +89,15 @@ func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User,
 				if err != nil {
 					return err
 				}
-				chars, err := s.characters.GetCharacters(bgCtx, pmID, mType)
+				chars, err := s.characters.GetCharacters(refreshCtx, pmID, mType)
 				if err != nil {
 					return err
 				}
 				if len(chars) == 0 {
-					clog.WithGroupField(bgCtx, "userService.refreshCharacters", "warning", "no characters found for user")
+					clog.WithGroupField(refreshCtx, "userService.refreshCharacters", "warning", "no characters found for user")
 					return nil
 				}
-				return s.UpdateCharacters(bgCtx, userSnapshot.ID, chars)
+				return s.updateCharacters(refreshCtx, userSnapshot.ID, chars)
 			})
 		}
 	}
@@ -118,22 +116,6 @@ func (s *service) GetUser(ctx context.Context, lookupID string) (domain.User, er
 	}
 	clog.WithGroupField(ctx, "userService.getUser", "userId", u.ID)
 	return u, nil
-}
-
-func (s *service) GetByIDs(ctx context.Context, userIDs []string) ([]domain.User, error) {
-	uniqueIDs := utils.UniqueTrimmedStrings(userIDs)
-	if s.store == nil || len(uniqueIDs) == 0 {
-		return []domain.User{}, nil
-	}
-	return s.store.GetByIDs(ctx, uniqueIDs)
-}
-
-func (s *service) FindByPartyMembershipIDs(ctx context.Context, membershipIDs []string) ([]domain.User, error) {
-	uniqueIDs := utils.UniqueTrimmedStrings(membershipIDs)
-	if s.store == nil || len(uniqueIDs) == 0 {
-		return []domain.User{}, nil
-	}
-	return s.store.FindByPartyMembershipIDs(ctx, uniqueIDs)
 }
 
 func (s *service) FindByCharacterIDs(ctx context.Context, characterIDs []string) ([]domain.User, error) {
@@ -204,17 +186,11 @@ func (s *service) GetPrimaryMembership(ctx context.Context, userID string) (int6
 	return pmID, membershipType, nil
 }
 
-func (s *service) BackfillCharacters(ctx context.Context, userID string) error {
-	clog.WithGroupField(ctx, "userService.backfillCharacters", "userId", userID)
-	u, err := s.GetUser(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("failed to fetch user: %w", err)
-	}
-	return s.backfillUserCharacters(ctx, u)
-}
-
 func (s *service) BackfillAllUsersCharacters(ctx context.Context) (BackfillResult, error) {
-	users, err := s.GetAll(ctx)
+	if s.store == nil {
+		return BackfillResult{}, nil
+	}
+	users, err := s.store.GetAll(ctx)
 	if err != nil {
 		return BackfillResult{}, err
 	}
@@ -254,7 +230,7 @@ func (s *service) backfillUserCharacters(ctx context.Context, u domain.User) err
 	return nil
 }
 
-func (s *service) UpdateCharacters(ctx context.Context, userID string, characters []domain.Character) error {
+func (s *service) updateCharacters(ctx context.Context, userID string, characters []domain.Character) error {
 	clog.WithGroupFields(ctx, "userService.updateCharacters", clog.Fields{
 		"userId":         userID,
 		"characterCount": len(characters),
@@ -267,38 +243,6 @@ func (s *service) UpdateCharacters(ctx context.Context, userID string, character
 		return fmt.Errorf("failed to update user characters: %w", err)
 	}
 	return nil
-}
-
-func (s *service) GetAll(ctx context.Context) ([]domain.User, error) {
-	if s.store == nil {
-		return []domain.User{}, nil
-	}
-	results, err := s.store.GetAll(ctx)
-	if err != nil {
-		return nil, err
-	}
-	clog.WithGroupField(ctx, "userService.getAll", "returnedCount", len(results))
-	return results, nil
-}
-
-func (s *service) GetByCharacterID(ctx context.Context, characterID string) (domain.User, bool, error) {
-	if characterID == "" || s.store == nil {
-		return domain.User{}, false, nil
-	}
-	clog.WithGroupField(ctx, "userService.getByCharacterId", "characterId", characterID)
-	u, found, err := s.store.GetByCharacterID(ctx, characterID)
-	if err != nil {
-		return domain.User{}, false, err
-	}
-	if !found {
-		clog.WithGroupField(ctx, "userService.getByCharacterId", "found", false)
-		return domain.User{}, false, nil
-	}
-	clog.WithGroupFields(ctx, "userService.getByCharacterId", clog.Fields{
-		"found":  true,
-		"userId": u.ID,
-	})
-	return u, true, nil
 }
 
 func (s *service) UpdateSearchFields(ctx context.Context, userID string, displayName string, uniqueName string) error {
