@@ -3,6 +3,8 @@ package activity
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
 	"oneTrick/set"
@@ -11,8 +13,15 @@ import (
 	"time"
 )
 
+const (
+	MinHistoryCount = 1
+	MaxHistoryCount = 30
+)
+
 var (
 	ErrInvalidActivityID  = domain.ErrInvalidActivityID
+	ErrInvalidQuery       = errors.New("invalid activity query")
+	ErrUserNotFound       = errors.New("user not found")
 	ErrActivityNotFound   = domain.ErrActivityNotFound
 	ErrDestinyUnavailable = domain.ErrDestinyUnavailable
 )
@@ -142,6 +151,20 @@ type MatchReport struct {
 	PostGameEntries []map[string]any
 }
 
+type ActivityHistoryQuery struct {
+	UserID       string
+	MembershipID string
+	CharacterID  string
+	Mode         ActivityQueryMode
+	Count        int64
+	Page         int64
+}
+
+type DetailedActivity struct {
+	Activity  ActivityInfo
+	Aggregate *Aggregate
+}
+
 // CarnageReport represents the live Post-Game Carnage Report returned by the Bungie gateway.
 type CarnageReport struct {
 	Period          time.Time
@@ -206,6 +229,7 @@ type ManifestLookup interface {
 
 type AggregateReader interface {
 	GetByActivityID(ctx context.Context, activityID string) (Aggregate, bool, error)
+	GetByActivityIDs(ctx context.Context, activityIDs []string) ([]Aggregate, error)
 }
 
 type SnapshotReader interface {
@@ -213,8 +237,62 @@ type SnapshotReader interface {
 }
 
 type UserLookup interface {
+	GetUser(ctx context.Context, lookupID string) (User, error)
 	FindByPartyMembershipIDs(ctx context.Context, membershipIDs []string) ([]User, error)
 	GetByIDs(ctx context.Context, userIDs []string) ([]User, error)
+}
+
+func (q ActivityHistoryQuery) Normalize() (ActivityHistoryQuery, error) {
+	normalized := ActivityHistoryQuery{
+		UserID:       strings.TrimSpace(q.UserID),
+		MembershipID: strings.TrimSpace(q.MembershipID),
+		CharacterID:  strings.TrimSpace(q.CharacterID),
+		Mode:         ActivityQueryMode(strings.TrimSpace(string(q.Mode))),
+		Count:        q.Count,
+		Page:         q.Page,
+	}
+	if normalized.UserID == "" {
+		return ActivityHistoryQuery{}, fmt.Errorf("%w: userId is required", ErrInvalidQuery)
+	}
+	if normalized.MembershipID == "" {
+		return ActivityHistoryQuery{}, fmt.Errorf("%w: membershipId is required", ErrInvalidQuery)
+	}
+	if _, err := strconv.ParseInt(normalized.MembershipID, 10, 64); err != nil {
+		return ActivityHistoryQuery{}, fmt.Errorf("%w: invalid membershipId: %v", ErrInvalidQuery, err)
+	}
+	if normalized.CharacterID == "" {
+		return ActivityHistoryQuery{}, fmt.Errorf("%w: characterId is required", ErrInvalidQuery)
+	}
+	if _, err := strconv.ParseInt(normalized.CharacterID, 10, 64); err != nil {
+		return ActivityHistoryQuery{}, fmt.Errorf("%w: invalid characterId: %v", ErrInvalidQuery, err)
+	}
+	if normalized.Count < MinHistoryCount || normalized.Count > MaxHistoryCount {
+		return ActivityHistoryQuery{}, fmt.Errorf("%w: count must be between %d and %d", ErrInvalidQuery, MinHistoryCount, MaxHistoryCount)
+	}
+	if normalized.Page < 0 {
+		return ActivityHistoryQuery{}, fmt.Errorf("%w: page must be >= 0", ErrInvalidQuery)
+	}
+	if normalized.Mode == "" {
+		normalized.Mode = domain.ActivityQueryAllPvP
+	}
+	switch normalized.Mode {
+	case domain.ActivityQueryAllPvP,
+		domain.ActivityQueryCompetitive,
+		domain.ActivityQueryQuickplay,
+		domain.ActivityQueryIronBanner:
+	default:
+		return ActivityHistoryQuery{}, fmt.Errorf("%w: unsupported mode %q", ErrInvalidQuery, normalized.Mode)
+	}
+	return normalized, nil
+}
+
+func (u User) MembershipTypeFor(membershipID string) (int64, bool) {
+	for _, m := range u.Memberships {
+		if m.ID == membershipID && m.Type > 0 {
+			return m.Type, true
+		}
+	}
+	return 0, false
 }
 
 func (l SnapshotLink) ActiveConfidenceLevel(snapshotID string) ConfidenceLevel {

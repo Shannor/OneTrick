@@ -318,4 +318,48 @@ func TestActivityHistoryGateway(t *testing.T) {
 	if got[0].Mode != "Iron Banner Tribute" || got[0].EstimatedGameMode != "ironBanner" || got[0].ActivityIcon != "https://www.bungie.net/icons/ib.png" {
 		t.Fatalf("unexpected ActivityInfo: %+v", got[0])
 	}
+
+	t.Run("maps all activity query modes", func(t *testing.T) {
+		for mode, want := range map[domain.ActivityQueryMode]int32{
+			domain.ActivityQueryAllPvP:      int32(bungie.CurrentActivityModeTypeAllPvP),
+			domain.ActivityQueryCompetitive: int32(bungie.CurrentActivityModeTypePvPCompetitive),
+			domain.ActivityQueryQuickplay:   int32(bungie.CurrentActivityModeTypePvPQuickplay),
+			domain.ActivityQueryIronBanner:  int32(bungie.CurrentActivityModeTypeIronBanner),
+		} {
+			if _, err := gw.GetActivityHistory(context.Background(), "12345", 3, "67890", mode, 10, 0); err != nil {
+				t.Fatalf("mode %q failed: %v", mode, err)
+			}
+			if cli.capturedMode != want {
+				t.Fatalf("mode %q: expected Bungie mode %d, got %d", mode, want, cli.capturedMode)
+			}
+		}
+	})
+
+	t.Run("maps HTTP 503 and ErrorCode 5 to domain.ErrDestinyUnavailable", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			resp *bungie.Destiny2GetActivityHistoryResponse
+		}{
+			{
+				name: "HTTP 503",
+				resp: &bungie.Destiny2GetActivityHistoryResponse{
+					HTTPResponse: &http.Response{StatusCode: http.StatusServiceUnavailable},
+				},
+			},
+			{
+				name: "ErrorCode 5",
+				resp: &bungie.Destiny2GetActivityHistoryResponse{
+					HTTPResponse: &http.Response{StatusCode: http.StatusOK},
+					JSON200:      &bungie.DestinyActivityHistoryResults{ErrorCode: new(int32(5))},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				outageGW := NewActivityHistoryGateway(&fakeCarnageBungieClient{activityResp: tc.resp}, manifest)
+				if _, err := outageGW.GetActivityHistory(context.Background(), "12345", 3, "67890", domain.ActivityQueryAllPvP, 10, 0); !errors.Is(err, domain.ErrDestinyUnavailable) {
+					t.Fatalf("expected domain.ErrDestinyUnavailable, got %v", err)
+				}
+			})
+		}
+	})
 }

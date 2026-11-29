@@ -23,6 +23,7 @@ package activity
 import (
 	"context"
 	"errors"
+	"fmt"
 	"oneTrick/api"
 	coreactivity "oneTrick/core/activity"
 	"oneTrick/ptr"
@@ -51,6 +52,21 @@ func (a aggregateReaderAdapter) GetByActivityID(ctx context.Context, activityID 
 		return coreactivity.Aggregate{}, false, nil
 	}
 	return toCoreAggregate(*agg), true, nil
+}
+
+func (a aggregateReaderAdapter) GetByActivityIDs(ctx context.Context, activityIDs []string) ([]coreactivity.Aggregate, error) {
+	if len(activityIDs) == 0 {
+		return []coreactivity.Aggregate{}, nil
+	}
+	aggs, err := a.svc.GetAggregatesByActivity(ctx, activityIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]coreactivity.Aggregate, 0, len(aggs))
+	for _, agg := range aggs {
+		out = append(out, toCoreAggregate(agg))
+	}
+	return out, nil
 }
 
 func toCoreAggregate(agg api.Aggregate) coreactivity.Aggregate {
@@ -368,6 +384,20 @@ func NewUserLookup(svc user.Service) coreactivity.UserLookup {
 	return userLookupAdapter{svc: svc}
 }
 
+func (u userLookupAdapter) GetUser(ctx context.Context, lookupID string) (coreactivity.User, error) {
+	found, err := u.svc.GetUser(ctx, lookupID)
+	if err != nil {
+		if errors.Is(err, user.NotFound) {
+			return coreactivity.User{}, fmt.Errorf("%w: %w", coreactivity.ErrUserNotFound, err)
+		}
+		return coreactivity.User{}, err
+	}
+	if found == nil {
+		return coreactivity.User{}, coreactivity.ErrUserNotFound
+	}
+	return toCoreUser(*found), nil
+}
+
 func (u userLookupAdapter) FindByPartyMembershipIDs(ctx context.Context, membershipIDs []string) ([]coreactivity.User, error) {
 	if len(membershipIDs) == 0 {
 		return []coreactivity.User{}, nil
@@ -390,27 +420,31 @@ func (u userLookupAdapter) GetByIDs(ctx context.Context, userIDs []string) ([]co
 	return toCoreUsers(users), nil
 }
 
+func toCoreUser(u user.User) coreactivity.User {
+	memberships := make([]coreactivity.Membership, 0, len(u.Memberships))
+	for _, m := range u.Memberships {
+		memberships = append(memberships, coreactivity.Membership{
+			ID:          m.ID,
+			Type:        m.Type,
+			DisplayName: m.DisplayName,
+		})
+	}
+	return coreactivity.User{
+		ID:                  u.ID,
+		MemberID:            u.MemberID,
+		PrimaryMembershipID: u.PrimaryMembershipID,
+		UniqueName:          u.UniqueName,
+		DisplayName:         u.DisplayName,
+		Memberships:         memberships,
+		CreatedAt:           u.CreatedAt,
+		CharacterIDs:        u.CharacterIDs,
+	}
+}
+
 func toCoreUsers(users []user.User) []coreactivity.User {
 	out := make([]coreactivity.User, 0, len(users))
 	for _, u := range users {
-		memberships := make([]coreactivity.Membership, 0, len(u.Memberships))
-		for _, m := range u.Memberships {
-			memberships = append(memberships, coreactivity.Membership{
-				ID:          m.ID,
-				Type:        m.Type,
-				DisplayName: m.DisplayName,
-			})
-		}
-		out = append(out, coreactivity.User{
-			ID:                  u.ID,
-			MemberID:            u.MemberID,
-			PrimaryMembershipID: u.PrimaryMembershipID,
-			UniqueName:          u.UniqueName,
-			DisplayName:         u.DisplayName,
-			Memberships:         memberships,
-			CreatedAt:           u.CreatedAt,
-			CharacterIDs:        u.CharacterIDs,
-		})
+		out = append(out, toCoreUser(u))
 	}
 	return out
 }
