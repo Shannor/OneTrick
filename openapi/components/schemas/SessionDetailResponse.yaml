@@ -1,0 +1,26 @@
+type: object
+required:
+  - session
+  - matches
+  - loadouts
+  - companionLoadouts
+  - participants
+properties:
+  session:
+    $ref: ./Session.yaml
+  matches:
+    type: array
+    items:
+      $ref: ./SessionMatch.yaml
+  loadouts:
+    type: object
+    additionalProperties:
+      $ref: ./SessionLoadout.yaml
+  companionLoadouts:
+    type: object
+    additionalProperties:
+      $ref: ./SessionCompanionLoadout.yaml
+  participants:
+    type: object
+    additionalProperties:
+      $ref: ./SessionParticipant.yaml

@@ -1,0 +1,25 @@
+type: object
+required:
+  - characterId
+  - hasPerformance
+  - kills
+  - deaths
+  - assists
+properties:
+  characterId:
+    type: string
+    x-go-name: CharacterID
+  sessionId:
+    type: string
+    x-go-name: SessionID
+  snapshotId:
+    type: string
+    x-go-name: SnapshotID
+  hasPerformance:
+    type: boolean
+  kills:
+    type: integer
+  deaths:
+    type: integer
+  assists:
+    type: integer

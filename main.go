@@ -10,6 +10,7 @@ import (
 	firestoredriven "oneTrick/adapters/driven/firestore"
 	fireteamdriven "oneTrick/adapters/driven/fireteam"
 	telemetrydriven "oneTrick/adapters/driven/telemetry"
+	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/clients/gcp"
 	"oneTrick/core/activity"
@@ -131,6 +132,7 @@ func main() {
 	r.Use(logger.CanonicalLogger())
 	r.Use(logger.SlogRecovery())
 	r.Use(cors.Default())
+	r.Use(httpadapter.GzipMiddleware(httpadapter.DefaultGzipMinSize))
 
 	r.GET("/openapi", func(c *gin.Context) {
 		c.Header("Content-Type", "application/json")

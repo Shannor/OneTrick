@@ -1,12 +1,15 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/core/activity"
 	"oneTrick/core/domain"
@@ -595,6 +598,8 @@ type mockSessionAggregatesService struct {
 	getErr            error
 	aggResult         session.SessionAggregatesResult
 	aggErr            error
+	detailResult      session.SessionDetailResult
+	detailErr         error
 	capturedDryRun    bool
 	backfillCalled    bool
 	backfillResult    session.BackfillSessionSummariesResult
@@ -615,6 +620,14 @@ func (m *mockSessionAggregatesService) GetSessionAggregates(_ context.Context, s
 		return session.SessionAggregatesResult{}, m.aggErr
 	}
 	return m.aggResult, nil
+}
+
+func (m *mockSessionAggregatesService) GetSessionDetail(_ context.Context, sessionID string) (session.SessionDetailResult, error) {
+	m.capturedSessionID = sessionID
+	if m.detailErr != nil {
+		return session.SessionDetailResult{}, m.detailErr
+	}
+	return m.detailResult, nil
 }
 
 func (m *mockSessionAggregatesService) BackfillSessionSummaries(_ context.Context, dryRun bool) (session.BackfillSessionSummariesResult, error) {
@@ -722,14 +735,14 @@ func TestGetSessionAggregatesHandler(t *testing.T) {
 		if svcMock.capturedSessionID != "ses-1" {
 			t.Fatalf("expected sessionID ses-1 forwarded, got %q", svcMock.capturedSessionID)
 		}
-		jsonResp, ok := resp.(api.GetSessionAggregates200JSONResponse)
+		jsonResp, ok := resp.(httpadapter.CachedSessionAggregates200JSONResponse)
 		if !ok {
-			t.Fatalf("expected GetSessionAggregates200JSONResponse, got: %T", resp)
+			t.Fatalf("expected CachedSessionAggregates200JSONResponse, got %T", resp)
 		}
-		if len(jsonResp.Aggregates) != 1 || len(jsonResp.Snapshots) != 2 || len(jsonResp.Participants) != 1 {
-			t.Fatalf("unexpected response payload: %+v", jsonResp)
+		if len(jsonResp.Body.Aggregates) != 1 || len(jsonResp.Body.Snapshots) != 2 || len(jsonResp.Body.Participants) != 1 {
+			t.Fatalf("unexpected response payload: %+v", jsonResp.Body)
 		}
-		p := jsonResp.Participants["char-b"]
+		p := jsonResp.Body.Participants["char-b"]
 		if p.UserID != "user-b" || p.DisplayName != "Bravo#2222" || p.Class == nil || *p.Class != "Hunter" {
 			t.Fatalf("unexpected participant DTO: %+v", p)
 		}
@@ -751,6 +764,76 @@ func TestGetSessionAggregatesHandler(t *testing.T) {
 			t.Fatalf("unexpected err: %v", err)
 		}
 		if _, ok := resp.(api.GetSessionAggregates500JSONResponse); !ok {
+			t.Fatalf("expected 500 response, got %T", resp)
+		}
+	})
+}
+
+func TestGetSessionDetailHandler(t *testing.T) {
+	t.Run("returns 200 with ETag and 304 on conditional revalidation for completed sessions", func(t *testing.T) {
+		svcMock := &mockSessionAggregatesService{
+			detailResult: session.SessionDetailResult{
+				Session: api.Session{ID: "ses-1", UserID: "user-a", CharacterID: "char-a"},
+				Matches: []session.SessionMatch{{ID: "agg-1", ActivityID: "act-1", HasPerformance: true, Kills: 20, Deaths: 10, Won: true}},
+				Loadouts: map[string]session.SessionLoadout{
+					"snap-a": {ID: "snap-a", Name: "Main", CharacterID: "char-a"},
+				},
+				CompanionLoadouts: map[string]session.SessionCompanionLoadout{},
+				Participants:      map[string]session.SessionParticipant{},
+				Cacheable:         true,
+			},
+		}
+		server := Server{SessionService: svcMock}
+
+		resp, err := server.GetSessionDetail(context.Background(), api.GetSessionDetailRequestObject{
+			SessionId: "ses-1",
+		})
+		if err != nil {
+			t.Fatalf("expected GetSessionDetail to succeed, got: %v", err)
+		}
+		if svcMock.capturedSessionID != "ses-1" {
+			t.Fatalf("expected sessionID ses-1 forwarded, got %q", svcMock.capturedSessionID)
+		}
+		okResp, ok := resp.(httpadapter.CachedSessionDetail200JSONResponse)
+		if !ok {
+			t.Fatalf("expected CachedSessionDetail200JSONResponse, got %T", resp)
+		}
+		if okResp.Headers.ETag == "" || okResp.Headers.CacheControl != httpadapter.SessionCompletedCacheControl {
+			t.Fatalf("unexpected cache headers: %+v", okResp.Headers)
+		}
+		if okResp.Body.Session.ID != "ses-1" || len(okResp.Body.Matches) != 1 || len(okResp.Body.Loadouts) != 1 {
+			t.Fatalf("unexpected detail body: %+v", okResp.Body)
+		}
+
+		etag := okResp.Headers.ETag
+		revalResp, err := server.GetSessionDetail(context.Background(), api.GetSessionDetailRequestObject{
+			SessionId: "ses-1",
+			Params:    api.GetSessionDetailParams{IfNoneMatch: &etag},
+		})
+		if err != nil {
+			t.Fatalf("expected conditional GetSessionDetail to succeed, got: %v", err)
+		}
+		if _, ok := revalResp.(api.GetSessionDetail304Response); !ok {
+			t.Fatalf("expected GetSessionDetail304Response, got %T", revalResp)
+		}
+	})
+
+	t.Run("maps ErrNotFound to 404 and unexpected error to 500", func(t *testing.T) {
+		serverNotFound := Server{SessionService: &mockSessionAggregatesService{detailErr: session.ErrNotFound}}
+		resp, err := serverNotFound.GetSessionDetail(context.Background(), api.GetSessionDetailRequestObject{SessionId: "missing"})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if _, ok := resp.(api.GetSessionDetail404JSONResponse); !ok {
+			t.Fatalf("expected 404 response, got %T", resp)
+		}
+
+		serverErr := Server{SessionService: &mockSessionAggregatesService{detailErr: errors.New("boom")}}
+		resp, err = serverErr.GetSessionDetail(context.Background(), api.GetSessionDetailRequestObject{SessionId: "ses-err"})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if _, ok := resp.(api.GetSessionDetail500JSONResponse); !ok {
 			t.Fatalf("expected 500 response, got %T", resp)
 		}
 	})
@@ -1308,13 +1391,13 @@ func TestGetSessionAggregatesEmptySession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected nil error for session with no aggregates, got %v", err)
 	}
-	okResp, ok := resp.(api.GetSessionAggregates200JSONResponse)
+	okResp, ok := resp.(httpadapter.CachedSessionAggregates200JSONResponse)
 	if !ok {
-		t.Fatalf("expected GetSessionAggregates200JSONResponse, got %T", resp)
+		t.Fatalf("expected CachedSessionAggregates200JSONResponse, got %T", resp)
 	}
-	if okResp.Aggregates == nil || okResp.Snapshots == nil || okResp.Participants == nil ||
-		len(okResp.Aggregates) != 0 || len(okResp.Snapshots) != 0 || len(okResp.Participants) != 0 {
-		t.Fatalf("expected non-nil empty aggregates, snapshots, and participants, got %+v", okResp)
+	if okResp.Body.Aggregates == nil || okResp.Body.Snapshots == nil || okResp.Body.Participants == nil ||
+		len(okResp.Body.Aggregates) != 0 || len(okResp.Body.Snapshots) != 0 || len(okResp.Body.Participants) != 0 {
+		t.Fatalf("expected non-nil empty aggregates, snapshots, and participants, got %+v", okResp.Body)
 	}
 }
 
@@ -2908,3 +2991,154 @@ func TestGetActivityHandler(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionDetailHTTPEndToEnd(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	swagger, err := api.GetSwagger()
+	if err != nil {
+		t.Fatalf("failed to load swagger: %v", err)
+	}
+	swagger.Servers = nil
+
+	newRouter := func(detail session.SessionDetailResult) *gin.Engine {
+		r := gin.New()
+		r.ContextWithFallback = true
+		r.Use(logger.CanonicalLogger())
+		r.Use(httpadapter.GzipMiddleware(httpadapter.DefaultGzipMinSize))
+		r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
+			ErrorHandler: logger.GinValidationErrorHandler,
+			Options: openapi3filter.Options{
+				AuthenticationFunc: validator.Authenticate,
+			},
+		}))
+		srv := Server{SessionService: &mockSessionAggregatesService{detailResult: detail}}
+		h := api.NewStrictHandler(srv, []api.StrictMiddlewareFunc{
+			logger.GinStrictMiddleware[api.StrictHandlerFunc],
+		})
+		api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
+			ErrorHandler: logger.GinParamErrorHandler,
+		})
+		return r
+	}
+
+	// Build enough matches to comfortably exceed the 1 KB gzip threshold.
+	matches := make([]session.SessionMatch, 12)
+	for i := range matches {
+		matches[i] = session.SessionMatch{
+			ID:                fmt.Sprintf("agg-%02d", i),
+			ActivityID:        fmt.Sprintf("17000000000%02d", i),
+			SnapshotID:        "snap-owner-1",
+			Period:            time.Date(2026, 4, 1, 20, i, 0, 0, time.UTC),
+			Location:          "Endless Vale",
+			Activity:          "Trials of Osiris",
+			Mode:              "Trials of Osiris",
+			EstimatedGameMode: "trials",
+			HasPerformance:    true,
+			Kills:             14,
+			Deaths:            7,
+			Assists:           5,
+			Won:               i%2 == 0,
+			ConfidenceLevel:   string(api.HighConfidenceLevel),
+		}
+	}
+
+	t.Run("compresses cacheable 200 response and returns uncompressed 304 on matching If-None-Match", func(t *testing.T) {
+		router := newRouter(session.SessionDetailResult{
+			Session:           api.Session{ID: "ses-settled", UserID: "user-1", CharacterID: "char-1"},
+			Matches:           matches,
+			Loadouts:          map[string]session.SessionLoadout{"snap-owner-1": {ID: "snap-owner-1", Name: "Trials Solar", CharacterID: "char-1"}},
+			CompanionLoadouts: map[string]session.SessionCompanionLoadout{},
+			Participants:      map[string]session.SessionParticipant{"user-1": {UserID: "user-1", DisplayName: "Guardian"}},
+			Cacheable:         true,
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/sessions/ses-settled/detail", nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		if got := w.Header().Get("Content-Encoding"); got != "gzip" {
+			t.Fatalf("expected Content-Encoding: gzip, got %q", got)
+		}
+		if got := w.Header().Get("Vary"); !strings.Contains(got, "Accept-Encoding") {
+			t.Fatalf("expected Vary to contain Accept-Encoding, got %q", got)
+		}
+		if got := w.Header().Get("Cache-Control"); got != httpadapter.SessionCompletedCacheControl {
+			t.Fatalf("expected Cache-Control %q, got %q", httpadapter.SessionCompletedCacheControl, got)
+		}
+		etag := w.Header().Get("ETag")
+		if !strings.HasPrefix(etag, `W/"`) {
+			t.Fatalf("expected weak ETag, got %q", etag)
+		}
+
+		gzr, err := gzip.NewReader(w.Body)
+		if err != nil {
+			t.Fatalf("failed to open gzip reader: %v", err)
+		}
+		raw, err := io.ReadAll(gzr)
+		_ = gzr.Close()
+		if err != nil {
+			t.Fatalf("failed to gunzip body: %v", err)
+		}
+		var decoded api.SessionDetailResponse
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("failed to unmarshal SessionDetailResponse: %v", err)
+		}
+		if decoded.Session.ID != "ses-settled" || len(decoded.Matches) != len(matches) {
+			t.Fatalf("unexpected decoded payload: session=%q matches=%d", decoded.Session.ID, len(decoded.Matches))
+		}
+
+		revalReq := httptest.NewRequest(http.MethodGet, "/sessions/ses-settled/detail", nil)
+		revalReq.Header.Set("Accept-Encoding", "gzip")
+		revalReq.Header.Set("If-None-Match", etag)
+		revalW := httptest.NewRecorder()
+		router.ServeHTTP(revalW, revalReq)
+
+		if revalW.Code != http.StatusNotModified {
+			t.Fatalf("expected 304 Not Modified, got %d", revalW.Code)
+		}
+		if revalW.Body.Len() != 0 {
+			t.Fatalf("expected empty 304 body, got %d bytes", revalW.Body.Len())
+		}
+		if got := revalW.Header().Get("Content-Encoding"); got != "" {
+			t.Fatalf("expected no Content-Encoding on 304, got %q", got)
+		}
+		if got := revalW.Header().Get("ETag"); got != etag {
+			t.Fatalf("expected matching ETag %q on 304, got %q", etag, got)
+		}
+		if got := revalW.Header().Get("Cache-Control"); got != httpadapter.SessionCompletedCacheControl {
+			t.Fatalf("expected Cache-Control %q on 304, got %q", httpadapter.SessionCompletedCacheControl, got)
+		}
+	})
+
+	t.Run("omits ETag and sets no-store for non-cacheable sessions even with If-None-Match", func(t *testing.T) {
+		router := newRouter(session.SessionDetailResult{
+			Session:           api.Session{ID: "ses-pending", UserID: "user-1", CharacterID: "char-1"},
+			Matches:           matches[:2],
+			Loadouts:          map[string]session.SessionLoadout{},
+			CompanionLoadouts: map[string]session.SessionCompanionLoadout{},
+			Participants:      map[string]session.SessionParticipant{},
+			Cacheable:         false,
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/sessions/ses-pending/detail", nil)
+		req.Header.Set("If-None-Match", "*")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 for non-cacheable session, got %d", w.Code)
+		}
+		if got := w.Header().Get("Cache-Control"); got != httpadapter.SessionUncacheableCacheControl {
+			t.Fatalf("expected Cache-Control %q, got %q", httpadapter.SessionUncacheableCacheControl, got)
+		}
+		if _, hasETag := w.Header()["Etag"]; hasETag {
+			t.Fatalf("expected ETag header to be omitted for non-cacheable session, got %q", w.Header().Get("ETag"))
+		}
+	})
+}
+

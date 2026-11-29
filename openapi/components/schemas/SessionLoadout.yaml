@@ -1,0 +1,26 @@
+type: object
+required:
+  - id
+  - name
+  - characterId
+  - weapons
+  - stats
+properties:
+  id:
+    type: string
+    x-go-name: ID
+  name:
+    type: string
+  characterId:
+    type: string
+    x-go-name: CharacterID
+  subclass:
+    $ref: ./SessionSubclass.yaml
+  weapons:
+    type: array
+    items:
+      $ref: ./SessionLoadoutWeapon.yaml
+  stats:
+    type: array
+    items:
+      $ref: ./SessionClassStat.yaml

@@ -658,7 +658,24 @@ func (s Server) GetSessionAggregates(ctx context.Context, request api.GetSession
 	if err != nil {
 		return httpadapter.ToAPISessionAggregatesError(err), nil
 	}
-	return httpadapter.ToAPISessionAggregatesResponse(result), nil
+	resp, err := httpadapter.ToAPISessionAggregatesResponse(result, request.Params.IfNoneMatch)
+	if err != nil {
+		return httpadapter.ToAPISessionAggregatesError(err), nil
+	}
+	return resp, nil
+}
+
+func (s Server) GetSessionDetail(ctx context.Context, request api.GetSessionDetailRequestObject) (api.GetSessionDetailResponseObject, error) {
+	clog.WithGroupField(ctx, "request", "sessionId", request.SessionId)
+	result, err := s.SessionService.GetSessionDetail(ctx, request.SessionId)
+	if err != nil {
+		return httpadapter.ToAPISessionDetailError(err), nil
+	}
+	resp, err := httpadapter.ToAPISessionDetailResponse(result, request.Params.IfNoneMatch)
+	if err != nil {
+		return httpadapter.ToAPISessionDetailError(err), nil
+	}
+	return resp, nil
 }
 
 func (s Server) GetSnapshot(ctx context.Context, request api.GetSnapshotRequestObject) (api.GetSnapshotResponseObject, error) {

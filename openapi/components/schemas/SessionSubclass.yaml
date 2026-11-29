@@ -1,0 +1,14 @@
+type: object
+required:
+  - itemHash
+  - name
+properties:
+  itemHash:
+    type: integer
+    format: int64
+  name:
+    type: string
+  icon:
+    type: string
+  super:
+    $ref: ./Socket.yaml

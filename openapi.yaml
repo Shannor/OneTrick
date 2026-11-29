@@ -1370,9 +1370,24 @@ paths:
           schema:
             type: string
             x-go-name: sessionID
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+            x-go-name: IfNoneMatch
       responses:
         '200':
           description: Array of aggregates
+          headers:
+            Cache-Control:
+              description: Caching directive for this session response
+              schema:
+                type: string
+            ETag:
+              description: Weak entity tag emitted for completed, comp-finalized sessions
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -1394,6 +1409,73 @@ paths:
                     type: object
                     additionalProperties:
                       $ref: '#/components/schemas/SessionParticipant'
+        '304':
+          description: Not Modified
+          headers:
+            Cache-Control:
+              description: Caching directive for this session response
+              schema:
+                type: string
+            ETag:
+              description: Weak entity tag for the cached completed session
+              schema:
+                type: string
+        '404':
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+  /sessions/{sessionId}/detail:
+    get:
+      operationId: GetSessionDetail
+      description: Returns a slim, session-scoped read model containing the session metadata, per-match stats and verified fireteam companions, slim owner loadouts, companion loadout previews, and participant metadata.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            x-go-name: sessionID
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+            x-go-name: IfNoneMatch
+      responses:
+        '200':
+          description: Slim session detail payload
+          headers:
+            Cache-Control:
+              description: Caching directive for this session response
+              schema:
+                type: string
+            ETag:
+              description: Weak entity tag emitted for completed, comp-finalized sessions
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionDetailResponse'
+        '304':
+          description: Not Modified
+          headers:
+            Cache-Control:
+              description: Caching directive for this session response
+              schema:
+                type: string
+            ETag:
+              description: Weak entity tag for the cached completed session
+              schema:
+                type: string
         '404':
           description: Session not found
           content:
@@ -3495,6 +3577,261 @@ components:
         emblemUrl:
           type: string
           x-go-name: EmblemURL
+    SessionMatchCompanion:
+      type: object
+      required:
+        - characterId
+        - hasPerformance
+        - kills
+        - deaths
+        - assists
+      properties:
+        characterId:
+          type: string
+          x-go-name: CharacterID
+        sessionId:
+          type: string
+          x-go-name: SessionID
+        snapshotId:
+          type: string
+          x-go-name: SnapshotID
+        hasPerformance:
+          type: boolean
+        kills:
+          type: integer
+        deaths:
+          type: integer
+        assists:
+          type: integer
+    SessionMatch:
+      type: object
+      required:
+        - id
+        - activityId
+        - period
+        - location
+        - activity
+        - imageUrl
+        - activityIcon
+        - isPrivate
+        - hasPerformance
+        - kills
+        - deaths
+        - assists
+        - won
+        - companions
+      properties:
+        id:
+          type: string
+          x-go-name: ID
+        activityId:
+          type: string
+          x-go-name: ActivityID
+        period:
+          type: string
+          format: date-time
+        location:
+          type: string
+        activity:
+          type: string
+        mode:
+          type: string
+        estimatedGameMode:
+          $ref: '#/components/schemas/GameMode'
+        imageUrl:
+          type: string
+          x-go-name: ImageURL
+        activityIcon:
+          type: string
+        isPrivate:
+          type: boolean
+        hasPerformance:
+          type: boolean
+        kills:
+          type: integer
+        deaths:
+          type: integer
+        assists:
+          type: integer
+        won:
+          type: boolean
+        snapshotId:
+          type: string
+          x-go-name: SnapshotID
+        confidenceLevel:
+          $ref: '#/components/schemas/ConfidenceLevel'
+        companions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionMatchCompanion'
+    SessionSubclass:
+      type: object
+      required:
+        - itemHash
+        - name
+      properties:
+        itemHash:
+          type: integer
+          format: int64
+        name:
+          type: string
+        icon:
+          type: string
+        super:
+          $ref: '#/components/schemas/Socket'
+    CatalystState:
+      type: string
+      enum:
+        - none
+        - empty
+        - active
+      x-enum-varnames:
+        - CatalystStateNone
+        - CatalystStateEmpty
+        - CatalystStateActive
+    SessionLoadoutWeapon:
+      type: object
+      required:
+        - bucketHash
+        - itemHash
+        - instanceId
+        - name
+        - tierType
+        - isEnhanced
+        - catalystState
+        - sockets
+      properties:
+        bucketHash:
+          type: integer
+          format: int64
+        itemHash:
+          type: integer
+          format: int64
+        instanceId:
+          type: string
+          x-go-name: InstanceID
+        name:
+          type: string
+        icon:
+          type: string
+        itemTypeDisplayName:
+          type: string
+        tierType:
+          type: integer
+          format: int32
+        tierTypeName:
+          type: string
+        isEnhanced:
+          type: boolean
+        catalystState:
+          $ref: '#/components/schemas/CatalystState'
+        sockets:
+          type: array
+          items:
+            $ref: '#/components/schemas/Socket'
+    SessionClassStat:
+      type: object
+      required:
+        - name
+        - value
+      properties:
+        name:
+          type: string
+        value:
+          type: integer
+    SessionLoadout:
+      type: object
+      required:
+        - id
+        - name
+        - characterId
+        - weapons
+        - stats
+      properties:
+        id:
+          type: string
+          x-go-name: ID
+        name:
+          type: string
+        characterId:
+          type: string
+          x-go-name: CharacterID
+        subclass:
+          $ref: '#/components/schemas/SessionSubclass'
+        weapons:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionLoadoutWeapon'
+        stats:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionClassStat'
+    SessionSubclassPreview:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+        icon:
+          type: string
+    SessionWeaponPreview:
+      type: object
+      required:
+        - itemHash
+        - name
+        - isEnhanced
+        - hasActiveCatalyst
+      properties:
+        itemHash:
+          type: integer
+          format: int64
+        name:
+          type: string
+        icon:
+          type: string
+        isEnhanced:
+          type: boolean
+        hasActiveCatalyst:
+          type: boolean
+    SessionCompanionLoadout:
+      type: object
+      required:
+        - weapons
+      properties:
+        subclass:
+          $ref: '#/components/schemas/SessionSubclassPreview'
+        weapons:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionWeaponPreview'
+    SessionDetailResponse:
+      type: object
+      required:
+        - session
+        - matches
+        - loadouts
+        - companionLoadouts
+        - participants
+      properties:
+        session:
+          $ref: '#/components/schemas/Session'
+        matches:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionMatch'
+        loadouts:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/SessionLoadout'
+        companionLoadouts:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/SessionCompanionLoadout'
+        participants:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/SessionParticipant'
     SessionTickResponse:
       type: object
       description: Summary counters and runtime metrics from a session tick execution

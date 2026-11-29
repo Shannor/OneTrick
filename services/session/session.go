@@ -53,6 +53,7 @@ type Service interface {
 	ComputeSessionSummary(ctx context.Context, ses api.Session) (*api.SessionSummary, error)
 	UpdateSessionSummary(ctx context.Context, sessionID string, summary *api.SessionSummary) error
 	GetSessionAggregates(ctx context.Context, sessionID string) (SessionAggregatesResult, error)
+	GetSessionDetail(ctx context.Context, sessionID string) (SessionDetailResult, error)
 	BackfillSessionSummaries(ctx context.Context, dryRun bool) (BackfillSessionSummariesResult, error)
 	CleanupEmptyCompleted(ctx context.Context, dryRun bool) (int, error)
 	RunTick(ctx context.Context, opts TickOptions) (*api.SessionTickResponse, error)

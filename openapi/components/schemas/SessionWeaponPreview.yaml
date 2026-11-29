@@ -1,0 +1,18 @@
+type: object
+required:
+  - itemHash
+  - name
+  - isEnhanced
+  - hasActiveCatalyst
+properties:
+  itemHash:
+    type: integer
+    format: int64
+  name:
+    type: string
+  icon:
+    type: string
+  isEnhanced:
+    type: boolean
+  hasActiveCatalyst:
+    type: boolean
