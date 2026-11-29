@@ -17,7 +17,6 @@ type sessionHydration struct {
 	ownerSnapIDs     []string
 	companionSnapIDs []string
 	verifiedByAgg    [][]verifiedCompanionLink
-	cacheable        bool
 }
 
 func (s service) loadSessionHydration(ctx context.Context, sessionID string, logGroup string) (sessionHydration, error) {
@@ -30,21 +29,18 @@ func (s service) loadSessionHydration(ctx context.Context, sessionID string, log
 	if ses.ID == "" {
 		ses.ID = sessionID
 	}
-	cacheable := IsSessionCacheable(*ses, s.now())
 
 	if len(ses.AggregateIDs) == 0 {
 		clog.WithGroupFields(ctx, logGroup, clog.Fields{
 			"aggregateCount":   0,
 			"snapshotCount":    0,
 			"participantCount": 0,
-			"cacheable":        cacheable,
 		})
 		return sessionHydration{
 			session:      *ses,
 			aggregates:   []api.Aggregate{},
 			snapshots:    map[string]api.CharacterSnapshot{},
 			participants: map[string]SessionParticipant{},
-			cacheable:    cacheable,
 		}, nil
 	}
 	if s.aggregateService == nil {
@@ -135,7 +131,6 @@ func (s service) loadSessionHydration(ctx context.Context, sessionID string, log
 		"aggregateCount":   len(aggregates),
 		"snapshotCount":    len(snapshotByID),
 		"participantCount": len(participants),
-		"cacheable":        cacheable,
 	})
 
 	return sessionHydration{
@@ -146,7 +141,6 @@ func (s service) loadSessionHydration(ctx context.Context, sessionID string, log
 		ownerSnapIDs:     ownerSnapSet.ToSlice(),
 		companionSnapIDs: companionSnapSet.ToSlice(),
 		verifiedByAgg:    verifiedByAgg,
-		cacheable:        cacheable,
 	}, nil
 }
 
@@ -160,6 +154,5 @@ func (s service) GetSessionAggregates(ctx context.Context, sessionID string) (Se
 		Aggregates:   hydrated.aggregates,
 		Snapshots:    hydrated.snapshots,
 		Participants: hydrated.participants,
-		Cacheable:    hydrated.cacheable,
 	}, nil
 }

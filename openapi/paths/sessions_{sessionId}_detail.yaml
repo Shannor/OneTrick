@@ -11,39 +11,13 @@ get:
       schema:
         type: string
         x-go-name: sessionID
-    - name: If-None-Match
-      in: header
-      required: false
-      schema:
-        type: string
-        x-go-name: IfNoneMatch
   responses:
     '200':
       description: Slim session detail payload
-      headers:
-        Cache-Control:
-          description: Caching directive for this session response
-          schema:
-            type: string
-        ETag:
-          description: Weak entity tag emitted for completed, comp-finalized sessions
-          schema:
-            type: string
       content:
         application/json:
           schema:
             $ref: ../components/schemas/SessionDetailResponse.yaml
-    '304':
-      description: Not Modified
-      headers:
-        Cache-Control:
-          description: Caching directive for this session response
-          schema:
-            type: string
-        ETag:
-          description: Weak entity tag for the cached completed session
-          schema:
-            type: string
     '404':
       description: Session not found
       content:

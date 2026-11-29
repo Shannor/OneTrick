@@ -16,94 +16,6 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
-func TestIsSessionCacheable(t *testing.T) {
-	now := time.Date(2026, 11, 28, 22, 0, 0, 0, time.UTC)
-	settledAt := now.Add(-completedGracePeriod - time.Minute)
-	recentAt := now.Add(-5 * time.Minute)
-
-	cases := []struct {
-		name string
-		ses  api.Session
-		want bool
-	}{
-		{
-			name: "pending session is never cacheable",
-			ses: api.Session{
-				ID:     "ses-pending",
-				Status: new(api.SessionPending),
-			},
-			want: false,
-		},
-		{
-			name: "nil status is not cacheable",
-			ses:  api.Session{ID: "ses-nil-status"},
-			want: false,
-		},
-		{
-			name: "completed session awaiting comp finalization is not cacheable",
-			ses: api.Session{
-				ID:           "ses-comp-unfinalized",
-				Status:       new(api.SessionComplete),
-				CompletedAt:  &settledAt,
-				AggregateIDs: []string{"agg-1"},
-				CompTracking: &api.CompTracking{Enabled: true},
-			},
-			want: false,
-		},
-		{
-			name: "completed session inside post-completion grace period is not cacheable",
-			ses: api.Session{
-				ID:           "ses-recent-complete",
-				Status:       new(api.SessionComplete),
-				CompletedAt:  &recentAt,
-				AggregateIDs: []string{"agg-1"},
-			},
-			want: false,
-		},
-		{
-			name: "completed session past grace period with finalized comp is cacheable",
-			ses: api.Session{
-				ID:           "ses-comp-finalized",
-				Status:       new(api.SessionComplete),
-				CompletedAt:  &settledAt,
-				AggregateIDs: []string{"agg-1"},
-				CompTracking: &api.CompTracking{
-					Enabled: true,
-					End:     &api.CompRankSnapshot{Points: 5400},
-				},
-			},
-			want: true,
-		},
-		{
-			name: "completed session past grace period without comp tracking is cacheable",
-			ses: api.Session{
-				ID:           "ses-complete-settled",
-				Status:       new(api.SessionComplete),
-				CompletedAt:  &settledAt,
-				AggregateIDs: []string{"agg-1"},
-			},
-			want: true,
-		},
-		{
-			name: "legacy completed session with nil CompletedAt is cacheable",
-			ses: api.Session{
-				ID:           "ses-legacy-complete",
-				Status:       new(api.SessionComplete),
-				AggregateIDs: []string{"agg-1"},
-			},
-			want: true,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := IsSessionCacheable(tc.ses, now); got != tc.want {
-				t.Fatalf("IsSessionCacheable() = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestGetSessionDetail(t *testing.T) {
 	now := time.Date(2026, 11, 28, 22, 0, 0, 0, time.UTC)
 	settledAt := now.Add(-completedGracePeriod - 10*time.Minute)
@@ -243,9 +155,6 @@ func TestGetSessionDetail(t *testing.T) {
 			t.Fatalf("GetSessionDetail failed: %v", err)
 		}
 
-		if !res.Cacheable {
-			t.Fatalf("expected settled completed session to be cacheable")
-		}
 		if res.Session.ID != "ses-A" || res.Session.Name == nil || *res.Session.Name != "Trials Card" {
 			t.Fatalf("unexpected session metadata: %+v", res.Session)
 		}
@@ -348,9 +257,6 @@ func TestGetSessionDetail(t *testing.T) {
 		res, err := svc.GetSessionDetail(clog.NewContext(context.Background()), "ses-empty")
 		if err != nil {
 			t.Fatalf("GetSessionDetail failed: %v", err)
-		}
-		if res.Cacheable {
-			t.Fatalf("expected pending empty session to be uncacheable")
 		}
 		if aggSvc.getCalls.Load() != 0 || snapSvc.getByIDsCalls.Load() != 0 {
 			t.Fatalf("expected 0 aggregate/snapshot reads for empty session")

@@ -655,11 +655,7 @@ func (s Server) GetSessionAggregates(ctx context.Context, request api.GetSession
 	if err != nil {
 		return httpadapter.ToAPISessionAggregatesError(err), nil
 	}
-	resp, err := httpadapter.ToAPISessionAggregatesResponse(result, request.Params.IfNoneMatch)
-	if err != nil {
-		return httpadapter.ToAPISessionAggregatesError(err), nil
-	}
-	return resp, nil
+	return httpadapter.ToAPISessionAggregatesResponse(result), nil
 }
 
 func (s Server) GetSessionDetail(ctx context.Context, request api.GetSessionDetailRequestObject) (api.GetSessionDetailResponseObject, error) {
@@ -668,11 +664,7 @@ func (s Server) GetSessionDetail(ctx context.Context, request api.GetSessionDeta
 	if err != nil {
 		return httpadapter.ToAPISessionDetailError(err), nil
 	}
-	resp, err := httpadapter.ToAPISessionDetailResponse(result, request.Params.IfNoneMatch)
-	if err != nil {
-		return httpadapter.ToAPISessionDetailError(err), nil
-	}
-	return resp, nil
+	return httpadapter.ToAPISessionDetailResponse(result), nil
 }
 
 func (s Server) GetSnapshot(ctx context.Context, request api.GetSnapshotRequestObject) (api.GetSnapshotResponseObject, error) {

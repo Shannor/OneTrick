@@ -35,7 +35,6 @@ type SessionAggregatesResult struct {
 	Aggregates   []api.Aggregate
 	Snapshots    map[string]api.CharacterSnapshot
 	Participants map[string]SessionParticipant
-	Cacheable    bool
 }
 
 type CatalystState string
@@ -147,7 +146,6 @@ type SessionDetailResult struct {
 	Loadouts          map[string]SessionLoadout
 	CompanionLoadouts map[string]SessionCompanionLoadout
 	Participants      map[string]SessionParticipant
-	Cacheable         bool
 }
 
 type BackfillSessionSummariesResult struct {

@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 )
 
 const (
@@ -35,22 +34,6 @@ var (
 	exoticCatalystMasterworkR = regexp.MustCompile(`(?i)^(?:upgrade\s+|upgraded\s+|exotic\s+)?masterwork(?:ed)?$`)
 )
 
-// IsSessionCacheable reports whether a session has settled enough for HTTP ETag / Cache-Control
-// caching: it must be complete, have no pending comp finalization, and be past the post-completion
-// grace period during which RunTick still polls for late activities and PGCR retries.
-func IsSessionCacheable(ses api.Session, now time.Time) bool {
-	if ses.Status == nil || *ses.Status != api.SessionComplete {
-		return false
-	}
-	if ShouldFinalizeComp(ses) {
-		return false
-	}
-	if ses.CompletedAt != nil && now.Sub(*ses.CompletedAt) < completedGracePeriod {
-		return false
-	}
-	return true
-}
-
 func (s service) GetSessionDetail(ctx context.Context, sessionID string) (SessionDetailResult, error) {
 	hydrated, err := s.loadSessionHydration(ctx, sessionID, "sessionService.getSessionDetail")
 	if err != nil {
@@ -67,7 +50,6 @@ func (s service) GetSessionDetail(ctx context.Context, sessionID string) (Sessio
 		Loadouts:          loadouts,
 		CompanionLoadouts: companionLoadouts,
 		Participants:      hydrated.participants,
-		Cacheable:         hydrated.cacheable,
 	}, nil
 }
 

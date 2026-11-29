@@ -2,8 +2,6 @@ package httpadapter
 
 import (
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"oneTrick/api"
 	"oneTrick/services/session"
 	"testing"
@@ -11,8 +9,8 @@ import (
 )
 
 func TestToAPISessionAggregatesResponse(t *testing.T) {
-	t.Run("maps aggregates, snapshots, and participants with no-store when not cacheable", func(t *testing.T) {
-		respObj, err := ToAPISessionAggregatesResponse(session.SessionAggregatesResult{
+	t.Run("maps aggregates, snapshots, and participants", func(t *testing.T) {
+		resp := ToAPISessionAggregatesResponse(session.SessionAggregatesResult{
 			Aggregates: []api.Aggregate{{ID: "agg-1"}},
 			Snapshots:  map[string]api.CharacterSnapshot{"snap-1": {ID: "snap-1"}},
 			Participants: map[string]session.SessionParticipant{
@@ -29,83 +27,25 @@ func TestToAPISessionAggregatesResponse(t *testing.T) {
 					CharacterID: "char-c",
 				},
 			},
-			Cacheable: false,
-		}, nil)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		})
+		if len(resp.Aggregates) != 1 || len(resp.Snapshots) != 1 || len(resp.Participants) != 2 {
+			t.Fatalf("unexpected response sizes: %+v", resp)
 		}
-		resp, ok := respObj.(CachedSessionAggregates200JSONResponse)
-		if !ok {
-			t.Fatalf("expected CachedSessionAggregates200JSONResponse, got %T", respObj)
-		}
-		if resp.Headers.CacheControl != SessionUncacheableCacheControl || resp.Headers.ETag != "" {
-			t.Fatalf("unexpected uncacheable headers: %+v", resp.Headers)
-		}
-		if len(resp.Body.Aggregates) != 1 || len(resp.Body.Snapshots) != 1 || len(resp.Body.Participants) != 2 {
-			t.Fatalf("unexpected response sizes: %+v", resp.Body)
-		}
-		b := resp.Body.Participants["char-b"]
+		b := resp.Participants["char-b"]
 		if b.UserID != "user-b" || b.DisplayName != "Bravo#2222" || b.CharacterID != "char-b" ||
 			b.Class == nil || *b.Class != "Hunter" || b.EmblemURL == nil || *b.EmblemURL != "https://www.bungie.net/emblem.jpg" {
 			t.Fatalf("unexpected char-b participant DTO: %+v", b)
 		}
-		c := resp.Body.Participants["char-c"]
+		c := resp.Participants["char-c"]
 		if c.Class != nil || c.EmblemURL != nil {
 			t.Fatalf("expected nil Class/EmblemURL when empty, got %+v", c)
-		}
-
-		// Verify Visit omits empty ETag header on wire.
-		rec := httptest.NewRecorder()
-		if err := resp.VisitGetSessionAggregatesResponse(rec); err != nil {
-			t.Fatalf("visit failed: %v", err)
-		}
-		if rec.Header().Get("Cache-Control") != SessionUncacheableCacheControl {
-			t.Fatalf("unexpected Cache-Control header: %q", rec.Header().Get("Cache-Control"))
-		}
-		if _, exists := rec.Header()["Etag"]; exists {
-			t.Fatalf("expected ETag header omitted when uncacheable, got %q", rec.Header().Get("ETag"))
-		}
-	})
-
-	t.Run("emits ETag and returns 304 on matching If-None-Match when cacheable", func(t *testing.T) {
-		res := session.SessionAggregatesResult{
-			Aggregates: []api.Aggregate{{ID: "agg-1"}},
-			Cacheable:  true,
-		}
-		firstObj, err := ToAPISessionAggregatesResponse(res, nil)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		first, ok := firstObj.(CachedSessionAggregates200JSONResponse)
-		if !ok {
-			t.Fatalf("expected 200 response, got %T", firstObj)
-		}
-		if first.Headers.ETag == "" || first.Headers.CacheControl != SessionCompletedCacheControl {
-			t.Fatalf("expected ETag and completed Cache-Control, got %+v", first.Headers)
-		}
-
-		etag := first.Headers.ETag
-		secondObj, err := ToAPISessionAggregatesResponse(res, &etag)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		notMod, ok := secondObj.(api.GetSessionAggregates304Response)
-		if !ok {
-			t.Fatalf("expected 304 response, got %T", secondObj)
-		}
-		if notMod.Headers.ETag != etag || notMod.Headers.CacheControl != SessionCompletedCacheControl {
-			t.Fatalf("unexpected 304 headers: %+v", notMod.Headers)
 		}
 	})
 
 	t.Run("normalizes nil collections to non-nil empty collections", func(t *testing.T) {
-		respObj, err := ToAPISessionAggregatesResponse(session.SessionAggregatesResult{}, nil)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		resp := respObj.(CachedSessionAggregates200JSONResponse)
-		if resp.Body.Aggregates == nil || resp.Body.Snapshots == nil || resp.Body.Participants == nil {
-			t.Fatalf("expected non-nil empty collections, got %+v", resp.Body)
+		resp := ToAPISessionAggregatesResponse(session.SessionAggregatesResult{})
+		if resp.Aggregates == nil || resp.Snapshots == nil || resp.Participants == nil {
+			t.Fatalf("expected non-nil empty collections, got %+v", resp)
 		}
 	})
 }
@@ -218,76 +158,31 @@ func TestToAPISessionDetailResponse(t *testing.T) {
 				CharacterClass: "Warlock",
 			},
 		},
-		Cacheable: true,
 	}
 
-	t.Run("emits ETag + Cache-Control for cacheable completed session and 304 on match", func(t *testing.T) {
-		respObj, err := ToAPISessionDetailResponse(sample, nil)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+	t.Run("maps session, matches, owner loadouts, companion loadouts, and participants", func(t *testing.T) {
+		resp := ToAPISessionDetailResponse(sample)
+		if resp.Session.ID != "ses-1" || len(resp.Matches) != 1 || len(resp.Loadouts) != 1 || len(resp.CompanionLoadouts) != 1 || len(resp.Participants) != 1 {
+			t.Fatalf("unexpected detail response sizes: %+v", resp)
 		}
-		okResp, ok := respObj.(CachedSessionDetail200JSONResponse)
-		if !ok {
-			t.Fatalf("expected CachedSessionDetail200JSONResponse, got %T", respObj)
+		m := resp.Matches[0]
+		if m.ID != "agg-1" || m.EstimatedGameMode == nil || *m.EstimatedGameMode != api.GameModeQuickPlay || m.ConfidenceLevel == nil || *m.ConfidenceLevel != api.HighConfidenceLevel {
+			t.Fatalf("unexpected match DTO: %+v", m)
 		}
-		if okResp.Headers.CacheControl != SessionCompletedCacheControl || okResp.Headers.ETag == "" {
-			t.Fatalf("unexpected headers: %+v", okResp.Headers)
+		l := resp.Loadouts["snap-a"]
+		if l.Subclass == nil || l.Subclass.Super == nil || l.Subclass.Super.Name != "Golden Gun" || len(l.Weapons) != 1 || l.Weapons[0].CatalystState != api.CatalystStateNone {
+			t.Fatalf("unexpected owner loadout DTO: %+v", l)
 		}
-		if len(okResp.Body.Matches) != 1 || len(okResp.Body.Loadouts) != 1 || len(okResp.Body.CompanionLoadouts) != 1 {
-			t.Fatalf("unexpected body sizes: %+v", okResp.Body)
-		}
-
-		// Verify wire output sets headers and status 200.
-		rec := httptest.NewRecorder()
-		if err := okResp.VisitGetSessionDetailResponse(rec); err != nil {
-			t.Fatalf("visit 200 failed: %v", err)
-		}
-		if rec.Code != http.StatusOK || rec.Header().Get("ETag") != okResp.Headers.ETag {
-			t.Fatalf("unexpected wire 200 response: code=%d etag=%q", rec.Code, rec.Header().Get("ETag"))
-		}
-
-		// Matching If-None-Match returns 304 with no body.
-		etag := okResp.Headers.ETag
-		notModObj, err := ToAPISessionDetailResponse(sample, &etag)
-		if err != nil {
-			t.Fatalf("unexpected error on conditional check: %v", err)
-		}
-		notMod, ok := notModObj.(api.GetSessionDetail304Response)
-		if !ok {
-			t.Fatalf("expected 304 response, got %T", notModObj)
-		}
-		rec304 := httptest.NewRecorder()
-		if err := notMod.VisitGetSessionDetailResponse(rec304); err != nil {
-			t.Fatalf("visit 304 failed: %v", err)
-		}
-		if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
-			t.Fatalf("unexpected wire 304: code=%d bodyLen=%d", rec304.Code, rec304.Body.Len())
+		cl := resp.CompanionLoadouts["snap-b"]
+		if cl.Subclass == nil || cl.Subclass.Name != "Dawnblade" || len(cl.Weapons) != 1 || !cl.Weapons[0].HasActiveCatalyst {
+			t.Fatalf("unexpected companion loadout DTO: %+v", cl)
 		}
 	})
 
-	t.Run("never emits ETag or 304 when session is not cacheable", func(t *testing.T) {
-		uncacheable := sample
-		uncacheable.Cacheable = false
-		wildcard := "*"
-
-		respObj, err := ToAPISessionDetailResponse(uncacheable, &wildcard)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		okResp, ok := respObj.(CachedSessionDetail200JSONResponse)
-		if !ok {
-			t.Fatalf("expected 200 for uncacheable session even with If-None-Match: *, got %T", respObj)
-		}
-		if okResp.Headers.CacheControl != SessionUncacheableCacheControl || okResp.Headers.ETag != "" {
-			t.Fatalf("unexpected headers for uncacheable session: %+v", okResp.Headers)
-		}
-
-		rec := httptest.NewRecorder()
-		if err := okResp.VisitGetSessionDetailResponse(rec); err != nil {
-			t.Fatalf("visit failed: %v", err)
-		}
-		if _, exists := rec.Header()["Etag"]; exists {
-			t.Fatalf("expected ETag omitted on uncacheable session")
+	t.Run("normalizes nil collections to non-nil empty collections", func(t *testing.T) {
+		resp := ToAPISessionDetailResponse(session.SessionDetailResult{})
+		if resp.Matches == nil || resp.Loadouts == nil || resp.CompanionLoadouts == nil || resp.Participants == nil {
+			t.Fatalf("expected non-nil empty collections, got %+v", resp)
 		}
 	})
 }

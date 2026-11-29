@@ -1,101 +1,14 @@
 package httpadapter
 
 import (
-	"encoding/json"
 	"errors"
-	"net/http"
 	"oneTrick/api"
 	"oneTrick/ptr"
 	"oneTrick/services/session"
 )
 
-// CachedSessionDetail200JSONResponse writes the pre-marshaled JSON body and emits ETag only
-// when populated (avoiding empty ETag headers on non-cacheable sessions and double JSON encoding).
-type CachedSessionDetail200JSONResponse struct {
-	Body    api.SessionDetailResponse
-	Headers api.GetSessionDetail200ResponseHeaders
-	rawJSON []byte
-}
-
-func (r CachedSessionDetail200JSONResponse) VisitGetSessionDetailResponse(w http.ResponseWriter) error {
-	w.Header().Set("Content-Type", "application/json")
-	if r.Headers.CacheControl != "" {
-		w.Header().Set("Cache-Control", r.Headers.CacheControl)
-	}
-	if r.Headers.ETag != "" {
-		w.Header().Set("ETag", r.Headers.ETag)
-	}
-	w.WriteHeader(http.StatusOK)
-	if len(r.rawJSON) > 0 {
-		_, err := w.Write(r.rawJSON)
-		return err
-	}
-	return json.NewEncoder(w).Encode(r.Body)
-}
-
-type SessionAggregatesBody struct {
-	Aggregates   []api.Aggregate                   `json:"aggregates"`
-	Participants map[string]api.SessionParticipant `json:"participants"`
-	Snapshots    map[string]api.CharacterSnapshot  `json:"snapshots"`
-}
-
-// CachedSessionAggregates200JSONResponse writes the pre-marshaled JSON body and emits ETag only
-// when populated.
-type CachedSessionAggregates200JSONResponse struct {
-	Body    SessionAggregatesBody
-	Headers api.GetSessionAggregates200ResponseHeaders
-	rawJSON []byte
-}
-
-func (r CachedSessionAggregates200JSONResponse) VisitGetSessionAggregatesResponse(w http.ResponseWriter) error {
-	w.Header().Set("Content-Type", "application/json")
-	if r.Headers.CacheControl != "" {
-		w.Header().Set("Cache-Control", r.Headers.CacheControl)
-	}
-	if r.Headers.ETag != "" {
-		w.Header().Set("ETag", r.Headers.ETag)
-	}
-	w.WriteHeader(http.StatusOK)
-	if len(r.rawJSON) > 0 {
-		_, err := w.Write(r.rawJSON)
-		return err
-	}
-	return json.NewEncoder(w).Encode(r.Body)
-}
-
-func ToAPISessionDetailResponse(res session.SessionDetailResult, ifNoneMatch *string) (api.GetSessionDetailResponseObject, error) {
-	body := toAPISessionDetailBody(res)
-	if !res.Cacheable {
-		return CachedSessionDetail200JSONResponse{
-			Body: body,
-			Headers: api.GetSessionDetail200ResponseHeaders{
-				CacheControl: SessionUncacheableCacheControl,
-			},
-		}, nil
-	}
-
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	etag := ComputeWeakETag(raw)
-	if ifNoneMatch != nil && MatchesIfNoneMatch(*ifNoneMatch, etag) {
-		return api.GetSessionDetail304Response{
-			Headers: api.GetSessionDetail304ResponseHeaders{
-				CacheControl: SessionCompletedCacheControl,
-				ETag:         etag,
-			},
-		}, nil
-	}
-
-	return CachedSessionDetail200JSONResponse{
-		Body: body,
-		Headers: api.GetSessionDetail200ResponseHeaders{
-			CacheControl: SessionCompletedCacheControl,
-			ETag:         etag,
-		},
-		rawJSON: raw,
-	}, nil
+func ToAPISessionDetailResponse(res session.SessionDetailResult) api.GetSessionDetail200JSONResponse {
+	return api.GetSessionDetail200JSONResponse(toAPISessionDetailBody(res))
 }
 
 func toAPISessionDetailBody(res session.SessionDetailResult) api.SessionDetailResponse {
@@ -284,7 +197,7 @@ func ToAPISessionDetailError(err error) api.GetSessionDetailResponseObject {
 	}
 }
 
-func ToAPISessionAggregatesResponse(res session.SessionAggregatesResult, ifNoneMatch *string) (api.GetSessionAggregatesResponseObject, error) {
+func ToAPISessionAggregatesResponse(res session.SessionAggregatesResult) api.GetSessionAggregates200JSONResponse {
 	aggs := res.Aggregates
 	if aggs == nil {
 		aggs = []api.Aggregate{}
@@ -293,43 +206,11 @@ func ToAPISessionAggregatesResponse(res session.SessionAggregatesResult, ifNoneM
 	if snaps == nil {
 		snaps = map[string]api.CharacterSnapshot{}
 	}
-	body := SessionAggregatesBody{
+	return api.GetSessionAggregates200JSONResponse{
 		Aggregates:   aggs,
 		Snapshots:    snaps,
 		Participants: toAPISessionParticipants(res.Participants),
 	}
-
-	if !res.Cacheable {
-		return CachedSessionAggregates200JSONResponse{
-			Body: body,
-			Headers: api.GetSessionAggregates200ResponseHeaders{
-				CacheControl: SessionUncacheableCacheControl,
-			},
-		}, nil
-	}
-
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	etag := ComputeWeakETag(raw)
-	if ifNoneMatch != nil && MatchesIfNoneMatch(*ifNoneMatch, etag) {
-		return api.GetSessionAggregates304Response{
-			Headers: api.GetSessionAggregates304ResponseHeaders{
-				CacheControl: SessionCompletedCacheControl,
-				ETag:         etag,
-			},
-		}, nil
-	}
-
-	return CachedSessionAggregates200JSONResponse{
-		Body: body,
-		Headers: api.GetSessionAggregates200ResponseHeaders{
-			CacheControl: SessionCompletedCacheControl,
-			ETag:         etag,
-		},
-		rawJSON: raw,
-	}, nil
 }
 
 func ToAPIGetSessionError(err error) api.GetSessionResponseObject {
