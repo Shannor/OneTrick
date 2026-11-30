@@ -1,6 +1,7 @@
 post:
   operationId: RefreshToken
   requestBody:
+    required: true
     content:
       application/json:
         schema:
@@ -17,6 +18,12 @@ post:
         application/json:
           schema:
             $ref: ../components/schemas/AuthResponse.yaml
+    '400':
+      description: Invalid refresh request
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
     '401':
       description: Invalid or expired OAuth refresh token
       content:

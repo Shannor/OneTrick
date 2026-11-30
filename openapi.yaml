@@ -354,6 +354,7 @@ paths:
     post:
       operationId: Login
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -398,6 +399,7 @@ paths:
     post:
       operationId: RefreshToken
       requestBody:
+        required: true
         content:
           application/json:
             schema:
@@ -414,6 +416,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
+        '400':
+          description: Invalid refresh request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
         '401':
           description: Invalid or expired OAuth refresh token
           content:

@@ -17,10 +17,10 @@ const defaultSearchBackfillTimeout = 15 * time.Second
 type LoginWorkflow struct {
 	oauth      OAuthGateway
 	characters CharacterGateway
-	users      UserAccountStore
+	users      UserAccounts
 }
 
-func NewLoginWorkflow(oauth OAuthGateway, characters CharacterGateway, users UserAccountStore) *LoginWorkflow {
+func NewLoginWorkflow(oauth OAuthGateway, characters CharacterGateway, users UserAccounts) *LoginWorkflow {
 	return &LoginWorkflow{
 		oauth:      oauth,
 		characters: characters,
@@ -39,7 +39,7 @@ func (w *LoginWorkflow) Login(ctx context.Context, code string) (Result, error) 
 		return Result{}, errors.New("oauth gateway not configured")
 	}
 	if w.users == nil {
-		return Result{}, errors.New("user account store not configured")
+		return Result{}, errors.New("user accounts not configured")
 	}
 
 	token, err := w.oauth.ExchangeCode(ctx, code)
@@ -133,7 +133,7 @@ func (w *LoginWorkflow) RefreshToken(ctx context.Context, refreshToken string) (
 		return Result{}, errors.New("oauth gateway not configured")
 	}
 	if w.users == nil {
-		return Result{}, errors.New("user account store not configured")
+		return Result{}, errors.New("user accounts not configured")
 	}
 
 	token, err := w.oauth.RefreshAccessToken(ctx, refreshToken)

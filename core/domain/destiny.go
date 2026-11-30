@@ -75,7 +75,10 @@ func (a BungieAccount) ResolveUser(fallbackMemberID string) (User, int64) {
 		u.MemberID = fallbackMemberID
 	}
 
-	var membershipType int64
+	var (
+		membershipType     int64
+		primaryDisplayName string
+	)
 	for _, mem := range a.DestinyMemberships {
 		if mem.ID == "" || mem.Type <= 0 {
 			continue
@@ -87,21 +90,26 @@ func (a BungieAccount) ResolveUser(fallbackMemberID string) (User, int64) {
 		})
 		if u.PrimaryMembershipID != "" && mem.ID == u.PrimaryMembershipID {
 			membershipType = mem.Type
+			primaryDisplayName = mem.DisplayName
 		}
 		if u.PrimaryMembershipID == "" {
 			u.PrimaryMembershipID = mem.ID
 			membershipType = mem.Type
+			primaryDisplayName = mem.DisplayName
 		}
 	}
 
 	if membershipType == 0 && len(memberships) > 0 {
+		u.PrimaryMembershipID = memberships[0].ID
 		membershipType = memberships[0].Type
-		if u.PrimaryMembershipID == "" {
-			u.PrimaryMembershipID = memberships[0].ID
-		}
+		primaryDisplayName = memberships[0].DisplayName
 	}
 	if u.DisplayName == "" && len(memberships) > 0 {
-		u.DisplayName = memberships[0].DisplayName
+		if primaryDisplayName != "" {
+			u.DisplayName = primaryDisplayName
+		} else {
+			u.DisplayName = memberships[0].DisplayName
+		}
 	}
 
 	u.Memberships = memberships

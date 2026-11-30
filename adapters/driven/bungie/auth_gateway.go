@@ -12,6 +12,7 @@ import (
 	coreauth "oneTrick/core/auth"
 	"oneTrick/core/domain"
 	"oneTrick/ptr"
+	"oneTrick/utils"
 	"strings"
 
 	clog "github.com/Shannor/canonical-logger"
@@ -96,16 +97,6 @@ func NewOAuthGateway(
 	return gw
 }
 
-func MaskOAuthCode(code string) string {
-	if len(code) == 0 {
-		return "<empty>"
-	}
-	if len(code) <= 8 {
-		return "***"
-	}
-	return code[:4] + "..." + code[len(code)-4:]
-}
-
 type oauthTokenWire struct {
 	AccessToken      string `json:"access_token"`
 	TokenType        string `json:"token_type"`
@@ -120,10 +111,23 @@ type oauthErrorWire struct {
 	ErrorMessage string `json:"error_description"`
 }
 
+// isUserOAuthGrantError distinguishes user-credential OAuth failures (bad/expired
+// authorization code or refresh token) from backend OAuth client misconfigurations
+// (invalid_client, unauthorized_client, unsupported_grant_type) so config errors
+// surface as 500s rather than 401s.
+func isUserOAuthGrantError(errorType string) bool {
+	switch strings.ToLower(strings.TrimSpace(errorType)) {
+	case "invalid_grant", "invalid_request":
+		return true
+	default:
+		return false
+	}
+}
+
 func (g *OAuthGateway) ExchangeCode(ctx context.Context, code string) (domain.OAuthToken, error) {
 	clog.WithGroupFields(ctx, "bungieOAuth.exchangeCode", clog.Fields{
 		"codeLen":     len(code),
-		"codeSnippet": MaskOAuthCode(code),
+		"codeSnippet": utils.MaskOAuthCode(code),
 	})
 
 	values := url.Values{
@@ -199,7 +203,8 @@ func (g *OAuthGateway) postTokenForm(
 		if resp.StatusCode == http.StatusTooManyRequests {
 			return domain.OAuthToken{}, domain.ErrBungieThrottled
 		}
-		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
+		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized) &&
+			isUserOAuthGrantError(errWire.ErrorType) {
 			return domain.OAuthToken{}, fmt.Errorf("%w: error %s: %s: %s", domain.ErrInvalidCredentials, actionDesc, errWire.ErrorType, errWire.ErrorMessage)
 		}
 		return domain.OAuthToken{}, fmt.Errorf("error %s: %s: %s", actionDesc, errWire.ErrorType, errWire.ErrorMessage)
@@ -239,6 +244,21 @@ func (g *OAuthGateway) GetCurrentAccount(ctx context.Context, accessToken string
 			ErrorStatus:     resp.JSON200.ErrorStatus,
 			Message:         resp.JSON200.Message,
 		}
+	}
+	if env.ErrorCode == nil && len(resp.Body) > 0 {
+		_ = json.Unmarshal(resp.Body, &env)
+	}
+	if env.ErrorCode != nil && *env.ErrorCode == bungieErrorCodeWebAuthRequired {
+		clog.WithGroupField(ctx, "bungieOAuth.getCurrentAccount", "bungieErrorCode", *env.ErrorCode)
+		return domain.BungieAccount{}, fmt.Errorf("%w: bungie api error %d (%s): %s", domain.ErrInvalidCredentials, *env.ErrorCode, ptr.Deref(env.ErrorStatus), ptr.Deref(env.Message))
+	}
+	if resp.StatusCode() == http.StatusUnauthorized && (env.ErrorCode == nil || !isAPIKeyErrorCode(*env.ErrorCode)) {
+		clog.WithGroupField(ctx, "bungieOAuth.getCurrentAccount", "statusCode", resp.StatusCode())
+		if env.ErrorCode != nil {
+			clog.WithGroupField(ctx, "bungieOAuth.getCurrentAccount", "bungieErrorCode", *env.ErrorCode)
+			return domain.BungieAccount{}, fmt.Errorf("%w: bungie api error %d (%s): %s", domain.ErrInvalidCredentials, *env.ErrorCode, ptr.Deref(env.ErrorStatus), ptr.Deref(env.Message))
+		}
+		return domain.BungieAccount{}, fmt.Errorf("%w: bungie api request failed with status %d", domain.ErrInvalidCredentials, resp.StatusCode())
 	}
 	if err := checkBungieResponse(ctx, "bungieOAuth.getCurrentAccount", resp.StatusCode(), resp.Body, env); err != nil {
 		return domain.BungieAccount{}, err

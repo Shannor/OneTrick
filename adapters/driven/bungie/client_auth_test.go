@@ -236,27 +236,81 @@ func TestOAuthGateway(t *testing.T) {
 		}
 	})
 
-	t.Run("maps 401, 429, and 503 token endpoint responses to domain sentinel errors", func(t *testing.T) {
+	t.Run("maps user OAuth grant, throttle, and outage responses to sentinel errors without masking client config errors", func(t *testing.T) {
 		for _, tc := range []struct {
-			name   string
-			status int
-			want   error
+			name      string
+			status    int
+			body      string
+			want      error
+			notTarget error
 		}{
-			{name: "401 unauthorized", status: http.StatusUnauthorized, want: domain.ErrInvalidCredentials},
-			{name: "429 throttled", status: http.StatusTooManyRequests, want: domain.ErrBungieThrottled},
-			{name: "503 unavailable", status: http.StatusServiceUnavailable, want: domain.ErrDestinyUnavailable},
+			{
+				name:   "400 invalid_grant -> ErrInvalidCredentials",
+				status: http.StatusBadRequest,
+				body:   `{"error":"invalid_grant","error_description":"expired token"}`,
+				want:   domain.ErrInvalidCredentials,
+			},
+			{
+				name:   "400 invalid_request -> ErrInvalidCredentials",
+				status: http.StatusBadRequest,
+				body:   `{"error":"invalid_request","error_description":"missing code"}`,
+				want:   domain.ErrInvalidCredentials,
+			},
+			{
+				name:   "401 invalid_grant -> ErrInvalidCredentials",
+				status: http.StatusUnauthorized,
+				body:   `{"error":"invalid_grant","error_description":"revoked"}`,
+				want:   domain.ErrInvalidCredentials,
+			},
+			{
+				name:      "401 invalid_client stays plain error",
+				status:    http.StatusUnauthorized,
+				body:      `{"error":"invalid_client","error_description":"bad client secret"}`,
+				notTarget: domain.ErrInvalidCredentials,
+			},
+			{
+				name:      "400 unauthorized_client stays plain error",
+				status:    http.StatusBadRequest,
+				body:      `{"error":"unauthorized_client","error_description":"app disabled"}`,
+				notTarget: domain.ErrInvalidCredentials,
+			},
+			{
+				name:      "400 unsupported_grant_type stays plain error",
+				status:    http.StatusBadRequest,
+				body:      `{"error":"unsupported_grant_type","error_description":"bad grant"}`,
+				notTarget: domain.ErrInvalidCredentials,
+			},
+			{
+				name:   "429 throttled -> ErrBungieThrottled",
+				status: http.StatusTooManyRequests,
+				body:   `{"error":"throttled","error_description":"slow down"}`,
+				want:   domain.ErrBungieThrottled,
+			},
+			{
+				name:   "503 unavailable -> ErrDestinyUnavailable",
+				status: http.StatusServiceUnavailable,
+				body:   `{"error":"unavailable","error_description":"maintenance"}`,
+				want:   domain.ErrDestinyUnavailable,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(tc.status)
-					_, _ = fmt.Fprint(w, `{"error":"err","error_description":"desc"}`)
+					_, _ = fmt.Fprint(w, tc.body)
 				}))
 				defer srv.Close()
 
 				gw := NewOAuthGateway(srv.Client(), nil, "cid", "csecret", WithTokenEndpoint(srv.URL))
-				if _, err := gw.RefreshAccessToken(context.Background(), "ref-1"); !errors.Is(err, tc.want) {
+				_, err := gw.RefreshAccessToken(context.Background(), "ref-1")
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				if tc.want != nil && !errors.Is(err, tc.want) {
 					t.Fatalf("expected %v, got %v", tc.want, err)
+				}
+				if tc.notTarget != nil && errors.Is(err, tc.notTarget) {
+					t.Fatalf("expected error NOT to match %v, got %v", tc.notTarget, err)
 				}
 			})
 		}
@@ -300,15 +354,66 @@ func TestOAuthGateway(t *testing.T) {
 		}
 	})
 
-	t.Run("MaskOAuthCode masks short and long codes", func(t *testing.T) {
-		if got := MaskOAuthCode(""); got != "<empty>" {
-			t.Fatalf("expected <empty>, got %q", got)
-		}
-		if got := MaskOAuthCode("12345678"); got != "***" {
-			t.Fatalf("expected ***, got %q", got)
-		}
-		if got := MaskOAuthCode("abcd12345678wxyz"); got != "abcd...wxyz" {
-			t.Fatalf("expected abcd...wxyz, got %q", got)
+	t.Run("GetCurrentAccount maps bearer auth failures to ErrInvalidCredentials but keeps API-key 401s as plain errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			resp        *bungie.UserGetMembershipDataForCurrentUserResponse
+			wantInvalid bool
+		}{
+			{
+				name: "HTTP 401 with WebAuthRequired (99)",
+				resp: &bungie.UserGetMembershipDataForCurrentUserResponse{
+					HTTPResponse: &http.Response{StatusCode: http.StatusUnauthorized},
+					Body:         []byte(`{"ErrorCode":99,"ErrorStatus":"WebAuthRequired","Message":"Please sign in"}`),
+				},
+				wantInvalid: true,
+			},
+			{
+				name: "HTTP 200 envelope with WebAuthRequired (99)",
+				resp: &bungie.UserGetMembershipDataForCurrentUserResponse{
+					HTTPResponse: &http.Response{StatusCode: http.StatusOK},
+					JSON200: &bungie.UserUserMembershipData{
+						ErrorCode:   new(int32(99)),
+						ErrorStatus: new("WebAuthRequired"),
+						Message:     new("Please sign in"),
+					},
+				},
+				wantInvalid: true,
+			},
+			{
+				name: "HTTP 401 with empty body",
+				resp: &bungie.UserGetMembershipDataForCurrentUserResponse{
+					HTTPResponse: &http.Response{StatusCode: http.StatusUnauthorized},
+				},
+				wantInvalid: true,
+			},
+			{
+				name: "HTTP 401 with ApiInvalidOrExpiredKey (2101) stays plain error",
+				resp: &bungie.UserGetMembershipDataForCurrentUserResponse{
+					HTTPResponse: &http.Response{StatusCode: http.StatusUnauthorized},
+					Body:         []byte(`{"ErrorCode":2101,"ErrorStatus":"ApiInvalidOrExpiredKey","Message":"Invalid API key"}`),
+				},
+				wantInvalid: false,
+			},
+			{
+				name: "HTTP 401 with ApiKeyMissingFromRequest (2102) stays plain error",
+				resp: &bungie.UserGetMembershipDataForCurrentUserResponse{
+					HTTPResponse: &http.Response{StatusCode: http.StatusUnauthorized},
+					Body:         []byte(`{"ErrorCode":2102,"ErrorStatus":"ApiKeyMissingFromRequest","Message":"API key missing"}`),
+				},
+				wantInvalid: false,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				gw := NewOAuthGateway(nil, &fakeAuthBungieClient{resp: tc.resp}, "cid", "csecret")
+				_, err := gw.GetCurrentAccount(context.Background(), "tok-abc")
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				if got := errors.Is(err, domain.ErrInvalidCredentials); got != tc.wantInvalid {
+					t.Fatalf("errors.Is(err, ErrInvalidCredentials) = %v, want %v (err=%v)", got, tc.wantInvalid, err)
+				}
+			})
 		}
 	})
 }
@@ -372,6 +477,26 @@ func TestBungieErrorCodes_ThrottleClassificationAndNonPGCR404(t *testing.T) {
 		}
 		if errors.Is(err, domain.ErrActivityNotFound) {
 			t.Fatalf("expected non-PGCR 404 NOT to map to ErrActivityNotFound, got %v", err)
+		}
+	})
+
+	t.Run("HTTP 401 API-key error on non-OAuth gateway does not return ErrInvalidCredentials", func(t *testing.T) {
+		srv401 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprint(w, `{"ErrorCode":2101,"ErrorStatus":"ApiInvalidOrExpiredKey","Message":"Invalid API key"}`)
+		}))
+		defer srv401.Close()
+
+		cli, err := NewClient("bad-key", srv401.Client(), WithBaseURL(srv401.URL))
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		_, err = NewPartyGateway(cli).GetPartyMembershipIDs(context.Background(), 1001, 3)
+		if err == nil {
+			t.Fatal("expected error on 401 API-key response")
+		}
+		if errors.Is(err, domain.ErrInvalidCredentials) {
+			t.Fatalf("expected API-key 401 NOT to map to ErrInvalidCredentials, got %v", err)
 		}
 	})
 

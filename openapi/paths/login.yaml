@@ -1,6 +1,7 @@
 post:
   operationId: Login
   requestBody:
+    required: true
     content:
       application/json:
         schema:

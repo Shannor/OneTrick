@@ -68,7 +68,7 @@ func (f *fakeCharacterGateway) GetCharacters(_ context.Context, primaryMembershi
 	return f.chars, nil
 }
 
-type fakeUserAccountStore struct {
+type fakeUserAccounts struct {
 	user             domain.User
 	getErr           error
 	createdUser      domain.User
@@ -85,7 +85,7 @@ type fakeUserAccountStore struct {
 	updateSearchFn      func(ctx context.Context, userID, displayName, uniqueName string) error
 }
 
-func (f *fakeUserAccountStore) GetUser(_ context.Context, lookupID string) (domain.User, error) {
+func (f *fakeUserAccounts) GetUser(_ context.Context, lookupID string) (domain.User, error) {
 	f.capturedLookupID = lookupID
 	if f.getErr != nil {
 		return domain.User{}, f.getErr
@@ -93,7 +93,7 @@ func (f *fakeUserAccountStore) GetUser(_ context.Context, lookupID string) (doma
 	return f.user, nil
 }
 
-func (f *fakeUserAccountStore) CreateUser(_ context.Context, u domain.User) (domain.User, error) {
+func (f *fakeUserAccounts) CreateUser(_ context.Context, u domain.User) (domain.User, error) {
 	f.createCalls++
 	if f.createErr != nil {
 		return domain.User{}, f.createErr
@@ -105,7 +105,7 @@ func (f *fakeUserAccountStore) CreateUser(_ context.Context, u domain.User) (dom
 	return u, nil
 }
 
-func (f *fakeUserAccountStore) UpdateSearchFields(ctx context.Context, userID string, displayName string, uniqueName string) error {
+func (f *fakeUserAccounts) UpdateSearchFields(ctx context.Context, userID string, displayName string, uniqueName string) error {
 	f.updateSearchCalls.Add(1)
 	f.mu.Lock()
 	f.updateSearchUserID = userID
@@ -150,7 +150,7 @@ func TestLoginWorkflow_FirstTimeUserProvisioning(t *testing.T) {
 					{ID: "char-2", Class: "Hunter", Light: 2005},
 				},
 			}
-			users := &fakeUserAccountStore{
+			users := &fakeUserAccounts{
 				getErr: ErrUserNotFound,
 			}
 
@@ -198,7 +198,7 @@ func TestLoginWorkflow_FirstTimeUserProvisioning(t *testing.T) {
 		chars := &fakeCharacterGateway{
 			chars: []domain.Character{{ID: "char-xbox", Class: "Warlock", Light: 2000}},
 		}
-		users := &fakeUserAccountStore{getErr: ErrUserNotFound}
+		users := &fakeUserAccounts{getErr: ErrUserNotFound}
 
 		wf := NewLoginWorkflow(oauth, chars, users)
 		res, err := wf.Login(context.Background(), "valid-code")
@@ -222,7 +222,7 @@ func TestLoginWorkflow_FirstTimeUserProvisioning(t *testing.T) {
 			},
 		}
 		chars := &fakeCharacterGateway{}
-		users := &fakeUserAccountStore{getErr: ErrUserNotFound}
+		users := &fakeUserAccounts{getErr: ErrUserNotFound}
 
 		wf := NewLoginWorkflow(oauth, chars, users)
 		_, err := wf.Login(context.Background(), "valid-code")
@@ -241,7 +241,7 @@ func TestLoginWorkflow_FirstTimeUserProvisioning(t *testing.T) {
 				account:       domain.BungieAccount{},
 			},
 			&fakeCharacterGateway{},
-			&fakeUserAccountStore{getErr: ErrUserNotFound},
+			&fakeUserAccounts{getErr: ErrUserNotFound},
 		)
 		if _, err := wfEmpty.Login(context.Background(), "code"); err == nil {
 			t.Fatal("expected error for empty BungieAccount")
@@ -257,7 +257,7 @@ func TestLoginWorkflow_FirstTimeUserProvisioning(t *testing.T) {
 				},
 			},
 			&fakeCharacterGateway{},
-			&fakeUserAccountStore{getErr: ErrUserNotFound},
+			&fakeUserAccounts{getErr: ErrUserNotFound},
 		)
 		if _, err := wfBadID.Login(context.Background(), "code"); err == nil {
 			t.Fatal("expected error for non-numeric primary membership ID")
@@ -273,7 +273,7 @@ func TestLoginWorkflow_FirstTimeUserProvisioning(t *testing.T) {
 			},
 		}
 		chars := &fakeCharacterGateway{err: ErrDestinyUnavailable}
-		users := &fakeUserAccountStore{getErr: ErrUserNotFound}
+		users := &fakeUserAccounts{getErr: ErrUserNotFound}
 
 		_, err := NewLoginWorkflow(oauth, chars, users).Login(context.Background(), "code")
 		if !errors.Is(err, ErrDestinyUnavailable) {
@@ -295,7 +295,7 @@ func TestLoginWorkflow_ReturningUserAndSearchBackfill(t *testing.T) {
 				},
 			}
 			chars := &fakeCharacterGateway{}
-			users := &fakeUserAccountStore{
+			users := &fakeUserAccounts{
 				user: domain.User{
 					ID:                  "user-42",
 					MemberID:            "bnet-1",
@@ -334,7 +334,7 @@ func TestLoginWorkflow_ReturningUserAndSearchBackfill(t *testing.T) {
 					MembershipID: "bnet-legacy",
 				},
 			}
-			users := &fakeUserAccountStore{
+			users := &fakeUserAccounts{
 				user: domain.User{
 					ID:                  "user-legacy",
 					MemberID:            "bnet-legacy",
@@ -369,7 +369,7 @@ func TestLoginWorkflow_ReturningUserAndSearchBackfill(t *testing.T) {
 	t.Run("bounds detached search-field backfill with timeout when store stalls", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var ctxErr atomic.Value
-			users := &fakeUserAccountStore{
+			users := &fakeUserAccounts{
 				user: domain.User{
 					ID:                  "user-stalled",
 					PrimaryMembershipID: "4611686018499886480",
@@ -404,7 +404,7 @@ func TestLoginWorkflow_ReturningUserAndSearchBackfill(t *testing.T) {
 		oauth := &fakeOAuthGateway{
 			exchangeToken: domain.OAuthToken{AccessToken: "acc", MembershipID: "bnet-1"},
 		}
-		users := &fakeUserAccountStore{getErr: storeErr}
+		users := &fakeUserAccounts{getErr: storeErr}
 
 		_, err := NewLoginWorkflow(oauth, &fakeCharacterGateway{}, users).Login(context.Background(), "valid-code")
 		if !errors.Is(err, storeErr) {
@@ -418,7 +418,7 @@ func TestLoginWorkflow_ReturningUserAndSearchBackfill(t *testing.T) {
 
 func TestLoginWorkflow_ErrorsAndRefreshToken(t *testing.T) {
 	t.Run("Login rejects blank code and propagates OAuth credential errors", func(t *testing.T) {
-		wf := NewLoginWorkflow(&fakeOAuthGateway{exchangeErr: ErrInvalidCredentials}, &fakeCharacterGateway{}, &fakeUserAccountStore{})
+		wf := NewLoginWorkflow(&fakeOAuthGateway{exchangeErr: ErrInvalidCredentials}, &fakeCharacterGateway{}, &fakeUserAccounts{})
 
 		if _, err := wf.Login(context.Background(), "   "); !errors.Is(err, ErrInvalidCredentials) {
 			t.Fatalf("expected ErrInvalidCredentials for blank code, got %v", err)
@@ -441,7 +441,7 @@ func TestLoginWorkflow_ErrorsAndRefreshToken(t *testing.T) {
 					MembershipID:     "bnet-99",
 				},
 			}
-			users := &fakeUserAccountStore{
+			users := &fakeUserAccounts{
 				user: domain.User{
 					ID:                  "user-99",
 					MemberID:            "bnet-99",
@@ -464,17 +464,17 @@ func TestLoginWorkflow_ErrorsAndRefreshToken(t *testing.T) {
 	})
 
 	t.Run("RefreshToken maps blank token, OAuth errors, and missing users", func(t *testing.T) {
-		wfEmpty := NewLoginWorkflow(&fakeOAuthGateway{}, &fakeCharacterGateway{}, &fakeUserAccountStore{})
+		wfEmpty := NewLoginWorkflow(&fakeOAuthGateway{}, &fakeCharacterGateway{}, &fakeUserAccounts{})
 		if _, err := wfEmpty.RefreshToken(context.Background(), "  "); !errors.Is(err, ErrInvalidCredentials) {
 			t.Fatalf("expected ErrInvalidCredentials for blank refresh token, got %v", err)
 		}
 
-		wfBadTok := NewLoginWorkflow(&fakeOAuthGateway{refreshErr: ErrInvalidCredentials}, &fakeCharacterGateway{}, &fakeUserAccountStore{})
+		wfBadTok := NewLoginWorkflow(&fakeOAuthGateway{refreshErr: ErrInvalidCredentials}, &fakeCharacterGateway{}, &fakeUserAccounts{})
 		if _, err := wfBadTok.RefreshToken(context.Background(), "stale-ref"); !errors.Is(err, ErrInvalidCredentials) {
 			t.Fatalf("expected ErrInvalidCredentials, got %v", err)
 		}
 
-		wfDown := NewLoginWorkflow(&fakeOAuthGateway{refreshErr: ErrDestinyUnavailable}, &fakeCharacterGateway{}, &fakeUserAccountStore{})
+		wfDown := NewLoginWorkflow(&fakeOAuthGateway{refreshErr: ErrDestinyUnavailable}, &fakeCharacterGateway{}, &fakeUserAccounts{})
 		if _, err := wfDown.RefreshToken(context.Background(), "ref"); !errors.Is(err, ErrDestinyUnavailable) {
 			t.Fatalf("expected ErrDestinyUnavailable, got %v", err)
 		}
@@ -482,7 +482,7 @@ func TestLoginWorkflow_ErrorsAndRefreshToken(t *testing.T) {
 		wfMissingUser := NewLoginWorkflow(
 			&fakeOAuthGateway{refreshToken: domain.OAuthToken{AccessToken: "acc", MembershipID: "ghost"}},
 			&fakeCharacterGateway{},
-			&fakeUserAccountStore{getErr: ErrUserNotFound},
+			&fakeUserAccounts{getErr: ErrUserNotFound},
 		)
 		if _, err := wfMissingUser.RefreshToken(context.Background(), "ref"); !errors.Is(err, ErrUserNotFound) {
 			t.Fatalf("expected ErrUserNotFound, got %v", err)
@@ -511,7 +511,7 @@ func TestLoginWorkflow_ErrorsAndRefreshToken(t *testing.T) {
 				},
 			},
 			nil,
-			&fakeUserAccountStore{getErr: ErrUserNotFound},
+			&fakeUserAccounts{getErr: ErrUserNotFound},
 		)
 		if _, err := wfNilChars.Login(context.Background(), "code"); err == nil {
 			t.Fatal("expected error for nil character gateway on new user provisioning")

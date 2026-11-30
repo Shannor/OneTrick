@@ -18,7 +18,7 @@ func TestBungieAccountIsEmpty(t *testing.T) {
 }
 
 func TestBungieAccountResolveUser(t *testing.T) {
-	t.Run("matches cross-save primary membership and falls back for missing memberId and displayName", func(t *testing.T) {
+	t.Run("matches cross-save primary membership and falls back to primary membership displayName", func(t *testing.T) {
 		u, mType := (BungieAccount{
 			PrimaryMembershipID: "mem-steam",
 			DestinyMemberships: []Membership{
@@ -29,7 +29,21 @@ func TestBungieAccountResolveUser(t *testing.T) {
 			},
 		}).ResolveUser("bnet-fallback")
 
-		if u.MemberID != "bnet-fallback" || u.PrimaryMembershipID != "mem-steam" || mType != 3 || u.DisplayName != "XboxName" || len(u.Memberships) != 2 {
+		if u.MemberID != "bnet-fallback" || u.PrimaryMembershipID != "mem-steam" || mType != 3 || u.DisplayName != "SteamName" || len(u.Memberships) != 2 {
+			t.Fatalf("unexpected resolved user: %+v mType=%d", u, mType)
+		}
+	})
+
+	t.Run("falls back to first membership displayName when primary membership has blank displayName", func(t *testing.T) {
+		u, mType := (BungieAccount{
+			PrimaryMembershipID: "mem-steam",
+			DestinyMemberships: []Membership{
+				{ID: "mem-xbox", Type: 1, DisplayName: "XboxName"},
+				{ID: "mem-steam", Type: 3, DisplayName: ""},
+			},
+		}).ResolveUser("bnet-fallback")
+
+		if u.PrimaryMembershipID != "mem-steam" || mType != 3 || u.DisplayName != "XboxName" {
 			t.Fatalf("unexpected resolved user: %+v mType=%d", u, mType)
 		}
 	})
@@ -50,7 +64,7 @@ func TestBungieAccountResolveUser(t *testing.T) {
 		}
 	})
 
-	t.Run("falls back to first membership type when primary membership ID is absent from list", func(t *testing.T) {
+	t.Run("resets both primary membership ID and type to first valid membership when primary ID is absent from list", func(t *testing.T) {
 		u, mType := (BungieAccount{
 			BungieNetMembershipID: "bnet-2",
 			PrimaryMembershipID:   "mem-stale",
@@ -59,8 +73,8 @@ func TestBungieAccountResolveUser(t *testing.T) {
 			},
 		}).ResolveUser("ignored")
 
-		if u.PrimaryMembershipID != "mem-stale" || mType != 3 {
-			t.Fatalf("expected primary=mem-stale mType=3, got primary=%q mType=%d", u.PrimaryMembershipID, mType)
+		if u.PrimaryMembershipID != "mem-steam" || mType != 3 || u.DisplayName != "SteamName" {
+			t.Fatalf("expected primary=mem-steam mType=3 displayName=SteamName, got primary=%q mType=%d displayName=%q", u.PrimaryMembershipID, mType, u.DisplayName)
 		}
 	})
 

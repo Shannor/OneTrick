@@ -234,6 +234,17 @@ func TestServerLogin(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("returns 400 when request body is nil", func(t *testing.T) {
+		server := Server{}
+		resp, err := server.Login(context.Background(), api.LoginRequestObject{})
+		if err != nil {
+			t.Fatalf("expected nil transport error, got %v", err)
+		}
+		if res400, ok := resp.(api.Login400JSONResponse); !ok || res400.Status != api.ErrUnknownError {
+			t.Fatalf("expected Login400JSONResponse, got %T (%+v)", resp, resp)
+		}
+	})
 }
 
 func TestServerRefreshToken(t *testing.T) {
@@ -313,6 +324,17 @@ func TestServerRefreshToken(t *testing.T) {
 					t.Fatalf("unexpected response type %T (%+v)", resp, resp)
 				}
 			})
+		}
+	})
+
+	t.Run("returns 400 when request body is nil", func(t *testing.T) {
+		server := Server{}
+		resp, err := server.RefreshToken(context.Background(), api.RefreshTokenRequestObject{})
+		if err != nil {
+			t.Fatalf("expected nil transport error, got %v", err)
+		}
+		if res400, ok := resp.(api.RefreshToken400JSONResponse); !ok || res400.Status != api.ErrUnknownError {
+			t.Fatalf("expected RefreshToken400JSONResponse, got %T (%+v)", resp, resp)
 		}
 	})
 }

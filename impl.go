@@ -16,6 +16,7 @@ import (
 	"oneTrick/services/session"
 	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
+	"oneTrick/utils"
 	"slices"
 	"strings"
 	"time"
@@ -608,10 +609,13 @@ func (s Server) GetSnapshot(ctx context.Context, request api.GetSnapshotRequestO
 }
 
 func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.LoginResponseObject, error) {
+	if request.Body == nil {
+		return api.Login400JSONResponse{Message: "body cannot be empty", Status: api.ErrUnknownError}, nil
+	}
 	code := request.Body.Code
 	clog.WithGroupFields(ctx, "request", clog.Fields{
 		"codeLen":     len(code),
-		"codeSnippet": httpadapter.MaskOAuthCode(code),
+		"codeSnippet": utils.MaskOAuthCode(code),
 	})
 
 	result, err := s.AuthWorkflow.Login(ctx, code)
@@ -629,6 +633,9 @@ func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.
 }
 
 func (s Server) RefreshToken(ctx context.Context, request api.RefreshTokenRequestObject) (api.RefreshTokenResponseObject, error) {
+	if request.Body == nil {
+		return api.RefreshToken400JSONResponse{Message: "body cannot be empty", Status: api.ErrUnknownError}, nil
+	}
 	clog.WithGroupField(ctx, "request", "refreshTokenLen", len(request.Body.Code))
 
 	result, err := s.AuthWorkflow.RefreshToken(ctx, request.Body.Code)

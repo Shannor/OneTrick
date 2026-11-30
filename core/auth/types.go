@@ -33,7 +33,7 @@ type CharacterGateway interface {
 	GetCharacters(ctx context.Context, primaryMembershipID int64, membershipType int64) ([]domain.Character, error)
 }
 
-type UserAccountStore interface {
+type UserAccounts interface {
 	GetUser(ctx context.Context, lookupID string) (domain.User, error)
 	CreateUser(ctx context.Context, u domain.User) (domain.User, error)
 	UpdateSearchFields(ctx context.Context, userID string, displayName string, uniqueName string) error
