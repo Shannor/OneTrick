@@ -14,21 +14,28 @@ import (
 
 const defaultSearchBackfillTimeout = 15 * time.Second
 
-type LoginWorkflow struct {
+type LoginWorkflow interface {
+	Login(ctx context.Context, code string) (Result, error)
+	RefreshToken(ctx context.Context, refreshToken string) (Result, error)
+}
+
+type loginWorkflow struct {
 	oauth      OAuthGateway
 	characters CharacterGateway
 	users      UserAccounts
 }
 
-func NewLoginWorkflow(oauth OAuthGateway, characters CharacterGateway, users UserAccounts) *LoginWorkflow {
-	return &LoginWorkflow{
+var _ LoginWorkflow = (*loginWorkflow)(nil)
+
+func NewLoginWorkflow(oauth OAuthGateway, characters CharacterGateway, users UserAccounts) LoginWorkflow {
+	return &loginWorkflow{
 		oauth:      oauth,
 		characters: characters,
 		users:      users,
 	}
 }
 
-func (w *LoginWorkflow) Login(ctx context.Context, code string) (Result, error) {
+func (w *loginWorkflow) Login(ctx context.Context, code string) (Result, error) {
 	code = strings.TrimSpace(code)
 	clog.WithGroupField(ctx, "authWorkflow.login", "codeLen", len(code))
 
@@ -122,7 +129,7 @@ func (w *LoginWorkflow) Login(ctx context.Context, code string) (Result, error) 
 	}, nil
 }
 
-func (w *LoginWorkflow) RefreshToken(ctx context.Context, refreshToken string) (Result, error) {
+func (w *loginWorkflow) RefreshToken(ctx context.Context, refreshToken string) (Result, error) {
 	refreshToken = strings.TrimSpace(refreshToken)
 	clog.WithGroupField(ctx, "authWorkflow.refreshToken", "refreshTokenLen", len(refreshToken))
 
@@ -159,7 +166,7 @@ func (w *LoginWorkflow) RefreshToken(ctx context.Context, refreshToken string) (
 	}, nil
 }
 
-func (w *LoginWorkflow) backfillSearchFieldsAsync(ctx context.Context, u domain.User) {
+func (w *loginWorkflow) backfillSearchFieldsAsync(ctx context.Context, u domain.User) {
 	uID := u.ID
 	dName := u.DisplayName
 	uName := u.UniqueName

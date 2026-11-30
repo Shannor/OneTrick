@@ -27,13 +27,8 @@ import (
 // ensure that we've conformed to the `ServerInterface` with a compile-time check
 var _ api.StrictServerInterface = (*Server)(nil)
 
-type AuthWorkflow interface {
-	Login(ctx context.Context, code string) (auth.Result, error)
-	RefreshToken(ctx context.Context, refreshToken string) (auth.Result, error)
-}
-
 type Server struct {
-	AuthWorkflow      AuthWorkflow
+	AuthWorkflow      auth.LoginWorkflow
 	D2ManifestService httpadapter.ItemManifestLookup
 	UserService       user.Service
 	SnapshotService   snapshot.Service
@@ -47,7 +42,7 @@ type Server struct {
 }
 
 func NewServer(
-	authWorkflow AuthWorkflow,
+	authWorkflow auth.LoginWorkflow,
 	userService user.Service,
 	snapshotService snapshot.Service,
 	aggregateService aggregate.Service,
