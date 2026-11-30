@@ -8,7 +8,7 @@ import (
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/core/activity"
-	"oneTrick/core/domain"
+	"oneTrick/core/auth"
 	"oneTrick/core/fireteam"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/user"
@@ -17,7 +17,6 @@ import (
 	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -27,9 +26,13 @@ import (
 // ensure that we've conformed to the `ServerInterface` with a compile-time check
 var _ api.StrictServerInterface = (*Server)(nil)
 
+type AuthWorkflow interface {
+	Login(ctx context.Context, code string) (auth.Result, error)
+	RefreshToken(ctx context.Context, refreshToken string) (auth.Result, error)
+}
+
 type Server struct {
-	CharacterReader   httpadapter.CharacterReader
-	D2AuthService     httpadapter.OAuthClient
+	AuthWorkflow      AuthWorkflow
 	D2ManifestService httpadapter.ItemManifestLookup
 	UserService       user.Service
 	SnapshotService   snapshot.Service
@@ -43,8 +46,7 @@ type Server struct {
 }
 
 func NewServer(
-	characterReader httpadapter.CharacterReader,
-	authService httpadapter.OAuthClient,
+	authWorkflow AuthWorkflow,
 	userService user.Service,
 	snapshotService snapshot.Service,
 	aggregateService aggregate.Service,
@@ -57,8 +59,7 @@ func NewServer(
 	internalAPIKey string,
 ) Server {
 	return Server{
-		CharacterReader:   characterReader,
-		D2AuthService:     authService,
+		AuthWorkflow:      authWorkflow,
 		UserService:       userService,
 		SnapshotService:   snapshotService,
 		AggregateService:  aggregateService,
@@ -613,95 +614,33 @@ func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.
 		"codeSnippet": httpadapter.MaskOAuthCode(code),
 	})
 
-	resp, err := s.D2AuthService.ExchangeCode(ctx, code)
+	result, err := s.AuthWorkflow.Login(ctx, code)
 	if err != nil {
-		return nil, err
+		return httpadapter.ToAPILoginError(err), nil
 	}
-
-	existingUser, err := s.UserService.GetUser(ctx, resp.MembershipID)
-	if err != nil && !errors.Is(err, user.ErrNotFound) {
-		return nil, err
-	}
-	if err == nil {
-		clog.WithGroupFields(ctx, "actor", clog.Fields{
-			"userId":       existingUser.ID,
-			"membershipId": resp.MembershipID,
-			"isNewUser":    false,
-		})
-		if existingUser.NeedsSearchFieldBackfill() {
-			uID := existingUser.ID
-			dName := existingUser.DisplayName
-			uName := existingUser.UniqueName
-			clog.Go(ctx, "backfill-user-search-fields-bg", func(bgCtx context.Context) error {
-				clog.WithGroupField(bgCtx, "request", "userId", uID)
-				return s.UserService.UpdateSearchFields(bgCtx, uID, dName, uName)
-			})
-		}
-		result := httpadapter.ToAPIAuthResponse(resp, existingUser.ID, existingUser.PrimaryMembershipID, time.Now())
-		return api.Login200JSONResponse(result), nil
-	}
-
-	bUser, err := s.D2AuthService.GetCurrentAccount(ctx, resp.AccessToken)
-	if err != nil {
-		return nil, err
-	}
-	if bUser.IsEmpty() {
-		return nil, fmt.Errorf("failed to fetch user data")
-	}
-
-	u, membershipType := httpadapter.ToUserFromBungieAccount(bUser, resp.MembershipID)
 
 	clog.WithGroupFields(ctx, "actor", clog.Fields{
-		"membershipId":        resp.MembershipID,
-		"primaryMembershipId": u.PrimaryMembershipID,
-		"membershipType":      membershipType,
-		"numMemberships":      len(u.Memberships),
-		"isNewUser":           true,
+		"userId":              result.UserID,
+		"membershipId":        result.Token.MembershipID,
+		"primaryMembershipId": result.PrimaryMembershipID,
+		"isNewUser":           result.IsNewUser,
 	})
-
-	if u.PrimaryMembershipID == "" {
-		return nil, fmt.Errorf("user has no destiny memberships linked")
-	}
-
-	id, err := strconv.ParseInt(u.PrimaryMembershipID, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("invalid primary membership ID: %w", err)
-	}
-
-	domainChars, err := s.CharacterReader.GetCharacters(ctx, id, membershipType)
-	if err != nil {
-		return nil, err
-	}
-
-	u.CharacterIDs = domain.CharacterIDsFrom(domainChars)
-	u.Characters = domainChars
-	u.LastUpdatedCharacters = time.Now()
-
-	newUser, err := s.UserService.CreateUser(ctx, u)
-	if err != nil {
-		return nil, err
-	}
-
-	clog.WithGroupField(ctx, "actor", "userId", newUser.ID)
-	result := httpadapter.ToAPIAuthResponse(resp, newUser.ID, newUser.PrimaryMembershipID, time.Now())
-	return api.Login200JSONResponse(result), nil
+	return httpadapter.ToAPILoginResponse(result), nil
 }
 
 func (s Server) RefreshToken(ctx context.Context, request api.RefreshTokenRequestObject) (api.RefreshTokenResponseObject, error) {
-	resp, err := s.D2AuthService.RefreshAccessToken(ctx, request.Body.Code)
+	clog.WithGroupField(ctx, "request", "refreshTokenLen", len(request.Body.Code))
+
+	result, err := s.AuthWorkflow.RefreshToken(ctx, request.Body.Code)
 	if err != nil {
-		return nil, err
+		return httpadapter.ToAPIRefreshTokenError(err), nil
 	}
-	existingUser, err := s.UserService.GetUser(ctx, resp.MembershipID)
-	if err != nil {
-		return nil, err
-	}
+
 	clog.WithGroupFields(ctx, "actor", clog.Fields{
-		"userId":       existingUser.ID,
-		"membershipId": resp.MembershipID,
+		"userId":       result.UserID,
+		"membershipId": result.Token.MembershipID,
 	})
-	result := httpadapter.ToAPIAuthResponse(resp, existingUser.ID, existingUser.PrimaryMembershipID, time.Now())
-	return api.RefreshToken200JSONResponse(result), nil
+	return httpadapter.ToAPIRefreshTokenResponse(result), nil
 }
 
 func (s Server) GetPing(context.Context, api.GetPingRequestObject) (api.GetPingResponseObject, error) {

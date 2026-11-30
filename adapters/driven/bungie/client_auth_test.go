@@ -223,8 +223,8 @@ func TestOAuthGateway(t *testing.T) {
 			t.Fatalf("unexpected exchanged token: %+v", tok)
 		}
 
-		if _, err := gw.ExchangeCode(context.Background(), "wrong"); err == nil {
-			t.Fatal("expected error on 400 oauth response")
+		if _, err := gw.ExchangeCode(context.Background(), "wrong"); !errors.Is(err, domain.ErrInvalidCredentials) {
+			t.Fatalf("expected domain.ErrInvalidCredentials on 400 oauth response, got %v", err)
 		}
 
 		refreshed, err := gw.RefreshAccessToken(context.Background(), "ref-1")
@@ -233,6 +233,32 @@ func TestOAuthGateway(t *testing.T) {
 		}
 		if refreshed.AccessToken != "acc-2" {
 			t.Fatalf("unexpected refreshed token: %+v", refreshed)
+		}
+	})
+
+	t.Run("maps 401, 429, and 503 token endpoint responses to domain sentinel errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status int
+			want   error
+		}{
+			{name: "401 unauthorized", status: http.StatusUnauthorized, want: domain.ErrInvalidCredentials},
+			{name: "429 throttled", status: http.StatusTooManyRequests, want: domain.ErrBungieThrottled},
+			{name: "503 unavailable", status: http.StatusServiceUnavailable, want: domain.ErrDestinyUnavailable},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.status)
+					_, _ = fmt.Fprint(w, `{"error":"err","error_description":"desc"}`)
+				}))
+				defer srv.Close()
+
+				gw := NewOAuthGateway(srv.Client(), nil, "cid", "csecret", WithTokenEndpoint(srv.URL))
+				if _, err := gw.RefreshAccessToken(context.Background(), "ref-1"); !errors.Is(err, tc.want) {
+					t.Fatalf("expected %v, got %v", tc.want, err)
+				}
+			})
 		}
 	})
 

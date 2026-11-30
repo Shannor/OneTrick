@@ -95,6 +95,8 @@ func checkBungieResponse(
 	if statusCode != 0 && statusCode != http.StatusOK {
 		clog.WithGroupField(ctx, logGroup, "statusCode", statusCode)
 		switch statusCode {
+		case http.StatusUnauthorized:
+			return domain.ErrInvalidCredentials
 		case http.StatusServiceUnavailable:
 			return domain.ErrDestinyUnavailable
 		case http.StatusTooManyRequests:

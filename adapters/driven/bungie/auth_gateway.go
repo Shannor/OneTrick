@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"oneTrick/clients/bungie"
+	coreauth "oneTrick/core/auth"
 	"oneTrick/core/domain"
 	"oneTrick/ptr"
 	"strings"
@@ -67,6 +68,8 @@ type OAuthGateway struct {
 	clientSecret string
 	tokenURL     string
 }
+
+var _ coreauth.OAuthGateway = (*OAuthGateway)(nil)
 
 func NewOAuthGateway(
 	httpClient *http.Client,
@@ -195,6 +198,9 @@ func (g *OAuthGateway) postTokenForm(
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			return domain.OAuthToken{}, domain.ErrBungieThrottled
+		}
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
+			return domain.OAuthToken{}, fmt.Errorf("%w: error %s: %s: %s", domain.ErrInvalidCredentials, actionDesc, errWire.ErrorType, errWire.ErrorMessage)
 		}
 		return domain.OAuthToken{}, fmt.Errorf("error %s: %s: %s", actionDesc, errWire.ErrorType, errWire.ErrorMessage)
 	}

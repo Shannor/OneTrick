@@ -16,3 +16,62 @@ func TestBungieAccountIsEmpty(t *testing.T) {
 		t.Fatal("expected BungieAccount with DestinyMemberships not to be empty")
 	}
 }
+
+func TestBungieAccountResolveUser(t *testing.T) {
+	t.Run("matches cross-save primary membership and falls back for missing memberId and displayName", func(t *testing.T) {
+		u, mType := (BungieAccount{
+			PrimaryMembershipID: "mem-steam",
+			DestinyMemberships: []Membership{
+				{ID: "", Type: 1, DisplayName: "IgnoredEmptyID"},
+				{ID: "mem-invalid-type", Type: 0, DisplayName: "IgnoredZeroType"},
+				{ID: "mem-xbox", Type: 1, DisplayName: "XboxName"},
+				{ID: "mem-steam", Type: 3, DisplayName: "SteamName"},
+			},
+		}).ResolveUser("bnet-fallback")
+
+		if u.MemberID != "bnet-fallback" || u.PrimaryMembershipID != "mem-steam" || mType != 3 || u.DisplayName != "XboxName" || len(u.Memberships) != 2 {
+			t.Fatalf("unexpected resolved user: %+v mType=%d", u, mType)
+		}
+	})
+
+	t.Run("falls back to first valid membership when primary membership is not set", func(t *testing.T) {
+		u, mType := (BungieAccount{
+			BungieNetMembershipID: "bnet-1",
+			DisplayName:           "Guardian",
+			UniqueName:            "Guardian#1234",
+			DestinyMemberships: []Membership{
+				{ID: "mem-psn", Type: 2, DisplayName: "PSNName"},
+				{ID: "mem-steam", Type: 3, DisplayName: "SteamName"},
+			},
+		}).ResolveUser("ignored-fallback")
+
+		if u.MemberID != "bnet-1" || u.PrimaryMembershipID != "mem-psn" || mType != 2 || u.DisplayName != "Guardian" || u.UniqueName != "Guardian#1234" {
+			t.Fatalf("unexpected fallback user: %+v mType=%d", u, mType)
+		}
+	})
+
+	t.Run("falls back to first membership type when primary membership ID is absent from list", func(t *testing.T) {
+		u, mType := (BungieAccount{
+			BungieNetMembershipID: "bnet-2",
+			PrimaryMembershipID:   "mem-stale",
+			DestinyMemberships: []Membership{
+				{ID: "mem-steam", Type: 3, DisplayName: "SteamName"},
+			},
+		}).ResolveUser("ignored")
+
+		if u.PrimaryMembershipID != "mem-stale" || mType != 3 {
+			t.Fatalf("expected primary=mem-stale mType=3, got primary=%q mType=%d", u.PrimaryMembershipID, mType)
+		}
+	})
+
+	t.Run("returns empty memberships and zero type when no valid destiny memberships exist", func(t *testing.T) {
+		u, mType := (BungieAccount{
+			BungieNetMembershipID: "bnet-3",
+			DisplayName:           "NoDestiny",
+		}).ResolveUser("ignored")
+
+		if u.PrimaryMembershipID != "" || mType != 0 || len(u.Memberships) != 0 {
+			t.Fatalf("expected no destiny membership, got %+v mType=%d", u, mType)
+		}
+	})
+}

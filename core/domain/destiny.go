@@ -61,6 +61,53 @@ func (a BungieAccount) IsEmpty() bool {
 	return a.BungieNetMembershipID == "" && len(a.DestinyMemberships) == 0
 }
 
+// ResolveUser builds a new User from a BungieAccount, resolving the primary Destiny
+// membership ID and type with cross-save matching and single-platform fallback rules.
+func (a BungieAccount) ResolveUser(fallbackMemberID string) (User, int64) {
+	memberships := make([]Membership, 0, len(a.DestinyMemberships))
+	u := User{
+		MemberID:            a.BungieNetMembershipID,
+		DisplayName:         a.DisplayName,
+		UniqueName:          a.UniqueName,
+		PrimaryMembershipID: a.PrimaryMembershipID,
+	}
+	if u.MemberID == "" {
+		u.MemberID = fallbackMemberID
+	}
+
+	var membershipType int64
+	for _, mem := range a.DestinyMemberships {
+		if mem.ID == "" || mem.Type <= 0 {
+			continue
+		}
+		memberships = append(memberships, Membership{
+			ID:          mem.ID,
+			Type:        mem.Type,
+			DisplayName: mem.DisplayName,
+		})
+		if u.PrimaryMembershipID != "" && mem.ID == u.PrimaryMembershipID {
+			membershipType = mem.Type
+		}
+		if u.PrimaryMembershipID == "" {
+			u.PrimaryMembershipID = mem.ID
+			membershipType = mem.Type
+		}
+	}
+
+	if membershipType == 0 && len(memberships) > 0 {
+		membershipType = memberships[0].Type
+		if u.PrimaryMembershipID == "" {
+			u.PrimaryMembershipID = memberships[0].ID
+		}
+	}
+	if u.DisplayName == "" && len(memberships) > 0 {
+		u.DisplayName = memberships[0].DisplayName
+	}
+
+	u.Memberships = memberships
+	return u, membershipType
+}
+
 type BungieUserSearchResult struct {
 	BungieNetMembershipID string
 	PrimaryMembershipID   string
