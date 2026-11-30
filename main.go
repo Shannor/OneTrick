@@ -12,6 +12,7 @@ import (
 	"oneTrick/api"
 	"oneTrick/clients/gcp"
 	"oneTrick/core/activity"
+	"oneTrick/core/auth"
 	"oneTrick/core/fireteam"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/user"
@@ -107,9 +108,9 @@ func main() {
 		activitydriven.NewSnapshotReader(snapshotService),
 		userStore,
 	)
+	authWorkflow := auth.NewLoginWorkflow(oauthGateway, characterGateway, userService)
 	server := NewServer(
-		characterGateway,
-		oauthGateway,
+		authWorkflow,
 		userService,
 		snapshotService,
 		aggregateService,

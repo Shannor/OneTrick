@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"oneTrick/api"
 	"oneTrick/core/activity"
+	"oneTrick/core/auth"
 	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 	"oneTrick/core/telemetry"
@@ -29,52 +30,43 @@ import (
 	ginmiddleware "github.com/oapi-codegen/gin-middleware"
 )
 
-type mockAuthService struct {
-	account domain.BungieAccount
+type mockAuthWorkflow struct {
+	loginResult    auth.Result
+	loginErr       error
+	refreshResult  auth.Result
+	refreshErr     error
+	capturedCode   string
+	capturedRefTok string
 }
 
-func (m *mockAuthService) ExchangeCode(_ context.Context, _ string) (domain.OAuthToken, error) {
-	return domain.OAuthToken{
-		AccessToken:  "test-token",
-		MembershipID: "123456",
-		ExpiresIn:    3600,
-	}, nil
+func (m *mockAuthWorkflow) Login(_ context.Context, code string) (auth.Result, error) {
+	m.capturedCode = code
+	if m.loginErr != nil {
+		return auth.Result{}, m.loginErr
+	}
+	return m.loginResult, nil
 }
 
-func (m *mockAuthService) RefreshAccessToken(_ context.Context, _ string) (domain.OAuthToken, error) {
-	return domain.OAuthToken{
-		AccessToken:  "refreshed-token",
-		MembershipID: "123456",
-		ExpiresIn:    3600,
-	}, nil
-}
-
-func (m *mockAuthService) GetCurrentAccount(_ context.Context, _ string) (domain.BungieAccount, error) {
-	return m.account, nil
+func (m *mockAuthWorkflow) RefreshToken(_ context.Context, refreshToken string) (auth.Result, error) {
+	m.capturedRefTok = refreshToken
+	if m.refreshErr != nil {
+		return auth.Result{}, m.refreshErr
+	}
+	return m.refreshResult, nil
 }
 
 type mockUserService struct {
 	user.Service
-	existingUser          *domain.User
-	createdUser           *domain.User
-	profileUser           *domain.User
-	profileErr            error
-	capturedProfileID     string
-	updateSearchFieldCall atomic.Int32
-	searchResults         []user.SearchResult
-	searchHasMore         bool
-	searchErr             error
-	capturedSearchQuery   string
-	capturedSearchPage    int
-	backfillResult        user.BackfillResult
-	backfillErr           error
-}
-
-func (m *mockUserService) GetUser(_ context.Context, _ string) (domain.User, error) {
-	if m.existingUser != nil {
-		return *m.existingUser, nil
-	}
-	return domain.User{}, user.ErrNotFound
+	profileUser         *domain.User
+	profileErr          error
+	capturedProfileID   string
+	searchResults       []user.SearchResult
+	searchHasMore       bool
+	searchErr           error
+	capturedSearchQuery string
+	capturedSearchPage  int
+	backfillResult      user.BackfillResult
+	backfillErr         error
 }
 
 func (m *mockUserService) GetProfile(_ context.Context, id string) (domain.User, error) {
@@ -85,22 +77,7 @@ func (m *mockUserService) GetProfile(_ context.Context, id string) (domain.User,
 	if m.profileUser != nil {
 		return *m.profileUser, nil
 	}
-	if m.existingUser != nil {
-		return *m.existingUser, nil
-	}
 	return domain.User{}, user.ErrNotFound
-}
-
-func (m *mockUserService) CreateUser(_ context.Context, u domain.User) (domain.User, error) {
-	u.ID = "created-id"
-	created := u
-	m.createdUser = &created
-	return u, nil
-}
-
-func (m *mockUserService) UpdateSearchFields(_ context.Context, _ string, _ string, _ string) error {
-	m.updateSearchFieldCall.Add(1)
-	return nil
 }
 
 func (m *mockUserService) Search(_ context.Context, query string, page int) ([]user.SearchResult, bool, error) {
@@ -176,137 +153,190 @@ func (m *mockFireteamService) StartSessions(_ context.Context, actorUserID strin
 	return m.bulkResults, nil
 }
 
-type mockD2Service struct {
-	capturedPrimaryID      int64
-	capturedMembershipType int64
-}
-
-func (m *mockD2Service) GetCharacters(_ context.Context, primaryMembershipId int64, membershipType int64) ([]domain.Character, error) {
-	m.capturedPrimaryID = primaryMembershipId
-	m.capturedMembershipType = membershipType
-	return []domain.Character{
-		{ID: "char1", Class: "Titan", Light: 2000},
-	}, nil
-}
-
-func TestLoginNewUserCrossSave(t *testing.T) {
-	primaryID := "4611686018499886480"
-	steamID := "4611686018499886480"
-	xboxID := "12345"
-	displayName := "TestGuardian"
-	bungieNetID := "9999"
-
-	authMock := &mockAuthService{
-		account: domain.BungieAccount{
-			BungieNetMembershipID: bungieNetID,
-			DisplayName:           displayName,
-			PrimaryMembershipID:   primaryID,
-			DestinyMemberships: []domain.Membership{
-				{
-					ID:          xboxID,
-					Type:        1,
-					DisplayName: displayName,
+func TestServerLogin(t *testing.T) {
+	t.Run("delegates code to AuthWorkflow and returns 200 AuthResponse", func(t *testing.T) {
+		issuedAt := time.Date(2026, 11, 29, 20, 0, 0, 0, time.UTC)
+		wf := &mockAuthWorkflow{
+			loginResult: auth.Result{
+				Token: domain.OAuthToken{
+					AccessToken:      "acc-1",
+					TokenType:        "Bearer",
+					ExpiresIn:        3600,
+					RefreshToken:     "ref-1",
+					RefreshExpiresIn: 7776000,
+					MembershipID:     "9999",
 				},
-				{
-					ID:          steamID,
-					Type:        3,
-					DisplayName: displayName,
-				},
+				UserID:              "user-1",
+				PrimaryMembershipID: "4611686018499886480",
+				IsNewUser:           true,
+				IssuedAt:            issuedAt,
 			},
-		},
-	}
+		}
+		server := Server{AuthWorkflow: wf}
 
-	userMock := &mockUserService{}
-	d2Mock := &mockD2Service{}
+		resp, err := server.Login(context.Background(), api.LoginRequestObject{
+			Body: &api.LoginJSONRequestBody{Code: "valid-code-12345"},
+		})
+		if err != nil {
+			t.Fatalf("expected nil transport error, got: %v", err)
+		}
+		if wf.capturedCode != "valid-code-12345" {
+			t.Fatalf("expected code valid-code-12345, got %q", wf.capturedCode)
+		}
+		okResp, ok := resp.(api.Login200JSONResponse)
+		if !ok {
+			t.Fatalf("expected Login200JSONResponse, got %T", resp)
+		}
+		if okResp.Id != "user-1" || okResp.PrimaryMembershipId != "4611686018499886480" || okResp.AccessToken != "acc-1" || !okResp.Timestamp.Equal(issuedAt) {
+			t.Fatalf("unexpected Login200JSONResponse: %+v", okResp)
+		}
+	})
 
-	server := Server{
-		D2AuthService:   authMock,
-		UserService:     userMock,
-		CharacterReader: d2Mock,
-	}
+	t.Run("maps workflow sentinel errors to OpenAPI status responses", func(t *testing.T) {
+		cases := []struct {
+			name string
+			err  error
+			want func(api.LoginResponseObject) bool
+		}{
+			{
+				name: "no destiny membership -> 400",
+				err:  auth.ErrNoDestinyMembership,
+				want: func(r api.LoginResponseObject) bool { _, ok := r.(api.Login400JSONResponse); return ok },
+			},
+			{
+				name: "invalid credentials -> 401",
+				err:  auth.ErrInvalidCredentials,
+				want: func(r api.LoginResponseObject) bool { _, ok := r.(api.Login401JSONResponse); return ok },
+			},
+			{
+				name: "destiny unavailable -> 503",
+				err:  auth.ErrDestinyUnavailable,
+				want: func(r api.LoginResponseObject) bool { _, ok := r.(api.Login503JSONResponse); return ok },
+			},
+			{
+				name: "internal error -> 500",
+				err:  errors.New("boom"),
+				want: func(r api.LoginResponseObject) bool { _, ok := r.(api.Login500JSONResponse); return ok },
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				server := Server{AuthWorkflow: &mockAuthWorkflow{loginErr: tc.err}}
+				resp, err := server.Login(context.Background(), api.LoginRequestObject{
+					Body: &api.LoginJSONRequestBody{Code: "some-code"},
+				})
+				if err != nil {
+					t.Fatalf("expected nil transport error, got %v", err)
+				}
+				if !tc.want(resp) {
+					t.Fatalf("unexpected response type %T (%+v)", resp, resp)
+				}
+			})
+		}
+	})
 
-	req := api.LoginRequestObject{
-		Body: &api.LoginJSONRequestBody{
-			Code: "valid-code",
-		},
-	}
-
-	resp, err := server.Login(context.Background(), req)
-	if err != nil {
-		t.Fatalf("expected login to succeed, got: %v", err)
-	}
-
-	if _, ok := resp.(api.Login200JSONResponse); !ok {
-		t.Fatalf("expected Login200JSONResponse, got: %T", resp)
-	}
-
-	if d2Mock.capturedPrimaryID != 4611686018499886480 {
-		t.Errorf("expected primaryMembershipId 4611686018499886480, got %d", d2Mock.capturedPrimaryID)
-	}
-
-	if d2Mock.capturedMembershipType != 3 {
-		t.Errorf("expected membershipType 3 (Steam), got %d", d2Mock.capturedMembershipType)
-	}
-
-	if userMock.createdUser == nil {
-		t.Fatal("expected user to be created")
-	}
-
-	if userMock.createdUser.PrimaryMembershipID != primaryID {
-		t.Errorf("expected created user primary membership ID %s, got %s", primaryID, userMock.createdUser.PrimaryMembershipID)
-	}
+	t.Run("returns 400 when request body is nil", func(t *testing.T) {
+		server := Server{}
+		resp, err := server.Login(context.Background(), api.LoginRequestObject{})
+		if err != nil {
+			t.Fatalf("expected nil transport error, got %v", err)
+		}
+		if res400, ok := resp.(api.Login400JSONResponse); !ok || res400.Status != api.ErrUnknownError {
+			t.Fatalf("expected Login400JSONResponse, got %T (%+v)", resp, resp)
+		}
+	})
 }
 
-func TestLoginNewUserNoCrossSave(t *testing.T) {
-	xboxID := "12345"
-	displayName := "TestGuardian"
-	bungieNetID := "9999"
-
-	authMock := &mockAuthService{
-		account: domain.BungieAccount{
-			BungieNetMembershipID: bungieNetID,
-			DisplayName:           displayName,
-			DestinyMemberships: []domain.Membership{
-				{
-					ID:          xboxID,
-					Type:        1,
-					DisplayName: displayName,
+func TestServerRefreshToken(t *testing.T) {
+	t.Run("delegates refresh token to AuthWorkflow and returns 200 AuthResponse", func(t *testing.T) {
+		issuedAt := time.Date(2026, 11, 29, 20, 5, 0, 0, time.UTC)
+		wf := &mockAuthWorkflow{
+			refreshResult: auth.Result{
+				Token: domain.OAuthToken{
+					AccessToken:  "acc-2",
+					RefreshToken: "ref-2",
+					MembershipID: "9999",
+					TokenType:    "Bearer",
+					ExpiresIn:    3600,
 				},
+				UserID:              "user-1",
+				PrimaryMembershipID: "4611686018499886480",
+				IssuedAt:            issuedAt,
 			},
-		},
-	}
+		}
+		server := Server{AuthWorkflow: wf}
 
-	userMock := &mockUserService{}
-	d2Mock := &mockD2Service{}
+		resp, err := server.RefreshToken(context.Background(), api.RefreshTokenRequestObject{
+			Body: &api.RefreshTokenJSONRequestBody{Code: "refresh-token-123"},
+		})
+		if err != nil {
+			t.Fatalf("expected nil transport error, got: %v", err)
+		}
+		if wf.capturedRefTok != "refresh-token-123" {
+			t.Fatalf("expected refresh token refresh-token-123, got %q", wf.capturedRefTok)
+		}
+		okResp, ok := resp.(api.RefreshToken200JSONResponse)
+		if !ok {
+			t.Fatalf("expected RefreshToken200JSONResponse, got %T", resp)
+		}
+		if okResp.Id != "user-1" || okResp.AccessToken != "acc-2" || okResp.RefreshToken != "ref-2" {
+			t.Fatalf("unexpected RefreshToken200JSONResponse: %+v", okResp)
+		}
+	})
 
-	server := Server{
-		D2AuthService:   authMock,
-		UserService:     userMock,
-		CharacterReader: d2Mock,
-	}
+	t.Run("maps workflow sentinel errors to OpenAPI status responses", func(t *testing.T) {
+		cases := []struct {
+			name string
+			err  error
+			want func(api.RefreshTokenResponseObject) bool
+		}{
+			{
+				name: "invalid credentials -> 401",
+				err:  auth.ErrInvalidCredentials,
+				want: func(r api.RefreshTokenResponseObject) bool { _, ok := r.(api.RefreshToken401JSONResponse); return ok },
+			},
+			{
+				name: "user not found -> 404",
+				err:  auth.ErrUserNotFound,
+				want: func(r api.RefreshTokenResponseObject) bool { _, ok := r.(api.RefreshToken404JSONResponse); return ok },
+			},
+			{
+				name: "bungie throttled -> 503",
+				err:  auth.ErrBungieThrottled,
+				want: func(r api.RefreshTokenResponseObject) bool { _, ok := r.(api.RefreshToken503JSONResponse); return ok },
+			},
+			{
+				name: "internal error -> 500",
+				err:  errors.New("boom"),
+				want: func(r api.RefreshTokenResponseObject) bool { _, ok := r.(api.RefreshToken500JSONResponse); return ok },
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				server := Server{AuthWorkflow: &mockAuthWorkflow{refreshErr: tc.err}}
+				resp, err := server.RefreshToken(context.Background(), api.RefreshTokenRequestObject{
+					Body: &api.RefreshTokenJSONRequestBody{Code: "ref-token"},
+				})
+				if err != nil {
+					t.Fatalf("expected nil transport error, got %v", err)
+				}
+				if !tc.want(resp) {
+					t.Fatalf("unexpected response type %T (%+v)", resp, resp)
+				}
+			})
+		}
+	})
 
-	req := api.LoginRequestObject{
-		Body: &api.LoginJSONRequestBody{
-			Code: "valid-code",
-		},
-	}
-
-	resp, err := server.Login(context.Background(), req)
-	if err != nil {
-		t.Fatalf("expected login to succeed, got: %v", err)
-	}
-
-	if _, ok := resp.(api.Login200JSONResponse); !ok {
-		t.Fatalf("expected Login200JSONResponse, got: %T", resp)
-	}
-
-	if d2Mock.capturedPrimaryID != 12345 {
-		t.Errorf("expected primaryMembershipId 12345, got %d", d2Mock.capturedPrimaryID)
-	}
-
-	if d2Mock.capturedMembershipType != 1 {
-		t.Errorf("expected membershipType 1 (Xbox), got %d", d2Mock.capturedMembershipType)
-	}
+	t.Run("returns 400 when request body is nil", func(t *testing.T) {
+		server := Server{}
+		resp, err := server.RefreshToken(context.Background(), api.RefreshTokenRequestObject{})
+		if err != nil {
+			t.Fatalf("expected nil transport error, got %v", err)
+		}
+		if res400, ok := resp.(api.RefreshToken400JSONResponse); !ok || res400.Status != api.ErrUnknownError {
+			t.Fatalf("expected RefreshToken400JSONResponse, got %T (%+v)", resp, resp)
+		}
+	})
 }
 
 type mockSessionService struct {
@@ -575,10 +605,8 @@ func TestGetSnapshotsZeroIndexedPageOffset(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			statsMock := &mockStatsService{}
-			d2Mock := &mockD2Service{}
 			server := Server{
-				StatsService:    statsMock,
-				CharacterReader: d2Mock,
+				StatsService: statsMock,
 			}
 
 			req := api.GetSnapshotsRequestObject{
@@ -1148,12 +1176,10 @@ func TestHTTPRouterOpenAPIMiddlewareEndpoints(t *testing.T) {
 		snap: &api.CharacterSnapshot{ID: "target-1", Name: "Trials Hawkmoon", Loadout: api.Loadout{}},
 	}
 	statsMock := &mockStatsService{}
-	d2Mock := &mockD2Service{}
 
 	server := Server{
 		SnapshotService: snapMock,
 		StatsService:    statsMock,
-		CharacterReader: d2Mock,
 	}
 
 	r := gin.New()

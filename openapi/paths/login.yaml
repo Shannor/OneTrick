@@ -1,6 +1,7 @@
 post:
   operationId: Login
   requestBody:
+    required: true
     content:
       application/json:
         schema:
@@ -17,3 +18,27 @@ post:
         application/json:
           schema:
             $ref: ../components/schemas/AuthResponse.yaml
+    '400':
+      description: Bungie account has no linked Destiny 2 membership
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '401':
+      description: Invalid or expired OAuth authorization code
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '503':
+      description: Destiny 2 servers are currently unavailable
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

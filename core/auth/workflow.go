@@ -1,0 +1,179 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"oneTrick/core/domain"
+	"strconv"
+	"strings"
+	"time"
+
+	clog "github.com/Shannor/canonical-logger"
+)
+
+const defaultSearchBackfillTimeout = 15 * time.Second
+
+type LoginWorkflow interface {
+	Login(ctx context.Context, code string) (Result, error)
+	RefreshToken(ctx context.Context, refreshToken string) (Result, error)
+}
+
+type loginWorkflow struct {
+	oauth      OAuthGateway
+	characters CharacterGateway
+	users      UserAccounts
+}
+
+var _ LoginWorkflow = (*loginWorkflow)(nil)
+
+func NewLoginWorkflow(oauth OAuthGateway, characters CharacterGateway, users UserAccounts) LoginWorkflow {
+	return &loginWorkflow{
+		oauth:      oauth,
+		characters: characters,
+		users:      users,
+	}
+}
+
+func (w *loginWorkflow) Login(ctx context.Context, code string) (Result, error) {
+	code = strings.TrimSpace(code)
+	clog.WithGroupField(ctx, "authWorkflow.login", "codeLen", len(code))
+
+	if code == "" {
+		return Result{}, fmt.Errorf("%w: authorization code is required", ErrInvalidCredentials)
+	}
+	if w.oauth == nil {
+		return Result{}, errors.New("oauth gateway not configured")
+	}
+	if w.users == nil {
+		return Result{}, errors.New("user accounts not configured")
+	}
+
+	token, err := w.oauth.ExchangeCode(ctx, code)
+	if err != nil {
+		return Result{}, err
+	}
+
+	existingUser, err := w.users.GetUser(ctx, token.MembershipID)
+	if err != nil && !errors.Is(err, ErrUserNotFound) {
+		return Result{}, err
+	}
+	if err == nil {
+		clog.WithGroupFields(ctx, "authWorkflow.login", clog.Fields{
+			"userId":       existingUser.ID,
+			"membershipId": token.MembershipID,
+			"isNewUser":    false,
+		})
+		if existingUser.NeedsSearchFieldBackfill() {
+			w.backfillSearchFieldsAsync(ctx, existingUser)
+		}
+		return Result{
+			Token:               token,
+			UserID:              existingUser.ID,
+			PrimaryMembershipID: existingUser.PrimaryMembershipID,
+			IsNewUser:           false,
+			IssuedAt:            time.Now(),
+		}, nil
+	}
+
+	account, err := w.oauth.GetCurrentAccount(ctx, token.AccessToken)
+	if err != nil {
+		return Result{}, err
+	}
+	if account.IsEmpty() {
+		return Result{}, errors.New("failed to fetch user data")
+	}
+
+	u, membershipType := account.ResolveUser(token.MembershipID)
+	clog.WithGroupFields(ctx, "authWorkflow.login", clog.Fields{
+		"membershipId":        token.MembershipID,
+		"primaryMembershipId": u.PrimaryMembershipID,
+		"membershipType":      membershipType,
+		"numMemberships":      len(u.Memberships),
+		"isNewUser":           true,
+	})
+
+	if u.PrimaryMembershipID == "" || membershipType <= 0 {
+		return Result{}, ErrNoDestinyMembership
+	}
+
+	primaryMembershipID, err := strconv.ParseInt(u.PrimaryMembershipID, 10, 64)
+	if err != nil {
+		return Result{}, fmt.Errorf("invalid primary membership ID: %w", err)
+	}
+	if w.characters == nil {
+		return Result{}, errors.New("character gateway not configured")
+	}
+
+	chars, err := w.characters.GetCharacters(ctx, primaryMembershipID, membershipType)
+	if err != nil {
+		return Result{}, err
+	}
+
+	u.CharacterIDs = domain.CharacterIDsFrom(chars)
+	u.Characters = chars
+	u.LastUpdatedCharacters = time.Now()
+
+	created, err := w.users.CreateUser(ctx, u)
+	if err != nil {
+		return Result{}, err
+	}
+
+	clog.WithGroupField(ctx, "authWorkflow.login", "userId", created.ID)
+	return Result{
+		Token:               token,
+		UserID:              created.ID,
+		PrimaryMembershipID: created.PrimaryMembershipID,
+		IsNewUser:           true,
+		IssuedAt:            time.Now(),
+	}, nil
+}
+
+func (w *loginWorkflow) RefreshToken(ctx context.Context, refreshToken string) (Result, error) {
+	refreshToken = strings.TrimSpace(refreshToken)
+	clog.WithGroupField(ctx, "authWorkflow.refreshToken", "refreshTokenLen", len(refreshToken))
+
+	if refreshToken == "" {
+		return Result{}, fmt.Errorf("%w: refresh token is required", ErrInvalidCredentials)
+	}
+	if w.oauth == nil {
+		return Result{}, errors.New("oauth gateway not configured")
+	}
+	if w.users == nil {
+		return Result{}, errors.New("user accounts not configured")
+	}
+
+	token, err := w.oauth.RefreshAccessToken(ctx, refreshToken)
+	if err != nil {
+		return Result{}, err
+	}
+
+	existingUser, err := w.users.GetUser(ctx, token.MembershipID)
+	if err != nil {
+		return Result{}, err
+	}
+
+	clog.WithGroupFields(ctx, "authWorkflow.refreshToken", clog.Fields{
+		"userId":       existingUser.ID,
+		"membershipId": token.MembershipID,
+	})
+	return Result{
+		Token:               token,
+		UserID:              existingUser.ID,
+		PrimaryMembershipID: existingUser.PrimaryMembershipID,
+		IsNewUser:           false,
+		IssuedAt:            time.Now(),
+	}, nil
+}
+
+func (w *loginWorkflow) backfillSearchFieldsAsync(ctx context.Context, u domain.User) {
+	uID := u.ID
+	dName := u.DisplayName
+	uName := u.UniqueName
+	clog.Go(ctx, "backfill-user-search-fields-bg", func(bgCtx context.Context) error {
+		backfillCtx, cancel := context.WithTimeout(bgCtx, defaultSearchBackfillTimeout)
+		defer cancel()
+		clog.WithGroupField(backfillCtx, "authWorkflow.backfillSearchFields", "userId", uID)
+		return w.users.UpdateSearchFields(backfillCtx, uID, dName, uName)
+	})
+}

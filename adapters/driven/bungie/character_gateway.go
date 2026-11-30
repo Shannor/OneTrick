@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"oneTrick/clients/bungie"
+	coreauth "oneTrick/core/auth"
 	"oneTrick/core/domain"
 	"slices"
 	"strings"
@@ -22,6 +23,8 @@ type CharacterGateway struct {
 	client   bungie.ClientWithResponsesInterface
 	manifest CharacterManifestReader
 }
+
+var _ coreauth.CharacterGateway = (*CharacterGateway)(nil)
 
 func NewCharacterGateway(
 	client bungie.ClientWithResponsesInterface,

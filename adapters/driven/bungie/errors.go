@@ -23,9 +23,15 @@ const (
 	bungieErrorCodePerApplicationAnonymousThrottleExceeded     int32 = 55
 	bungieErrorCodePerApplicationAuthenticatedThrottleExceeded int32 = 56
 	bungieErrorCodePerUserThrottleExceeded                     int32 = 57
+	bungieErrorCodeWebAuthRequired                             int32 = 99
 	bungieErrorCodePGCRNotFound                                int32 = 1653
 	bungieErrorCodePrivacyRestriction                          int32 = 1665
 	bungieErrorCodeDestinyThrottledByGameServer                int32 = 1672
+	bungieErrorCodeAPIInvalidOrExpiredKey                      int32 = 2101
+	bungieErrorCodeAPIKeyMissing                               int32 = 2102
+	bungieErrorCodeApplicationDisabled                         int32 = 2103
+	bungieErrorCodeOriginHeaderMismatch                        int32 = 2107
+	bungieErrorCodeAccessNotPermittedByScope                   int32 = 2108
 )
 
 type bungieEnvelope struct {
@@ -33,6 +39,19 @@ type bungieEnvelope struct {
 	ThrottleSeconds *int32  `json:"ThrottleSeconds"`
 	ErrorStatus     *string `json:"ErrorStatus"`
 	Message         *string `json:"Message"`
+}
+
+func isAPIKeyErrorCode(code int32) bool {
+	switch code {
+	case bungieErrorCodeAPIInvalidOrExpiredKey,
+		bungieErrorCodeAPIKeyMissing,
+		bungieErrorCodeApplicationDisabled,
+		bungieErrorCodeOriginHeaderMismatch,
+		bungieErrorCodeAccessNotPermittedByScope:
+		return true
+	default:
+		return false
+	}
 }
 
 func isThrottleErrorCode(code int32) bool {
