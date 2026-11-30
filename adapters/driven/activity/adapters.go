@@ -6,8 +6,8 @@
 // (adapters/driven/firestore, adapters/driven/bungie, adapters/driven/cache) and talk
 // directly to external systems rather than wrapping sibling application services.
 //
-// This package intentionally wraps legacy services/aggregate, services/snapshot, and
-// services/user ONLY so core/activity can stay strictly isolated from api.*,
+// This package intentionally wraps legacy services/aggregate and services/snapshot
+// ONLY so core/activity can stay strictly isolated from api.*,
 // clients/bungie.*, firestore, and legacy services/* while the rest of the codebase
 // migrates incrementally.
 //
@@ -16,20 +16,18 @@
 //     adapters/driven/bungie and adapters/driven/cache.
 //  2. NewAggregateReader: move into adapters/driven/firestore once services/aggregate migrates.
 //  3. NewSnapshotReader: move into adapters/driven/firestore once services/snapshot migrates.
-//  4. NewUserLookup: move into adapters/driven/firestore once services/user migrates.
+//  4. [DONE in OT-26] UserLookup moved permanently into adapters/driven/firestore.UserStore.
 //  5. Delete this entire package once all backing domains have migrated.
 package activity
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"oneTrick/api"
 	coreactivity "oneTrick/core/activity"
 	"oneTrick/ptr"
 	"oneTrick/services/aggregate"
 	"oneTrick/services/snapshot"
-	"oneTrick/services/user"
 )
 
 type aggregateReaderAdapter struct {
@@ -372,79 +370,6 @@ func toCoreBaseItemInfo(b api.BaseItemInfo) coreactivity.BaseItemInfo {
 				Alpha: b.Damage.Color.Alpha,
 			},
 		}
-	}
-	return out
-}
-
-type userLookupAdapter struct {
-	svc user.Service
-}
-
-func NewUserLookup(svc user.Service) coreactivity.UserLookup {
-	return userLookupAdapter{svc: svc}
-}
-
-func (u userLookupAdapter) GetUser(ctx context.Context, lookupID string) (coreactivity.User, error) {
-	found, err := u.svc.GetUser(ctx, lookupID)
-	if err != nil {
-		if errors.Is(err, user.NotFound) {
-			return coreactivity.User{}, fmt.Errorf("%w: %w", coreactivity.ErrUserNotFound, err)
-		}
-		return coreactivity.User{}, err
-	}
-	if found == nil {
-		return coreactivity.User{}, coreactivity.ErrUserNotFound
-	}
-	return toCoreUser(*found), nil
-}
-
-func (u userLookupAdapter) FindByPartyMembershipIDs(ctx context.Context, membershipIDs []string) ([]coreactivity.User, error) {
-	if len(membershipIDs) == 0 {
-		return []coreactivity.User{}, nil
-	}
-	users, err := u.svc.FindByPartyMembershipIDs(ctx, membershipIDs)
-	if err != nil {
-		return nil, err
-	}
-	return toCoreUsers(users), nil
-}
-
-func (u userLookupAdapter) GetByIDs(ctx context.Context, userIDs []string) ([]coreactivity.User, error) {
-	if len(userIDs) == 0 {
-		return []coreactivity.User{}, nil
-	}
-	users, err := u.svc.GetByIDs(ctx, userIDs)
-	if err != nil {
-		return nil, err
-	}
-	return toCoreUsers(users), nil
-}
-
-func toCoreUser(u user.User) coreactivity.User {
-	memberships := make([]coreactivity.Membership, 0, len(u.Memberships))
-	for _, m := range u.Memberships {
-		memberships = append(memberships, coreactivity.Membership{
-			ID:          m.ID,
-			Type:        m.Type,
-			DisplayName: m.DisplayName,
-		})
-	}
-	return coreactivity.User{
-		ID:                  u.ID,
-		MemberID:            u.MemberID,
-		PrimaryMembershipID: u.PrimaryMembershipID,
-		UniqueName:          u.UniqueName,
-		DisplayName:         u.DisplayName,
-		Memberships:         memberships,
-		CreatedAt:           u.CreatedAt,
-		CharacterIDs:        u.CharacterIDs,
-	}
-}
-
-func toCoreUsers(users []user.User) []coreactivity.User {
-	out := make([]coreactivity.User, 0, len(users))
-	for _, u := range users {
-		out = append(out, toCoreUser(u))
 	}
 	return out
 }

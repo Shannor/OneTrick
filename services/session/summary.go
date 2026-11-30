@@ -9,7 +9,6 @@ import (
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/ptr"
-	"oneTrick/services/user"
 	"oneTrick/set"
 	"slices"
 	"sort"
@@ -425,7 +424,7 @@ func mergeParticipantMeta(base, incoming companionParticipantMeta) companionPart
 	return base
 }
 
-func indexUserCharacterMeta(users []user.User) map[string]companionParticipantMeta {
+func indexUserCharacterMeta(users []domain.User) map[string]companionParticipantMeta {
 	byChar := make(map[string]companionParticipantMeta, len(users)*3)
 	for _, u := range users {
 		if u.ID == "" {
@@ -441,10 +440,10 @@ func indexUserCharacterMeta(users []user.User) map[string]companionParticipantMe
 			})
 		}
 		for _, ch := range u.Characters {
-			if ch.Id == "" {
+			if ch.ID == "" {
 				continue
 			}
-			byChar[ch.Id] = mergeParticipantMeta(byChar[ch.Id], companionParticipantMeta{
+			byChar[ch.ID] = mergeParticipantMeta(byChar[ch.ID], companionParticipantMeta{
 				userID:         u.ID,
 				displayName:    u.DisplayName,
 				characterClass: ch.Class,

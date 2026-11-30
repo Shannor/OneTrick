@@ -8,4 +8,5 @@ var (
 	ErrBungieThrottled    = errors.New("bungie api request throttled")
 	ErrActivityNotFound   = errors.New("activity not found")
 	ErrInvalidActivityID  = errors.New("invalid activity id")
+	ErrUserNotFound       = errors.New("user not found")
 )

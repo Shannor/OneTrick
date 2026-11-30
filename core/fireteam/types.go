@@ -6,14 +6,12 @@ import (
 	"fmt"
 	"oneTrick/core/domain"
 	"oneTrick/generator"
-	"oneTrick/set"
-	"strconv"
 	"strings"
 	"time"
 )
 
 var (
-	ErrUserNotFound       = errors.New("user not found")
+	ErrUserNotFound       = domain.ErrUserNotFound
 	ErrDestinyUnavailable = domain.ErrDestinyUnavailable
 	ErrNotInFireteam      = errors.New("target user is not in caller's fireteam")
 	ErrInvalidRequest     = errors.New("invalid request")
@@ -25,41 +23,9 @@ type Color = domain.Color
 type ClassStat = domain.ClassStat
 type Character = domain.Character
 type Membership = domain.Membership
+type Player = domain.User
 
-type Player struct {
-	ID                  string
-	MemberID            string
-	PrimaryMembershipID string
-	DisplayName         string
-	Memberships         []Membership
-	Characters          []Character
-}
-
-func (p Player) PrimaryMembership() (int64, int64, error) {
-	if p.PrimaryMembershipID == "" {
-		return 0, 0, errors.New("user missing primary membership id")
-	}
-	membershipType := int64(0)
-	for _, membership := range p.Memberships {
-		if membership.ID == p.PrimaryMembershipID {
-			membershipType = membership.Type
-			break
-		}
-	}
-	if membershipType == 0 && len(p.Memberships) > 0 {
-		membershipType = p.Memberships[0].Type
-	}
-	if membershipType == 0 {
-		return 0, 0, errors.New("user missing valid membership type")
-	}
-	pmID, err := strconv.ParseInt(p.PrimaryMembershipID, 10, 64)
-	if err != nil {
-		return 0, 0, fmt.Errorf("failed to parse primary membership id: %w", err)
-	}
-	return pmID, membershipType, nil
-}
-
-func (p Player) AuditField(fallbackID string) AuditField {
+func playerAuditField(p Player, fallbackID string) AuditField {
 	id := p.ID
 	if id == "" {
 		id = fallbackID
@@ -68,21 +34,6 @@ func (p Player) AuditField(fallbackID string) AuditField {
 		ID:       id,
 		Username: p.DisplayName,
 	}
-}
-
-func (p Player) MatchesAnyMembership(ids *set.Set[string]) bool {
-	if id := strings.TrimSpace(p.PrimaryMembershipID); id != "" && ids.Contains(id) {
-		return true
-	}
-	if id := strings.TrimSpace(p.MemberID); id != "" && ids.Contains(id) {
-		return true
-	}
-	for _, m := range p.Memberships {
-		if id := strings.TrimSpace(m.ID); id != "" && ids.Contains(id) {
-			return true
-		}
-	}
-	return false
 }
 
 type ActiveSession struct {
@@ -247,8 +198,8 @@ type Member struct {
 }
 
 type UserReader interface {
-	GetPlayer(ctx context.Context, userID string) (Player, error)
-	FindPlayersByPartyMembershipIDs(ctx context.Context, membershipIDs []string) ([]Player, error)
+	GetUser(ctx context.Context, lookupID string) (Player, error)
+	FindByPartyMembershipIDs(ctx context.Context, membershipIDs []string) ([]Player, error)
 }
 
 type PartyReader interface {

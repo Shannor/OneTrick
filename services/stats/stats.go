@@ -10,7 +10,7 @@ import (
 	"oneTrick/core/inventory"
 	"oneTrick/ptr"
 	"oneTrick/services/snapshot"
-	"oneTrick/services/user"
+	"oneTrick/core/user"
 	"slices"
 	"strings"
 	"time"
@@ -762,7 +762,7 @@ func (s *service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *
 		var charClass string
 		if snap.UserID != "" && s.userService != nil {
 			userObj, err := s.userService.GetUser(ctx, snap.UserID)
-			if err == nil && userObj != nil {
+			if err == nil {
 				u = &api.User{
 					ID:                  userObj.ID,
 					DisplayName:         userObj.DisplayName,
@@ -773,7 +773,7 @@ func (s *service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *
 					CharacterIDs:        userObj.CharacterIDs,
 				}
 				for _, c := range userObj.Characters {
-					if c.Id == snap.CharacterID && c.Class != "" {
+					if c.ID == snap.CharacterID && c.Class != "" {
 						charClass = c.Class
 						break
 					}
@@ -814,7 +814,7 @@ func (s *service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *
 			var charClass string
 			if snap.UserID != "" && s.userService != nil {
 				userObj, err := s.userService.GetUser(ctx, snap.UserID)
-				if err == nil && userObj != nil {
+				if err == nil {
 					u = &api.User{
 						ID:                  userObj.ID,
 						DisplayName:         userObj.DisplayName,
@@ -825,7 +825,7 @@ func (s *service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *
 						CharacterIDs:        userObj.CharacterIDs,
 					}
 					for _, c := range userObj.Characters {
-						if c.Id == snap.CharacterID && c.Class != "" {
+						if c.ID == snap.CharacterID && c.Class != "" {
 							charClass = c.Class
 							break
 						}
@@ -1080,7 +1080,7 @@ func (s *service) buildFeaturedLoadout(ctx context.Context, snap *api.CharacterS
 
 	if snap.UserID != "" && s.userService != nil {
 		u, err := s.userService.GetUser(ctx, snap.UserID)
-		if err == nil && u != nil {
+		if err == nil {
 			feat.User = &api.User{
 				ID:                  u.ID,
 				DisplayName:         u.DisplayName,

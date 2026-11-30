@@ -21,7 +21,7 @@ const (
 var (
 	ErrInvalidActivityID  = domain.ErrInvalidActivityID
 	ErrInvalidQuery       = errors.New("invalid activity query")
-	ErrUserNotFound       = errors.New("user not found")
+	ErrUserNotFound       = domain.ErrUserNotFound
 	ErrActivityNotFound   = domain.ErrActivityNotFound
 	ErrDestinyUnavailable = domain.ErrDestinyUnavailable
 	ErrPrivateProfile     = domain.ErrPrivateProfile
@@ -110,17 +110,7 @@ type Aggregate struct {
 }
 
 type Membership = domain.Membership
-
-type User struct {
-	ID                  string
-	MemberID            string
-	PrimaryMembershipID string
-	UniqueName          string
-	DisplayName         string
-	Memberships         []Membership
-	CreatedAt           time.Time
-	CharacterIDs        []string
-}
+type User = domain.User
 
 type Participant struct {
 	CharacterID     string
@@ -286,19 +276,6 @@ func (q ActivityHistoryQuery) Normalize() (ActivityHistoryQuery, error) {
 		return ActivityHistoryQuery{}, fmt.Errorf("%w: unsupported mode %q", ErrInvalidQuery, normalized.Mode)
 	}
 	return normalized, nil
-}
-
-func (u User) MembershipTypeFor(membershipID string) (int64, bool) {
-	target := strings.TrimSpace(membershipID)
-	if target == "" {
-		return 0, false
-	}
-	for _, m := range u.Memberships {
-		if strings.TrimSpace(m.ID) == target && m.Type > 0 {
-			return m.Type, true
-		}
-	}
-	return 0, false
 }
 
 func (l SnapshotLink) ActiveConfidenceLevel(snapshotID string) ConfidenceLevel {

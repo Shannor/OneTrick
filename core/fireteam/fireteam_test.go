@@ -22,7 +22,7 @@ type fakeUserReader struct {
 	capturedPartyIDs []string
 }
 
-func (f *fakeUserReader) GetPlayer(_ context.Context, id string) (Player, error) {
+func (f *fakeUserReader) GetUser(_ context.Context, id string) (Player, error) {
 	f.getPlayerCalls++
 	if f.getPlayerErr != nil {
 		return Player{}, f.getPlayerErr
@@ -33,7 +33,7 @@ func (f *fakeUserReader) GetPlayer(_ context.Context, id string) (Player, error)
 	return Player{}, ErrUserNotFound
 }
 
-func (f *fakeUserReader) FindPlayersByPartyMembershipIDs(_ context.Context, membershipIDs []string) ([]Player, error) {
+func (f *fakeUserReader) FindByPartyMembershipIDs(_ context.Context, membershipIDs []string) ([]Player, error) {
 	f.partyLookupCalls++
 	f.capturedPartyIDs = append([]string(nil), membershipIDs...)
 	if f.partyErr != nil {

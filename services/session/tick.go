@@ -7,8 +7,8 @@ import (
 	"hash/fnv"
 	"oneTrick/api"
 	"oneTrick/core/domain"
+	"oneTrick/core/user"
 	"oneTrick/services/snapshot"
-	"oneTrick/services/user"
 	"oneTrick/set"
 	"oneTrick/utils"
 	"slices"
@@ -106,7 +106,7 @@ type tickRunner struct {
 	sessionsByID          map[string]api.Session
 	userMu                sync.RWMutex
 	userFlight            singleflight.Group
-	usersByID             map[string]*user.User
+	usersByID             map[string]domain.User
 	pgcrMu                sync.RWMutex
 	pgcrFlight            singleflight.Group
 	pgcrCache             map[string]map[string]api.InstancePerformance
@@ -128,7 +128,7 @@ func newTickRunner(svc service, opts TickOptions) *tickRunner {
 		dirtySessionIDs:   set.NewOrdered[string](),
 		deletedSessionIDs: set.New[string](),
 		sessionsByID:      make(map[string]api.Session),
-		usersByID:         make(map[string]*user.User),
+		usersByID:         make(map[string]domain.User),
 		pgcrCache:         make(map[string]map[string]api.InstancePerformance),
 	}
 }
@@ -387,9 +387,9 @@ func (r *tickRunner) expireIfNeeded(ctx context.Context, cand TickCandidate) (bo
 	return true, out, nil
 }
 
-func (r *tickRunner) getUser(tickCtx context.Context, userID string) (*user.User, error) {
+func (r *tickRunner) getUser(tickCtx context.Context, userID string) (domain.User, error) {
 	if userID == "" {
-		return nil, user.NotFound
+		return domain.User{}, user.ErrNotFound
 	}
 	r.userMu.RLock()
 	cached, ok := r.usersByID[userID]
@@ -408,10 +408,7 @@ func (r *tickRunner) getUser(tickCtx context.Context, userID string) (*user.User
 
 		u, err := r.svc.userService.GetUser(clog.NewContext(tickCtx), userID)
 		if err != nil {
-			return nil, err
-		}
-		if u == nil {
-			return nil, user.NotFound
+			return domain.User{}, err
 		}
 
 		r.userMu.Lock()
@@ -423,9 +420,9 @@ func (r *tickRunner) getUser(tickCtx context.Context, userID string) (*user.User
 		return u, nil
 	})
 	if err != nil {
-		return nil, err
+		return domain.User{}, err
 	}
-	return val.(*user.User), nil
+	return val.(domain.User), nil
 }
 
 func (r *tickRunner) resolveMembership(tickCtx context.Context, ses api.Session) (tickMembership, error) {
@@ -744,19 +741,16 @@ func collectCandidateCharacterIDs(candidates []TickCandidate, now time.Time) []s
 	return charIDs.ToSlice()
 }
 
-func buildTickParticipant(sessionUserID, characterID string, u *user.User) tickParticipant {
+func buildTickParticipant(sessionUserID, characterID string, u domain.User) tickParticipant {
 	p := tickParticipant{
 		userID: sessionUserID,
-	}
-	if u == nil {
-		return p
 	}
 	if u.ID != "" {
 		p.userID = u.ID
 	}
 	p.displayName = u.DisplayName
 	for _, ch := range u.Characters {
-		if ch.Id == characterID {
+		if ch.ID == characterID {
 			p.characterClass = ch.Class
 			p.emblemURL = ch.EmblemURL
 			break

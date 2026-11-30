@@ -67,7 +67,7 @@ func (s *service) StartSession(
 		return Session{}, ErrAlreadyActive
 	}
 
-	ses := newPendingSession(target.UserID, target.CharacterID, party.caller.AuditField(actorID), s.currentTime())
+	ses := newPendingSession(target.UserID, target.CharacterID, playerAuditField(party.caller, actorID), s.currentTime())
 	if trackComp {
 		var startSnap *CompRankSnapshot
 		if member, ok := party.members[target.UserID]; ok {
@@ -161,7 +161,7 @@ func (s *service) StartSessions(
 
 	newSessions := buildPendingSessions(
 		pendingTargets,
-		party.caller.AuditField(actorID),
+		playerAuditField(party.caller, actorID),
 		s.currentTime(),
 		trackComp,
 		compRanks,
@@ -387,7 +387,7 @@ func (s *service) authorizeMembers(ctx context.Context, actorUserID string, targ
 		return authorizedParty{}, ErrUserNotFound
 	}
 
-	caller, err := s.users.GetPlayer(ctx, actorID)
+	caller, err := s.users.GetUser(ctx, actorID)
 	if err != nil {
 		return authorizedParty{}, fmt.Errorf("failed to fetch caller: %w", err)
 	}
@@ -428,7 +428,7 @@ func (s *service) authorizeMembers(ctx context.Context, actorUserID string, targ
 	}
 
 	if len(lookupIDs) > 0 {
-		matchedPlayers, err := s.users.FindPlayersByPartyMembershipIDs(ctx, lookupIDs)
+		matchedPlayers, err := s.users.FindByPartyMembershipIDs(ctx, lookupIDs)
 		if err != nil {
 			return authorizedParty{}, fmt.Errorf("failed to fetch fireteam users: %w", err)
 		}

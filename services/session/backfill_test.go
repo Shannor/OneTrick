@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"oneTrick/api"
-	"oneTrick/services/user"
+	"oneTrick/core/domain"
 	"testing"
 	"time"
 
@@ -114,21 +114,21 @@ func TestBackfillSessionSummaries(t *testing.T) {
 		})
 
 		uSvc := &fakeSessionUserService{
-			users: map[string]*user.User{
+			users: map[string]*domain.User{
 				"user-A": {
 					ID:           "user-A",
 					DisplayName:  "Alpha#1111",
 					CharacterIDs: []string{"char-A"},
-					Characters: []api.Character{
-						{Id: "char-A", Class: "Hunter", EmblemURL: "https://www.bungie.net/a.jpg"},
+					Characters: []domain.Character{
+						{ID: "char-A", Class: "Hunter", EmblemURL: "https://www.bungie.net/a.jpg"},
 					},
 				},
 				"user-B": {
 					ID:           "user-B",
 					DisplayName:  "Bravo#2222",
 					CharacterIDs: []string{"char-B"},
-					Characters: []api.Character{
-						{Id: "char-B", Class: "Titan", EmblemURL: ""}, // intentionally empty emblem to test partial-metadata idempotency
+					Characters: []domain.Character{
+						{ID: "char-B", Class: "Titan", EmblemURL: ""}, // intentionally empty emblem to test partial-metadata idempotency
 					},
 				},
 			},

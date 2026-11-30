@@ -11,7 +11,7 @@ import (
 	"oneTrick/generator"
 	"oneTrick/ptr"
 	"oneTrick/services/aggregate"
-	"oneTrick/services/user"
+	"oneTrick/core/user"
 	"oneTrick/utils"
 	"slices"
 	"strconv"

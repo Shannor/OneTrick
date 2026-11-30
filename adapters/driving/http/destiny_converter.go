@@ -3,7 +3,6 @@ package httpadapter
 import (
 	"oneTrick/api"
 	"oneTrick/core/domain"
-	"oneTrick/services/user"
 	"time"
 )
 
@@ -15,9 +14,9 @@ func ToAPICharacters(chars []domain.Character) []api.Character {
 	return out
 }
 
-func ToUserFromBungieAccount(acct domain.BungieAccount, fallbackMemberID string) (user.User, int64) {
-	memberships := make([]user.Membership, 0, len(acct.DestinyMemberships))
-	u := user.User{
+func ToUserFromBungieAccount(acct domain.BungieAccount, fallbackMemberID string) (domain.User, int64) {
+	memberships := make([]domain.Membership, 0, len(acct.DestinyMemberships))
+	u := domain.User{
 		MemberID:            acct.BungieNetMembershipID,
 		DisplayName:         acct.DisplayName,
 		UniqueName:          acct.UniqueName,
@@ -32,7 +31,7 @@ func ToUserFromBungieAccount(acct domain.BungieAccount, fallbackMemberID string)
 		if mem.ID == "" || mem.Type == 0 {
 			continue
 		}
-		memberships = append(memberships, user.Membership{
+		memberships = append(memberships, domain.Membership{
 			ID:          mem.ID,
 			Type:        mem.Type,
 			DisplayName: mem.DisplayName,

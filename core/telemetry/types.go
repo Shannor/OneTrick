@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
+	"oneTrick/core/domain"
 	"strings"
 	"time"
 )
@@ -99,19 +99,7 @@ func (q Query) NormalizeAndValidate() (Query, error) {
 	return q, nil
 }
 
-type User struct {
-	ID           string
-	CharacterIDs []string
-}
-
-// OwnsCharacter reports whether characterID belongs to the user.
-// Legacy user docs without cached character IDs allow lookups rather than returning a false 404.
-func (u User) OwnsCharacter(characterID string) bool {
-	if len(u.CharacterIDs) == 0 {
-		return true
-	}
-	return slices.Contains(u.CharacterIDs, characterID)
-}
+type User = domain.User
 
 type Snapshot struct {
 	ID           string

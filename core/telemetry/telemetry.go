@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
 	"oneTrick/set"
 	"slices"
@@ -58,7 +59,7 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 
 	u, err := s.users.GetUser(ctx, q.UserID)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, domain.ErrUserNotFound) {
 			return Result{}, fmt.Errorf("user %s: %w", q.UserID, ErrNotFound)
 		}
 		return Result{}, fmt.Errorf("fetch user %s: %w", q.UserID, err)

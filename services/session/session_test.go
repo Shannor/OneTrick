@@ -9,10 +9,10 @@ import (
 	"maps"
 	"oneTrick/api"
 	"oneTrick/core/domain"
+	"oneTrick/core/user"
 	"oneTrick/ptr"
 	"oneTrick/services/aggregate"
 	"oneTrick/services/snapshot"
-	"oneTrick/services/user"
 	"os"
 	"slices"
 	"strconv"
@@ -427,8 +427,8 @@ func (m *memorySessionStore) AddAggregateIDs(_ context.Context, sessionID string
 
 type fakeSessionUserService struct {
 	user.Service
-	u                       *user.User
-	users                   map[string]*user.User
+	u                       *domain.User
+	users                   map[string]*domain.User
 	getUserErr              error
 	findByCharErr           error
 	getPrimaryMembershipErr error
@@ -438,7 +438,7 @@ type fakeSessionUserService struct {
 	findByCharCalls         atomic.Int32
 }
 
-func (f *fakeSessionUserService) FindByCharacterIDs(_ context.Context, characterIDs []string) ([]user.User, error) {
+func (f *fakeSessionUserService) FindByCharacterIDs(_ context.Context, characterIDs []string) ([]domain.User, error) {
 	f.findByCharCalls.Add(1)
 	if f.findByCharErr != nil {
 		return nil, f.findByCharErr
@@ -450,12 +450,12 @@ func (f *fakeSessionUserService) FindByCharacterIDs(_ context.Context, character
 		}
 	}
 	if len(wanted) == 0 {
-		return []user.User{}, nil
+		return []domain.User{}, nil
 	}
 
 	seen := make(map[string]struct{})
-	out := make([]user.User, 0)
-	checkUser := func(u *user.User) {
+	out := make([]domain.User, 0)
+	checkUser := func(u *domain.User) {
 		if u == nil {
 			return
 		}
@@ -471,7 +471,7 @@ func (f *fakeSessionUserService) FindByCharacterIDs(_ context.Context, character
 		}
 		if !matched {
 			for _, ch := range u.Characters {
-				if _, ok := wanted[ch.Id]; ok {
+				if _, ok := wanted[ch.ID]; ok {
 					matched = true
 					break
 				}
@@ -494,24 +494,24 @@ func (f *fakeSessionUserService) FindByCharacterIDs(_ context.Context, character
 	return out, nil
 }
 
-func (f *fakeSessionUserService) GetUser(_ context.Context, userID string) (*user.User, error) {
+func (f *fakeSessionUserService) GetUser(_ context.Context, userID string) (domain.User, error) {
 	f.userCalls.Add(1)
 	if f.getUserErr != nil {
-		return nil, f.getUserErr
+		return domain.User{}, f.getUserErr
 	}
 	if f.getPrimaryMembershipErr != nil {
-		return nil, f.getPrimaryMembershipErr
+		return domain.User{}, f.getPrimaryMembershipErr
 	}
 	if f.users != nil {
 		if u, ok := f.users[userID]; ok && u != nil {
-			return u, nil
+			return *u, nil
 		}
-		return nil, user.NotFound
+		return domain.User{}, user.ErrNotFound
 	}
 	if f.u == nil {
-		return nil, user.NotFound
+		return domain.User{}, user.ErrNotFound
 	}
-	return f.u, nil
+	return *f.u, nil
 }
 
 func (f *fakeSessionUserService) GetPrimaryMembership(ctx context.Context, userID string) (int64, int64, error) {
@@ -526,10 +526,10 @@ func (f *fakeSessionUserService) GetPrimaryMembership(ctx context.Context, userI
 		if u, ok := f.users[userID]; ok && u != nil {
 			return u.PrimaryMembership()
 		}
-		return 0, 0, user.NotFound
+		return 0, 0, user.ErrNotFound
 	}
 	if f.u == nil {
-		return 0, 0, user.NotFound
+		return 0, 0, user.ErrNotFound
 	}
 	return f.u.PrimaryMembership()
 }
@@ -1263,10 +1263,10 @@ func TestSessionWithSummary(t *testing.T) {
 func TestSessionService_CompTrackingStartCompleteAndIdempotentFinalize(t *testing.T) {
 	store := newMemorySessionStore()
 	uSvc := &fakeSessionUserService{
-		u: &user.User{
+		u: &domain.User{
 			ID:                  "user-1",
 			PrimaryMembershipID: "4611686018467484863",
-			Memberships:         []user.Membership{{ID: "4611686018467484863", Type: 3}},
+			Memberships:         []domain.Membership{{ID: "4611686018467484863", Type: 3}},
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
@@ -1771,10 +1771,10 @@ func TestRunTick_ActiveSessionHappyPathAndSkipSave(t *testing.T) {
 	}
 
 	uSvc := &fakeSessionUserService{
-		u: &user.User{
+		u: &domain.User{
 			ID:                  "user-1",
 			PrimaryMembershipID: "12345",
-			Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+			Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 		},
 	}
 
@@ -1924,10 +1924,10 @@ func TestRunTick_DryRunPerformsZeroWrites(t *testing.T) {
 	}
 
 	uSvc := &fakeSessionUserService{
-		u: &user.User{
+		u: &domain.User{
 			ID:                  "user-1",
 			PrimaryMembershipID: "12345",
-			Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+			Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
@@ -2000,10 +2000,10 @@ func TestRunTick_RecentlyCompletedLateActivityAndInProcessCompFinalize(t *testin
 	}
 
 	uSvc := &fakeSessionUserService{
-		u: &user.User{
+		u: &domain.User{
 			ID:                  "user-1",
 			PrimaryMembershipID: "12345",
-			Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+			Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
@@ -2134,10 +2134,10 @@ func TestRunTick_StaleAndInactiveLifecycle(t *testing.T) {
 	})
 
 	uSvc := &fakeSessionUserService{
-		u: &user.User{
+		u: &domain.User{
 			ID:                  "user-1",
 			PrimaryMembershipID: "12345",
-			Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+			Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
@@ -2243,11 +2243,11 @@ func TestRunTick_MissingPerformanceWarningAndPartialFailureResilience(t *testing
 	}
 
 	uSvc := &fakeSessionUserService{
-		users: map[string]*user.User{
+		users: map[string]*domain.User{
 			"user-ok": {
 				ID:                  "user-ok",
 				PrimaryMembershipID: "12345",
-				Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 			},
 		},
 	}
@@ -2324,10 +2324,10 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 	}
 
 	uSvc := &fakeSessionUserService{
-		u: &user.User{
+		u: &domain.User{
 			ID:                  "user-1",
 			PrimaryMembershipID: "12345",
-			Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+			Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 		},
 	}
 
@@ -2790,10 +2790,10 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 	}
 
 	uSvc := &fakeSessionUserService{
-		u: &user.User{
+		u: &domain.User{
 			ID:                  "user-1",
 			PrimaryMembershipID: "12345",
-			Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+			Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 		},
 	}
 
@@ -2958,10 +2958,10 @@ func TestRunTick_ActiveSessionIncompletePGCRRetryAndWindowExpiry(t *testing.T) {
 	}
 
 	uSvc := &fakeSessionUserService{
-		u: &user.User{
+		u: &domain.User{
 			ID:                  "user-1",
 			PrimaryMembershipID: "12345",
-			Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+			Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 		},
 	}
 
@@ -3143,10 +3143,10 @@ func TestRunTick_PendingRetryUpdatesLastSeenAndPreventsPrematureExpiry(t *testin
 			tc.setupSession(store, aggSvc)
 
 			uSvc := &fakeSessionUserService{
-				u: &user.User{
+				u: &domain.User{
 					ID:                  "user-1",
 					PrimaryMembershipID: "12345",
-					Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+					Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 				},
 			}
 			d2Svc := &fakeSessionD2Service{
@@ -3246,10 +3246,10 @@ func TestRunTick_IncompletePGCRStopsRetryingAfterWindow(t *testing.T) {
 	})
 
 	uSvc := &fakeSessionUserService{
-		u: &user.User{
+		u: &domain.User{
 			ID:                  "user-1",
 			PrimaryMembershipID: "12345",
-			Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+			Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
@@ -3354,10 +3354,10 @@ func TestRunTick_DryRunIncompletePGCRParity(t *testing.T) {
 	})
 
 	uSvc := &fakeSessionUserService{
-		u: &user.User{
+		u: &domain.User{
 			ID:                  "user-1",
 			PrimaryMembershipID: "12345",
-			Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+			Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
@@ -3514,10 +3514,10 @@ func TestSessionService_CompleteFinalLoadoutCheckIn(t *testing.T) {
 			},
 		}
 		uSvc := &fakeSessionUserService{
-			u: &user.User{
+			u: &domain.User{
 				ID:                  "user-1",
 				PrimaryMembershipID: "12345",
-				Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 			},
 		}
 
@@ -3655,10 +3655,10 @@ func TestSessionService_CompleteFinalLoadoutCheckIn(t *testing.T) {
 			},
 		}
 		uSvc := &fakeSessionUserService{
-			u: &user.User{
+			u: &domain.User{
 				ID:                  "user-1",
 				PrimaryMembershipID: "12345",
-				Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 			},
 		}
 		finalizeDone := make(chan context.Context, 1)
@@ -3711,10 +3711,10 @@ func TestSessionService_CompleteFinalLoadoutCheckIn(t *testing.T) {
 			},
 		}
 		uSvc := &fakeSessionUserService{
-			u: &user.User{
+			u: &domain.User{
 				ID:                  "user-1",
 				PrimaryMembershipID: "12345",
-				Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 			},
 		}
 		finalizeDone := make(chan context.Context, 1)
@@ -3788,10 +3788,10 @@ func TestSessionService_CompleteFinalLoadoutCheckIn(t *testing.T) {
 			snapshots: []*api.CompRankSnapshot{{Points: 4625}},
 		}
 		uSvc := &fakeSessionUserService{
-			u: &user.User{
+			u: &domain.User{
 				ID:                  "user-1",
 				PrimaryMembershipID: "12345",
-				Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 			},
 		}
 		finalizeDone := make(chan context.Context, 1)
@@ -3890,10 +3890,10 @@ func TestSessionService_CompleteFinalLoadoutCheckIn(t *testing.T) {
 			},
 		}
 		uSvc := &fakeSessionUserService{
-			u: &user.User{
+			u: &domain.User{
 				ID:                  "user-1",
 				PrimaryMembershipID: "12345",
-				Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 			},
 		}
 		finalizeDone := make(chan context.Context, 1)
@@ -4046,10 +4046,10 @@ func TestSessionService_CompleteFinalLoadoutCheckIn(t *testing.T) {
 			},
 		}
 		uSvc := &fakeSessionUserService{
-			u: &user.User{
+			u: &domain.User{
 				ID:                  "user-1",
 				PrimaryMembershipID: "12345",
-				Memberships:         []user.Membership{{ID: "12345", Type: 3}},
+				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
 			},
 		}
 		finalizeDone := make(chan context.Context, 2)
@@ -4215,32 +4215,32 @@ func TestRunTick_FireteamSharedActivityDeduplicatesPGCRAndStampsParticipantMetad
 	}
 
 	uSvc := &fakeSessionUserService{
-		users: map[string]*user.User{
+		users: map[string]*domain.User{
 			"user-1": {
 				ID:                  "user-1",
 				DisplayName:         "Weegee",
 				PrimaryMembershipID: "10001",
-				Memberships:         []user.Membership{{ID: "10001", Type: 3}},
-				Characters: []api.Character{
-					{Id: "char-1", Class: "Hunter", EmblemURL: "https://www.bungie.net/emblem-1.jpg"},
+				Memberships:         []domain.Membership{{ID: "10001", Type: 3}},
+				Characters: []domain.Character{
+					{ID: "char-1", Class: "Hunter", EmblemURL: "https://www.bungie.net/emblem-1.jpg"},
 				},
 			},
 			"user-2": {
 				ID:                  "user-2",
 				DisplayName:         "Maverick",
 				PrimaryMembershipID: "10002",
-				Memberships:         []user.Membership{{ID: "10002", Type: 3}},
-				Characters: []api.Character{
-					{Id: "char-2", Class: "Titan", EmblemURL: "https://www.bungie.net/emblem-2.jpg"},
+				Memberships:         []domain.Membership{{ID: "10002", Type: 3}},
+				Characters: []domain.Character{
+					{ID: "char-2", Class: "Titan", EmblemURL: "https://www.bungie.net/emblem-2.jpg"},
 				},
 			},
 			"user-3": {
 				ID:                  "user-3",
 				DisplayName:         "Nova",
 				PrimaryMembershipID: "10003",
-				Memberships:         []user.Membership{{ID: "10003", Type: 2}},
-				Characters: []api.Character{
-					{Id: "char-3", Class: "Warlock", EmblemURL: "https://www.bungie.net/emblem-3.jpg"},
+				Memberships:         []domain.Membership{{ID: "10003", Type: 2}},
+				Characters: []domain.Character{
+					{ID: "char-3", Class: "Warlock", EmblemURL: "https://www.bungie.net/emblem-3.jpg"},
 				},
 			},
 		},
@@ -4399,14 +4399,14 @@ func TestRunTick_ParticipantMetadataOmitsEmptyFieldsAndReusesUserReadWithinTick(
 	}
 
 	uSvc := &fakeSessionUserService{
-		users: map[string]*user.User{
+		users: map[string]*domain.User{
 			"user-swap": {
 				ID:                  "user-swap",
 				DisplayName:         "Switcher",
 				PrimaryMembershipID: "20001",
-				Memberships:         []user.Membership{{ID: "20001", Type: 3}},
-				Characters: []api.Character{
-					{Id: "char-hunter", Class: "Hunter", EmblemURL: "https://www.bungie.net/hunter.jpg"},
+				Memberships:         []domain.Membership{{ID: "20001", Type: 3}},
+				Characters: []domain.Character{
+					{ID: "char-hunter", Class: "Hunter", EmblemURL: "https://www.bungie.net/hunter.jpg"},
 				},
 			},
 		},
@@ -4486,13 +4486,13 @@ func TestRunTick_PGCRCacheScopedPerTick(t *testing.T) {
 	}
 
 	uSvc := &fakeSessionUserService{
-		u: &user.User{
+		u: &domain.User{
 			ID:                  "user-1",
 			DisplayName:         "Weegee",
 			PrimaryMembershipID: "10001",
-			Memberships:         []user.Membership{{ID: "10001", Type: 3}},
-			Characters: []api.Character{
-				{Id: "char-1", Class: "Hunter", EmblemURL: "https://www.bungie.net/emblem-1.jpg"},
+			Memberships:         []domain.Membership{{ID: "10001", Type: 3}},
+			Characters: []domain.Character{
+				{ID: "char-1", Class: "Hunter", EmblemURL: "https://www.bungie.net/emblem-1.jpg"},
 			},
 		},
 	}
@@ -4614,9 +4614,9 @@ func TestRunTick_CandidateCharacterIDsExcludesExpiredAndGetUserGuardsAndAliases(
 		}
 
 		uSvc := &fakeSessionUserService{
-			users: map[string]*user.User{
-				"user-1": {ID: "user-1", DisplayName: "One", PrimaryMembershipID: "1001", Memberships: []user.Membership{{ID: "1001", Type: 3}}},
-				"user-2": {ID: "user-2", DisplayName: "Two", PrimaryMembershipID: "1002", Memberships: []user.Membership{{ID: "1002", Type: 3}}},
+			users: map[string]*domain.User{
+				"user-1": {ID: "user-1", DisplayName: "One", PrimaryMembershipID: "1001", Memberships: []domain.Membership{{ID: "1001", Type: 3}}},
+				"user-2": {ID: "user-2", DisplayName: "Two", PrimaryMembershipID: "1002", Memberships: []domain.Membership{{ID: "1002", Type: 3}}},
 			},
 		}
 		d2Svc := &fakeSessionD2Service{
@@ -4659,33 +4659,33 @@ func TestRunTick_CandidateCharacterIDsExcludesExpiredAndGetUserGuardsAndAliases(
 	})
 
 	t.Run("getUser short-circuits empty userID and caches canonical u.ID", func(t *testing.T) {
-		canonicalUser := &user.User{
+		canonicalUser := &domain.User{
 			ID:                  "doc-user-1",
 			PrimaryMembershipID: "4611686018400001",
 			DisplayName:         "Weegee",
-			Memberships:         []user.Membership{{ID: "4611686018400001", Type: 3}},
+			Memberships:         []domain.Membership{{ID: "4611686018400001", Type: 3}},
 		}
 		uSvc := &fakeSessionUserService{
-			users: map[string]*user.User{
+			users: map[string]*domain.User{
 				"4611686018400001": canonicalUser,
 				"doc-user-1":       canonicalUser,
 			},
 		}
 		runner := newTickRunner(service{userService: uSvc, nowFn: func() time.Time { return now }}, TickOptions{})
 
-		if _, err := runner.getUser(context.Background(), ""); !errors.Is(err, user.NotFound) {
-			t.Fatalf("expected user.NotFound for empty userID, got %v", err)
+		if _, err := runner.getUser(context.Background(), ""); !errors.Is(err, user.ErrNotFound) {
+			t.Fatalf("expected user.ErrNotFound for empty userID, got %v", err)
 		}
 		if uSvc.userCalls.Load() != 0 {
 			t.Fatalf("expected 0 GetUser calls for empty userID, got %d", uSvc.userCalls.Load())
 		}
 
 		first, err := runner.getUser(context.Background(), "4611686018400001")
-		if err != nil || first == nil || first.ID != "doc-user-1" {
+		if err != nil || first.ID != "doc-user-1" {
 			t.Fatalf("unexpected first lookup result: user=%+v err=%v", first, err)
 		}
 		second, err := runner.getUser(context.Background(), "doc-user-1")
-		if err != nil || second != first {
+		if err != nil || second.ID != first.ID || second.DisplayName != first.DisplayName {
 			t.Fatalf("expected canonical ID cache hit, got user=%+v err=%v", second, err)
 		}
 		if uSvc.userCalls.Load() != 1 {
@@ -4735,23 +4735,23 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 			},
 		})
 
-		users := make(map[string]*user.User)
+		users := make(map[string]*domain.User)
 		activitiesByChr := make(map[string][]api.ActivityHistory)
 		perfsByAct := make(map[string]map[string]api.InstancePerformance)
 
 		addUser := func(uid, pmID, charID string) {
 			if existing, ok := users[uid]; ok {
 				existing.CharacterIDs = append(existing.CharacterIDs, charID)
-				existing.Characters = append(existing.Characters, api.Character{Id: charID, Class: "Hunter"})
+				existing.Characters = append(existing.Characters, domain.Character{ID: charID, Class: "Hunter"})
 				return
 			}
-			users[uid] = &user.User{
+			users[uid] = &domain.User{
 				ID:                  uid,
 				DisplayName:         "Player-" + uid,
 				PrimaryMembershipID: pmID,
-				Memberships:         []user.Membership{{ID: pmID, Type: 3}},
+				Memberships:         []domain.Membership{{ID: pmID, Type: 3}},
 				CharacterIDs:        []string{charID},
-				Characters:          []api.Character{{Id: charID, Class: "Hunter"}},
+				Characters:          []domain.Character{{ID: charID, Class: "Hunter"}},
 			}
 		}
 
@@ -4893,7 +4893,7 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 			getPrimaryMembershipFn: func(_ context.Context, userID string) (int64, int64, error) {
 				u, ok := users[userID]
 				if !ok {
-					return 0, 0, user.NotFound
+					return 0, 0, user.ErrNotFound
 				}
 				return u.PrimaryMembership()
 			},
@@ -5041,7 +5041,7 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 
 	t.Run("honors custom MaxConcurrency cap", func(t *testing.T) {
 		store := newMemorySessionStore()
-		users := make(map[string]*user.User, 10)
+		users := make(map[string]*domain.User, 10)
 		for i := 1; i <= 10; i++ {
 			sid := fmt.Sprintf("ses-cap-%02d", i)
 			uid := fmt.Sprintf("user-cap-%02d", i)
@@ -5054,10 +5054,10 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 				StartedAt:   now.Add(-15 * time.Minute),
 				Status:      new(api.SessionPending),
 			}
-			users[uid] = &user.User{
+			users[uid] = &domain.User{
 				ID:                  uid,
 				PrimaryMembershipID: pmID,
-				Memberships:         []user.Membership{{ID: pmID, Type: 3}},
+				Memberships:         []domain.Membership{{ID: pmID, Type: 3}},
 			}
 		}
 

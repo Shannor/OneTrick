@@ -6,14 +6,14 @@
 // (adapters/driven/firestore, adapters/driven/bungie, adapters/driven/cache) and talk
 // directly to external systems rather than wrapping sibling application services.
 //
-// This package intentionally wraps legacy services/user and services/snapshot ONLY so
+// This package intentionally wraps legacy services/snapshot ONLY so
 // core/telemetry can stay strictly isolated from api.*, firestore, and legacy services/*
 // while the rest of the codebase migrates incrementally.
 //
 // Migration & Removal Checklist (delete each adapter as its backing domain migrates):
-//   1. NewUserReader: remove once services/user moves into core/user + adapters/driven/firestore.
+//   1. [DONE in OT-26] UserReader moved permanently into adapters/driven/firestore.UserStore.
 //   2. NewSnapshotReader: remove once services/snapshot moves into core/snapshot + adapters/driven/firestore.
-//   3. Delete this entire package once both backing domains have migrated.
+//   3. Delete this entire package once services/snapshot has migrated.
 package telemetry
 
 import (
@@ -22,47 +22,7 @@ import (
 	"oneTrick/api"
 	coretelemetry "oneTrick/core/telemetry"
 	"oneTrick/services/snapshot"
-	"oneTrick/services/user"
-	"oneTrick/set"
 )
-
-type userReaderAdapter struct {
-	svc user.Service
-}
-
-func NewUserReader(svc user.Service) coretelemetry.UserReader {
-	return userReaderAdapter{svc: svc}
-}
-
-func (a userReaderAdapter) GetUser(ctx context.Context, lookupID string) (coretelemetry.User, error) {
-	u, err := a.svc.GetUser(ctx, lookupID)
-	if err != nil {
-		if errors.Is(err, user.NotFound) {
-			return coretelemetry.User{}, coretelemetry.ErrNotFound
-		}
-		return coretelemetry.User{}, err
-	}
-	if u == nil {
-		return coretelemetry.User{}, coretelemetry.ErrNotFound
-	}
-
-	charIDs := set.NewOrdered[string]()
-	for _, id := range u.CharacterIDs {
-		if id != "" {
-			charIDs.Add(id)
-		}
-	}
-	for _, c := range u.Characters {
-		if c.Id != "" {
-			charIDs.Add(c.Id)
-		}
-	}
-
-	return coretelemetry.User{
-		ID:           u.ID,
-		CharacterIDs: charIDs.ToSlice(),
-	}, nil
-}
 
 type snapshotReaderAdapter struct {
 	svc snapshot.Service

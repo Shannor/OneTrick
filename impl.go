@@ -8,17 +8,17 @@ import (
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/core/activity"
+	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 	"oneTrick/core/telemetry"
+	"oneTrick/core/user"
 	"oneTrick/services/aggregate"
 	"oneTrick/services/session"
 	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
-	"oneTrick/services/user"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	clog "github.com/Shannor/canonical-logger"
@@ -28,7 +28,7 @@ import (
 var _ api.StrictServerInterface = (*Server)(nil)
 
 type Server struct {
-	CharacterReader   user.CharacterReader
+	CharacterReader   httpadapter.CharacterReader
 	D2AuthService     httpadapter.OAuthClient
 	D2ManifestService httpadapter.ItemManifestLookup
 	UserService       user.Service
@@ -43,7 +43,7 @@ type Server struct {
 }
 
 func NewServer(
-	characterReader user.CharacterReader,
+	characterReader httpadapter.CharacterReader,
 	authService httpadapter.OAuthClient,
 	userService user.Service,
 	snapshotService snapshot.Service,
@@ -303,69 +303,13 @@ func (s Server) GetUserSessions(ctx context.Context, request api.GetUserSessions
 	return api.GetUserSessions200JSONResponse(result), nil
 }
 
-const CharacterRefreshTTL = 6 * time.Hour
-
-var inFlightCharacterUpdates sync.Map
-
 func (s Server) GetUser(ctx context.Context, request api.GetUserRequestObject) (api.GetUserResponseObject, error) {
 	clog.WithGroupField(ctx, "request", "userId", request.UserID)
-	u, err := s.UserService.GetUser(ctx, request.UserID)
+	u, err := s.UserService.GetProfile(ctx, request.UserID)
 	if err != nil {
-		return nil, err
+		return httpadapter.ToAPIGetUserError(err), nil
 	}
-
-	result := api.GetUser200JSONResponse{
-		DisplayName:  u.DisplayName,
-		UniqueName:   u.UniqueName,
-		Id:           u.ID,
-		MembershipId: u.PrimaryMembershipID,
-		Characters:   u.Characters,
-	}
-
-	if len(result.Characters) == 0 {
-		pmId, t, err := u.PrimaryMembership()
-		if err != nil {
-			return result, err
-		}
-		domainChars, err := s.CharacterReader.GetCharacters(ctx, pmId, t)
-		if err != nil {
-			return result, err
-		}
-		if len(domainChars) > 0 {
-			characters := httpadapter.ToAPICharacters(domainChars)
-			result.Characters = characters
-			_ = s.UserService.UpdateCharacters(ctx, u.ID, characters)
-		}
-		return result, nil
-	}
-
-	if u.LastUpdatedCharacters.Add(CharacterRefreshTTL).Before(time.Now()) {
-		if _, loaded := inFlightCharacterUpdates.LoadOrStore(u.ID, struct{}{}); !loaded {
-			clog.Go(ctx, "update-user-characters-bg", func(bgCtx context.Context) error {
-				defer inFlightCharacterUpdates.Delete(u.ID)
-				clog.WithGroupFields(bgCtx, "request", clog.Fields{
-					"userId":              u.ID,
-					"primaryMembershipId": u.PrimaryMembershipID,
-				})
-				pmId, t, err := u.PrimaryMembership()
-				if err != nil {
-					return err
-				}
-
-				domainChars, err := s.CharacterReader.GetCharacters(bgCtx, pmId, t)
-				if err != nil {
-					return err
-				}
-				if len(domainChars) == 0 {
-					clog.WithGroupField(bgCtx, "request", "warning", "no characters found for user")
-					return nil
-				}
-				return s.UserService.UpdateCharacters(bgCtx, u.ID, httpadapter.ToAPICharacters(domainChars))
-			})
-		}
-	}
-
-	return result, nil
+	return httpadapter.ToAPIGetUserResponse(u), nil
 }
 
 const (
@@ -496,13 +440,7 @@ func (s Server) Search(ctx context.Context, request api.SearchRequestObject) (ap
 			Status:  api.ErrInternalSystemDown,
 		}, nil
 	}
-	if results == nil {
-		results = []api.SearchUserResult{}
-	}
-	return api.Search200JSONResponse{
-		Results: results,
-		HasMore: hasMore,
-	}, nil
+	return httpadapter.ToAPISearchResponse(results, hasMore), nil
 }
 
 func (s Server) GetSessions(ctx context.Context, request api.GetSessionsRequestObject) (api.GetSessionsResponseObject, error) {
@@ -681,18 +619,16 @@ func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.
 	}
 
 	existingUser, err := s.UserService.GetUser(ctx, resp.MembershipID)
-	if err != nil && !errors.Is(err, user.NotFound) {
+	if err != nil && !errors.Is(err, user.ErrNotFound) {
 		return nil, err
 	}
-	if existingUser != nil {
+	if err == nil {
 		clog.WithGroupFields(ctx, "actor", clog.Fields{
 			"userId":       existingUser.ID,
 			"membershipId": resp.MembershipID,
 			"isNewUser":    false,
 		})
-		needsDisplayLower := existingUser.DisplayName != "" && existingUser.DisplayNameLower == ""
-		needsUniqueLower := existingUser.UniqueName != "" && existingUser.UniqueNameLower == ""
-		if needsDisplayLower || needsUniqueLower {
+		if existingUser.NeedsSearchFieldBackfill() {
 			uID := existingUser.ID
 			dName := existingUser.DisplayName
 			uName := existingUser.UniqueName
@@ -736,17 +672,12 @@ func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.
 	if err != nil {
 		return nil, err
 	}
-	chars := httpadapter.ToAPICharacters(domainChars)
 
-	charIDs := make([]string, 0, len(chars))
-	for _, char := range chars {
-		charIDs = append(charIDs, char.Id)
-	}
-	u.CharacterIDs = charIDs
-	u.Characters = chars
+	u.CharacterIDs = domain.CharacterIDsFrom(domainChars)
+	u.Characters = domainChars
 	u.LastUpdatedCharacters = time.Now()
 
-	newUser, err := s.UserService.CreateUser(ctx, &u)
+	newUser, err := s.UserService.CreateUser(ctx, u)
 	if err != nil {
 		return nil, err
 	}
@@ -943,27 +874,12 @@ func (s Server) GetActivity(ctx context.Context, request api.GetActivityRequestO
 	return httpadapter.ToAPIActivityResponse(report), nil
 }
 
-// Admin endpoint to backfill character IDs for all users
 func (s Server) BackfillAllUsersCharacterIds(ctx context.Context, request api.BackfillAllUsersCharacterIdsRequestObject) (api.BackfillAllUsersCharacterIdsResponseObject, error) {
-	users, err := s.UserService.GetAll(ctx)
+	res, err := s.UserService.BackfillAllUsersCharacters(ctx)
 	if err != nil {
-		return nil, err
+		return httpadapter.ToAPIBackfillAllUsersCharacterIDsError(err), nil
 	}
-	var updated int32
-	var failed int32
-	_ = clog.LoopRollup(ctx, "userService.backfillCharacters", users, func(iterCtx context.Context, _ int, u user.User) error {
-		clog.WithGroupField(iterCtx, "user", "userId", u.ID)
-		if err := s.UserService.BackfillCharacters(iterCtx, u.ID); err != nil {
-			failed++
-			return err
-		}
-		updated++
-		return nil
-	})
-	return api.BackfillAllUsersCharacterIds200JSONResponse{
-		Updated: updated,
-		Failed:  failed,
-	}, nil
+	return httpadapter.ToAPIBackfillAllUsersCharacterIDsResponse(res), nil
 }
 
 func (s Server) BackfillAggregateData(ctx context.Context, request api.BackfillAggregateDataRequestObject) (api.BackfillAggregateDataResponseObject, error) {

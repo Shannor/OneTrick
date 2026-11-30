@@ -123,6 +123,7 @@ func TestCoreHexagonalArchitectureBoundaries(t *testing.T) {
 		"oneTrick/core/activity",
 		"oneTrick/core/fireteam",
 		"oneTrick/core/telemetry",
+		"oneTrick/core/user",
 	} {
 		if _, ok := seenBase[required]; !ok {
 			t.Fatalf("expected package %q in ./core/..., got %v", required, seenBase)
@@ -454,6 +455,8 @@ var allowedBungieClientImporters = map[string]struct{}{
 
 var retiredDestinyPackages = []string{
 	"oneTrick/services/destiny",
+	"oneTrick/services/user",
+	"oneTrick/adapters/driven/fireteam",
 	"github.com/go-resty/resty",
 	"github.com/fatih/structs",
 }

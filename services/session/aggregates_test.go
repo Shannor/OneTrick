@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"oneTrick/api"
-	"oneTrick/services/user"
+	"oneTrick/core/domain"
 	"testing"
 	"time"
 
@@ -261,13 +261,13 @@ func TestGetSessionAggregates(t *testing.T) {
 		})
 
 		uSvc := &fakeSessionUserService{
-			users: map[string]*user.User{
+			users: map[string]*domain.User{
 				"user-B": {
 					ID:           "user-B",
 					DisplayName:  "LegacyBravo#2222",
 					CharacterIDs: []string{"char-B"},
-					Characters: []api.Character{
-						{Id: "char-B", Class: "Titan", EmblemURL: "https://www.bungie.net/titan.jpg"},
+					Characters: []domain.Character{
+						{ID: "char-B", Class: "Titan", EmblemURL: "https://www.bungie.net/titan.jpg"},
 					},
 				},
 			},
