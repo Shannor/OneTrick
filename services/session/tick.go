@@ -7,8 +7,8 @@ import (
 	"hash/fnv"
 	"oneTrick/api"
 	"oneTrick/core/domain"
+	"oneTrick/core/snapshot"
 	"oneTrick/core/user"
-	"oneTrick/services/snapshot"
 	"oneTrick/set"
 	"oneTrick/utils"
 	"slices"
@@ -672,24 +672,23 @@ func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses api
 		return activityLinkOutcome{}, fmt.Errorf("snapshot service not configured for activity %s", history.InstanceID)
 	}
 
-	snap, link, err := r.svc.snapshotService.FindBestFit(actCtx, ses.UserID, ses.CharacterID, history.Period, performance.Weapons)
+	domainPerf := fromAPIInstancePerformance(performance)
+	snap, link, err := r.svc.snapshotService.FindBestFit(actCtx, ses.UserID, ses.CharacterID, history.Period, domainPerf.Weapons)
 	if err != nil {
 		return activityLinkOutcome{}, fmt.Errorf("failed to find best-fit snapshot for activity %s: %w", history.InstanceID, err)
 	}
-
-	enrichedPerformance, err := r.svc.snapshotService.EnrichInstancePerformance(snap, performance)
-	if err != nil {
-		return activityLinkOutcome{}, fmt.Errorf("failed to enrich performance instance for activity %s: %w", history.InstanceID, err)
+	if snap != nil {
+		domainPerf = snap.EnrichPerformance(domainPerf)
 	}
 
-	stampedLink := stampParticipantMetadata(*link, ses.ID, participant)
+	stampedLink := stampParticipantMetadata(link, ses.ID, participant)
 
 	domainAgg, err := r.svc.aggregateService.UpsertSessionActivity(
 		actCtx,
 		ses.CharacterID,
 		fromAPIActivityHistory(history),
-		fromAPISnapshotLink(stampedLink),
-		fromAPIInstancePerformance(*enrichedPerformance),
+		stampedLink,
+		domainPerf,
 	)
 	if err != nil {
 		return activityLinkOutcome{}, fmt.Errorf("failed to add data to aggregate for activity %s: %w", history.InstanceID, err)
@@ -763,21 +762,21 @@ func buildTickParticipant(sessionUserID, characterID string, u domain.User) tick
 	return p
 }
 
-func stampParticipantMetadata(link api.SnapshotLink, sessionID string, p tickParticipant) api.SnapshotLink {
+func stampParticipantMetadata(link domain.SnapshotLink, sessionID string, p tickParticipant) domain.SnapshotLink {
 	if sessionID != "" {
-		link.SessionID = new(sessionID)
+		link.SessionID = sessionID
 	}
 	if p.userID != "" {
-		link.UserID = new(p.userID)
+		link.UserID = p.userID
 	}
 	if p.displayName != "" {
-		link.DisplayName = new(p.displayName)
+		link.DisplayName = p.displayName
 	}
 	if p.characterClass != "" {
-		link.CharacterClass = new(p.characterClass)
+		link.CharacterClass = p.characterClass
 	}
 	if p.emblemURL != "" {
-		link.EmblemURL = new(p.emblemURL)
+		link.EmblemURL = p.emblemURL
 	}
 	return link
 }

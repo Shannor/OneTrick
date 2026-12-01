@@ -1,0 +1,385 @@
+package domain
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"oneTrick/core/inventory"
+	"oneTrick/utils"
+	"slices"
+	"strconv"
+	"time"
+)
+
+type CharacterSnapshot struct {
+	ID              string
+	Name            string
+	Description     string
+	UserID          string
+	Hash            string
+	CharacterID     string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Loadout         Loadout
+	Stats           map[string]ClassStat
+	MergedIntoID    string
+	MergedAt        *time.Time
+	MergedFromIDs   []string
+	ArmorSetBonuses []ArmorSetBonus
+}
+
+type Snapshot = CharacterSnapshot
+
+type HistoryMeta struct {
+	KineticID string
+	EnergyID  string
+	PowerID   string
+}
+
+type HistoryEntry struct {
+	ID          string
+	UserID      string
+	CharacterID string
+	ParentID    string
+	Timestamp   time.Time
+	Meta        HistoryMeta
+}
+
+func (l LiveLoadout) ToSnapshot(userID, characterID string) CharacterSnapshot {
+	loadout := make(Loadout, len(l.Loadout))
+	for k, item := range l.Loadout {
+		loadout[k] = cloneItemSnapshot(item)
+	}
+	var stats map[string]ClassStat
+	if l.Stats != nil {
+		stats = maps.Clone(l.Stats)
+	}
+	var bonuses []ArmorSetBonus
+	if len(l.ArmorSetBonuses) > 0 {
+		bonuses = make([]ArmorSetBonus, 0, len(l.ArmorSetBonuses))
+		for _, b := range l.ArmorSetBonuses {
+			bonuses = append(bonuses, ArmorSetBonus{
+				SetHash:     b.SetHash,
+				SetName:     b.SetName,
+				ActiveCount: b.ActiveCount,
+				ActivePerks: slices.Clone(b.ActivePerks),
+			})
+		}
+	}
+	return CharacterSnapshot{
+		UserID:          userID,
+		CharacterID:     characterID,
+		Loadout:         loadout,
+		Stats:           stats,
+		ArmorSetBonuses: bonuses,
+	}
+}
+
+func (s CharacterSnapshot) IsArchived() bool {
+	return s.MergedIntoID != ""
+}
+
+func (s CharacterSnapshot) BelongsTo(userID, characterID string) bool {
+	return s.CharacterID == characterID && (s.UserID == "" || s.UserID == userID)
+}
+
+func (s CharacterSnapshot) IsActiveFor(userID, characterID string) bool {
+	return s.BelongsTo(userID, characterID) && !s.IsArchived()
+}
+
+// EffectiveInstanceID returns the canonical Bungie item instance ID.
+// Historical server-tick snapshots populated the 64-bit instance ID on Details.BaseInfo.InstanceID
+// while setting top-level InstanceID to the itemHash string.
+func (i ItemSnapshot) EffectiveInstanceID() string {
+	hashStr := ""
+	if i.ItemHash != 0 {
+		hashStr = strconv.FormatInt(i.ItemHash, 10)
+	}
+	baseID := i.Details.BaseInfo.InstanceID
+	topID := i.InstanceID
+
+	if baseID != "" && baseID != hashStr {
+		return baseID
+	}
+	if topID != "" && topID != hashStr {
+		return topID
+	}
+	if baseID != "" {
+		return baseID
+	}
+	return topID
+}
+
+// BaseIdentityKey returns "{kineticInstanceId}:{energyInstanceId}:{subclassItemHash}"
+// when Kinetic, Energy, and Subclass slots are populated with valid identifiers.
+func (s CharacterSnapshot) BaseIdentityKey() (string, bool) {
+	if len(s.Loadout) == 0 {
+		return "", false
+	}
+	kin, ok := s.Loadout[inventory.KineticKey]
+	if !ok {
+		return "", false
+	}
+	kinID := kin.EffectiveInstanceID()
+	if kinID == "" {
+		return "", false
+	}
+
+	en, ok := s.Loadout[inventory.EnergyKey]
+	if !ok {
+		return "", false
+	}
+	enID := en.EffectiveInstanceID()
+	if enID == "" {
+		return "", false
+	}
+
+	sub, ok := s.Loadout[inventory.SubClassKey]
+	if !ok || sub.ItemHash == 0 {
+		return "", false
+	}
+
+	return fmt.Sprintf("%s:%s:%d", kinID, enID, sub.ItemHash), true
+}
+
+func (s CharacterSnapshot) CanMerge(other CharacterSnapshot) bool {
+	keyA, okA := s.BaseIdentityKey()
+	if !okA {
+		return false
+	}
+	keyB, okB := other.BaseIdentityKey()
+	return okB && keyA == keyB
+}
+
+func (l Loadout) Hash() (string, error) {
+	return l.hashWithPerkPrefix(func(item ItemSnapshot) string {
+		return item.InstanceID
+	})
+}
+
+// LegacyHash computes the historical OneTrick-Scripts/server-tick hash where
+// ItemSnapshot.InstanceID held the itemHash string rather than the 64-bit Bungie instance ID.
+func (l Loadout) LegacyHash() (string, error) {
+	return l.hashWithPerkPrefix(func(item ItemSnapshot) string {
+		if item.ItemHash != 0 {
+			return strconv.FormatInt(item.ItemHash, 10)
+		}
+		return item.InstanceID
+	})
+}
+
+func (l Loadout) hashWithPerkPrefix(perkPrefix func(ItemSnapshot) string) (string, error) {
+	var hashing []string
+
+	keys := make([]string, 0, len(l))
+	for k := range l {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	for _, key := range keys {
+		item := l[key]
+		hashing = append(hashing, item.Details.BaseInfo.InstanceID)
+
+		perks := slices.Clone(item.Details.Perks)
+		slices.SortFunc(perks, func(a, b Perk) int {
+			return cmp.Compare(a.Hash, b.Hash)
+		})
+
+		prefix := perkPrefix(item)
+		for _, perk := range perks {
+			hashing = append(hashing, fmt.Sprintf("%s-%d", prefix, perk.Hash))
+		}
+	}
+	return utils.HashMap(hashing)
+}
+
+func (l Loadout) HistoryMeta() HistoryMeta {
+	return HistoryMeta{
+		KineticID: strconv.FormatInt(l[inventory.KineticKey].ItemHash, 10),
+		EnergyID:  strconv.FormatInt(l[inventory.EnergyKey].ItemHash, 10),
+		PowerID:   strconv.FormatInt(l[inventory.PowerKey].ItemHash, 10),
+	}
+}
+
+func (l Loadout) WithManifestInfo(lookup func(itemHash int64) (ItemManifest, bool)) (Loadout, int) {
+	if l == nil {
+		return nil, 0
+	}
+	updated := make(Loadout, len(l))
+	failed := 0
+	for key, item := range l {
+		cp := cloneItemSnapshot(item)
+		def, found := lookup(item.ItemHash)
+		if !found {
+			failed++
+			updated[key] = cp
+			continue
+		}
+		cp.Details.BaseInfo.ItemTypeAndTierDisplayName = def.ItemTypeAndTierDisplayName
+		cp.Details.BaseInfo.ItemTypeDisplayName = def.ItemTypeDisplayName
+		cp.Details.BaseInfo.TierType = def.TierType
+		cp.Details.BaseInfo.TierTypeName = def.TierTypeName
+		if def.EquipableItemSetHash != nil {
+			h := *def.EquipableItemSetHash
+			cp.Details.BaseInfo.EquipableItemSetHash = &h
+		} else {
+			cp.Details.BaseInfo.EquipableItemSetHash = nil
+		}
+		updated[key] = cp
+	}
+	return updated, failed
+}
+
+func (s CharacterSnapshot) EnrichPerformance(perf Performance) Performance {
+	result := Performance{
+		PlayerStats: perf.PlayerStats,
+		Extra:       maps.Clone(perf.Extra),
+	}
+	if len(perf.Weapons) == 0 {
+		if perf.Weapons != nil {
+			result.Weapons = make(map[string]WeaponMetrics)
+		}
+		return result
+	}
+	if len(s.Loadout) == 0 {
+		weapons := make(map[string]WeaponMetrics, len(perf.Weapons))
+		for k, w := range perf.Weapons {
+			cp := w
+			cp.Stats = maps.Clone(w.Stats)
+			if w.Properties != nil {
+				props := cloneItemProperties(*w.Properties)
+				cp.Properties = &props
+			}
+			weapons[k] = cp
+		}
+		result.Weapons = weapons
+		return result
+	}
+
+	mapping := make(map[int64]ItemProperties, len(s.Loadout))
+	for _, component := range s.Loadout {
+		mapping[component.ItemHash] = component.Details
+	}
+
+	weapons := make(map[string]WeaponMetrics, len(perf.Weapons))
+	for _, metric := range perf.Weapons {
+		if metric.ReferenceID == 0 {
+			continue
+		}
+		itemMetric := metric
+		itemMetric.Stats = maps.Clone(metric.Stats)
+		if props, ok := mapping[metric.ReferenceID]; ok {
+			cloned := cloneItemProperties(props)
+			itemMetric.Properties = &cloned
+		} else if metric.Properties != nil {
+			cloned := cloneItemProperties(*metric.Properties)
+			itemMetric.Properties = &cloned
+		}
+		weapons[strconv.FormatInt(metric.ReferenceID, 10)] = itemMetric
+	}
+	result.Weapons = weapons
+	return result
+}
+
+// MatchBestFitHistory scores candidate histories by weapon matches (Kinetic +2, Energy +2, Power +1),
+// breaking ties by smallest absolute distance to activityPeriod.
+func MatchBestFitHistory(
+	histories []HistoryEntry,
+	activityPeriod time.Time,
+	weapons map[string]WeaponMetrics,
+) (HistoryEntry, ConfidenceLevel, bool) {
+	if len(histories) == 0 {
+		return HistoryEntry{}, ConfidenceNotFound, false
+	}
+
+	weaponSet := make(map[string]bool, len(weapons))
+	for _, weapon := range weapons {
+		if weapon.ReferenceID != 0 {
+			weaponSet[strconv.FormatInt(weapon.ReferenceID, 10)] = true
+		}
+	}
+
+	var (
+		bestFit      HistoryEntry
+		hasMatch     bool
+		bestFitScore int
+	)
+	for _, h := range histories {
+		weight := 0
+		if weaponSet[h.Meta.KineticID] {
+			weight += 2
+		}
+		if weaponSet[h.Meta.EnergyID] {
+			weight += 2
+		}
+		if weaponSet[h.Meta.PowerID] {
+			weight++
+		}
+		if weight == 0 {
+			continue
+		}
+		if !hasMatch || weight > bestFitScore {
+			bestFit = h
+			bestFitScore = weight
+			hasMatch = true
+			continue
+		}
+		if weight == bestFitScore {
+			bestFitDistance := activityPeriod.Sub(bestFit.Timestamp)
+			currentDistance := activityPeriod.Sub(h.Timestamp)
+			if currentDistance.Abs() < bestFitDistance.Abs() {
+				bestFit = h
+				bestFitScore = weight
+			}
+		}
+	}
+
+	if !hasMatch {
+		return HistoryEntry{}, ConfidenceNoMatch, false
+	}
+
+	level := ConfidenceLow
+	if bestFitScore >= 4 {
+		level = ConfidenceHigh
+	} else if bestFitScore >= 2 {
+		level = ConfidenceMedium
+	}
+	return bestFit, level, true
+}
+
+func cloneItemSnapshot(item ItemSnapshot) ItemSnapshot {
+	cp := item
+	if item.BucketHash != nil {
+		b := *item.BucketHash
+		cp.BucketHash = &b
+	}
+	cp.Details = cloneItemProperties(item.Details)
+	return cp
+}
+
+func cloneItemProperties(p ItemProperties) ItemProperties {
+	cp := p
+	cp.BaseInfo = cloneBaseItemInfo(p.BaseInfo)
+	cp.Perks = slices.Clone(p.Perks)
+	cp.Stats = maps.Clone(p.Stats)
+	cp.Sockets = slices.Clone(p.Sockets)
+	return cp
+}
+
+func cloneBaseItemInfo(b BaseItemInfo) BaseItemInfo {
+	cp := b
+	if b.EquipableItemSetHash != nil {
+		h := *b.EquipableItemSetHash
+		cp.EquipableItemSetHash = &h
+	}
+	if b.Damage != nil {
+		d := *b.Damage
+		cp.Damage = &d
+	}
+	if b.StyleBasicInfo != nil {
+		s := cloneBaseItemInfo(*b.StyleBasicInfo)
+		cp.StyleBasicInfo = &s
+	}
+	return cp
+}

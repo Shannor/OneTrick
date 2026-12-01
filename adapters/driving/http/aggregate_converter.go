@@ -167,7 +167,7 @@ func toAPIInstancePerformance(perf domain.Performance) api.InstancePerformance {
 			}
 		}
 		if w.Properties != nil {
-			props := toAPIItemProperties(*w.Properties)
+			props := ToAPIItemProperties(*w.Properties)
 			wm.ItemProperties = &props
 		}
 		weapons[k] = wm

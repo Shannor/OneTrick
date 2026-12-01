@@ -4,23 +4,21 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	activitydriven "oneTrick/adapters/driven/activity"
 	bungiedriven "oneTrick/adapters/driven/bungie"
 	cachedriven "oneTrick/adapters/driven/cache"
 	firestoredriven "oneTrick/adapters/driven/firestore"
-	telemetrydriven "oneTrick/adapters/driven/telemetry"
 	"oneTrick/api"
 	"oneTrick/clients/gcp"
 	"oneTrick/core/activity"
 	"oneTrick/core/aggregate"
 	"oneTrick/core/auth"
 	"oneTrick/core/fireteam"
+	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/user"
 	"oneTrick/envvars"
 	"oneTrick/logger"
 	"oneTrick/services/session"
-	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
 	"oneTrick/validator"
 	"os"
@@ -74,10 +72,11 @@ func main() {
 
 	userStore := firestoredriven.NewUserStore(firestore)
 	aggregateStore := firestoredriven.NewAggregateStore(firestore)
+	snapshotStore := firestoredriven.NewSnapshotStore(firestore)
 	sessionStore := session.NewFirestoreStore(firestore)
 	userService := user.NewService(userStore, characterGateway, userSearchGateway)
 	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore, aggregateStore)
-	snapshotService := snapshot.NewService(firestore, userService, liveLoadoutGateway, aggregateService)
+	snapshotService := snapshot.NewService(snapshotStore, userStore, liveLoadoutGateway, aggregateStore, manifestCache)
 	sessionService := session.NewService(
 		sessionStore,
 		aggregateService,
@@ -95,10 +94,10 @@ func main() {
 		compRankGateway,
 	)
 	statsStore := firestoredriven.NewStatsStore(firestore)
-	statsService := stats.NewService(firestore, statsStore, aggregateStore, snapshotService, userService, manifestCache)
+	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userService, manifestCache)
 	telemetryService := telemetry.NewService(
 		userStore,
-		telemetrydriven.NewSnapshotReader(snapshotService),
+		snapshotStore,
 		firestoredriven.NewTelemetryMatchStore(firestore),
 	)
 	activityService := activity.NewService(
@@ -106,7 +105,7 @@ func main() {
 		activityHistoryGateway,
 		manifestCache,
 		aggregateStore,
-		activitydriven.NewSnapshotReader(snapshotService),
+		snapshotStore,
 		userStore,
 	)
 	authWorkflow := auth.NewLoginWorkflow(oauthGateway, characterGateway, userService)
@@ -117,7 +116,6 @@ func main() {
 		aggregateService,
 		sessionService,
 		fireteamService,
-		manifestCache,
 		statsService,
 		telemetryService,
 		activityService,

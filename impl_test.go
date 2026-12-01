@@ -13,11 +13,11 @@ import (
 	"oneTrick/core/auth"
 	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
+	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/user"
 	"oneTrick/logger"
 	"oneTrick/services/session"
-	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
 	"oneTrick/validator"
 	"strings"
@@ -876,7 +876,7 @@ func TestBackfillSessionSummariesHandler(t *testing.T) {
 
 type mockSnapshotMergeAndGetService struct {
 	snapshot.Service
-	snap            *api.CharacterSnapshot
+	snap            domain.CharacterSnapshot
 	getErr          error
 	mergeErr        error
 	capturedUserID  string
@@ -884,21 +884,21 @@ type mockSnapshotMergeAndGetService struct {
 	capturedSources []string
 }
 
-func (m *mockSnapshotMergeAndGetService) Get(ctx context.Context, id string) (*api.CharacterSnapshot, error) {
+func (m *mockSnapshotMergeAndGetService) Get(ctx context.Context, id string) (domain.CharacterSnapshot, error) {
 	if m.getErr != nil {
-		return nil, m.getErr
+		return domain.CharacterSnapshot{}, m.getErr
 	}
 	return m.snap, nil
 }
 
-func (m *mockSnapshotMergeAndGetService) Merge(ctx context.Context, userID string, targetID string, sourceIDs []string) (api.CharacterSnapshot, error) {
+func (m *mockSnapshotMergeAndGetService) Merge(ctx context.Context, userID string, targetID string, sourceIDs []string) (domain.CharacterSnapshot, error) {
 	m.capturedUserID = userID
 	m.capturedTarget = targetID
 	m.capturedSources = sourceIDs
 	if m.mergeErr != nil {
-		return api.CharacterSnapshot{}, m.mergeErr
+		return domain.CharacterSnapshot{}, m.mergeErr
 	}
-	return api.CharacterSnapshot{ID: targetID}, nil
+	return domain.CharacterSnapshot{ID: targetID}, nil
 }
 
 func TestOpenAPISpecLoadsAndValidates(t *testing.T) {
@@ -985,7 +985,7 @@ func TestMergeSnapshotsSingleAndBatchRequestValidation(t *testing.T) {
 			label    string
 		}{
 			{
-				err: fmt.Errorf("%w: incompatible subclass", snapshot.InvalidMerge),
+				err: fmt.Errorf("%w: incompatible subclass", snapshot.ErrInvalidMerge),
 				checkTyp: func(r api.MergeSnapshotsResponseObject) bool {
 					_, ok := r.(api.MergeSnapshots400JSONResponse)
 					return ok
@@ -993,7 +993,7 @@ func TestMergeSnapshotsSingleAndBatchRequestValidation(t *testing.T) {
 				label: "400",
 			},
 			{
-				err: snapshot.Unauthorized,
+				err: snapshot.ErrUnauthorized,
 				checkTyp: func(r api.MergeSnapshotsResponseObject) bool {
 					_, ok := r.(api.MergeSnapshots401JSONResponse)
 					return ok
@@ -1001,7 +1001,7 @@ func TestMergeSnapshotsSingleAndBatchRequestValidation(t *testing.T) {
 				label: "401",
 			},
 			{
-				err: snapshot.NotFound,
+				err: snapshot.ErrNotFound,
 				checkTyp: func(r api.MergeSnapshotsResponseObject) bool {
 					_, ok := r.(api.MergeSnapshots404JSONResponse)
 					return ok
@@ -1029,7 +1029,7 @@ func TestMergeSnapshotsSingleAndBatchRequestValidation(t *testing.T) {
 
 func TestGetSimilarSnapshotsAndSimilarCountsHandler(t *testing.T) {
 	t.Run("returns 404 when target not found", func(t *testing.T) {
-		server := Server{StatsService: &mockStatsService{similarErr: snapshot.NotFound}}
+		server := Server{StatsService: &mockStatsService{similarErr: domain.ErrSnapshotNotFound}}
 		resp, err := server.GetSimilarSnapshots(context.Background(), api.GetSimilarSnapshotsRequestObject{
 			SnapshotID: "missing",
 		})
@@ -1174,7 +1174,7 @@ func TestHTTPRouterOpenAPIMiddlewareEndpoints(t *testing.T) {
 	swagger.Servers = nil
 
 	snapMock := &mockSnapshotMergeAndGetService{
-		snap: &api.CharacterSnapshot{ID: "target-1", Name: "Trials Hawkmoon", Loadout: api.Loadout{}},
+		snap: domain.CharacterSnapshot{ID: "target-1", Name: "Trials Hawkmoon", Loadout: domain.Loadout{}},
 	}
 	statsMock := &mockStatsService{}
 
@@ -1882,87 +1882,153 @@ func TestRunSessionTickHandler(t *testing.T) {
 	})
 }
 
-type mockBackfillSnapshotService struct {
+type mockSnapshotHandlerService struct {
 	snapshot.Service
-	snapshots   []api.CharacterSnapshot
-	updatedData map[string]map[string]any
+	backfillRes     snapshot.BackfillResult
+	backfillErr     error
+	updatedSnap     domain.CharacterSnapshot
+	updateErr       error
+	deleteErr       error
+	capturedUserID  string
+	capturedSnapID  string
+	capturedUpdIn   snapshot.UpdateInput
 }
 
-func (m *mockBackfillSnapshotService) GetAll(_ context.Context) ([]api.CharacterSnapshot, error) {
-	return m.snapshots, nil
-}
-
-func (m *mockBackfillSnapshotService) Update(_ context.Context, snapshotID string, updateFn func(data map[string]any) error) error {
-	data := make(map[string]any)
-	if err := updateFn(data); err != nil {
-		return err
+func (m *mockSnapshotHandlerService) BackfillSnapshotInfo(_ context.Context) (snapshot.BackfillResult, error) {
+	if m.backfillErr != nil {
+		return snapshot.BackfillResult{}, m.backfillErr
 	}
-	if m.updatedData == nil {
-		m.updatedData = make(map[string]map[string]any)
+	return m.backfillRes, nil
+}
+
+func (m *mockSnapshotHandlerService) Update(_ context.Context, userID, snapshotID string, input snapshot.UpdateInput) (domain.CharacterSnapshot, error) {
+	m.capturedUserID = userID
+	m.capturedSnapID = snapshotID
+	m.capturedUpdIn = input
+	if m.updateErr != nil {
+		return domain.CharacterSnapshot{}, m.updateErr
 	}
-	m.updatedData[snapshotID] = data
-	return nil
+	return m.updatedSnap, nil
 }
 
-type mockBackfillManifestService struct {
-	items map[int64]domain.ItemManifest
+func (m *mockSnapshotHandlerService) Delete(_ context.Context, snapshotID, userID string) error {
+	m.capturedSnapID = snapshotID
+	m.capturedUserID = userID
+	return m.deleteErr
 }
 
-func (m *mockBackfillManifestService) GetItem(_ context.Context, hash int64) (domain.ItemManifest, bool, error) {
-	item, ok := m.items[hash]
-	return item, ok, nil
-}
-
-func TestBackfillSnapshotInfoPopulatesEquipableItemSetHash(t *testing.T) {
-	setHash := int64(500001)
-	snapMock := &mockBackfillSnapshotService{
-		snapshots: []api.CharacterSnapshot{
-			{
-				ID: "snap-1",
-				Loadout: api.Loadout{
-					"3448274439": {
-						ItemHash: 111222,
-						ItemProperties: api.ItemProperties{
-							BaseInfo: api.BaseItemInfo{ItemHash: 111222},
-						},
-					},
-				},
+func TestBackfillUpdateAndDeleteSnapshotHandlers(t *testing.T) {
+	t.Run("BackfillSnapshotInfo delegates to SnapshotService and maps counts", func(t *testing.T) {
+		srv := Server{
+			SnapshotService: &mockSnapshotHandlerService{
+				backfillRes: snapshot.BackfillResult{TotalSnapshots: 5, Updated: 4, Failed: 1},
 			},
-		},
-	}
-	manifestMock := &mockBackfillManifestService{
-		items: map[int64]domain.ItemManifest{
-			111222: {
-				Hash:                       111222,
-				ItemTypeDisplayName:        "Helmet",
-				ItemTypeAndTierDisplayName: "Legendary Helmet",
-				TierType:                   5,
-				TierTypeName:               "Legendary",
-				EquipableItemSetHash:       &setHash,
-			},
-		},
-	}
-	srv := Server{
-		SnapshotService:   snapMock,
-		D2ManifestService: manifestMock,
-	}
+		}
 
-	resp, err := srv.BackfillSnapshotInfo(context.Background(), api.BackfillSnapshotInfoRequestObject{})
-	if err != nil {
-		t.Fatalf("BackfillSnapshotInfo failed: %v", err)
-	}
-	okResp, ok := resp.(api.BackfillSnapshotInfo200JSONResponse)
-	if !ok || okResp.Updated != 1 || okResp.Failed != 0 {
-		t.Fatalf("expected Updated=1 Failed=0, got %+v", resp)
-	}
-	updatedLoadout, ok := snapMock.updatedData["snap-1"]["loadout"].(api.Loadout)
-	if !ok {
-		t.Fatalf("expected updated loadout map, got %T", snapMock.updatedData["snap-1"]["loadout"])
-	}
-	gotHash := updatedLoadout["3448274439"].ItemProperties.BaseInfo.EquipableItemSetHash
-	if gotHash == nil || *gotHash != setHash {
-		t.Fatalf("expected backfilled EquipableItemSetHash=%d, got %v", setHash, gotHash)
-	}
+		resp, err := srv.BackfillSnapshotInfo(context.Background(), api.BackfillSnapshotInfoRequestObject{})
+		if err != nil {
+			t.Fatalf("BackfillSnapshotInfo failed: %v", err)
+		}
+		okResp, ok := resp.(api.BackfillSnapshotInfo200JSONResponse)
+		if !ok || okResp.Updated != 4 || okResp.Failed != 1 {
+			t.Fatalf("expected Updated=4 Failed=1, got %+v", resp)
+		}
+	})
+
+	t.Run("UpdateSnapshot maps 200, 400 nil body, 401 unauthorized, and 404 not found", func(t *testing.T) {
+		srv := Server{}
+		respNil, err := srv.UpdateSnapshot(context.Background(), api.UpdateSnapshotRequestObject{
+			SnapshotID: "snap-1",
+			Params:     api.UpdateSnapshotParams{XUserID: "user-1"},
+		})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if _, ok := respNil.(api.UpdateSnapshot400JSONResponse); !ok {
+			t.Fatalf("expected 400 on nil body, got %T", respNil)
+		}
+
+		mockSvc := &mockSnapshotHandlerService{
+			updatedSnap: domain.CharacterSnapshot{
+				ID:          "snap-1",
+				Name:        "Renamed",
+				Description: "Updated notes",
+				UserID:      "user-1",
+				CharacterID: "char-1",
+				Loadout:     domain.Loadout{},
+			},
+		}
+		srv.SnapshotService = mockSvc
+		respOK, err := srv.UpdateSnapshot(context.Background(), api.UpdateSnapshotRequestObject{
+			SnapshotID: "snap-1",
+			Params:     api.UpdateSnapshotParams{XUserID: "user-1"},
+			Body:       &api.UpdateSnapshotJSONRequestBody{Name: "Renamed", Description: new("Updated notes")},
+		})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		okResp, ok := respOK.(api.UpdateSnapshot200JSONResponse)
+		if !ok || okResp.Name != "Renamed" || okResp.Description == nil || *okResp.Description != "Updated notes" {
+			t.Fatalf("unexpected UpdateSnapshot 200 response: %+v", respOK)
+		}
+		if mockSvc.capturedUserID != "user-1" || mockSvc.capturedSnapID != "snap-1" || mockSvc.capturedUpdIn.Name != "Renamed" {
+			t.Fatalf("unexpected forwarded Update args: user=%q snap=%q in=%+v", mockSvc.capturedUserID, mockSvc.capturedSnapID, mockSvc.capturedUpdIn)
+		}
+
+		mockSvc.updateErr = snapshot.ErrUnauthorized
+		resp401, _ := srv.UpdateSnapshot(context.Background(), api.UpdateSnapshotRequestObject{
+			SnapshotID: "snap-1",
+			Params:     api.UpdateSnapshotParams{XUserID: "intruder"},
+			Body:       &api.UpdateSnapshotJSONRequestBody{Name: "Hack"},
+		})
+		if _, ok := resp401.(api.UpdateSnapshot401JSONResponse); !ok {
+			t.Fatalf("expected 401 response, got %T", resp401)
+		}
+
+		mockSvc.updateErr = snapshot.ErrNotFound
+		resp404, _ := srv.UpdateSnapshot(context.Background(), api.UpdateSnapshotRequestObject{
+			SnapshotID: "missing",
+			Params:     api.UpdateSnapshotParams{XUserID: "user-1"},
+			Body:       &api.UpdateSnapshotJSONRequestBody{Name: "Missing"},
+		})
+		if _, ok := resp404.(api.UpdateSnapshot404JSONResponse); !ok {
+			t.Fatalf("expected 404 response, got %T", resp404)
+		}
+	})
+
+	t.Run("DeleteSnapshot maps 204, 401, and 404", func(t *testing.T) {
+		mockSvc := &mockSnapshotHandlerService{}
+		srv := Server{SnapshotService: mockSvc}
+
+		resp204, err := srv.DeleteSnapshot(context.Background(), api.DeleteSnapshotRequestObject{
+			SnapshotID: "snap-1",
+			Params:     api.DeleteSnapshotParams{XUserID: "user-1"},
+		})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if _, ok := resp204.(api.DeleteSnapshot204Response); !ok {
+			t.Fatalf("expected 204 response, got %T", resp204)
+		}
+
+		mockSvc.deleteErr = snapshot.ErrUnauthorized
+		resp401, _ := srv.DeleteSnapshot(context.Background(), api.DeleteSnapshotRequestObject{
+			SnapshotID: "snap-1",
+			Params:     api.DeleteSnapshotParams{XUserID: "intruder"},
+		})
+		if _, ok := resp401.(api.DeleteSnapshot401JSONResponse); !ok {
+			t.Fatalf("expected 401 response, got %T", resp401)
+		}
+
+		mockSvc.deleteErr = snapshot.ErrNotFound
+		resp404, _ := srv.DeleteSnapshot(context.Background(), api.DeleteSnapshotRequestObject{
+			SnapshotID: "missing",
+			Params:     api.DeleteSnapshotParams{XUserID: "user-1"},
+		})
+		if _, ok := resp404.(api.DeleteSnapshot404JSONResponse); !ok {
+			t.Fatalf("expected 404 response, got %T", resp404)
+		}
+	})
 }
 
 type mockTelemetryService struct {
@@ -3162,13 +3228,13 @@ func (m *mockAggregateService) BackfillAggregateData(_ context.Context) (aggrega
 
 type mockSnapshotForAggregatesService struct {
 	snapshot.Service
-	snap *api.CharacterSnapshot
+	snap domain.CharacterSnapshot
 	err  error
 }
 
-func (m *mockSnapshotForAggregatesService) Get(_ context.Context, _ string) (*api.CharacterSnapshot, error) {
+func (m *mockSnapshotForAggregatesService) Get(_ context.Context, _ string) (domain.CharacterSnapshot, error) {
 	if m.err != nil {
-		return nil, m.err
+		return domain.CharacterSnapshot{}, m.err
 	}
 	return m.snap, nil
 }
@@ -3224,7 +3290,7 @@ func TestServerGetSnapshotAggregates(t *testing.T) {
 	now := time.Date(2026, 11, 29, 18, 0, 0, 0, time.UTC)
 	server := Server{
 		SnapshotService: &mockSnapshotForAggregatesService{
-			snap: &api.CharacterSnapshot{ID: "snap-1"},
+			snap: domain.CharacterSnapshot{ID: "snap-1"},
 		},
 		StatsService: &mockStatsForAggregatesService{
 			aggs: []domain.Aggregate{

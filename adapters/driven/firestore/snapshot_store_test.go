@@ -1,0 +1,268 @@
+package firestore
+
+import (
+	"context"
+	"fmt"
+	"oneTrick/core/domain"
+	"oneTrick/core/inventory"
+	coresnapshot "oneTrick/core/snapshot"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/firestore"
+)
+
+func makeStoreTestLoadout(kinInst string, kinHash int64, enInst string, enHash int64, subHash int64, powInst string, powHash int64) domain.Loadout {
+	kinBucket := int64(inventory.Kinetic)
+	enBucket := int64(inventory.Energy)
+	subBucket := int64(inventory.SubClass)
+	powBucket := int64(inventory.Power)
+	return domain.Loadout{
+		inventory.KineticKey: {
+			InstanceID: kinInst,
+			ItemHash:   kinHash,
+			BucketHash: &kinBucket,
+			Name:       "Kinetic Weapon",
+			Details: domain.ItemProperties{
+				CharacterID: "char-1",
+				BaseInfo:    domain.BaseItemInfo{InstanceID: kinInst, ItemHash: kinHash, BucketHash: inventory.Kinetic},
+				Perks:       []domain.Perk{{Hash: 101, Name: "Perk 1", Description: "Desc"}},
+				Stats:       map[string]domain.GunStat{"range": {Hash: 1, Value: 75, Name: "Range"}},
+				HasSockets:  true,
+				Sockets:     []domain.Socket{{PlugHash: 500, Name: "Mod"}},
+			},
+		},
+		inventory.EnergyKey: {
+			InstanceID: enInst,
+			ItemHash:   enHash,
+			BucketHash: &enBucket,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: enInst, ItemHash: enHash, BucketHash: inventory.Energy},
+			},
+		},
+		inventory.SubClassKey: {
+			InstanceID: "sub-inst",
+			ItemHash:   subHash,
+			BucketHash: &subBucket,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: "sub-inst", ItemHash: subHash, BucketHash: inventory.SubClass},
+			},
+		},
+		inventory.PowerKey: {
+			InstanceID: powInst,
+			ItemHash:   powHash,
+			BucketHash: &powBucket,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: powInst, ItemHash: powHash, BucketHash: inventory.Power},
+			},
+		},
+	}
+}
+
+func TestSnapshotAndHistoryDocRoundTrip(t *testing.T) {
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	mergedAt := now.Add(5 * time.Minute)
+	orig := domain.CharacterSnapshot{
+		ID:            "snap-1",
+		Name:          "Trials Loadout",
+		Description:   "Flawless run",
+		UserID:        "user-1",
+		Hash:          "hash-1",
+		CharacterID:   "char-1",
+		CreatedAt:     now,
+		UpdatedAt:     mergedAt,
+		Loadout:       makeStoreTestLoadout("kin-1", 111, "en-1", 222, 333, "pow-1", 444),
+		Stats:         map[string]domain.ClassStat{"mobility": {Name: "Mobility", StatCategory: 1, AggregationType: 2, Value: 100}},
+		MergedIntoID:  "snap-target",
+		MergedAt:      &mergedAt,
+		MergedFromIDs: []string{"snap-old"},
+		ArmorSetBonuses: []domain.ArmorSetBonus{
+			{
+				SetHash:     1000,
+				SetName:     "Techsec",
+				ActiveCount: 2,
+				ActivePerks: []domain.ArmorSetBonusPerk{
+					{RequiredSetCount: 2, Hash: 9001, Name: "Bonus", Description: "Shield", IconPath: "/icon.png"},
+				},
+			},
+		},
+	}
+
+	roundTripped := fromSnapshotDoc(toSnapshotDoc(orig))
+	if roundTripped.ID != orig.ID || roundTripped.Name != orig.Name || roundTripped.Description != orig.Description {
+		t.Fatalf("basic fields mismatch: %+v", roundTripped)
+	}
+	if roundTripped.MergedIntoID != "snap-target" || !slices.Equal(roundTripped.MergedFromIDs, []string{"snap-old"}) {
+		t.Fatalf("merge fields mismatch: %+v", roundTripped)
+	}
+	gotStat := roundTripped.Stats["mobility"]
+	if gotStat.StatCategory != 1 || gotStat.AggregationType != 2 || gotStat.Value != 100 {
+		t.Fatalf("class stat fields mismatch: %+v", gotStat)
+	}
+	if len(roundTripped.ArmorSetBonuses) != 1 || roundTripped.ArmorSetBonuses[0].ActivePerks[0].Description != "Shield" {
+		t.Fatalf("armor set bonuses mismatch: %+v", roundTripped.ArmorSetBonuses)
+	}
+	if !roundTripped.Loadout[inventory.KineticKey].Details.HasSockets || len(roundTripped.Loadout[inventory.KineticKey].Details.Sockets) != 1 {
+		t.Fatalf("sockets mismatch: %+v", roundTripped.Loadout[inventory.KineticKey].Details)
+	}
+
+	hist := domain.HistoryEntry{
+		ID:          "h-1",
+		UserID:      "user-1",
+		CharacterID: "char-1",
+		ParentID:    "snap-1",
+		Timestamp:   now,
+		Meta:        domain.HistoryMeta{KineticID: "111", EnergyID: "222", PowerID: "444"},
+	}
+	gotHist := fromHistoryDoc(toHistoryDoc(hist))
+	if gotHist != hist {
+		t.Fatalf("history round-trip mismatch: got %+v, want %+v", gotHist, hist)
+	}
+}
+
+type staticLiveLoadout struct {
+	loadout domain.Loadout
+	ts      time.Time
+}
+
+func (s *staticLiveLoadout) GetLiveLoadout(_ context.Context, _ int64, _ int64, _ string) (domain.LiveLoadout, error) {
+	return domain.LiveLoadout{
+		Loadout:  s.loadout,
+		Stats:    map[string]domain.ClassStat{},
+		MintedAt: &s.ts,
+	}, nil
+}
+
+type staticUserReader struct{}
+
+func (staticUserReader) GetUser(_ context.Context, userID string) (domain.User, error) {
+	return domain.User{
+		ID:          userID,
+		Memberships: []domain.Membership{{ID: "4611686018467484863", Type: 3}},
+	}, nil
+}
+
+func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("skipping Firestore emulator integration test; set FIRESTORE_EMULATOR_HOST to run")
+	}
+
+	ctx := context.Background()
+	db, err := firestore.NewClient(ctx, "gruntt-destiny-test")
+	if err != nil {
+		t.Fatalf("failed to create Firestore emulator client: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	aggStore := NewAggregateStore(db)
+	snapStore := NewSnapshotStore(db)
+
+	runID := fmt.Sprintf("%d", time.Now().UnixNano())
+	userID := "emu-user-" + runID
+	charID := "emu-char-" + runID
+	aggID := "emu-agg-" + runID
+	now := time.Now()
+
+	loadoutA := makeStoreTestLoadout("emu-kin-"+runID, 111, "emu-en-"+runID, 222, 333, "emu-pow-a-"+runID, 401)
+	loadoutB := makeStoreTestLoadout("emu-kin-"+runID, 111, "emu-en-"+runID, 222, 333, "emu-pow-b-"+runID, 402)
+	loadoutC := makeStoreTestLoadout("emu-kin-"+runID, 111, "emu-en-"+runID, 222, 333, "emu-pow-c-"+runID, 403)
+
+	live := &staticLiveLoadout{loadout: loadoutA, ts: now}
+	snapSvc := coresnapshot.NewService(snapStore, staticUserReader{}, live, aggStore, nil)
+
+	snapA, err := snapSvc.Save(ctx, userID, "4611686018467484863", charID)
+	if err != nil {
+		t.Fatalf("Save(A) failed: %v", err)
+	}
+	live.loadout = loadoutB
+	snapB, err := snapSvc.Save(ctx, userID, "4611686018467484863", charID)
+	if err != nil {
+		t.Fatalf("Save(B) failed: %v", err)
+	}
+	live.loadout = loadoutC
+	snapC, err := snapSvc.Save(ctx, userID, "4611686018467484863", charID)
+	if err != nil {
+		t.Fatalf("Save(C) failed: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = snapSvc.Delete(ctx, snapA.ID, userID)
+		_ = snapSvc.Delete(ctx, snapB.ID, userID)
+		_ = snapSvc.Delete(ctx, snapC.ID, userID)
+		_ = aggStore.Delete(ctx, aggID)
+	})
+
+	_, err = aggStore.Create(ctx, domain.Aggregate{
+		ID:           aggID,
+		ActivityID:   "act-100",
+		CreatedAt:    now,
+		SnapshotIDs:  []string{snapA.ID, snapB.ID},
+		SessionIDs:   []string{"ses-1"},
+		CharacterIDs: []string{charID},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {
+				CharacterID:      charID,
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
+				CreatedAt:        now,
+				SnapshotID:       snapA.ID,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to seed aggregate: %v", err)
+	}
+
+	if _, err := snapSvc.Merge(ctx, userID, snapB.ID, []string{snapA.ID}); err != nil {
+		t.Fatalf("Merge(A -> B) failed: %v", err)
+	}
+	mergedC, err := snapSvc.Merge(ctx, userID, snapC.ID, []string{snapB.ID})
+	if err != nil {
+		t.Fatalf("Merge(B -> C) failed: %v", err)
+	}
+	if len(mergedC.MergedFromIDs) != 2 {
+		t.Fatalf("expected C.MergedFromIDs len 2, got %v", mergedC.MergedFromIDs)
+	}
+
+	gotA, err := snapSvc.Get(ctx, snapA.ID)
+	if err != nil {
+		t.Fatalf("Get(A) failed: %v", err)
+	}
+	if gotA.MergedIntoID != snapC.ID {
+		t.Fatalf("expected flattened A.MergedIntoID=%s, got %q", snapC.ID, gotA.MergedIntoID)
+	}
+
+	aggsForA, _ := aggStore.ListBySnapshotID(ctx, snapA.ID, "")
+	aggsForC, err := aggStore.ListBySnapshotID(ctx, snapC.ID, "")
+	if err != nil {
+		t.Fatalf("ListBySnapshotID(C) failed: %v", err)
+	}
+	if len(aggsForA) != 0 || len(aggsForC) != 1 {
+		t.Fatalf("expected 0 aggs for A and 1 agg for C, got A=%d C=%d", len(aggsForA), len(aggsForC))
+	}
+	if link := aggsForC[0].SnapshotLinks[charID]; link.SnapshotID != snapC.ID || link.OriginalSnapshotID != snapA.ID {
+		t.Fatalf("unexpected aggregate link after chained merge: %+v", link)
+	}
+
+	live.loadout = loadoutA
+	forwarded, err := snapSvc.Save(ctx, userID, "4611686018467484863", charID)
+	if err != nil {
+		t.Fatalf("auto-forwarded Save(A) failed: %v", err)
+	}
+	if forwarded.ID != snapC.ID {
+		t.Fatalf("expected auto-forward to %s, got %s", snapC.ID, forwarded.ID)
+	}
+
+	if err := snapSvc.Delete(ctx, snapC.ID, userID); err != nil {
+		t.Fatalf("Delete(C) failed: %v", err)
+	}
+	unarchivedA, err := snapSvc.Get(ctx, snapA.ID)
+	if err != nil {
+		t.Fatalf("Get(A) after Delete(C) failed: %v", err)
+	}
+	if unarchivedA.IsArchived() || unarchivedA.MergedAt != nil {
+		t.Fatalf("expected A unarchived after deleting C, got %+v", unarchivedA)
+	}
+}

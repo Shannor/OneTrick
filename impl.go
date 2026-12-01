@@ -10,11 +10,12 @@ import (
 	"oneTrick/core/activity"
 	"oneTrick/core/aggregate"
 	"oneTrick/core/auth"
+	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
+	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/user"
 	"oneTrick/services/session"
-	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
 	"oneTrick/utils"
 	"slices"
@@ -28,17 +29,16 @@ import (
 var _ api.StrictServerInterface = (*Server)(nil)
 
 type Server struct {
-	AuthWorkflow      auth.LoginWorkflow
-	D2ManifestService httpadapter.ItemManifestLookup
-	UserService       user.Service
-	SnapshotService   snapshot.Service
-	AggregateService  aggregate.Service
-	SessionService    session.Service
-	FireteamService   fireteam.Service
-	StatsService      stats.Service
-	TelemetryService  telemetry.Service
-	ActivityService   activity.Service
-	InternalAPIKey    string
+	AuthWorkflow     auth.LoginWorkflow
+	UserService      user.Service
+	SnapshotService  snapshot.Service
+	AggregateService aggregate.Service
+	SessionService   session.Service
+	FireteamService  fireteam.Service
+	StatsService     stats.Service
+	TelemetryService telemetry.Service
+	ActivityService  activity.Service
+	InternalAPIKey   string
 }
 
 func NewServer(
@@ -48,24 +48,22 @@ func NewServer(
 	aggregateService aggregate.Service,
 	sessionService session.Service,
 	fireteamService fireteam.Service,
-	manifestService httpadapter.ItemManifestLookup,
 	statsService stats.Service,
 	telemetrySvc telemetry.Service,
 	activitySvc activity.Service,
 	internalAPIKey string,
 ) Server {
 	return Server{
-		AuthWorkflow:      authWorkflow,
-		UserService:       userService,
-		SnapshotService:   snapshotService,
-		AggregateService:  aggregateService,
-		SessionService:    sessionService,
-		FireteamService:   fireteamService,
-		D2ManifestService: manifestService,
-		StatsService:      statsService,
-		TelemetryService:  telemetrySvc,
-		ActivityService:   activitySvc,
-		InternalAPIKey:    internalAPIKey,
+		AuthWorkflow:     authWorkflow,
+		UserService:      userService,
+		SnapshotService:  snapshotService,
+		AggregateService: aggregateService,
+		SessionService:   sessionService,
+		FireteamService:  fireteamService,
+		StatsService:     statsService,
+		TelemetryService: telemetrySvc,
+		ActivityService:  activitySvc,
+		InternalAPIKey:   internalAPIKey,
 	}
 }
 
@@ -90,67 +88,18 @@ func (s Server) DeleteSnapshot(ctx context.Context, request api.DeleteSnapshotRe
 	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
 	clog.WithGroupField(ctx, "request", "snapshotId", request.SnapshotID)
 
-	err := s.SnapshotService.Delete(ctx, request.SnapshotID, request.Params.XUserID)
-	if err != nil {
-		if errors.Is(err, snapshot.NotFound) {
-			return api.DeleteSnapshot404JSONResponse{Message: "snapshot not found"}, nil
-		}
-		if errors.Is(err, snapshot.Unauthorized) {
-			return api.DeleteSnapshot401JSONResponse{Message: "unauthorized"}, nil
-		}
-		return api.DeleteSnapshot500JSONResponse{Message: err.Error()}, nil
+	if err := s.SnapshotService.Delete(ctx, request.SnapshotID, request.Params.XUserID); err != nil {
+		return httpadapter.ToAPIDeleteSnapshotError(err), nil
 	}
 	return api.DeleteSnapshot204Response{}, nil
 }
 
 func (s Server) BackfillSnapshotInfo(ctx context.Context, request api.BackfillSnapshotInfoRequestObject) (api.BackfillSnapshotInfoResponseObject, error) {
-	snapshots, err := s.SnapshotService.GetAll(ctx)
+	res, err := s.SnapshotService.BackfillSnapshotInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	updated := 0
-	failed := 0
-	for _, snap := range snapshots {
-		if snap.Loadout == nil {
-			continue
-		}
-		for key, item := range snap.Loadout { // item is a copy of the struct in the map
-			d2Item, found, err := s.D2ManifestService.GetItem(ctx, item.ItemHash)
-			if err != nil || !found {
-				failed++
-				continue
-			}
-			item.ItemProperties.BaseInfo.ItemTypeAndTierDisplayName = d2Item.ItemTypeAndTierDisplayName
-			item.ItemProperties.BaseInfo.ItemTypeDisplayName = d2Item.ItemTypeDisplayName
-			item.ItemProperties.BaseInfo.TierType = d2Item.TierType
-			item.ItemProperties.BaseInfo.TierTypeName = d2Item.TierTypeName
-			item.ItemProperties.BaseInfo.EquipableItemSetHash = d2Item.EquipableItemSetHash
-			snap.Loadout[key] = item
-		}
-		err := s.SnapshotService.Update(ctx, snap.ID, func(data map[string]any) error {
-			data["loadout"] = snap.Loadout
-			return nil
-		})
-		if err != nil {
-			failed++
-		}
-		updated++
-	}
-
-	clog.WithGroupFields(ctx, "request", clog.Fields{
-		"totalSnapshots": len(snapshots),
-		"updated":        updated,
-		"failed":         failed,
-	})
-	if failed > 0 {
-		clog.WithGroupField(ctx, "request", "warning", "some snapshot items failed to backfill")
-	}
-
-	return api.BackfillSnapshotInfo200JSONResponse{
-		Updated: int32(updated),
-		Failed:  int32(failed),
-	}, nil
+	return httpadapter.ToAPIBackfillSnapshotInfoResponse(res), nil
 }
 
 func (s Server) MergeSnapshots(ctx context.Context, request api.MergeSnapshotsRequestObject) (api.MergeSnapshotsResponseObject, error) {
@@ -163,27 +112,7 @@ func (s Server) MergeSnapshots(ctx context.Context, request api.MergeSnapshotsRe
 		return api.MergeSnapshots400JSONResponse{Message: "snapshotID cannot be empty"}, nil
 	}
 
-	sourceIDs := make([]string, 0)
-	seen := make(map[string]struct{})
-	addSourceID := func(id string) {
-		if id == "" {
-			return
-		}
-		if _, exists := seen[id]; exists {
-			return
-		}
-		seen[id] = struct{}{}
-		sourceIDs = append(sourceIDs, id)
-	}
-	if request.Body.SourceSnapshotID != nil {
-		addSourceID(*request.Body.SourceSnapshotID)
-	}
-	if request.Body.SourceSnapshotIDs != nil {
-		for _, id := range *request.Body.SourceSnapshotIDs {
-			addSourceID(id)
-		}
-	}
-
+	sourceIDs := httpadapter.ExtractMergeSourceIDs(request.Body)
 	if len(sourceIDs) == 0 {
 		return api.MergeSnapshots400JSONResponse{Message: "at least one source snapshot ID is required"}, nil
 	}
@@ -193,16 +122,7 @@ func (s Server) MergeSnapshots(ctx context.Context, request api.MergeSnapshotsRe
 	clog.WithGroupField(ctx, "request", "sourceSnapshotIds", sourceIDs)
 
 	if _, err := s.SnapshotService.Merge(ctx, request.Params.XUserID, request.SnapshotID, sourceIDs); err != nil {
-		if errors.Is(err, snapshot.InvalidMerge) {
-			return api.MergeSnapshots400JSONResponse{Message: err.Error()}, nil
-		}
-		if errors.Is(err, snapshot.Unauthorized) {
-			return api.MergeSnapshots401JSONResponse{Message: "unauthorized"}, nil
-		}
-		if errors.Is(err, snapshot.NotFound) {
-			return api.MergeSnapshots404JSONResponse{Message: "snapshot not found"}, nil
-		}
-		return api.MergeSnapshots500JSONResponse{Message: err.Error()}, nil
+		return httpadapter.ToAPIMergeSnapshotsError(err), nil
 	}
 	return api.MergeSnapshots200JSONResponse(true), nil
 }
@@ -223,7 +143,7 @@ func (s Server) GetSimilarSnapshots(ctx context.Context, request api.GetSimilarS
 
 	target, items, stats, counts, err := s.StatsService.GetSimilarSnapshots(ctx, params)
 	if err != nil {
-		if errors.Is(err, snapshot.NotFound) {
+		if errors.Is(err, domain.ErrSnapshotNotFound) {
 			return api.GetSimilarSnapshots404JSONResponse{Message: "snapshot not found"}, nil
 		}
 		return api.GetSimilarSnapshots500JSONResponse{Message: err.Error()}, nil
@@ -600,7 +520,7 @@ func (s Server) GetSnapshot(ctx context.Context, request api.GetSnapshotRequestO
 		return nil, fmt.Errorf("failed to fetch snapshot: %w", err)
 	}
 
-	return api.GetSnapshot200JSONResponse(*result), nil
+	return api.GetSnapshot200JSONResponse(httpadapter.ToAPICharacterSnapshot(result)), nil
 }
 
 func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.LoginResponseObject, error) {
@@ -655,32 +575,15 @@ func (s Server) UpdateSnapshot(ctx context.Context, request api.UpdateSnapshotRe
 	snapshotID := request.SnapshotID
 	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
 	clog.WithGroupField(ctx, "request", "snapshotId", snapshotID)
-	snap, err := s.SnapshotService.Get(ctx, snapshotID)
-	if err != nil {
-		return api.UpdateSnapshot404JSONResponse{Message: "snapshot not found"}, nil
-	}
-	if snap.UserID != request.Params.XUserID {
-		return api.UpdateSnapshot401JSONResponse{Message: "unauthorized"}, nil
+	if request.Body == nil {
+		return api.UpdateSnapshot400JSONResponse{Message: "body cannot be empty"}, nil
 	}
 
-	err = s.SnapshotService.Update(ctx, snapshotID, func(data map[string]any) error {
-		if request.Body.Name != "" {
-			data["name"] = request.Body.Name
-		}
-		if request.Body.Description != nil && *request.Body.Description != "" {
-			data["description"] = request.Body.Description
-		}
-		return nil
-	})
+	updated, err := s.SnapshotService.Update(ctx, request.Params.XUserID, snapshotID, httpadapter.ToUpdateSnapshotInput(*request.Body))
 	if err != nil {
-		return nil, err
+		return httpadapter.ToAPIUpdateSnapshotError(err), nil
 	}
-
-	snap, err = s.SnapshotService.Get(ctx, snapshotID)
-	if err != nil {
-		return nil, err
-	}
-	return api.UpdateSnapshot200JSONResponse(*snap), nil
+	return api.UpdateSnapshot200JSONResponse(httpadapter.ToAPICharacterSnapshot(updated)), nil
 }
 
 func (s Server) GetSnapshotAggregates(ctx context.Context, request api.GetSnapshotAggregatesRequestObject) (api.GetSnapshotAggregatesResponseObject, error) {
@@ -775,7 +678,7 @@ func (s Server) CreateSnapshot(ctx context.Context, request api.CreateSnapshotRe
 	if err != nil {
 		return nil, fmt.Errorf("failed to save snapshot: %w", err)
 	}
-	return api.CreateSnapshot201JSONResponse(*data), nil
+	return api.CreateSnapshot201JSONResponse(httpadapter.ToAPICharacterSnapshot(data)), nil
 }
 
 func (s Server) GetActivities(ctx context.Context, request api.GetActivitiesRequestObject) (api.GetActivitiesResponseObject, error) {

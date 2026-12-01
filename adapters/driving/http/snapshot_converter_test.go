@@ -1,0 +1,107 @@
+package httpadapter
+
+import (
+	"errors"
+	"fmt"
+	"oneTrick/api"
+	"oneTrick/core/domain"
+	"oneTrick/core/snapshot"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestExtractMergeSourceIDs(t *testing.T) {
+	if got := ExtractMergeSourceIDs(nil); got != nil {
+		t.Fatalf("expected nil for nil body, got %v", got)
+	}
+
+	got := ExtractMergeSourceIDs(&api.MergeSnapshotsJSONRequestBody{
+		SourceSnapshotID:  new(" src-1 "),
+		SourceSnapshotIDs: new([]string{"", "src-2", "src-1", "   ", "src-3", "src-2"}),
+	})
+	want := []string{"src-1", "src-2", "src-3"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expected %v, got %v", want, got)
+	}
+}
+
+func TestToAPICharacterSnapshotMapsLoadoutAndMetadata(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	setHash := int64(500001)
+	snap := domain.CharacterSnapshot{
+		ID:            "snap-1",
+		Name:          "Trials Hawkmoon",
+		Description:   "Adept",
+		UserID:        "user-1",
+		CharacterID:   "char-1",
+		Hash:          "hash-1",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		MergedFromIDs: []string{"src-1"},
+		Loadout: domain.Loadout{
+			"1498876634": {
+				InstanceID: "inst-1",
+				Name:       "Hawkmoon",
+				ItemHash:   3856705927,
+				Details: domain.ItemProperties{
+					BaseInfo: domain.BaseItemInfo{
+						Name:                 "Hawkmoon",
+						ItemHash:             3856705927,
+						InstanceID:           "inst-1",
+						TierType:             6,
+						EquipableItemSetHash: &setHash,
+					},
+					HasSockets: true,
+					Sockets: []domain.Socket{
+						{PlugHash: 111, IsEnabled: new(true), Name: "Hammer-Forged Rifling"},
+					},
+				},
+			},
+		},
+	}
+
+	got := ToAPICharacterSnapshot(snap)
+	if got.ID != "snap-1" || got.Description == nil || *got.Description != "Adept" {
+		t.Fatalf("unexpected top-level snapshot mapping: %+v", got)
+	}
+	if got.MergedFromIDs == nil || len(*got.MergedFromIDs) != 1 || (*got.MergedFromIDs)[0] != "src-1" {
+		t.Fatalf("unexpected MergedFromIDs: %+v", got.MergedFromIDs)
+	}
+	item := got.Loadout["1498876634"]
+	if item.ItemProperties.BaseInfo.EquipableItemSetHash == nil || *item.ItemProperties.BaseInfo.EquipableItemSetHash != setHash {
+		t.Fatalf("expected EquipableItemSetHash=%d, got %+v", setHash, item.ItemProperties.BaseInfo)
+	}
+	if item.ItemProperties.Sockets == nil || len(*item.ItemProperties.Sockets) != 1 {
+		t.Fatalf("expected 1 mapped socket, got %+v", item.ItemProperties.Sockets)
+	}
+}
+
+func TestSnapshotErrorConverters(t *testing.T) {
+	if _, ok := ToAPIDeleteSnapshotError(fmt.Errorf("wrap: %w", snapshot.ErrNotFound)).(api.DeleteSnapshot404JSONResponse); !ok {
+		t.Fatal("expected DeleteSnapshot404JSONResponse")
+	}
+	if _, ok := ToAPIDeleteSnapshotError(snapshot.ErrUnauthorized).(api.DeleteSnapshot401JSONResponse); !ok {
+		t.Fatal("expected DeleteSnapshot401JSONResponse")
+	}
+	if _, ok := ToAPIDeleteSnapshotError(errors.New("boom")).(api.DeleteSnapshot500JSONResponse); !ok {
+		t.Fatal("expected DeleteSnapshot500JSONResponse")
+	}
+
+	if _, ok := ToAPIMergeSnapshotsError(fmt.Errorf("%w: bad", snapshot.ErrInvalidMerge)).(api.MergeSnapshots400JSONResponse); !ok {
+		t.Fatal("expected MergeSnapshots400JSONResponse")
+	}
+	if _, ok := ToAPIMergeSnapshotsError(snapshot.ErrUnauthorized).(api.MergeSnapshots401JSONResponse); !ok {
+		t.Fatal("expected MergeSnapshots401JSONResponse")
+	}
+	if _, ok := ToAPIMergeSnapshotsError(snapshot.ErrNotFound).(api.MergeSnapshots404JSONResponse); !ok {
+		t.Fatal("expected MergeSnapshots404JSONResponse")
+	}
+
+	if _, ok := ToAPIUpdateSnapshotError(snapshot.ErrNotFound).(api.UpdateSnapshot404JSONResponse); !ok {
+		t.Fatal("expected UpdateSnapshot404JSONResponse")
+	}
+	if _, ok := ToAPIUpdateSnapshotError(snapshot.ErrUnauthorized).(api.UpdateSnapshot401JSONResponse); !ok {
+		t.Fatal("expected UpdateSnapshot401JSONResponse")
+	}
+}

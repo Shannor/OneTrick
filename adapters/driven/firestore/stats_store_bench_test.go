@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"oneTrick/api"
-	coreaggregate "oneTrick/core/aggregate"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
-	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
 	"os"
 	"strconv"
@@ -132,34 +130,34 @@ func buildBenchAggregate(aggID, targetCharID, snapID string, idx int, now time.T
 	}
 }
 
-func makeBenchLoadout(kinID string, enID string, subclassHash int64, powerID string, powerHash int64) api.Loadout {
-	return api.Loadout{
+func makeBenchLoadout(kinID string, enID string, subclassHash int64, powerID string, powerHash int64) domain.Loadout {
+	return domain.Loadout{
 		inventory.KineticKey: {
 			InstanceID: kinID,
 			ItemHash:   1001,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: kinID, TierType: 6},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: kinID, TierType: 6},
 			},
 		},
 		inventory.EnergyKey: {
 			InstanceID: enID,
 			ItemHash:   2002,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: enID, TierType: 5},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: enID, TierType: 5},
 			},
 		},
 		inventory.SubClassKey: {
 			InstanceID: "sub-inst",
 			ItemHash:   subclassHash,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{Name: "Gunslinger"},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{Name: "Gunslinger"},
 			},
 		},
 		inventory.PowerKey: {
 			InstanceID: powerID,
 			ItemHash:   powerHash,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: powerID, TierType: 5},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: powerID, TierType: 5},
 			},
 		},
 	}
@@ -263,7 +261,7 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 	for i := 0; i < numSnaps; i++ {
 		id := fmt.Sprintf("%s-snap-%03d", runID, i)
 		snapIDs[i] = id
-		s := api.CharacterSnapshot{
+		s := domain.CharacterSnapshot{
 			ID:          id,
 			UserID:      userID,
 			CharacterID: charID,
@@ -273,7 +271,7 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 			UpdatedAt:   now.Add(-time.Duration(i) * time.Hour),
 			Loadout:     makeBenchLoadout(fmt.Sprintf("kin-%d", i%50), fmt.Sprintf("en-%d", i%50), int64(3000+i%5), fmt.Sprintf("pow-%d", i), int64(4000+i)),
 		}
-		if _, err := bw.Set(db.Collection("snapshots").Doc(id), s); err != nil {
+		if _, err := bw.Set(db.Collection(snapshotsCollection).Doc(id), toSnapshotDoc(s)); err != nil {
 			b.Fatalf("bulk seed snapshot %s: %v", id, err)
 		}
 	}
@@ -289,10 +287,9 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 	bw.End()
 
 	aggStore := NewAggregateStore(db)
-	aggSvc := coreaggregate.NewService(aggStore, aggStore, aggStore, aggStore)
-	snapSvc := snapshot.NewService(db, nil, nil, aggSvc)
+	snapStore := NewSnapshotStore(db)
 	store := NewStatsStore(db)
-	statsSvc := stats.NewService(db, store, aggStore, snapSvc, nil, nil)
+	statsSvc := stats.NewService(store, aggStore, snapStore, nil, nil)
 
 	fullSampleDocs, err := db.Collection(aggregatesCollection).Where("characterIds", "array-contains", charID).Limit(1).Documents(ctx).GetAll()
 	if err != nil || len(fullSampleDocs) == 0 {
@@ -338,11 +335,11 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			allSnaps, err := snapSvc.GetAllByCharacter(ctx, userID, charID, 0, 0)
+			allSnaps, err := snapStore.ListByCharacter(ctx, userID, charID)
 			if err != nil {
 				b.Fatal(err)
 			}
-			_ = stats.ComputeSimilarCounts(allSnaps)
+			_ = stats.ComputeDomainSimilarCounts(allSnaps)
 			aggs, err := legacyGetAggregatesByCharacterID(ctx, db, charID)
 			if err != nil {
 				b.Fatal(err)
@@ -374,7 +371,7 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 			if len(st) == 0 || len(cnt) == 0 {
 				b.Fatal("empty summary")
 			}
-			if _, err := snapSvc.GetByIDs(ctx, snapIDs[:3]); err != nil {
+			if _, err := snapStore.GetByIDs(ctx, snapIDs[:3]); err != nil {
 				b.Fatal(err)
 			}
 		}

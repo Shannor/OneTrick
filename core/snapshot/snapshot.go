@@ -1,0 +1,708 @@
+package snapshot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"oneTrick/core/domain"
+	"oneTrick/generator"
+	"oneTrick/utils"
+	"slices"
+	"strconv"
+	"time"
+
+	clog "github.com/Shannor/canonical-logger"
+)
+
+type Service interface {
+	Save(ctx context.Context, userID, membershipID, characterID string) (domain.CharacterSnapshot, error)
+	SaveSessionCheckIn(ctx context.Context, userID, membershipID, characterID string, opts SessionCheckInOptions) (SessionCheckInResult, error)
+	GetAllByCharacter(ctx context.Context, userID, characterID string, count, offset int) ([]domain.CharacterSnapshot, error)
+	Get(ctx context.Context, snapshotID string) (domain.CharacterSnapshot, error)
+	GetAll(ctx context.Context) ([]domain.CharacterSnapshot, error)
+	ListRecent(ctx context.Context, limit int) ([]domain.CharacterSnapshot, error)
+	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
+	Merge(ctx context.Context, userID, targetSnapshotID string, sourceSnapshotIDs []string) (domain.CharacterSnapshot, error)
+	FindBestFit(ctx context.Context, userID, characterID string, activityPeriod time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error)
+	Update(ctx context.Context, userID, snapshotID string, input UpdateInput) (domain.CharacterSnapshot, error)
+	Delete(ctx context.Context, snapshotID, userID string) error
+	BackfillSnapshotInfo(ctx context.Context) (BackfillResult, error)
+}
+
+type Option func(*service)
+
+func WithClock(nowFn func() time.Time) Option {
+	return func(s *service) {
+		s.nowFn = nowFn
+	}
+}
+
+type service struct {
+	store        Store
+	users        UserReader
+	liveLoadout  LiveLoadoutReader
+	aggregates   AggregateLinkUpdater
+	itemManifest ItemDefinitionReader
+	nowFn        func() time.Time
+}
+
+var _ Service = (*service)(nil)
+
+func NewService(
+	store Store,
+	users UserReader,
+	liveLoadout LiveLoadoutReader,
+	aggregates AggregateLinkUpdater,
+	itemManifest ItemDefinitionReader,
+	opts ...Option,
+) Service {
+	svc := &service{
+		store:        store,
+		users:        users,
+		liveLoadout:  liveLoadout,
+		aggregates:   aggregates,
+		itemManifest: itemManifest,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
+	}
+	return svc
+}
+
+func (s *service) now() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+func (s *service) create(ctx context.Context, userID string, snap domain.CharacterSnapshot) (string, error) {
+	if snap.Hash == "" {
+		hash, err := snap.Loadout.Hash()
+		if err != nil {
+			return "", err
+		}
+		snap.Hash = hash
+	}
+
+	clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
+		"userId": userID,
+		"hash":   snap.Hash,
+	})
+
+	lookupHashes := []string{snap.Hash}
+	if legacyHash, err := snap.Loadout.LegacyHash(); err == nil && legacyHash != "" && legacyHash != snap.Hash {
+		lookupHashes = append(lookupHashes, legacyHash)
+	}
+
+	existingSnapshot, err := s.store.GetByHashes(ctx, lookupHashes)
+	if err != nil {
+		return "", err
+	}
+	if existingSnapshot != nil {
+		if existingSnapshot.Hash != snap.Hash {
+			clog.WithGroupField(ctx, "snapshotService.create", "matchedLegacyHash", true)
+		}
+		if existingSnapshot.IsArchived() {
+			targetSnap, err := s.resolveAutoForwardTarget(ctx, "snapshotService.create", existingSnapshot)
+			if err != nil {
+				return "", err
+			}
+			if targetSnap != nil {
+				clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
+					"snapshotId":        targetSnap.ID,
+					"autoForwardedFrom": existingSnapshot.ID,
+					"isExisting":        true,
+				})
+				return s.createHistoryEntry(ctx, *targetSnap)
+			}
+		}
+
+		if len(existingSnapshot.ArmorSetBonuses) == 0 && len(snap.ArmorSetBonuses) > 0 {
+			if err := s.store.UpdateArmorSetBonuses(ctx, existingSnapshot.ID, snap.ArmorSetBonuses, s.now()); err != nil {
+				clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
+					"warning":         "failed to backfill armor set bonuses on existing snapshot",
+					"setBonusesError": err.Error(),
+				})
+			} else {
+				existingSnapshot.ArmorSetBonuses = slices.Clone(snap.ArmorSetBonuses)
+				clog.WithGroupField(ctx, "snapshotService.create", "backfilledArmorSetBonuses", true)
+			}
+		}
+
+		clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
+			"snapshotId": existingSnapshot.ID,
+			"isExisting": true,
+		})
+		return s.createHistoryEntry(ctx, *existingSnapshot)
+	}
+
+	snap.UserID = userID
+	now := s.now()
+	snap.CreatedAt = now
+	snap.UpdatedAt = now
+	if snap.Name == "" {
+		snap.Name = generator.PVPName()
+	}
+	created, err := s.store.Create(ctx, snap)
+	if err != nil {
+		return "", err
+	}
+	clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
+		"snapshotId": created.ID,
+		"isExisting": false,
+	})
+	return s.createHistoryEntry(ctx, created)
+}
+
+func (s *service) resolveAutoForwardTarget(ctx context.Context, group string, archived *domain.CharacterSnapshot) (*domain.CharacterSnapshot, error) {
+	if archived == nil || !archived.IsArchived() {
+		return nil, nil
+	}
+	targetID := archived.MergedIntoID
+	targetSnap, err := s.store.Get(ctx, targetID)
+	if err == nil && targetSnap.IsArchived() {
+		// Defensive 1-hop follow in case a merge chain was not yet flattened.
+		targetSnap, err = s.store.Get(ctx, targetSnap.MergedIntoID)
+	}
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			clog.WithGroupFields(ctx, group, clog.Fields{
+				"archivedSnapshotId": archived.ID,
+				"missingTargetId":    targetID,
+				"warning":            "auto-forward target missing; restoring archived snapshot",
+			})
+			_ = s.store.ClearMergeArchiveFields(ctx, archived.ID, s.now())
+			archived.MergedIntoID = ""
+			archived.MergedAt = nil
+			return nil, nil
+		}
+		return nil, err
+	}
+	if targetSnap.IsArchived() {
+		return nil, nil
+	}
+	return &targetSnap, nil
+}
+
+func (s *service) createHistoryEntry(ctx context.Context, og domain.CharacterSnapshot) (string, error) {
+	now := s.now()
+	history := domain.HistoryEntry{
+		ParentID:    og.ID,
+		UserID:      og.UserID,
+		CharacterID: og.CharacterID,
+		Timestamp:   now,
+		Meta:        og.Loadout.HistoryMeta(),
+	}
+	historyID, err := s.store.CreateHistory(ctx, history, now)
+	if err != nil {
+		return "", err
+	}
+	clog.WithGroupFields(ctx, "snapshotService.createHistoryEntry", clog.Fields{
+		"snapshotId": og.ID,
+		"historyId":  historyID,
+	})
+	return og.ID, nil
+}
+
+func (s *service) GetAllByCharacter(ctx context.Context, userID, characterID string, count, offset int) ([]domain.CharacterSnapshot, error) {
+	clog.WithGroupFields(ctx, "snapshotService.getAllByCharacter", clog.Fields{
+		"userId":      userID,
+		"characterId": characterID,
+		"count":       count,
+		"offset":      offset,
+	})
+	allSnapshots, err := s.store.ListByCharacter(ctx, userID, characterID)
+	if err != nil {
+		return nil, err
+	}
+
+	snapshots := make([]domain.CharacterSnapshot, 0, len(allSnapshots))
+	for _, snap := range allSnapshots {
+		if !snap.IsArchived() {
+			snapshots = append(snapshots, snap)
+		}
+	}
+
+	slices.SortFunc(snapshots, func(a, b domain.CharacterSnapshot) int {
+		return b.CreatedAt.Compare(a.CreatedAt)
+	})
+
+	if offset > 0 {
+		if offset >= len(snapshots) {
+			clog.WithGroupField(ctx, "snapshotService.getAllByCharacter", "returnedCount", 0)
+			return []domain.CharacterSnapshot{}, nil
+		}
+		snapshots = snapshots[offset:]
+	}
+
+	if count > 0 && count < len(snapshots) {
+		snapshots = snapshots[:count]
+	}
+
+	clog.WithGroupField(ctx, "snapshotService.getAllByCharacter", "returnedCount", len(snapshots))
+	return snapshots, nil
+}
+
+func (s *service) Get(ctx context.Context, snapshotID string) (domain.CharacterSnapshot, error) {
+	clog.WithGroupField(ctx, "snapshotService.get", "snapshotId", snapshotID)
+	return s.store.Get(ctx, snapshotID)
+}
+
+func (s *service) GetAll(ctx context.Context) ([]domain.CharacterSnapshot, error) {
+	results, err := s.store.ListAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	clog.WithGroupField(ctx, "snapshotService.getAll", "returnedCount", len(results))
+	return results, nil
+}
+
+func (s *service) ListRecent(ctx context.Context, limit int) ([]domain.CharacterSnapshot, error) {
+	clog.WithGroupField(ctx, "snapshotService.listRecent", "limit", limit)
+	results, err := s.store.ListRecent(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	clog.WithGroupField(ctx, "snapshotService.listRecent", "returnedCount", len(results))
+	return results, nil
+}
+
+func (s *service) GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error) {
+	clog.WithGroupField(ctx, "snapshotService.getByIds", "requestedCount", len(snapshotIDs))
+	uniqueIDs := utils.UniqueNonZero(snapshotIDs)
+	clog.WithGroupField(ctx, "snapshotService.getByIds", "uniqueCount", len(uniqueIDs))
+	if len(uniqueIDs) == 0 {
+		clog.WithGroupField(ctx, "snapshotService.getByIds", "returnedCount", 0)
+		return []domain.CharacterSnapshot{}, nil
+	}
+
+	allResults, err := s.store.GetByIDs(ctx, uniqueIDs)
+	if err != nil {
+		return nil, err
+	}
+	clog.WithGroupField(ctx, "snapshotService.getByIds", "returnedCount", len(allResults))
+	return allResults, nil
+}
+
+func (s *service) Update(ctx context.Context, userID, snapshotID string, input UpdateInput) (domain.CharacterSnapshot, error) {
+	clog.WithGroupFields(ctx, "snapshotService.update", clog.Fields{
+		"userId":     userID,
+		"snapshotId": snapshotID,
+	})
+	if userID == "" {
+		return domain.CharacterSnapshot{}, ErrUnauthorized
+	}
+	snap, err := s.store.Get(ctx, snapshotID)
+	if err != nil {
+		return domain.CharacterSnapshot{}, err
+	}
+	if snap.UserID != userID {
+		return domain.CharacterSnapshot{}, ErrUnauthorized
+	}
+
+	name := snap.Name
+	if input.Name != "" {
+		name = input.Name
+	}
+	description := snap.Description
+	if input.Description != nil && *input.Description != "" {
+		description = *input.Description
+	}
+
+	now := s.now()
+	if err := s.store.UpdateMetadata(ctx, snapshotID, name, description, now); err != nil {
+		return domain.CharacterSnapshot{}, err
+	}
+	snap.Name = name
+	snap.Description = description
+	snap.UpdatedAt = now
+	return snap, nil
+}
+
+func (s *service) BackfillSnapshotInfo(ctx context.Context) (BackfillResult, error) {
+	if s.itemManifest == nil {
+		return BackfillResult{}, errors.New("item manifest reader not configured")
+	}
+	snapshots, err := s.store.ListAll(ctx)
+	if err != nil {
+		return BackfillResult{}, err
+	}
+
+	updated := 0
+	failed := 0
+	now := s.now()
+	for _, snap := range snapshots {
+		if len(snap.Loadout) == 0 {
+			continue
+		}
+		updatedLoadout, itemFailures := snap.Loadout.WithManifestInfo(func(itemHash int64) (domain.ItemManifest, bool) {
+			def, found, err := s.itemManifest.GetItem(ctx, itemHash)
+			if err != nil || !found {
+				return domain.ItemManifest{}, false
+			}
+			return def, true
+		})
+		failed += itemFailures
+		if err := s.store.UpdateLoadout(ctx, snap.ID, updatedLoadout, now); err != nil {
+			failed++
+			continue
+		}
+		updated++
+	}
+
+	clog.WithGroupFields(ctx, "snapshotService.backfillSnapshotInfo", clog.Fields{
+		"totalSnapshots": len(snapshots),
+		"updated":        updated,
+		"failed":         failed,
+	})
+	if failed > 0 {
+		clog.WithGroupField(ctx, "snapshotService.backfillSnapshotInfo", "warning", "some snapshot items failed to backfill")
+	}
+
+	return BackfillResult{
+		TotalSnapshots: len(snapshots),
+		Updated:        updated,
+		Failed:         failed,
+	}, nil
+}
+
+func (s *service) FindBestFit(
+	ctx context.Context,
+	userID, characterID string,
+	activityPeriod time.Time,
+	weapons map[string]domain.WeaponMetrics,
+) (*domain.CharacterSnapshot, domain.SnapshotLink, error) {
+	minTime := activityPeriod.Add(-1 * time.Hour)
+	maxTime := activityPeriod.Add(15 * time.Minute)
+
+	histories, err := s.store.ListHistoriesInWindow(ctx, userID, characterID, minTime, maxTime)
+	if err != nil {
+		return nil, domain.SnapshotLink{}, err
+	}
+
+	bestFit, level, matched := domain.MatchBestFitHistory(histories, activityPeriod, weapons)
+	if !matched {
+		link := domain.SnapshotLink{
+			CharacterID:      characterID,
+			ConfidenceLevel:  level,
+			ConfidenceSource: domain.ConfidenceSourceSystem,
+			CreatedAt:        s.now(),
+		}
+		clog.WithGroupFields(ctx, "snapshotService.findBestFit", clog.Fields{
+			"characterId":        characterID,
+			"historiesEvaluated": len(histories),
+			"confidenceLevel":    string(level),
+		})
+		return nil, link, nil
+	}
+
+	snap, err := s.store.Get(ctx, bestFit.ParentID)
+	if err != nil {
+		return nil, domain.SnapshotLink{}, err
+	}
+
+	resolvedID := bestFit.ParentID
+	originalSnapshotID := ""
+	if snap.IsArchived() {
+		targetSnap, err := s.resolveAutoForwardTarget(ctx, "snapshotService.findBestFit", &snap)
+		if err != nil {
+			return nil, domain.SnapshotLink{}, err
+		}
+		if targetSnap != nil {
+			clog.WithGroupField(ctx, "snapshotService.findBestFit", "autoForwardedFromId", snap.ID)
+			originalSnapshotID = bestFit.ParentID
+			snap = *targetSnap
+			resolvedID = targetSnap.ID
+		}
+	}
+
+	link := domain.SnapshotLink{
+		CharacterID:        characterID,
+		ConfidenceLevel:    level,
+		ConfidenceSource:   domain.ConfidenceSourceSystem,
+		CreatedAt:          s.now(),
+		SnapshotID:         resolvedID,
+		OriginalSnapshotID: originalSnapshotID,
+	}
+
+	clog.WithGroupFields(ctx, "snapshotService.findBestFit", clog.Fields{
+		"characterId":        characterID,
+		"historiesEvaluated": len(histories),
+		"confidenceLevel":    string(level),
+		"snapshotId":         resolvedID,
+	})
+	return &snap, link, nil
+}
+
+func (s *service) generateSnapshot(ctx context.Context, userID, membershipID, characterID string, membershipType int64) (domain.CharacterSnapshot, error) {
+	clog.WithGroupFields(ctx, "snapshotService.generateSnapshot", clog.Fields{
+		"userId":       userID,
+		"membershipId": membershipID,
+		"characterId":  characterID,
+	})
+
+	if membershipType == 0 {
+		if s.users == nil {
+			return domain.CharacterSnapshot{}, errors.New("user reader not configured")
+		}
+		u, err := s.users.GetUser(ctx, userID)
+		if err != nil {
+			return domain.CharacterSnapshot{}, fmt.Errorf("failed to fetch membership type: %w", err)
+		}
+		membershipType, _ = u.MembershipTypeFor(membershipID)
+	}
+
+	memID, err := strconv.ParseInt(membershipID, 10, 64)
+	if err != nil {
+		return domain.CharacterSnapshot{}, fmt.Errorf("invalid membership id: %w", err)
+	}
+
+	if s.liveLoadout == nil {
+		return domain.CharacterSnapshot{}, errors.New("live loadout reader not configured")
+	}
+	live, err := s.liveLoadout.GetLiveLoadout(ctx, memID, membershipType, characterID)
+	if err != nil {
+		return domain.CharacterSnapshot{}, fmt.Errorf("failed to fetch profile data: %w", err)
+	}
+	if live.MintedAt == nil {
+		return domain.CharacterSnapshot{}, errors.New("failed to fetch timestamp for profile data")
+	}
+
+	snap := live.ToSnapshot(userID, characterID)
+	clog.WithGroupField(ctx, "snapshotService.generateSnapshot", "loadoutCount", len(snap.Loadout))
+	return snap, nil
+}
+
+func (s *service) Save(ctx context.Context, userID, membershipID, characterID string) (domain.CharacterSnapshot, error) {
+	clog.WithGroupFields(ctx, "snapshotService.save", clog.Fields{
+		"userId":       userID,
+		"membershipId": membershipID,
+		"characterId":  characterID,
+	})
+	data, err := s.generateSnapshot(ctx, userID, membershipID, characterID, 0)
+	if err != nil {
+		return domain.CharacterSnapshot{}, fmt.Errorf("failed to build data: %w", err)
+	}
+	id, err := s.create(ctx, userID, data)
+	if err != nil {
+		return domain.CharacterSnapshot{}, fmt.Errorf("failed to create snapshot: %w", err)
+	}
+	if id != "" {
+		clog.WithGroupField(ctx, "snapshotService.save", "snapshotId", id)
+		if saved, getErr := s.Get(ctx, id); getErr == nil {
+			return saved, nil
+		}
+		data.ID = id
+	}
+	return data, nil
+}
+
+func shouldThrottleCheckIn(opts SessionCheckInOptions, currentHash string, now time.Time) bool {
+	if opts.HeartbeatInterval <= 0 || opts.LastSnapshotID == "" || opts.LastSnapshotHash == "" || opts.LastSnapshotRecordedAt.IsZero() {
+		return false
+	}
+	if opts.LastSnapshotHash != currentHash {
+		return false
+	}
+	elapsed := now.Sub(opts.LastSnapshotRecordedAt)
+	return elapsed >= 0 && elapsed < opts.HeartbeatInterval
+}
+
+func (s *service) SaveSessionCheckIn(ctx context.Context, userID, membershipID, characterID string, opts SessionCheckInOptions) (SessionCheckInResult, error) {
+	clog.WithGroupFields(ctx, "snapshotService.saveSessionCheckIn", clog.Fields{
+		"userId":       userID,
+		"membershipId": membershipID,
+		"characterId":  characterID,
+	})
+	data, err := s.generateSnapshot(ctx, userID, membershipID, characterID, opts.MembershipType)
+	if err != nil {
+		return SessionCheckInResult{}, fmt.Errorf("failed to build data: %w", err)
+	}
+
+	hash, err := data.Loadout.Hash()
+	if err != nil {
+		return SessionCheckInResult{}, fmt.Errorf("failed to hash loadout: %w", err)
+	}
+	data.Hash = hash
+
+	now := s.now()
+	if shouldThrottleCheckIn(opts, hash, now) {
+		clog.WithGroupFields(ctx, "snapshotService.saveSessionCheckIn", clog.Fields{
+			"snapshotId":             opts.LastSnapshotID,
+			"hash":                   hash,
+			"historyRecorded":        false,
+			"sinceLastRecordSeconds": int64(now.Sub(opts.LastSnapshotRecordedAt).Seconds()),
+		})
+		return SessionCheckInResult{
+			SnapshotID:      opts.LastSnapshotID,
+			SnapshotHash:    hash,
+			HistoryRecorded: false,
+			RecordedAt:      opts.LastSnapshotRecordedAt,
+		}, nil
+	}
+
+	snapshotID, err := s.create(ctx, userID, data)
+	if err != nil {
+		return SessionCheckInResult{}, fmt.Errorf("failed to create snapshot: %w", err)
+	}
+	clog.WithGroupFields(ctx, "snapshotService.saveSessionCheckIn", clog.Fields{
+		"snapshotId":      snapshotID,
+		"hash":            hash,
+		"historyRecorded": true,
+	})
+	return SessionCheckInResult{
+		SnapshotID:      snapshotID,
+		SnapshotHash:    hash,
+		HistoryRecorded: true,
+		RecordedAt:      now,
+	}, nil
+}
+
+func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, sourceSnapshotIDs []string) (domain.CharacterSnapshot, error) {
+	if userID == "" {
+		return domain.CharacterSnapshot{}, ErrUnauthorized
+	}
+	if targetSnapshotID == "" {
+		return domain.CharacterSnapshot{}, fmt.Errorf("%w: target snapshot ID cannot be empty", ErrInvalidMerge)
+	}
+	uniqueSources := utils.UniqueNonZero(sourceSnapshotIDs)
+	if len(uniqueSources) == 0 {
+		return domain.CharacterSnapshot{}, fmt.Errorf("%w: at least one source snapshot ID is required", ErrInvalidMerge)
+	}
+	if slices.Contains(uniqueSources, targetSnapshotID) {
+		return domain.CharacterSnapshot{}, fmt.Errorf("%w: cannot merge snapshot with itself", ErrInvalidMerge)
+	}
+
+	clog.WithGroupFields(ctx, "snapshotService.merge", clog.Fields{
+		"userId":            userID,
+		"targetSnapshotId":  targetSnapshotID,
+		"sourceSnapshotIds": uniqueSources,
+	})
+
+	targetSnapshot, err := s.Get(ctx, targetSnapshotID)
+	if err != nil {
+		return domain.CharacterSnapshot{}, err
+	}
+	if targetSnapshot.UserID != userID {
+		return domain.CharacterSnapshot{}, ErrUnauthorized
+	}
+	if targetSnapshot.IsArchived() {
+		return domain.CharacterSnapshot{}, fmt.Errorf("%w: target snapshot is already merged", ErrInvalidMerge)
+	}
+
+	sourceSnapshots := make([]domain.CharacterSnapshot, 0, len(uniqueSources))
+	for _, srcID := range uniqueSources {
+		src, err := s.Get(ctx, srcID)
+		if err != nil {
+			return domain.CharacterSnapshot{}, err
+		}
+		if src.UserID != userID {
+			return domain.CharacterSnapshot{}, ErrUnauthorized
+		}
+		if src.CharacterID != targetSnapshot.CharacterID {
+			return domain.CharacterSnapshot{}, fmt.Errorf("%w: snapshots must belong to the same character", ErrInvalidMerge)
+		}
+		if src.IsArchived() {
+			return domain.CharacterSnapshot{}, fmt.Errorf("%w: source snapshot %s is already merged", ErrInvalidMerge, src.ID)
+		}
+		if !targetSnapshot.CanMerge(src) {
+			return domain.CharacterSnapshot{}, fmt.Errorf("%w: snapshots do not share matching Kinetic, Energy, and Subclass items", ErrInvalidMerge)
+		}
+		sourceSnapshots = append(sourceSnapshots, src)
+	}
+
+	totalUpdatedAggregates := 0
+	if s.aggregates != nil {
+		for _, src := range sourceSnapshots {
+			updated, err := s.aggregates.RebindSnapshotLinks(ctx, targetSnapshot.CharacterID, src.ID, targetSnapshotID)
+			if err != nil {
+				return domain.CharacterSnapshot{}, err
+			}
+			totalUpdatedAggregates += updated
+		}
+	}
+
+	now := s.now()
+	mergedFromSeed := slices.Clone(targetSnapshot.MergedFromIDs)
+	for _, src := range sourceSnapshots {
+		mergedFromSeed = append(mergedFromSeed, src.ID)
+		if err := s.store.ArchiveSource(ctx, src.ID, targetSnapshotID, now); err != nil {
+			return domain.CharacterSnapshot{}, err
+		}
+		for _, childID := range src.MergedFromIDs {
+			if childID == "" || childID == targetSnapshotID {
+				continue
+			}
+			mergedFromSeed = append(mergedFromSeed, childID)
+			if err := s.store.RepointArchivedChild(ctx, childID, targetSnapshotID, now); err != nil {
+				return domain.CharacterSnapshot{}, err
+			}
+		}
+	}
+
+	mergedFromIDs := utils.UniqueNonZero(mergedFromSeed)
+	if err := s.store.UpdateMergedFromIDs(ctx, targetSnapshotID, mergedFromIDs, now); err != nil {
+		return domain.CharacterSnapshot{}, err
+	}
+
+	clog.WithGroupFields(ctx, "snapshotService.merge", clog.Fields{
+		"targetSnapshotId":  targetSnapshotID,
+		"mergedSources":     len(sourceSnapshots),
+		"updatedAggregates": totalUpdatedAggregates,
+	})
+
+	targetSnapshot.MergedFromIDs = mergedFromIDs
+	targetSnapshot.UpdatedAt = now
+	return targetSnapshot, nil
+}
+
+func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
+	clog.WithGroupFields(ctx, "snapshotService.delete", clog.Fields{
+		"snapshotId": snapshotID,
+		"userId":     userID,
+	})
+	snap, err := s.store.Get(ctx, snapshotID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			clog.WithGroupField(ctx, "snapshotService.delete", "warning", "snapshot not found for deletion")
+			return ErrNotFound
+		}
+		return fmt.Errorf("failed to get snapshot: %w", err)
+	}
+
+	if snap.UserID != userID {
+		clog.WithGroupFields(ctx, "snapshotService.delete", clog.Fields{
+			"snapshotUserId": snap.UserID,
+			"warning":        "unauthorized attempt to delete snapshot",
+		})
+		return ErrUnauthorized
+	}
+
+	now := s.now()
+	for _, srcID := range snap.MergedFromIDs {
+		if srcID == "" {
+			continue
+		}
+		_ = s.store.ClearMergeArchiveFields(ctx, srcID, now)
+	}
+
+	if snap.IsArchived() {
+		_ = s.store.RemoveMergedFromID(ctx, snap.MergedIntoID, snapshotID)
+	}
+
+	if s.aggregates != nil {
+		if err := s.aggregates.RemoveSnapshotLinks(ctx, snapshotID); err != nil {
+			return fmt.Errorf("failed to clean up snapshot aggregates: %w", err)
+		}
+	}
+
+	if err := s.store.DeleteSnapshotAndHistory(ctx, snapshotID); err != nil {
+		return err
+	}
+
+	clog.WithGroupField(ctx, "snapshotService.delete", "deleted", true)
+	return nil
+}

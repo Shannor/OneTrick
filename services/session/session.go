@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"oneTrick/api"
 	"oneTrick/core/domain"
-	"oneTrick/generator"
-	"oneTrick/services/snapshot"
+	"oneTrick/core/snapshot"
 	"oneTrick/core/user"
+	"oneTrick/generator"
 	"oneTrick/utils"
 	"strconv"
 	"strings"
@@ -31,6 +31,15 @@ type AggregateService interface {
 	UpsertSessionActivity(ctx context.Context, characterID string, history domain.ActivityInfo, link domain.SnapshotLink, perf domain.Performance) (domain.Aggregate, error)
 	RemoveSession(ctx context.Context, sessionID string) ([]string, error)
 	StampSnapshotLinkParticipants(ctx context.Context, aggregateID string, participants map[string]domain.SnapshotLinkParticipant) error
+}
+
+// SnapshotService is a transitional consumer-side interface decoupling legacy
+// services/session from core/snapshot until services/session migrates to
+// core/session (OT-30) and tick orchestration moves to core/ticker (OT-15).
+type SnapshotService interface {
+	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
+	SaveSessionCheckIn(ctx context.Context, userID, membershipID, characterID string, opts snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error)
+	FindBestFit(ctx context.Context, userID, characterID string, activityPeriod time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error)
 }
 
 type CompRankReader interface {
@@ -83,7 +92,7 @@ type service struct {
 	compRanks             CompRankReader
 	activityHistory       ActivityHistoryReader
 	performances          PerformanceReader
-	snapshotService       snapshot.Service
+	snapshotService       SnapshotService
 	manifestService       ManifestReader
 	inFlightFinalizations *sync.Map
 	nowFn                 func() time.Time
@@ -102,7 +111,7 @@ func NewService(
 	compRanks CompRankReader,
 	activityHistory ActivityHistoryReader,
 	performances PerformanceReader,
-	snapshotService snapshot.Service,
+	snapshotService SnapshotService,
 	manifestService ManifestReader,
 ) Service {
 	return &service{

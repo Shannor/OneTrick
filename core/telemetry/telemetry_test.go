@@ -33,7 +33,7 @@ type fakeSnapshotReader struct {
 	getByIDsCalls [][]string
 }
 
-func (f *fakeSnapshotReader) GetSnapshot(_ context.Context, snapshotID string) (Snapshot, error) {
+func (f *fakeSnapshotReader) Get(_ context.Context, snapshotID string) (Snapshot, error) {
 	if f.err != nil {
 		return Snapshot{}, f.err
 	}
@@ -44,7 +44,7 @@ func (f *fakeSnapshotReader) GetSnapshot(_ context.Context, snapshotID string) (
 	return s, nil
 }
 
-func (f *fakeSnapshotReader) GetSnapshotsByIDs(_ context.Context, snapshotIDs []string) ([]Snapshot, error) {
+func (f *fakeSnapshotReader) GetByIDs(_ context.Context, snapshotIDs []string) ([]Snapshot, error) {
 	if f.err != nil {
 		return nil, f.err
 	}

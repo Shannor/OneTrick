@@ -63,22 +63,7 @@ type ClassStat = domain.ClassStat
 type ArmorSetBonusPerk = domain.ArmorSetBonusPerk
 type ArmorSetBonus = domain.ArmorSetBonus
 
-type CharacterSnapshot struct {
-	ID              string
-	Name            string
-	Description     string
-	UserID          string
-	Hash            string
-	CharacterID     string
-	Stats           map[string]ClassStat
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	Loadout         map[string]ItemSnapshot
-	MergedIntoID    string
-	MergedAt        *time.Time
-	MergedFromIDs   []string
-	ArmorSetBonuses []ArmorSetBonus
-}
+type CharacterSnapshot = domain.CharacterSnapshot
 
 type ActivityInfo = domain.ActivityInfo
 type Team = domain.Team

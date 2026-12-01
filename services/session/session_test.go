@@ -9,9 +9,9 @@ import (
 	"maps"
 	"oneTrick/api"
 	"oneTrick/core/domain"
+	"oneTrick/core/snapshot"
 	"oneTrick/core/user"
 	"oneTrick/ptr"
-	"oneTrick/services/snapshot"
 	"os"
 	"slices"
 	"strconv"
@@ -731,22 +731,20 @@ func fromTestAPIPerformance(perf api.InstancePerformance) domain.Performance {
 }
 
 type fakeSessionSnapshotService struct {
-	snapshot.Service
 	mu            sync.Mutex
 	writes        atomic.Int32
 	saveCalls     atomic.Int32
 	getByIDsCalls atomic.Int32
 	capturedIDs   []string
-	byID          map[string]api.CharacterSnapshot
+	byID          map[string]domain.CharacterSnapshot
 	getByIDsErr   error
 	saveErrByChar map[string]error
 	checkInFn     func(userID, membershipID, characterID string, opts snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error)
 	checkInCtxFn  func(ctx context.Context, userID, membershipID, characterID string, opts snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error)
-	findBestFitFn func(userID, characterID string, period time.Time, weapons map[string]api.WeaponInstanceMetrics) (*api.CharacterSnapshot, *api.SnapshotLink, error)
-	enrichFn      func(snap *api.CharacterSnapshot, perf api.InstancePerformance) (*api.InstancePerformance, error)
+	findBestFitFn func(userID, characterID string, period time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error)
 }
 
-func (f *fakeSessionSnapshotService) GetByIDs(_ context.Context, snapshotIDs []string) ([]api.CharacterSnapshot, error) {
+func (f *fakeSessionSnapshotService) GetByIDs(_ context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error) {
 	f.getByIDsCalls.Add(1)
 	f.mu.Lock()
 	f.capturedIDs = append([]string(nil), snapshotIDs...)
@@ -754,7 +752,7 @@ func (f *fakeSessionSnapshotService) GetByIDs(_ context.Context, snapshotIDs []s
 	if f.getByIDsErr != nil {
 		return nil, f.getByIDsErr
 	}
-	out := make([]api.CharacterSnapshot, 0, len(snapshotIDs))
+	out := make([]domain.CharacterSnapshot, 0, len(snapshotIDs))
 	for _, id := range snapshotIDs {
 		if f.byID != nil {
 			if snap, ok := f.byID[id]; ok {
@@ -762,18 +760,9 @@ func (f *fakeSessionSnapshotService) GetByIDs(_ context.Context, snapshotIDs []s
 				continue
 			}
 		}
-		out = append(out, api.CharacterSnapshot{ID: id})
+		out = append(out, domain.CharacterSnapshot{ID: id})
 	}
 	return out, nil
-}
-
-func (f *fakeSessionSnapshotService) Save(_ context.Context, _, _, characterID string) (*api.CharacterSnapshot, error) {
-	f.saveCalls.Add(1)
-	if err, ok := f.saveErrByChar[characterID]; ok && err != nil {
-		return nil, err
-	}
-	f.writes.Add(1)
-	return &api.CharacterSnapshot{ID: "snap-" + characterID}, nil
 }
 
 func (f *fakeSessionSnapshotService) SaveSessionCheckIn(ctx context.Context, userID, membershipID, characterID string, opts snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error) {
@@ -804,24 +793,16 @@ func (f *fakeSessionSnapshotService) SaveSessionCheckIn(ctx context.Context, use
 	}, nil
 }
 
-func (f *fakeSessionSnapshotService) FindBestFit(_ context.Context, userID, characterID string, activityPeriod time.Time, weapons map[string]api.WeaponInstanceMetrics) (*api.CharacterSnapshot, *api.SnapshotLink, error) {
+func (f *fakeSessionSnapshotService) FindBestFit(_ context.Context, userID, characterID string, activityPeriod time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error) {
 	if f.findBestFitFn != nil {
 		return f.findBestFitFn(userID, characterID, activityPeriod, weapons)
 	}
 	snapID := "snap-" + characterID
-	return &api.CharacterSnapshot{ID: snapID}, &api.SnapshotLink{
+	return &domain.CharacterSnapshot{ID: snapID}, domain.SnapshotLink{
 		CharacterID:     characterID,
-		SnapshotID:      &snapID,
-		ConfidenceLevel: api.HighConfidenceLevel,
+		SnapshotID:      snapID,
+		ConfidenceLevel: domain.ConfidenceHigh,
 	}, nil
-}
-
-func (f *fakeSessionSnapshotService) EnrichInstancePerformance(snap *api.CharacterSnapshot, performance api.InstancePerformance) (*api.InstancePerformance, error) {
-	if f.enrichFn != nil {
-		return f.enrichFn(snap, performance)
-	}
-	cp := performance
-	return &cp, nil
 }
 
 type fakeSessionAggregateService struct {
@@ -2820,21 +2801,21 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 	}
 
 	snapSvc := &fakeSessionSnapshotService{
-		findBestFitFn: func(_, characterID string, _ time.Time, weapons map[string]api.WeaponInstanceMetrics) (*api.CharacterSnapshot, *api.SnapshotLink, error) {
+		findBestFitFn: func(_, characterID string, _ time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error) {
 			if len(weapons) == 0 {
-				return nil, &api.SnapshotLink{
+				return nil, domain.SnapshotLink{
 					CharacterID:      characterID,
-					ConfidenceLevel:  api.NoMatchConfidenceLevel,
-					ConfidenceSource: api.SystemConfidenceSource,
+					ConfidenceLevel:  domain.ConfidenceNoMatch,
+					ConfidenceSource: domain.ConfidenceSourceSystem,
 					CreatedAt:        now,
 				}, nil
 			}
 			snapID := "snap-expected"
-			return &api.CharacterSnapshot{ID: snapID}, &api.SnapshotLink{
+			return &domain.CharacterSnapshot{ID: snapID}, domain.SnapshotLink{
 				CharacterID:      characterID,
-				SnapshotID:       &snapID,
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       snapID,
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        now,
 			}, nil
 		},
@@ -2982,21 +2963,21 @@ func TestRunTick_ActiveSessionIncompletePGCRRetryAndWindowExpiry(t *testing.T) {
 	}
 
 	snapSvc := &fakeSessionSnapshotService{
-		findBestFitFn: func(_, characterID string, _ time.Time, weapons map[string]api.WeaponInstanceMetrics) (*api.CharacterSnapshot, *api.SnapshotLink, error) {
+		findBestFitFn: func(_, characterID string, _ time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error) {
 			if len(weapons) == 0 {
-				return nil, &api.SnapshotLink{
+				return nil, domain.SnapshotLink{
 					CharacterID:      characterID,
-					ConfidenceLevel:  api.NoMatchConfidenceLevel,
-					ConfidenceSource: api.SystemConfidenceSource,
+					ConfidenceLevel:  domain.ConfidenceNoMatch,
+					ConfidenceSource: domain.ConfidenceSourceSystem,
 					CreatedAt:        now,
 				}, nil
 			}
 			snapID := "snap-active"
-			return &api.CharacterSnapshot{ID: snapID}, &api.SnapshotLink{
+			return &domain.CharacterSnapshot{ID: snapID}, domain.SnapshotLink{
 				CharacterID:      characterID,
-				SnapshotID:       &snapID,
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       snapID,
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        now,
 			}, nil
 		},
@@ -3161,11 +3142,11 @@ func TestRunTick_PendingRetryUpdatesLastSeenAndPreventsPrematureExpiry(t *testin
 				},
 			}
 			snapSvc := &fakeSessionSnapshotService{
-				findBestFitFn: func(_, characterID string, _ time.Time, _ map[string]api.WeaponInstanceMetrics) (*api.CharacterSnapshot, *api.SnapshotLink, error) {
-					return nil, &api.SnapshotLink{
+				findBestFitFn: func(_, characterID string, _ time.Time, _ map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error) {
+					return nil, domain.SnapshotLink{
 						CharacterID:      characterID,
-						ConfidenceLevel:  api.NoMatchConfidenceLevel,
-						ConfidenceSource: api.SystemConfidenceSource,
+						ConfidenceLevel:  domain.ConfidenceNoMatch,
+						ConfidenceSource: domain.ConfidenceSourceSystem,
 						CreatedAt:        now,
 					}, nil
 				},
@@ -4514,21 +4495,21 @@ func TestRunTick_PGCRCacheScopedPerTick(t *testing.T) {
 	aggSvc := newFakeSessionAggregateService()
 	aggSvc.nowFn = func() time.Time { return now }
 	snapSvc := &fakeSessionSnapshotService{
-		findBestFitFn: func(_, characterID string, _ time.Time, weapons map[string]api.WeaponInstanceMetrics) (*api.CharacterSnapshot, *api.SnapshotLink, error) {
+		findBestFitFn: func(_, characterID string, _ time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error) {
 			if len(weapons) == 0 {
-				return nil, &api.SnapshotLink{
+				return nil, domain.SnapshotLink{
 					CharacterID:      characterID,
-					ConfidenceLevel:  api.NoMatchConfidenceLevel,
-					ConfidenceSource: api.SystemConfidenceSource,
+					ConfidenceLevel:  domain.ConfidenceNoMatch,
+					ConfidenceSource: domain.ConfidenceSourceSystem,
 					CreatedAt:        now,
 				}, nil
 			}
 			snapID := "snap-1"
-			return &api.CharacterSnapshot{ID: snapID}, &api.SnapshotLink{
+			return &domain.CharacterSnapshot{ID: snapID}, domain.SnapshotLink{
 				CharacterID:      characterID,
-				SnapshotID:       &snapID,
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       snapID,
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        now,
 			}, nil
 		},

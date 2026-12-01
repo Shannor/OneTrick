@@ -3,13 +3,9 @@ package firestore
 import (
 	"context"
 	"fmt"
-	telemetrydriven "oneTrick/adapters/driven/telemetry"
-	"oneTrick/api"
-	coreaggregate "oneTrick/core/aggregate"
 	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
 	coretelemetry "oneTrick/core/telemetry"
-	coreuser "oneTrick/core/user"
-	"oneTrick/services/snapshot"
 	"os"
 	"testing"
 	"time"
@@ -62,13 +58,15 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 		t.Fatalf("failed seeding user: %v", err)
 	}
 
-	seedSnap := func(s api.CharacterSnapshot) {
-		if _, err := db.Collection("snapshots").Doc(s.ID).Set(ctx, s); err != nil {
+	snapStore := NewSnapshotStore(db)
+	seedSnap := func(s domain.CharacterSnapshot) {
+		if _, err := snapStore.Create(ctx, s); err != nil {
 			t.Fatalf("failed seeding snapshot %s: %v", s.ID, err)
 		}
 		snapIDs = append(snapIDs, s.ID)
 	}
-	seedSnap(api.CharacterSnapshot{
+
+	seedSnap(domain.CharacterSnapshot{
 		ID:          snapActiveID,
 		UserID:      userID,
 		CharacterID: charID,
@@ -76,9 +74,9 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 		Hash:        "hash-active-" + runID,
 		CreatedAt:   base,
 		UpdatedAt:   base,
-		Loadout:     api.Loadout{},
+		Loadout:     domain.Loadout{},
 	})
-	seedSnap(api.CharacterSnapshot{
+	seedSnap(domain.CharacterSnapshot{
 		ID:          snapTargetID,
 		UserID:      userID,
 		CharacterID: charID,
@@ -86,9 +84,9 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 		Hash:        "hash-target-" + runID,
 		CreatedAt:   base,
 		UpdatedAt:   base,
-		Loadout:     api.Loadout{},
+		Loadout:     domain.Loadout{},
 	})
-	seedSnap(api.CharacterSnapshot{
+	seedSnap(domain.CharacterSnapshot{
 		ID:           snapArchivedID,
 		UserID:       userID,
 		CharacterID:  charID,
@@ -96,8 +94,8 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 		Hash:         "hash-archived-" + runID,
 		CreatedAt:    base,
 		UpdatedAt:    base,
-		Loadout:      api.Loadout{},
-		MergedIntoID: new(snapTargetID),
+		Loadout:      domain.Loadout{},
+		MergedIntoID: snapTargetID,
 	})
 
 	aggStore := NewAggregateStore(db)
@@ -124,7 +122,7 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 			Location:          "Javelin-4",
 			Activity:          "Trials of Osiris",
 			Mode:              "Trials of Osiris",
-			EstimatedGameMode: string(api.GameModeTrials),
+			EstimatedGameMode: gamemode.Trials,
 		},
 		Performance: map[string]domain.Performance{
 			charID: {
@@ -213,7 +211,7 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 			Period:            base.Add(20 * time.Minute),
 			Location:          "Endless Vale",
 			Activity:          "Control",
-			EstimatedGameMode: string(api.GameModeQuickPlay),
+			EstimatedGameMode: gamemode.QuickPlay,
 		},
 		Performance: map[string]domain.Performance{
 			charID: {
@@ -245,7 +243,7 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 			Period:            base.Add(10 * time.Minute),
 			Location:          "Dead Cliffs",
 			Activity:          "Control",
-			EstimatedGameMode: string(api.GameModeQuickPlay),
+			EstimatedGameMode: gamemode.QuickPlay,
 		},
 		Performance: map[string]domain.Performance{
 			otherCharID: {
@@ -256,11 +254,8 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 	})
 
 	userStore := NewUserStore(db)
-	userSvc := coreuser.NewService(userStore, nil, nil)
-	aggSvc := coreaggregate.NewService(aggStore, aggStore, aggStore, aggStore)
-	snapSvc := snapshot.NewService(db, userSvc, nil, aggSvc)
 	store := NewTelemetryMatchStore(db)
-	svc := coretelemetry.NewService(userStore, telemetrydriven.NewSnapshotReader(snapSvc), store)
+	svc := coretelemetry.NewService(userStore, snapStore, store)
 
 	t.Run("character-wide fast path non-truncated skips corrupt doc and normalizes archived snapshot", func(t *testing.T) {
 		res, err := svc.GetCharacterTelemetry(ctx, coretelemetry.Query{
@@ -391,7 +386,7 @@ func TestFirestoreEmulatorListRecentUnfilteredCorruptDocsAndNullStats(t *testing
 				Period:            period,
 				Location:          "Javelin-4",
 				Activity:          "Control",
-				EstimatedGameMode: string(api.GameModeQuickPlay),
+				EstimatedGameMode: gamemode.QuickPlay,
 			},
 			Performance: map[string]domain.Performance{
 				charID: {
@@ -423,7 +418,7 @@ func TestFirestoreEmulatorListRecentUnfilteredCorruptDocsAndNullStats(t *testing
 				Period:            period,
 				Location:          "Dead Cliffs",
 				Activity:          "Control",
-				EstimatedGameMode: string(api.GameModeQuickPlay),
+				EstimatedGameMode: gamemode.QuickPlay,
 			},
 			Performance: map[string]domain.Performance{
 				"other-char": {

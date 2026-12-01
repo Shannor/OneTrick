@@ -463,7 +463,7 @@ func toAPIBaseItemInfo(b domain.BaseItemInfo) api.BaseItemInfo {
 		style := toAPIBaseItemInfo(*b.StyleBasicInfo)
 		out.StyleBasicInfo = &style
 	}
-	if b.Damage != nil {
+		if b.Damage != nil {
 		out.Damage = &api.DamageInfo{
 			DamageType:      b.Damage.DamageType,
 			DamageIcon:      b.Damage.DamageIcon,
@@ -478,3 +478,75 @@ func toAPIBaseItemInfo(b domain.BaseItemInfo) api.BaseItemInfo {
 	}
 	return out
 }
+
+func toAPICharacterSnapshot(snap domain.CharacterSnapshot) api.CharacterSnapshot {
+	out := api.CharacterSnapshot{
+		ID:           snap.ID,
+		Name:         snap.Name,
+		Description:  ptr.NonEmpty(snap.Description),
+		UserID:       snap.UserID,
+		Hash:         snap.Hash,
+		CharacterID:  snap.CharacterID,
+		CreatedAt:    snap.CreatedAt,
+		UpdatedAt:    snap.UpdatedAt,
+		MergedIntoID: ptr.NonEmpty(snap.MergedIntoID),
+		MergedAt:     snap.MergedAt,
+	}
+	if len(snap.MergedFromIDs) > 0 {
+		ids := append([]string(nil), snap.MergedFromIDs...)
+		out.MergedFromIDs = &ids
+	}
+	if snap.Stats != nil {
+		stats := make(map[string]api.ClassStat, len(snap.Stats))
+		for k, st := range snap.Stats {
+			stats[k] = api.ClassStat{
+				Name:            st.Name,
+				Description:     st.Description,
+				Icon:            st.Icon,
+				HasIcon:         st.HasIcon,
+				StatCategory:    st.StatCategory,
+				AggregationType: st.AggregationType,
+				Value:           st.Value,
+			}
+		}
+		out.Stats = &stats
+	}
+
+	loadout := make(api.Loadout, len(snap.Loadout))
+	for k, item := range snap.Loadout {
+		loadout[k] = api.ItemSnapshot{
+			InstanceID:     item.InstanceID,
+			Name:           item.Name,
+			ItemHash:       item.ItemHash,
+			BucketHash:     item.BucketHash,
+			ItemProperties: toAPIItemProperties(item.Details),
+		}
+	}
+	out.Loadout = loadout
+
+	if len(snap.ArmorSetBonuses) > 0 {
+		bonuses := make([]api.ArmorSetBonus, 0, len(snap.ArmorSetBonuses))
+		for _, b := range snap.ArmorSetBonuses {
+			perks := make([]api.ArmorSetBonusPerk, 0, len(b.ActivePerks))
+			for _, p := range b.ActivePerks {
+				perks = append(perks, api.ArmorSetBonusPerk{
+					RequiredSetCount: p.RequiredSetCount,
+					Hash:             p.Hash,
+					Name:             p.Name,
+					Description:      ptr.NonEmpty(p.Description),
+					IconPath:         ptr.NonEmpty(p.IconPath),
+				})
+			}
+			bonuses = append(bonuses, api.ArmorSetBonus{
+				SetHash:     b.SetHash,
+				SetName:     b.SetName,
+				ActiveCount: b.ActiveCount,
+				ActivePerks: perks,
+			})
+		}
+		out.ArmorSetBonuses = &bonuses
+	}
+
+	return out
+}
+
