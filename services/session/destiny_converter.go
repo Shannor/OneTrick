@@ -60,12 +60,24 @@ func toAPIAggregate(agg domain.Aggregate) api.Aggregate {
 	for charID, l := range agg.SnapshotLinks {
 		links[charID] = toAPISnapshotLink(l)
 	}
+	sessionIDs := agg.SessionIDs
+	if sessionIDs == nil {
+		sessionIDs = []string{}
+	}
+	characterIDs := agg.CharacterIDs
+	if characterIDs == nil {
+		characterIDs = []string{}
+	}
+	snapshotIDs := agg.SnapshotIDs
+	if snapshotIDs == nil {
+		snapshotIDs = []string{}
+	}
 	return api.Aggregate{
 		ID:              agg.ID,
 		ActivityID:      agg.ActivityID,
-		SessionIds:      agg.SessionIDs,
-		CharacterIds:    agg.CharacterIDs,
-		SnapshotIds:     agg.SnapshotIDs,
+		SessionIds:      sessionIDs,
+		CharacterIds:    characterIDs,
+		SnapshotIds:     snapshotIDs,
 		ActivityDetails: toAPIActivityHistory(agg.ActivityDetails),
 		SnapshotLinks:   links,
 		Performance:     toAPIInstancePerformances(agg.Performance),
@@ -198,7 +210,7 @@ func fromAPIInstancePerformance(p api.InstancePerformance) domain.Performance {
 }
 
 func fromAPIStatPairPtr(p *api.StatsValuePair) domain.StatValuePair {
-	if p == nil {
+	if p == nil || (p.Value == nil && p.DisplayValue == nil) {
 		return domain.StatValuePair{}
 	}
 	return domain.StatValuePair{

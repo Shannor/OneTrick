@@ -169,6 +169,9 @@ func TestAggregateRebindSnapshot(t *testing.T) {
 		}
 
 		plan := agg.RebindSnapshot("char-1", "snap-a", "snap-b")
+		if !plan.Changed {
+			t.Fatal("expected Changed=true")
+		}
 		if !slices.Equal(plan.SnapshotIDs, []string{"snap-b"}) {
 			t.Fatalf("SnapshotIDs = %v, want [snap-b]", plan.SnapshotIDs)
 		}
@@ -196,11 +199,37 @@ func TestAggregateRebindSnapshot(t *testing.T) {
 		}
 
 		plan := agg.RebindSnapshot("char-1", "snap-b", "snap-c")
+		if !plan.Changed {
+			t.Fatal("expected Changed=true")
+		}
 		if !slices.Equal(plan.SnapshotIDs, []string{"snap-c"}) {
 			t.Fatalf("SnapshotIDs = %v, want [snap-c]", plan.SnapshotIDs)
 		}
 		if plan.UpdatedLink.SnapshotID != "snap-c" || plan.UpdatedLink.OriginalSnapshotID != "snap-a" {
 			t.Fatalf("expected originalSnapshotId preserved as snap-a, got %+v", plan.UpdatedLink)
+		}
+	})
+
+	t.Run("skips when character link is missing, belongs to a different snapshot, or characterID is empty", func(t *testing.T) {
+		agg := Aggregate{
+			ID:          "agg-1",
+			SnapshotIDs: []string{"snap-a", "snap-other"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {
+					CharacterID: "char-1",
+					SnapshotID:  "snap-other",
+				},
+			},
+		}
+
+		if plan := agg.RebindSnapshot("", "snap-a", "snap-b"); plan.Changed {
+			t.Fatalf("expected Changed=false for empty characterID, got %+v", plan)
+		}
+		if plan := agg.RebindSnapshot("char-missing", "snap-a", "snap-b"); plan.Changed {
+			t.Fatalf("expected Changed=false for missing characterID, got %+v", plan)
+		}
+		if plan := agg.RebindSnapshot("char-1", "snap-a", "snap-b"); plan.Changed {
+			t.Fatalf("expected Changed=false for mismatched snapshot link, got %+v", plan)
 		}
 	})
 }

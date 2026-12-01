@@ -209,7 +209,7 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 		callCount: make(map[int64]int),
 	}
 
-	aggSvc := coreaggregate.NewService(aggStore)
+	aggSvc := coreaggregate.NewService(aggStore, aggStore, aggStore, aggStore)
 	snapSvc := snapshot.NewService(db, nil, nil, aggSvc)
 	statsSvc := stats.NewService(db, firestoredriven.NewStatsStore(db), aggStore, snapSvc, nil, manifestMock)
 

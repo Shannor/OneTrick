@@ -160,6 +160,36 @@ func TestAggregateDocRoundTrip(t *testing.T) {
 	}
 }
 
+func TestFromStatValuePairDocPtrNullFields(t *testing.T) {
+	zero := 0.0
+	tests := []struct {
+		name        string
+		in          *statsValuePairDoc
+		wantPresent bool
+		wantValue   float64
+	}{
+		{name: "nil pointer", in: nil, wantPresent: false},
+		{name: "empty struct from null value", in: &statsValuePairDoc{}, wantPresent: false},
+		{name: "explicit zero value", in: &statsValuePairDoc{Value: &zero}, wantPresent: true, wantValue: 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := fromStatValuePairDocPtr(tc.in)
+			if got.Present != tc.wantPresent || got.Value != tc.wantValue {
+				t.Fatalf("got %+v, want Present=%v Value=%v", got, tc.wantPresent, tc.wantValue)
+			}
+		})
+	}
+}
+
+func TestToAggregateDocNormalizesNilIDSlices(t *testing.T) {
+	doc := toAggregateDoc(domain.Aggregate{ActivityID: "act-nil"})
+	if doc.SessionIDs == nil || doc.CharacterIDs == nil || doc.SnapshotIDs == nil {
+		t.Fatalf("expected non-nil empty ID slices, got session=%v char=%v snap=%v", doc.SessionIDs, doc.CharacterIDs, doc.SnapshotIDs)
+	}
+}
+
 func TestFirestoreEmulatorAggregateStore(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST not set; skipping Firestore emulator integration test")
@@ -261,6 +291,15 @@ func TestFirestoreEmulatorAggregateStore(t *testing.T) {
 		t.Fatalf("ListByIDs unexpected: len=%d err=%v", len(byIDs), err)
 	}
 
+	bySess, err := store.ListBySessionID(ctx, sess1)
+	if err != nil || len(bySess) != 1 || bySess[0].ID != created.ID {
+		t.Fatalf("ListBySessionID(sess1) unexpected: len=%d err=%v", len(bySess), err)
+	}
+	byMissingSess, err := store.ListBySessionID(ctx, "missing-sess-"+runID)
+	if err != nil || len(byMissingSess) != 0 {
+		t.Fatalf("ListBySessionID(missing) expected 0, got %d err=%v", len(byMissingSess), err)
+	}
+
 	bySnapControl, err := store.ListBySnapshotID(ctx, snap1, "control")
 	if err != nil || len(bySnapControl) != 1 {
 		t.Fatalf("ListBySnapshotID(control) expected 1, got %d err=%v", len(bySnapControl), err)
@@ -313,20 +352,29 @@ func TestFirestoreEmulatorAggregateStore(t *testing.T) {
 		t.Fatalf("unexpected stamped char-2 link: %+v", stamped.SnapshotLinks["char-2"])
 	}
 
-	// 5. RebindSnapshotLink replaces snap1 with snapTarget and records originalSnapshotId.
-	plan := stamped.RebindSnapshot("char-1", snap1, snapTarget)
-	if err := store.RebindSnapshotLink(ctx, created.ID, "char-1", plan.SnapshotIDs, plan.UpdatedLink); err != nil {
-		t.Fatalf("RebindSnapshotLink failed: %v", err)
+	// 5. Transactional RebindSnapshotLink replaces snap1 with snapTarget, preserves char-2's snap2,
+	// and returns changed=false when sourceSnapshotID does not match the character's current link.
+	changed, err := store.RebindSnapshotLink(ctx, created.ID, "char-1", snap1, snapTarget)
+	if err != nil || !changed {
+		t.Fatalf("RebindSnapshotLink failed: changed=%v err=%v", changed, err)
 	}
 	rebound, _, err := store.GetByActivityID(ctx, act1)
 	if err != nil {
 		t.Fatalf("GetByActivityID after rebind failed: %v", err)
 	}
-	if !slices.Contains(rebound.SnapshotIDs, snapTarget) || slices.Contains(rebound.SnapshotIDs, snap1) {
+	if !slices.Contains(rebound.SnapshotIDs, snapTarget) || slices.Contains(rebound.SnapshotIDs, snap1) || !slices.Contains(rebound.SnapshotIDs, snap2) {
 		t.Fatalf("unexpected snapshotIds after rebind: %v", rebound.SnapshotIDs)
 	}
 	if rebound.SnapshotLinks["char-1"].SnapshotID != snapTarget || rebound.SnapshotLinks["char-1"].ConfidenceSource != domain.ConfidenceSourceUser {
 		t.Fatalf("unexpected char-1 link after rebind: %+v", rebound.SnapshotLinks["char-1"])
+	}
+	changedAgain, err := store.RebindSnapshotLink(ctx, created.ID, "char-1", snap1, "snap-unrelated-"+runID)
+	if err != nil || changedAgain {
+		t.Fatalf("expected RebindSnapshotLink with stale sourceSnapshotID to be no-op, got changed=%v err=%v", changedAgain, err)
+	}
+	_, err = store.RebindSnapshotLink(ctx, "missing-doc-"+runID, "char-1", snap1, snapTarget)
+	if !errors.Is(err, domain.ErrAggregateNotFound) {
+		t.Fatalf("expected ErrAggregateNotFound on missing doc rebind, got %v", err)
 	}
 
 	// 6. DetachSnapshot clears snapshotId on char-1 while leaving char-2 intact.
@@ -391,12 +439,105 @@ func TestFirestoreEmulatorAggregateStore(t *testing.T) {
 		t.Fatalf("expected ErrAggregateNotFound on missing doc, got %v", err)
 	}
 
-	// 10. Delete removes document.
+	// 10. Delete removes document, and BackfillMembershipIDs does not resurrect deleted docs.
 	if err := store.Delete(ctx, agg2.ID); err != nil {
 		t.Fatalf("Delete failed: %v", err)
 	}
 	_, stillFound, err := store.GetByActivityID(ctx, act2)
 	if err != nil || stillFound {
 		t.Fatalf("expected agg2 deleted, found=%v err=%v", stillFound, err)
+	}
+	err = store.BackfillMembershipIDs(ctx, agg2.ID, []string{sess2}, []string{snap2}, []string{"char-9"})
+	if !errors.Is(err, domain.ErrAggregateNotFound) {
+		t.Fatalf("expected ErrAggregateNotFound when backfilling deleted doc, got %v", err)
+	}
+	deletedSnap, getErr := db.Collection(aggregatesCollection).Doc(agg2.ID).Get(ctx)
+	if getErr == nil && deletedSnap.Exists() {
+		t.Fatalf("BackfillMembershipIDs resurrected deleted document %s", agg2.ID)
+	}
+
+	// 11. GetByActivityIDs chunking across >30 IDs (> aggregateInBatchLimit) and ListByGameMode.
+	uniqueMode := "mode-" + runID
+	batchCount := aggregateInBatchLimit + 5
+	batchActivityIDs := make([]string, 0, batchCount+1)
+	bw := db.BulkWriter(ctx)
+	for i := 0; i < batchCount; i++ {
+		docID := fmt.Sprintf("chunk-agg-%02d-%s", i, runID)
+		actID := fmt.Sprintf("chunk-act-%02d-%s", i, runID)
+		createdIDs = append(createdIDs, docID)
+		batchActivityIDs = append(batchActivityIDs, actID)
+		doc := toAggregateDoc(domain.Aggregate{
+			ID:         docID,
+			ActivityID: actID,
+			ActivityDetails: domain.ActivityInfo{
+				InstanceID:        actID,
+				EstimatedGameMode: uniqueMode,
+			},
+			CreatedAt: now,
+		})
+		if _, err := bw.Set(db.Collection(aggregatesCollection).Doc(docID), doc); err != nil {
+			t.Fatalf("BulkWriter Set %s failed: %v", docID, err)
+		}
+	}
+	bw.End()
+	batchActivityIDs = append(batchActivityIDs, "missing-act-"+runID)
+
+	chunked, err := store.GetByActivityIDs(ctx, batchActivityIDs)
+	if err != nil {
+		t.Fatalf("GetByActivityIDs(%d IDs) failed: %v", len(batchActivityIDs), err)
+	}
+	if len(chunked) != batchCount {
+		t.Fatalf("GetByActivityIDs expected %d aggregates across chunks, got %d", batchCount, len(chunked))
+	}
+
+	byModeAll, err := store.ListByGameMode(ctx, uniqueMode, 0)
+	if err != nil {
+		t.Fatalf("ListByGameMode(%s, 0) failed: %v", uniqueMode, err)
+	}
+	if len(byModeAll) != batchCount {
+		t.Fatalf("ListByGameMode(%s, 0) expected %d, got %d", uniqueMode, batchCount, len(byModeAll))
+	}
+	byModeLimited, err := store.ListByGameMode(ctx, uniqueMode, 3)
+	if err != nil {
+		t.Fatalf("ListByGameMode(%s, 3) failed: %v", uniqueMode, err)
+	}
+	if len(byModeLimited) != 3 {
+		t.Fatalf("ListByGameMode(%s, 3) expected 3, got %d", uniqueMode, len(byModeLimited))
+	}
+	byModeUnfiltered, err := store.ListByGameMode(ctx, "all", 0)
+	if err != nil {
+		t.Fatalf("ListByGameMode(all, 0) failed: %v", err)
+	}
+	if !slices.ContainsFunc(byModeUnfiltered, func(a domain.Aggregate) bool { return a.ID == created.ID }) {
+		t.Fatalf("expected ListByGameMode(all) to include %s", created.ID)
+	}
+
+	// 12. Raw Firestore doc with {"standing": {"value": null}} must decode Present: false (not a win).
+	nullStatDocID := "null-stat-" + runID
+	nullStatActID := "null-stat-act-" + runID
+	createdIDs = append(createdIDs, nullStatDocID)
+	if _, err := db.Collection(aggregatesCollection).Doc(nullStatDocID).Set(ctx, map[string]any{
+		"activityId": nullStatActID,
+		"performance": map[string]any{
+			"char-null": map[string]any{
+				"playerStats": map[string]any{
+					"kills":    map[string]any{"value": 12.0, "displayValue": "12"},
+					"standing": map[string]any{"value": nil},
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seeding raw null-stat doc failed: %v", err)
+	}
+	nullDecoded, found, err := store.GetByActivityID(ctx, nullStatActID)
+	if err != nil || !found {
+		t.Fatalf("GetByActivityID(null-stat) failed: found=%v err=%v", found, err)
+	}
+	ps := nullDecoded.Performance["char-null"].PlayerStats
+	if !ps.Kills.Present || ps.Kills.Value != 12 {
+		t.Fatalf("expected kills Present=true Value=12, got %+v", ps.Kills)
+	}
+	if ps.Standing.Present {
+		t.Fatalf("expected standing with {value: null} to decode Present=false, got %+v", ps.Standing)
 	}
 }

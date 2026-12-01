@@ -2,6 +2,7 @@ package aggregate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"maps"
@@ -36,17 +37,28 @@ type Service interface {
 }
 
 type service struct {
-	store         Store
+	reader        Reader
+	writer        ActivityWriter
+	links         LinkMutator
+	backfill      BackfillStore
 	nowFn         func() time.Time
 	activityLocks [64]sync.Mutex
 }
 
 var _ Service = (*service)(nil)
 
-func NewService(store Store) Service {
+func NewService(
+	reader Reader,
+	writer ActivityWriter,
+	links LinkMutator,
+	backfill BackfillStore,
+) Service {
 	return &service{
-		store: store,
-		nowFn: time.Now,
+		reader:   reader,
+		writer:   writer,
+		links:    links,
+		backfill: backfill,
+		nowFn:    time.Now,
 	}
 }
 
@@ -58,9 +70,17 @@ func (s *service) lockActivity(activityID string) *sync.Mutex {
 	return mu
 }
 
+func (s *service) withActivityLock(activityID string, fn func() error) error {
+	if activityID != "" {
+		mu := s.lockActivity(activityID)
+		defer mu.Unlock()
+	}
+	return fn()
+}
+
 func (s *service) GetByActivityID(ctx context.Context, activityID string) (domain.Aggregate, error) {
 	clog.WithGroupField(ctx, "aggregateService.getByActivityId", "activityId", activityID)
-	agg, found, err := s.store.GetByActivityID(ctx, activityID)
+	agg, found, err := s.reader.GetByActivityID(ctx, activityID)
 	if err != nil {
 		return domain.Aggregate{}, err
 	}
@@ -77,7 +97,7 @@ func (s *service) GetByIDs(ctx context.Context, ids []string) ([]domain.Aggregat
 		clog.WithGroupField(ctx, "aggregateService.getByIds", "returnedCount", 0)
 		return []domain.Aggregate{}, nil
 	}
-	aggs, err := s.store.ListByIDs(ctx, ids)
+	aggs, err := s.reader.ListByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +114,7 @@ func (s *service) GetByActivityIDs(ctx context.Context, activityIDs []string) ([
 		clog.WithGroupField(ctx, "aggregateService.getByActivityIds", "returnedCount", 0)
 		return []domain.Aggregate{}, nil
 	}
-	aggs, err := s.store.GetByActivityIDs(ctx, activityIDs)
+	aggs, err := s.reader.GetByActivityIDs(ctx, activityIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +130,7 @@ func (s *service) ListBySnapshotID(ctx context.Context, snapshotID string, gameM
 	if gameMode != "" && gameMode != "all" {
 		clog.WithGroupField(ctx, "aggregateService.listBySnapshotId", "gameMode", gameMode)
 	}
-	aggs, err := s.store.ListBySnapshotID(ctx, snapshotID, gameMode)
+	aggs, err := s.reader.ListBySnapshotID(ctx, snapshotID, gameMode)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +139,7 @@ func (s *service) ListBySnapshotID(ctx context.Context, snapshotID string, gameM
 }
 
 func (s *service) GetAll(ctx context.Context) ([]domain.Aggregate, error) {
-	aggs, err := s.store.ListAll(ctx)
+	aggs, err := s.reader.ListAll(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +172,7 @@ func (s *service) UpsertSessionActivity(
 		characterIDs = append(characterIDs, characterID)
 	}
 
-	existing, found, err := s.store.GetByActivityID(ctx, history.InstanceID)
+	existing, found, err := s.reader.GetByActivityID(ctx, history.InstanceID)
 	if err != nil {
 		return domain.Aggregate{}, err
 	}
@@ -163,7 +183,7 @@ func (s *service) UpsertSessionActivity(
 			backfillMode = history.EstimatedGameMode
 		}
 
-		if err := s.store.MergeSessionActivity(
+		if err := s.writer.MergeSessionActivity(
 			ctx,
 			existing.ID,
 			characterID,
@@ -220,7 +240,7 @@ func (s *service) UpsertSessionActivity(
 		CreatedAt:    s.nowFn(),
 	}
 
-	created, err := s.store.Create(ctx, agg)
+	created, err := s.writer.Create(ctx, agg)
 	if err != nil {
 		return domain.Aggregate{}, err
 	}
@@ -234,20 +254,33 @@ func (s *service) UpsertSessionActivity(
 }
 
 func (s *service) RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
-	if sourceSnapshotID == "" || targetSnapshotID == "" || sourceSnapshotID == targetSnapshotID {
+	if characterID == "" || sourceSnapshotID == "" || targetSnapshotID == "" || sourceSnapshotID == targetSnapshotID {
 		return 0, nil
 	}
-	aggs, err := s.store.ListBySnapshotID(ctx, sourceSnapshotID, "")
+	aggs, err := s.reader.ListBySnapshotID(ctx, sourceSnapshotID, "")
 	if err != nil {
 		return 0, err
 	}
 	updated := 0
 	for _, agg := range aggs {
-		plan := agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
-		if err := s.store.RebindSnapshotLink(ctx, agg.ID, characterID, plan.SnapshotIDs, plan.UpdatedLink); err != nil {
+		if !agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID).Changed {
+			continue
+		}
+		var changed bool
+		err := s.withActivityLock(agg.ActivityID, func() error {
+			var rebindErr error
+			changed, rebindErr = s.links.RebindSnapshotLink(ctx, agg.ID, characterID, sourceSnapshotID, targetSnapshotID)
+			return rebindErr
+		})
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
 			return updated, fmt.Errorf("failed to rebind snapshot link on aggregate %s: %w", agg.ID, err)
 		}
-		updated++
+		if changed {
+			updated++
+		}
 	}
 	clog.WithGroupFields(ctx, "aggregateService.rebindSnapshotLinks", clog.Fields{
 		"characterId":       characterID,
@@ -263,7 +296,7 @@ func (s *service) RemoveSnapshotLinks(ctx context.Context, snapshotID string) er
 		return nil
 	}
 	clog.WithGroupField(ctx, "aggregateService.removeSnapshotLinks", "snapshotId", snapshotID)
-	aggs, err := s.store.ListBySnapshotID(ctx, snapshotID, "")
+	aggs, err := s.reader.ListBySnapshotID(ctx, snapshotID, "")
 	if err != nil {
 		return fmt.Errorf("failed to query aggregates for snapshot %s: %w", snapshotID, err)
 	}
@@ -271,18 +304,27 @@ func (s *service) RemoveSnapshotLinks(ctx context.Context, snapshotID string) er
 	deletedOrphans := 0
 	updatedCount := 0
 	for _, agg := range aggs {
-		plan := agg.RemoveSnapshot(snapshotID)
-		if plan.Cleaned.IsOrphaned() {
-			if err := s.store.Delete(ctx, agg.ID); err != nil {
-				return fmt.Errorf("failed to delete orphaned aggregate %s: %w", agg.ID, err)
+		err := s.withActivityLock(agg.ActivityID, func() error {
+			plan := agg.RemoveSnapshot(snapshotID)
+			if plan.Cleaned.IsOrphaned() {
+				if err := s.links.Delete(ctx, agg.ID); err != nil {
+					return fmt.Errorf("failed to delete orphaned aggregate %s: %w", agg.ID, err)
+				}
+				deletedOrphans++
+				return nil
 			}
-			deletedOrphans++
-			continue
+			if err := s.links.DetachSnapshot(ctx, agg.ID, snapshotID, plan.ClearSnapshotCharIDs, plan.ClearOriginalSnapshotCharIDs); err != nil {
+				if errors.Is(err, ErrNotFound) {
+					return nil
+				}
+				return fmt.Errorf("failed to update aggregate %s: %w", agg.ID, err)
+			}
+			updatedCount++
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		if err := s.store.DetachSnapshot(ctx, agg.ID, snapshotID, plan.ClearSnapshotCharIDs, plan.ClearOriginalSnapshotCharIDs); err != nil {
-			return fmt.Errorf("failed to update aggregate %s: %w", agg.ID, err)
-		}
-		updatedCount++
 	}
 	clog.WithGroupFields(ctx, "aggregateService.removeSnapshotLinks", clog.Fields{
 		"affectedAggregates": len(aggs),
@@ -297,7 +339,7 @@ func (s *service) RemoveSession(ctx context.Context, sessionID string) ([]string
 		return nil, nil
 	}
 	clog.WithGroupField(ctx, "aggregateService.removeSession", "sessionId", sessionID)
-	aggs, err := s.store.ListBySessionID(ctx, sessionID)
+	aggs, err := s.reader.ListBySessionID(ctx, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query aggregates for session %s: %w", sessionID, err)
 	}
@@ -306,20 +348,29 @@ func (s *service) RemoveSession(ctx context.Context, sessionID string) ([]string
 	updatedCount := 0
 	survivingSiblings := set.NewOrdered[string]()
 	for _, agg := range aggs {
-		plan := agg.DetachSession(sessionID)
-		if plan.Cleaned.IsOrphaned() {
-			if err := s.store.Delete(ctx, agg.ID); err != nil {
-				return nil, fmt.Errorf("failed to delete orphaned aggregate %s: %w", agg.ID, err)
+		err := s.withActivityLock(agg.ActivityID, func() error {
+			plan := agg.DetachSession(sessionID)
+			if plan.Cleaned.IsOrphaned() {
+				if err := s.links.Delete(ctx, agg.ID); err != nil {
+					return fmt.Errorf("failed to delete orphaned aggregate %s: %w", agg.ID, err)
+				}
+				deletedOrphans++
+				return nil
 			}
-			deletedOrphans++
-			continue
-		}
-		if err := s.store.DetachSession(ctx, agg.ID, sessionID, plan.ClearSessionCharIDs, plan.RemoveCharIDs); err != nil {
-			return nil, fmt.Errorf("failed to update aggregate %s: %w", agg.ID, err)
-		}
-		updatedCount++
-		for _, siblingID := range plan.SurvivingSessionIDs {
-			survivingSiblings.Add(siblingID)
+			if err := s.links.DetachSession(ctx, agg.ID, sessionID, plan.ClearSessionCharIDs, plan.RemoveCharIDs); err != nil {
+				if errors.Is(err, ErrNotFound) {
+					return nil
+				}
+				return fmt.Errorf("failed to update aggregate %s: %w", agg.ID, err)
+			}
+			updatedCount++
+			for _, siblingID := range plan.SurvivingSessionIDs {
+				survivingSiblings.Add(siblingID)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -337,7 +388,7 @@ func (s *service) StampSnapshotLinkParticipants(ctx context.Context, aggregateID
 	if aggregateID == "" || len(participants) == 0 {
 		return nil
 	}
-	if err := s.store.StampSnapshotLinkParticipants(ctx, aggregateID, participants); err != nil {
+	if err := s.links.StampSnapshotLinkParticipants(ctx, aggregateID, participants); err != nil {
 		return fmt.Errorf("failed to stamp snapshot link participants on aggregate %s: %w", aggregateID, err)
 	}
 	clog.WithGroupFields(ctx, "aggregateService.stampSnapshotLinkParticipants", clog.Fields{
@@ -348,22 +399,28 @@ func (s *service) StampSnapshotLinkParticipants(ctx context.Context, aggregateID
 }
 
 func (s *service) BackfillAggregateData(ctx context.Context) (BackfillResult, error) {
-	aggs, err := s.store.ListAll(ctx)
+	aggs, err := s.reader.ListAll(ctx)
 	if err != nil {
 		return BackfillResult{}, err
 	}
 	res := BackfillResult{Total: len(aggs)}
-	for _, agg := range aggs {
+	_ = clog.LoopRollup(ctx, "aggregateService.backfillAggregateItem", aggs, func(iterCtx context.Context, _ int, agg domain.Aggregate) error {
+		clog.WithGroupField(iterCtx, "aggregate", "aggregateId", agg.ID)
 		if len(agg.SnapshotLinks) == 0 {
-			continue
+			return nil
 		}
 		sessionIDs, snapshotIDs, characterIDs := agg.MembershipIDsFromLinks()
-		if err := s.store.BackfillMembershipIDs(ctx, agg.ID, sessionIDs, snapshotIDs, characterIDs); err != nil {
+		if err := s.backfill.BackfillMembershipIDs(iterCtx, agg.ID, sessionIDs, snapshotIDs, characterIDs); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				clog.WithGroupField(iterCtx, "aggregate", "skippedDeleted", true)
+				return nil
+			}
 			res.Failed++
-			continue
+			return err
 		}
 		res.Updated++
-	}
+		return nil
+	})
 	clog.WithGroupFields(ctx, "aggregateService.backfillAggregateData", clog.Fields{
 		"totalAggregates":   res.Total,
 		"updatedAggregates": res.Updated,

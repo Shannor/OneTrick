@@ -76,7 +76,7 @@ func main() {
 	aggregateStore := firestoredriven.NewAggregateStore(firestore)
 	sessionStore := session.NewFirestoreStore(firestore)
 	userService := user.NewService(userStore, characterGateway, userSearchGateway)
-	aggregateService := aggregate.NewService(aggregateStore)
+	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore, aggregateStore)
 	snapshotService := snapshot.NewService(firestore, userService, liveLoadoutGateway, aggregateService)
 	sessionService := session.NewService(
 		sessionStore,

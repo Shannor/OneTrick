@@ -28,7 +28,7 @@ func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	aggStore := firestoredriven.NewAggregateStore(db)
-	aggSvc := coreaggregate.NewService(aggStore)
+	aggSvc := coreaggregate.NewService(aggStore, aggStore, aggStore, aggStore)
 	snapSvc := snapshot.NewService(db, nil, nil, aggSvc)
 
 	runID := fmt.Sprintf("%d", time.Now().UnixNano())

@@ -8,9 +8,12 @@ import (
 	"oneTrick/core/domain"
 	"oneTrick/utils"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	clog "github.com/Shannor/canonical-logger"
 )
 
 type memStore struct {
@@ -25,6 +28,10 @@ func newMemStore() *memStore {
 		docs:    make(map[string]domain.Aggregate),
 		failIDs: make(map[string]error),
 	}
+}
+
+func newTestService(store *memStore) Service {
+	return NewService(store, store, store, store)
 }
 
 func cloneAggregate(a domain.Aggregate) domain.Aggregate {
@@ -162,22 +169,26 @@ func (m *memStore) RebindSnapshotLink(
 	_ context.Context,
 	aggregateID string,
 	characterID string,
-	snapshotIDs []string,
-	updatedLink domain.SnapshotLink,
-) error {
+	sourceSnapshotID string,
+	targetSnapshotID string,
+) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	doc, ok := m.docs[aggregateID]
 	if !ok {
-		return ErrNotFound
+		return false, ErrNotFound
 	}
-	doc.SnapshotIDs = slices.Clone(snapshotIDs)
+	plan := doc.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
+	if !plan.Changed {
+		return false, nil
+	}
+	doc.SnapshotIDs = slices.Clone(plan.SnapshotIDs)
 	if doc.SnapshotLinks == nil {
 		doc.SnapshotLinks = make(map[string]domain.SnapshotLink)
 	}
-	doc.SnapshotLinks[characterID] = updatedLink
+	doc.SnapshotLinks[characterID] = plan.UpdatedLink
 	m.docs[aggregateID] = doc
-	return nil
+	return true, nil
 }
 
 func (m *memStore) DetachSnapshot(
@@ -287,7 +298,7 @@ func (m *memStore) Delete(_ context.Context, aggregateID string) error {
 
 func TestUpsertSessionActivity_CreateAndMerge(t *testing.T) {
 	store := newMemStore()
-	svc := NewService(store)
+	svc := newTestService(store)
 	ctx := context.Background()
 
 	created, err := svc.UpsertSessionActivity(
@@ -359,7 +370,7 @@ func TestUpsertSessionActivity_CreateAndMerge(t *testing.T) {
 
 func TestUpsertSessionActivity_ConcurrentSameActivity(t *testing.T) {
 	store := newMemStore()
-	svc := NewService(store)
+	svc := newTestService(store)
 	ctx := context.Background()
 
 	var wg sync.WaitGroup
@@ -398,7 +409,7 @@ func TestUpsertSessionActivity_ConcurrentSameActivity(t *testing.T) {
 }
 
 func TestGetByActivityID_NotFound(t *testing.T) {
-	svc := NewService(newMemStore())
+	svc := newTestService(newMemStore())
 	_, err := svc.GetByActivityID(context.Background(), "missing")
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
@@ -414,7 +425,7 @@ func TestGetByIDs_SortsByCreatedAtAscending(t *testing.T) {
 	store.docs["a1"] = domain.Aggregate{ID: "a1", CreatedAt: t1}
 	store.docs["a2"] = domain.Aggregate{ID: "a2", CreatedAt: t2}
 
-	svc := NewService(store)
+	svc := newTestService(store)
 	got, err := svc.GetByIDs(context.Background(), []string{"a3", "a1", "a2"})
 	if err != nil {
 		t.Fatalf("GetByIDs failed: %v", err)
@@ -455,7 +466,7 @@ func TestRebindSnapshotLinks(t *testing.T) {
 		},
 	}
 
-	svc := NewService(store)
+	svc := newTestService(store)
 	updated, err := svc.RebindSnapshotLinks(context.Background(), "char-1", "snap-old", "snap-target")
 	if err != nil {
 		t.Fatalf("RebindSnapshotLinks failed: %v", err)
@@ -482,10 +493,31 @@ func TestRebindSnapshotLinks(t *testing.T) {
 		t.Fatalf("expected chained originalSnapshotID preserved, got %q", l2.OriginalSnapshotID)
 	}
 
-	// No-op when source == target.
+	// No-op when source == target or characterID is empty.
 	noopCount, err := svc.RebindSnapshotLinks(context.Background(), "char-1", "snap-target", "snap-target")
 	if err != nil || noopCount != 0 {
 		t.Fatalf("expected no-op (0, nil), got (%d, %v)", noopCount, err)
+	}
+	emptyCharCount, err := svc.RebindSnapshotLinks(context.Background(), "", "snap-target", "snap-next")
+	if err != nil || emptyCharCount != 0 {
+		t.Fatalf("expected empty characterID no-op (0, nil), got (%d, %v)", emptyCharCount, err)
+	}
+
+	// Stale snapshotIds entry where char-1's link points elsewhere (or is missing) must be skipped, not fabricated/clobbered.
+	store.docs["agg-stale"] = domain.Aggregate{
+		ID:          "agg-stale",
+		ActivityID:  "act-stale",
+		SnapshotIDs: []string{"snap-stale"},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			"char-1": {CharacterID: "char-1", SnapshotID: "snap-keep"},
+		},
+	}
+	staleCount, err := svc.RebindSnapshotLinks(context.Background(), "char-1", "snap-stale", "snap-new")
+	if err != nil || staleCount != 0 {
+		t.Fatalf("expected stale link skipped (0, nil), got (%d, %v)", staleCount, err)
+	}
+	if store.docs["agg-stale"].SnapshotLinks["char-1"].SnapshotID != "snap-keep" {
+		t.Fatalf("expected char-1 link untouched, got %+v", store.docs["agg-stale"].SnapshotLinks["char-1"])
 	}
 }
 
@@ -508,7 +540,7 @@ func TestRemoveSnapshotLinks(t *testing.T) {
 		},
 	}
 
-	svc := NewService(store)
+	svc := newTestService(store)
 	if err := svc.RemoveSnapshotLinks(context.Background(), "snap-1"); err != nil {
 		t.Fatalf("RemoveSnapshotLinks failed: %v", err)
 	}
@@ -555,7 +587,7 @@ func TestRemoveSession(t *testing.T) {
 		},
 	}
 
-	svc := NewService(store)
+	svc := newTestService(store)
 	siblings, err := svc.RemoveSession(context.Background(), "sess-1")
 	if err != nil {
 		t.Fatalf("RemoveSession failed: %v", err)
@@ -586,7 +618,7 @@ func TestStampSnapshotLinkParticipants(t *testing.T) {
 			"char-1": {CharacterID: "char-1", SnapshotID: "snap-1"},
 		},
 	}
-	svc := NewService(store)
+	svc := newTestService(store)
 	err := svc.StampSnapshotLinkParticipants(context.Background(), "agg-1", map[string]domain.SnapshotLinkParticipant{
 		"char-1": {
 			UserID:         "u-1",
@@ -615,24 +647,40 @@ func TestBackfillAggregateData(t *testing.T) {
 	store.docs["agg-empty"] = domain.Aggregate{
 		ID: "agg-empty",
 	}
+	store.docs["agg-deleted"] = domain.Aggregate{
+		ID: "agg-deleted",
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			"char-3": {CharacterID: "char-3", SessionID: "sess-3"},
+		},
+	}
 	store.docs["agg-fail"] = domain.Aggregate{
 		ID: "agg-fail",
 		SnapshotLinks: map[string]domain.SnapshotLink{
 			"char-2": {CharacterID: "char-2", SessionID: "sess-2"},
 		},
 	}
+	store.failIDs["agg-deleted"] = ErrNotFound
 	store.failIDs["agg-fail"] = errors.New("write error")
 
-	svc := NewService(store)
-	res, err := svc.BackfillAggregateData(context.Background())
+	ctx := clog.NewContext(context.Background())
+	svc := newTestService(store)
+	res, err := svc.BackfillAggregateData(ctx)
 	if err != nil {
 		t.Fatalf("BackfillAggregateData failed: %v", err)
 	}
-	if res.Total != 3 || res.Updated != 1 || res.Failed != 1 {
+	if res.Total != 4 || res.Updated != 1 || res.Failed != 1 {
 		t.Fatalf("unexpected BackfillResult: %+v", res)
 	}
 	okDoc := store.docs["agg-ok"]
 	if !slices.Equal(okDoc.SessionIDs, []string{"sess-1"}) || !slices.Equal(okDoc.SnapshotIDs, []string{"snap-1"}) || !slices.Equal(okDoc.CharacterIDs, []string{"char-1"}) {
 		t.Fatalf("expected backfilled membership arrays, got sessions=%v snaps=%v chars=%v", okDoc.SessionIDs, okDoc.SnapshotIDs, okDoc.CharacterIDs)
+	}
+	bag := clog.BagFromContext(ctx)
+	if bag == nil || !bag.HasWarning() {
+		t.Fatalf("expected parent bag HasWarning()=true on partial backfill failure")
+	}
+	rendered := fmt.Sprint(bag.Attrs())
+	if !strings.Contains(rendered, "agg-fail") || !strings.Contains(rendered, "write error") {
+		t.Fatalf("expected LoopRollup attrs to include failing aggregateId and error, got: %s", rendered)
 	}
 }

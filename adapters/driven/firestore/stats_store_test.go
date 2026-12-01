@@ -364,7 +364,7 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	}
 
 	// Verify end-to-end GetBestPerformingLoadouts handles nil PlayerStats without panicking and does NOT count nil Standing as a win.
-	aggSvc := coreaggregate.NewService(aggStore)
+	aggSvc := coreaggregate.NewService(aggStore, aggStore, aggStore, aggStore)
 	snapSvc := snapshot.NewService(db, nil, nil, aggSvc)
 	statsSvc := stats.NewService(db, store, aggStore, snapSvc, nil, nil)
 

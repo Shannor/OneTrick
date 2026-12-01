@@ -292,14 +292,38 @@ func (a Aggregate) RemoveSnapshot(snapshotID string) SnapshotRemovalPlan {
 type SnapshotRebindPlan struct {
 	SnapshotIDs []string
 	UpdatedLink SnapshotLink
+	Changed     bool
 }
 
 func (a Aggregate) RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID string) SnapshotRebindPlan {
+	if characterID == "" || sourceSnapshotID == "" || targetSnapshotID == "" || sourceSnapshotID == targetSnapshotID {
+		return SnapshotRebindPlan{}
+	}
+	existingLink, exists := a.SnapshotLinks[characterID]
+	if !exists || existingLink.SnapshotID != sourceSnapshotID {
+		return SnapshotRebindPlan{}
+	}
+
+	sourceStillLinkedElsewhere := false
+	for cid, link := range a.SnapshotLinks {
+		if cid != characterID && link.SnapshotID == sourceSnapshotID {
+			sourceStillLinkedElsewhere = true
+			break
+		}
+	}
+
 	dedup := make([]string, 0, len(a.SnapshotIDs)+1)
 	seenTarget := false
+	seenSource := false
 	for _, id := range a.SnapshotIDs {
-		if id == "" || id == sourceSnapshotID {
+		if id == "" {
 			continue
+		}
+		if id == sourceSnapshotID {
+			if !sourceStillLinkedElsewhere || seenSource {
+				continue
+			}
+			seenSource = true
 		}
 		if id == targetSnapshotID {
 			if seenTarget {
@@ -309,11 +333,11 @@ func (a Aggregate) RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotI
 		}
 		dedup = append(dedup, id)
 	}
-	if !seenTarget && targetSnapshotID != "" {
+	if !seenTarget {
 		dedup = append(dedup, targetSnapshotID)
 	}
 
-	updatedLink := a.SnapshotLinks[characterID]
+	updatedLink := existingLink
 	if updatedLink.CharacterID == "" {
 		updatedLink.CharacterID = characterID
 	}
@@ -326,5 +350,6 @@ func (a Aggregate) RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotI
 	return SnapshotRebindPlan{
 		SnapshotIDs: dedup,
 		UpdatedLink: updatedLink,
+		Changed:     true,
 	}
 }

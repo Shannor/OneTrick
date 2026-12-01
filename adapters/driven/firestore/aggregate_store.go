@@ -24,7 +24,10 @@ type AggregateStore struct {
 }
 
 var (
-	_ coreaggregate.Store        = (*AggregateStore)(nil)
+	_ coreaggregate.Reader         = (*AggregateStore)(nil)
+	_ coreaggregate.ActivityWriter = (*AggregateStore)(nil)
+	_ coreaggregate.LinkMutator    = (*AggregateStore)(nil)
+	_ coreaggregate.BackfillStore  = (*AggregateStore)(nil)
 	_ coreactivity.AggregateReader = (*AggregateStore)(nil)
 )
 
@@ -186,6 +189,7 @@ func (s *AggregateStore) GetByActivityID(ctx context.Context, activityID string)
 		Where("activityId", "==", activityID).
 		Limit(1).
 		Documents(ctx)
+	defer iter.Stop()
 	for {
 		doc, err := iter.Next()
 		if errors.Is(err, iterator.Done) {
@@ -364,33 +368,55 @@ func (s *AggregateStore) RebindSnapshotLink(
 	ctx context.Context,
 	aggregateID string,
 	characterID string,
-	snapshotIDs []string,
-	updatedLink domain.SnapshotLink,
-) error {
-	if s.db == nil || aggregateID == "" || characterID == "" {
-		return nil
+	sourceSnapshotID string,
+	targetSnapshotID string,
+) (bool, error) {
+	if s.db == nil || aggregateID == "" || characterID == "" || sourceSnapshotID == "" || targetSnapshotID == "" || sourceSnapshotID == targetSnapshotID {
+		return false, nil
 	}
-	ids := snapshotIDs
-	if ids == nil {
-		ids = []string{}
-	}
-	updates := []firestore.Update{
-		{
-			Path:  "snapshotIds",
-			Value: ids,
-		},
-		{
-			FieldPath: firestore.FieldPath{"snapshotLinks", characterID},
-			Value:     toSnapshotLinkDoc(updatedLink),
-		},
-	}
-	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
-		if status.Code(err) == codes.NotFound {
-			return domain.ErrAggregateNotFound
+	docRef := s.db.Collection(aggregatesCollection).Doc(aggregateID)
+	var changed bool
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		changed = false
+		doc, err := tx.Get(docRef)
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return domain.ErrAggregateNotFound
+			}
+			return err
 		}
-		return err
+		agg, err := decodeAggregateDoc(doc)
+		if err != nil {
+			return err
+		}
+		plan := agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
+		if !plan.Changed {
+			return nil
+		}
+		ids := plan.SnapshotIDs
+		if ids == nil {
+			ids = []string{}
+		}
+		updates := []firestore.Update{
+			{
+				Path:  "snapshotIds",
+				Value: ids,
+			},
+			{
+				FieldPath: firestore.FieldPath{"snapshotLinks", characterID},
+				Value:     toSnapshotLinkDoc(plan.UpdatedLink),
+			},
+		}
+		if err := tx.Update(docRef, updates); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	if err != nil {
+		return false, err
 	}
-	return nil
+	return changed, nil
 }
 
 func (s *AggregateStore) DetachSnapshot(
@@ -555,21 +581,35 @@ func (s *AggregateStore) BackfillMembershipIDs(
 	if s.db == nil || aggregateID == "" {
 		return nil
 	}
-	updates := make(map[string]any, 3)
+	updates := make([]firestore.Update, 0, 3)
 	if len(sessionIDs) > 0 {
-		updates["sessionIds"] = firestore.ArrayUnion(toAnySlice(sessionIDs)...)
+		updates = append(updates, firestore.Update{
+			Path:  "sessionIds",
+			Value: firestore.ArrayUnion(toAnySlice(sessionIDs)...),
+		})
 	}
 	if len(snapshotIDs) > 0 {
-		updates["snapshotIds"] = firestore.ArrayUnion(toAnySlice(snapshotIDs)...)
+		updates = append(updates, firestore.Update{
+			Path:  "snapshotIds",
+			Value: firestore.ArrayUnion(toAnySlice(snapshotIDs)...),
+		})
 	}
 	if len(characterIDs) > 0 {
-		updates["characterIds"] = firestore.ArrayUnion(toAnySlice(characterIDs)...)
+		updates = append(updates, firestore.Update{
+			Path:  "characterIds",
+			Value: firestore.ArrayUnion(toAnySlice(characterIDs)...),
+		})
 	}
 	if len(updates) == 0 {
 		return nil
 	}
-	_, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Set(ctx, updates, firestore.MergeAll)
-	return err
+	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
+		if status.Code(err) == codes.NotFound {
+			return domain.ErrAggregateNotFound
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *AggregateStore) Delete(ctx context.Context, aggregateID string) error {
@@ -615,13 +655,25 @@ func toAggregateDoc(agg domain.Aggregate) aggregateDoc {
 	for charID, perf := range agg.Performance {
 		perfs[charID] = toInstancePerformanceDoc(perf)
 	}
+	characterIDs := agg.CharacterIDs
+	if characterIDs == nil {
+		characterIDs = []string{}
+	}
+	sessionIDs := agg.SessionIDs
+	if sessionIDs == nil {
+		sessionIDs = []string{}
+	}
+	snapshotIDs := agg.SnapshotIDs
+	if snapshotIDs == nil {
+		snapshotIDs = []string{}
+	}
 	return aggregateDoc{
 		ID:              agg.ID,
 		ActivityID:      agg.ActivityID,
 		ActivityHistory: toActivityHistoryDoc(agg.ActivityDetails),
-		CharacterIDs:    agg.CharacterIDs,
-		SessionIDs:      agg.SessionIDs,
-		SnapshotIDs:     agg.SnapshotIDs,
+		CharacterIDs:    characterIDs,
+		SessionIDs:      sessionIDs,
+		SnapshotIDs:     snapshotIDs,
 		SnapshotLinks:   links,
 		Performance:     perfs,
 		CreatedAt:       agg.CreatedAt,
@@ -801,11 +853,7 @@ func fromStatValuePairDocPtr(raw *statsValuePairDoc) domain.StatValuePair {
 	if raw == nil {
 		return domain.StatValuePair{}
 	}
-	return domain.StatValuePair{
-		Value:        ptr.Deref(raw.Value),
-		DisplayValue: ptr.Deref(raw.DisplayValue),
-		Present:      true,
-	}
+	return fromStatValuePairDocVal(*raw)
 }
 
 func toStatValuePairDocVal(p domain.StatValuePair) statsValuePairDoc {

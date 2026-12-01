@@ -257,7 +257,7 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 
 	userStore := NewUserStore(db)
 	userSvc := coreuser.NewService(userStore, nil, nil)
-	aggSvc := coreaggregate.NewService(aggStore)
+	aggSvc := coreaggregate.NewService(aggStore, aggStore, aggStore, aggStore)
 	snapSvc := snapshot.NewService(db, userSvc, nil, aggSvc)
 	store := NewTelemetryMatchStore(db)
 	svc := coretelemetry.NewService(userStore, telemetrydriven.NewSnapshotReader(snapSvc), store)

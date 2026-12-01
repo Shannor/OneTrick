@@ -289,7 +289,7 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 	bw.End()
 
 	aggStore := NewAggregateStore(db)
-	aggSvc := coreaggregate.NewService(aggStore)
+	aggSvc := coreaggregate.NewService(aggStore, aggStore, aggStore, aggStore)
 	snapSvc := snapshot.NewService(db, nil, nil, aggSvc)
 	store := NewStatsStore(db)
 	statsSvc := stats.NewService(db, store, aggStore, snapSvc, nil, nil)
