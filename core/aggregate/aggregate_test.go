@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
 	"oneTrick/utils"
 	"slices"
 	"strings"
@@ -113,7 +114,7 @@ func (m *memStore) ListBySnapshotID(_ context.Context, snapshotID string, gameMo
 		if !slices.Contains(doc.SnapshotIDs, snapshotID) {
 			continue
 		}
-		if gameMode != "" && gameMode != "all" && doc.ActivityDetails.EstimatedGameMode != gameMode {
+		if gameMode != "" && gameMode != gamemode.All && doc.ActivityDetails.EstimatedGameMode != gameMode {
 			continue
 		}
 		out = append(out, cloneAggregate(doc))
@@ -682,5 +683,45 @@ func TestBackfillAggregateData(t *testing.T) {
 	rendered := fmt.Sprint(bag.Attrs())
 	if !strings.Contains(rendered, "agg-fail") || !strings.Contains(rendered, "write error") {
 		t.Fatalf("expected LoopRollup attrs to include failing aggregateId and error, got: %s", rendered)
+	}
+}
+
+func TestListBySnapshotID_GameModeAllFilter(t *testing.T) {
+	store := newMemStore()
+	store.docs["agg-1"] = domain.Aggregate{
+		ID:              "agg-1",
+		SnapshotIDs:     []string{"snap-1"},
+		ActivityDetails: domain.ActivityInfo{EstimatedGameMode: gamemode.QuickPlay},
+	}
+	store.docs["agg-2"] = domain.Aggregate{
+		ID:              "agg-2",
+		SnapshotIDs:     []string{"snap-1"},
+		ActivityDetails: domain.ActivityInfo{EstimatedGameMode: gamemode.Trials},
+	}
+
+	svc := newTestService(store)
+
+	allCtx := clog.NewContext(context.Background())
+	allAggs, err := svc.ListBySnapshotID(allCtx, "snap-1", gamemode.All)
+	if err != nil {
+		t.Fatalf("ListBySnapshotID(allGameModes) failed: %v", err)
+	}
+	if len(allAggs) != 2 {
+		t.Fatalf("expected 2 aggregates for gamemode.All, got %d", len(allAggs))
+	}
+	if strings.Contains(fmt.Sprint(clog.BagFromContext(allCtx).Attrs()), "gameMode") {
+		t.Fatalf("expected gamemode.All not to log a gameMode filter field")
+	}
+
+	trialsCtx := clog.NewContext(context.Background())
+	trialsAggs, err := svc.ListBySnapshotID(trialsCtx, "snap-1", gamemode.Trials)
+	if err != nil {
+		t.Fatalf("ListBySnapshotID(trials) failed: %v", err)
+	}
+	if len(trialsAggs) != 1 || trialsAggs[0].ID != "agg-2" {
+		t.Fatalf("expected [agg-2] for gamemode.Trials, got %+v", trialsAggs)
+	}
+	if !strings.Contains(fmt.Sprint(clog.BagFromContext(trialsCtx).Attrs()), gamemode.Trials) {
+		t.Fatalf("expected specific gameMode to be logged")
 	}
 }

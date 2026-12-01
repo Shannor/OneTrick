@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"maps"
 	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
 	"oneTrick/set"
 	"oneTrick/utils"
 	"slices"
@@ -127,7 +128,7 @@ func (s *service) ListBySnapshotID(ctx context.Context, snapshotID string, gameM
 		return nil, fmt.Errorf("snapshotID is required")
 	}
 	clog.WithGroupField(ctx, "aggregateService.listBySnapshotId", "snapshotId", snapshotID)
-	if gameMode != "" && gameMode != "all" {
+	if gameMode != "" && gameMode != gamemode.All {
 		clog.WithGroupField(ctx, "aggregateService.listBySnapshotId", "gameMode", gameMode)
 	}
 	aggs, err := s.reader.ListBySnapshotID(ctx, snapshotID, gameMode)

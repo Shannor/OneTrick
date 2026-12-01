@@ -6,6 +6,7 @@ import (
 	coreactivity "oneTrick/core/activity"
 	coreaggregate "oneTrick/core/aggregate"
 	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
 	"oneTrick/ptr"
 	"oneTrick/utils"
 	"slices"
@@ -283,7 +284,7 @@ func (s *AggregateStore) ListBySnapshotID(ctx context.Context, snapshotID string
 	}
 	q := s.db.Collection(aggregatesCollection).
 		Where("snapshotIds", "array-contains", snapshotID)
-	if gameMode != "" && gameMode != "all" {
+	if gameMode != "" && gameMode != gamemode.All {
 		q = q.Where("activityHistory.estimatedGameMode", "==", gameMode)
 	}
 	docs, err := q.Documents(ctx).GetAll()
@@ -298,7 +299,7 @@ func (s *AggregateStore) ListByGameMode(ctx context.Context, gameMode string, li
 		return []domain.Aggregate{}, nil
 	}
 	q := s.db.Collection(aggregatesCollection).Query
-	if gameMode != "" && gameMode != "all" {
+	if gameMode != "" && gameMode != gamemode.All {
 		q = q.Where("activityHistory.estimatedGameMode", "==", gameMode)
 	}
 	if limit > 0 {

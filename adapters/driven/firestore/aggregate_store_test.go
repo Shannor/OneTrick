@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
 	"os"
 	"reflect"
 	"slices"
@@ -304,7 +305,11 @@ func TestFirestoreEmulatorAggregateStore(t *testing.T) {
 	if err != nil || len(bySnapControl) != 1 {
 		t.Fatalf("ListBySnapshotID(control) expected 1, got %d err=%v", len(bySnapControl), err)
 	}
-	bySnapTrials, err := store.ListBySnapshotID(ctx, snap1, "trials")
+	bySnapAll, err := store.ListBySnapshotID(ctx, snap1, gamemode.All)
+	if err != nil || len(bySnapAll) != 1 {
+		t.Fatalf("ListBySnapshotID(allGameModes) expected 1, got %d err=%v", len(bySnapAll), err)
+	}
+	bySnapTrials, err := store.ListBySnapshotID(ctx, snap1, gamemode.Trials)
 	if err != nil || len(bySnapTrials) != 0 {
 		t.Fatalf("ListBySnapshotID(trials) expected 0, got %d err=%v", len(bySnapTrials), err)
 	}
@@ -504,12 +509,12 @@ func TestFirestoreEmulatorAggregateStore(t *testing.T) {
 	if len(byModeLimited) != 3 {
 		t.Fatalf("ListByGameMode(%s, 3) expected 3, got %d", uniqueMode, len(byModeLimited))
 	}
-	byModeUnfiltered, err := store.ListByGameMode(ctx, "all", 0)
+	byModeUnfiltered, err := store.ListByGameMode(ctx, gamemode.All, 0)
 	if err != nil {
-		t.Fatalf("ListByGameMode(all, 0) failed: %v", err)
+		t.Fatalf("ListByGameMode(allGameModes, 0) failed: %v", err)
 	}
 	if !slices.ContainsFunc(byModeUnfiltered, func(a domain.Aggregate) bool { return a.ID == created.ID }) {
-		t.Fatalf("expected ListByGameMode(all) to include %s", created.ID)
+		t.Fatalf("expected ListByGameMode(allGameModes) to include %s", created.ID)
 	}
 
 	// 12. Raw Firestore doc with {"standing": {"value": null}} must decode Present: false (not a win).
