@@ -1,0 +1,1079 @@
+package firestore
+
+import (
+	"context"
+	"errors"
+	coreactivity "oneTrick/core/activity"
+	coreaggregate "oneTrick/core/aggregate"
+	"oneTrick/core/domain"
+	"oneTrick/ptr"
+	"oneTrick/utils"
+	"slices"
+
+	"cloud.google.com/go/firestore"
+	"google.golang.org/api/iterator"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"time"
+)
+
+const aggregateInBatchLimit = 30
+
+type AggregateStore struct {
+	db *firestore.Client
+}
+
+var (
+	_ coreaggregate.Store        = (*AggregateStore)(nil)
+	_ coreactivity.AggregateReader = (*AggregateStore)(nil)
+)
+
+func NewAggregateStore(db *firestore.Client) *AggregateStore {
+	return &AggregateStore{db: db}
+}
+
+// aggregateDoc preserves the exact Firestore wire schema (notably "activityHistory",
+// "fireTeamId", "itemProperties", "baseItemInfo", "damageInfo", and stamped participant
+// metadata keys on snapshotLinks).
+type aggregateDoc struct {
+	ID              string                            `firestore:"id"`
+	ActivityID      string                            `firestore:"activityId"`
+	ActivityHistory activityHistoryDoc                `firestore:"activityHistory"`
+	CharacterIDs    []string                          `firestore:"characterIds"`
+	SessionIDs      []string                          `firestore:"sessionIds"`
+	SnapshotIDs     []string                          `firestore:"snapshotIds"`
+	SnapshotLinks   map[string]snapshotLinkDoc        `firestore:"snapshotLinks"`
+	Performance     map[string]instancePerformanceDoc `firestore:"performance"`
+	CreatedAt       time.Time                         `firestore:"createdAt"`
+}
+
+type activityHistoryDoc struct {
+	Activity          string    `firestore:"activity"`
+	ActivityHash      int64     `firestore:"activityHash"`
+	ActivityIcon      string    `firestore:"activityIcon"`
+	Description       string    `firestore:"description"`
+	EstimatedGameMode *string   `firestore:"estimatedGameMode,omitempty"`
+	ImageURL          string    `firestore:"imageUrl"`
+	InstanceID        string    `firestore:"instanceId"`
+	IsPrivate         *bool     `firestore:"isPrivate"`
+	Location          string    `firestore:"location"`
+	Mode              *string   `firestore:"mode"`
+	Period            time.Time `firestore:"period"`
+	ReferenceID       int64     `firestore:"referenceId"`
+}
+
+type snapshotLinkDoc struct {
+	CharacterID        string    `firestore:"characterId"`
+	SnapshotID         *string   `firestore:"snapshotId,omitempty"`
+	OriginalSnapshotID *string   `firestore:"originalSnapshotId,omitempty"`
+	SessionID          *string   `firestore:"sessionId,omitempty"`
+	ConfidenceLevel    string    `firestore:"confidenceLevel"`
+	ConfidenceSource   string    `firestore:"confidenceSource"`
+	CreatedAt          time.Time `firestore:"createdAt"`
+	UserID             *string   `firestore:"userId,omitempty"`
+	DisplayName        *string   `firestore:"displayName,omitempty"`
+	CharacterClass     *string   `firestore:"characterClass,omitempty"`
+	EmblemURL          *string   `firestore:"emblemUrl,omitempty"`
+}
+
+type instancePerformanceDoc struct {
+	PlayerStats playerStatsDoc                    `firestore:"playerStats"`
+	Weapons     map[string]weaponInstanceMetricsDoc `firestore:"weapons"`
+	Extra       *map[string]uniqueStatValueDoc    `firestore:"extra,omitempty"`
+}
+
+type playerStatsDoc struct {
+	Assists    *statsValuePairDoc `firestore:"assists"`
+	Deaths     *statsValuePairDoc `firestore:"deaths"`
+	FireTeamID *statsValuePairDoc `firestore:"fireTeamId"`
+	KD         *statsValuePairDoc `firestore:"kd"`
+	KDA        *statsValuePairDoc `firestore:"kda"`
+	Kills      *statsValuePairDoc `firestore:"kills"`
+	Standing   *statsValuePairDoc `firestore:"standing"`
+	Team       *statsValuePairDoc `firestore:"team"`
+	TimePlayed *statsValuePairDoc `firestore:"timePlayed"`
+}
+
+type statsValuePairDoc struct {
+	DisplayValue *string  `firestore:"displayValue"`
+	Value        *float64 `firestore:"value"`
+}
+
+type uniqueStatValueDoc struct {
+	ActivityID *int64             `firestore:"activityId"`
+	Basic      statsValuePairDoc  `firestore:"basic"`
+	Name       *string            `firestore:"name"`
+	PGA        *statsValuePairDoc `firestore:"pga"`
+	Weighted   *statsValuePairDoc `firestore:"weighted"`
+}
+
+type weaponInstanceMetricsDoc struct {
+	BucketHash          *int64                         `firestore:"bucketHash,omitempty"`
+	Display             *weaponDisplayDoc              `firestore:"display"`
+	ItemTypeDisplayName *string                        `firestore:"itemTypeDisplayName,omitempty"`
+	ItemProperties      *itemPropertiesDoc             `firestore:"itemProperties"`
+	ReferenceID         *int64                         `firestore:"referenceId"`
+	Stats               *map[string]uniqueStatValueDoc `firestore:"stats,omitempty"`
+}
+
+type weaponDisplayDoc struct {
+	Description string  `firestore:"description"`
+	HasIcon     bool    `firestore:"hasIcon"`
+	Icon        *string `firestore:"icon"`
+	Name        string  `firestore:"name"`
+}
+
+type itemPropertiesDoc struct {
+	BaseItemInfo baseItemInfoDoc       `firestore:"baseItemInfo"`
+	CharacterID  *string               `firestore:"characterId"`
+	Perks        []perkDoc             `firestore:"perks"`
+	Sockets      *[]socketDoc          `firestore:"sockets,omitempty"`
+	Stats        map[string]gunStatDoc `firestore:"stats"`
+}
+
+type baseItemInfoDoc struct {
+	BucketHash                 int64            `firestore:"bucketHash"`
+	DamageInfo                 *damageInfoDoc   `firestore:"damageInfo"`
+	EquipableItemSetHash       *int64           `firestore:"equipableItemSetHash,omitempty"`
+	Icon                       *string          `firestore:"icon"`
+	InstanceID                 string           `firestore:"instanceId"`
+	ItemHash                   int64            `firestore:"itemHash"`
+	ItemTypeAndTierDisplayName string           `firestore:"itemTypeAndTierDisplayName"`
+	ItemTypeDisplayName        string           `firestore:"itemTypeDisplayName"`
+	Name                       string           `firestore:"name"`
+	StyleBasicInfo             *baseItemInfoDoc `firestore:"styleBasicInfo"`
+	TierType                   int32            `firestore:"tierType"`
+	TierTypeName               string           `firestore:"tierTypeName"`
+}
+
+type damageInfoDoc struct {
+	Color           colorDoc `firestore:"color"`
+	DamageIcon      string   `firestore:"damageIcon"`
+	DamageType      string   `firestore:"damageType"`
+	TransparentIcon string   `firestore:"transparentIcon"`
+}
+
+type perkDoc struct {
+	Description *string `firestore:"description"`
+	Hash        int64   `firestore:"hash"`
+	IconPath    *string `firestore:"iconPath"`
+	Name        string  `firestore:"name"`
+}
+
+type gunStatDoc struct {
+	Description string `firestore:"description"`
+	Hash        int64  `firestore:"hash"`
+	Name        string `firestore:"name"`
+	Value       int64  `firestore:"value"`
+}
+
+type socketDoc struct {
+	Description               string  `firestore:"description"`
+	Icon                      *string `firestore:"icon"`
+	IsEnabled                 *bool   `firestore:"isEnabled"`
+	IsVisible                 *bool   `firestore:"isVisible"`
+	ItemTypeDisplayName       *string `firestore:"itemTypeDisplayName"`
+	ItemTypeTieredDisplayName *string `firestore:"itemTypeTieredDisplayName"`
+	Name                      string  `firestore:"name"`
+	PlugHash                  int     `firestore:"plugHash"`
+}
+
+func (s *AggregateStore) GetByActivityID(ctx context.Context, activityID string) (domain.Aggregate, bool, error) {
+	if s.db == nil || activityID == "" {
+		return domain.Aggregate{}, false, nil
+	}
+	iter := s.db.Collection(aggregatesCollection).
+		Where("activityId", "==", activityID).
+		Limit(1).
+		Documents(ctx)
+	for {
+		doc, err := iter.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			return domain.Aggregate{}, false, err
+		}
+		agg, err := decodeAggregateDoc(doc)
+		if err != nil {
+			return domain.Aggregate{}, false, err
+		}
+		return agg, true, nil
+	}
+	return domain.Aggregate{}, false, nil
+}
+
+func (s *AggregateStore) GetByActivityIDs(ctx context.Context, activityIDs []string) ([]domain.Aggregate, error) {
+	uniqueIDs := utils.UniqueNonZero(activityIDs)
+	if s.db == nil || len(uniqueIDs) == 0 {
+		return []domain.Aggregate{}, nil
+	}
+	results := make([]domain.Aggregate, 0, len(uniqueIDs))
+	col := s.db.Collection(aggregatesCollection)
+	for _, chunk := range utils.Chunk(uniqueIDs, aggregateInBatchLimit) {
+		docs, err := col.Where("activityId", "in", chunk).Documents(ctx).GetAll()
+		if err != nil {
+			return nil, err
+		}
+		decoded, err := decodeAggregateDocs(docs)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, decoded...)
+	}
+	return results, nil
+}
+
+func (s *AggregateStore) ListByIDs(ctx context.Context, ids []string) ([]domain.Aggregate, error) {
+	uniqueIDs := utils.UniqueNonZero(ids)
+	if s.db == nil || len(uniqueIDs) == 0 {
+		return []domain.Aggregate{}, nil
+	}
+	col := s.db.Collection(aggregatesCollection)
+	results := make([]domain.Aggregate, 0, len(uniqueIDs))
+	for _, chunk := range utils.Chunk(uniqueIDs, aggregateInBatchLimit) {
+		refs := make([]*firestore.DocumentRef, len(chunk))
+		for i, id := range chunk {
+			refs[i] = col.Doc(id)
+		}
+		docs, err := s.db.GetAll(ctx, refs)
+		if err != nil {
+			return nil, err
+		}
+		decoded, err := decodeAggregateDocs(docs)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, decoded...)
+	}
+	return results, nil
+}
+
+func (s *AggregateStore) ListAll(ctx context.Context) ([]domain.Aggregate, error) {
+	if s.db == nil {
+		return []domain.Aggregate{}, nil
+	}
+	docs, err := s.db.Collection(aggregatesCollection).Documents(ctx).GetAll()
+	if err != nil {
+		return nil, err
+	}
+	return decodeAggregateDocs(docs)
+}
+
+func (s *AggregateStore) ListBySessionID(ctx context.Context, sessionID string) ([]domain.Aggregate, error) {
+	if s.db == nil || sessionID == "" {
+		return []domain.Aggregate{}, nil
+	}
+	docs, err := s.db.Collection(aggregatesCollection).
+		Where("sessionIds", "array-contains", sessionID).
+		Documents(ctx).GetAll()
+	if err != nil {
+		return nil, err
+	}
+	return decodeAggregateDocs(docs)
+}
+
+func (s *AggregateStore) ListBySnapshotID(ctx context.Context, snapshotID string, gameMode string) ([]domain.Aggregate, error) {
+	if s.db == nil || snapshotID == "" {
+		return []domain.Aggregate{}, nil
+	}
+	q := s.db.Collection(aggregatesCollection).
+		Where("snapshotIds", "array-contains", snapshotID)
+	if gameMode != "" && gameMode != "all" {
+		q = q.Where("activityHistory.estimatedGameMode", "==", gameMode)
+	}
+	docs, err := q.Documents(ctx).GetAll()
+	if err != nil {
+		return nil, err
+	}
+	return decodeAggregateDocs(docs)
+}
+
+func (s *AggregateStore) ListByGameMode(ctx context.Context, gameMode string, limit int) ([]domain.Aggregate, error) {
+	if s.db == nil {
+		return []domain.Aggregate{}, nil
+	}
+	q := s.db.Collection(aggregatesCollection).Query
+	if gameMode != "" && gameMode != "all" {
+		q = q.Where("activityHistory.estimatedGameMode", "==", gameMode)
+	}
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	docs, err := q.Documents(ctx).GetAll()
+	if err != nil {
+		return nil, err
+	}
+	return decodeAggregateDocs(docs)
+}
+
+func (s *AggregateStore) Create(ctx context.Context, agg domain.Aggregate) (domain.Aggregate, error) {
+	col := s.db.Collection(aggregatesCollection)
+	var ref *firestore.DocumentRef
+	if agg.ID != "" {
+		ref = col.Doc(agg.ID)
+	} else {
+		ref = col.NewDoc()
+		agg.ID = ref.ID
+	}
+	if _, err := ref.Set(ctx, toAggregateDoc(agg)); err != nil {
+		return domain.Aggregate{}, err
+	}
+	return agg, nil
+}
+
+func (s *AggregateStore) MergeSessionActivity(
+	ctx context.Context,
+	aggregateID string,
+	characterID string,
+	link domain.SnapshotLink,
+	perf domain.Performance,
+	sessionIDs, snapshotIDs, characterIDs []string,
+	estimatedGameMode string,
+) error {
+	if s.db == nil || aggregateID == "" {
+		return nil
+	}
+	updates := map[string]any{
+		"snapshotLinks": map[string]any{
+			characterID: toSnapshotLinkDoc(link),
+		},
+		"performance": map[string]any{
+			characterID: toInstancePerformanceDoc(perf),
+		},
+	}
+	if len(sessionIDs) > 0 {
+		updates["sessionIds"] = firestore.ArrayUnion(toAnySlice(sessionIDs)...)
+	}
+	if len(snapshotIDs) > 0 {
+		updates["snapshotIds"] = firestore.ArrayUnion(toAnySlice(snapshotIDs)...)
+	}
+	if len(characterIDs) > 0 {
+		updates["characterIds"] = firestore.ArrayUnion(toAnySlice(characterIDs)...)
+	}
+	if estimatedGameMode != "" {
+		updates["activityHistory"] = map[string]any{
+			"estimatedGameMode": estimatedGameMode,
+		}
+	}
+	_, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Set(ctx, updates, firestore.MergeAll)
+	return err
+}
+
+func (s *AggregateStore) RebindSnapshotLink(
+	ctx context.Context,
+	aggregateID string,
+	characterID string,
+	snapshotIDs []string,
+	updatedLink domain.SnapshotLink,
+) error {
+	if s.db == nil || aggregateID == "" || characterID == "" {
+		return nil
+	}
+	ids := snapshotIDs
+	if ids == nil {
+		ids = []string{}
+	}
+	updates := []firestore.Update{
+		{
+			Path:  "snapshotIds",
+			Value: ids,
+		},
+		{
+			FieldPath: firestore.FieldPath{"snapshotLinks", characterID},
+			Value:     toSnapshotLinkDoc(updatedLink),
+		},
+	}
+	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
+		if status.Code(err) == codes.NotFound {
+			return domain.ErrAggregateNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *AggregateStore) DetachSnapshot(
+	ctx context.Context,
+	aggregateID string,
+	snapshotID string,
+	clearSnapshotCharIDs, clearOriginalSnapshotCharIDs []string,
+) error {
+	if s.db == nil || aggregateID == "" {
+		return nil
+	}
+	updates := make([]firestore.Update, 0, 1+len(clearSnapshotCharIDs)+len(clearOriginalSnapshotCharIDs))
+	updates = append(updates, firestore.Update{
+		Path:  "snapshotIds",
+		Value: firestore.ArrayRemove(snapshotID),
+	})
+	for _, charID := range clearSnapshotCharIDs {
+		if charID == "" {
+			continue
+		}
+		updates = append(updates, firestore.Update{
+			FieldPath: firestore.FieldPath{"snapshotLinks", charID, "snapshotId"},
+			Value:     firestore.Delete,
+		})
+	}
+	for _, charID := range clearOriginalSnapshotCharIDs {
+		if charID == "" {
+			continue
+		}
+		updates = append(updates, firestore.Update{
+			FieldPath: firestore.FieldPath{"snapshotLinks", charID, "originalSnapshotId"},
+			Value:     firestore.Delete,
+		})
+	}
+	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
+		if status.Code(err) == codes.NotFound {
+			return domain.ErrAggregateNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *AggregateStore) DetachSession(
+	ctx context.Context,
+	aggregateID string,
+	sessionID string,
+	clearSessionCharIDs, removeCharIDs []string,
+) error {
+	if s.db == nil || aggregateID == "" {
+		return nil
+	}
+	nonEmptyRemove := make([]string, 0, len(removeCharIDs))
+	for _, charID := range removeCharIDs {
+		if charID != "" {
+			nonEmptyRemove = append(nonEmptyRemove, charID)
+		}
+	}
+
+	updates := make([]firestore.Update, 0, 2+len(clearSessionCharIDs)+2*len(nonEmptyRemove))
+	updates = append(updates, firestore.Update{
+		Path:  "sessionIds",
+		Value: firestore.ArrayRemove(sessionID),
+	})
+	for _, charID := range clearSessionCharIDs {
+		if charID == "" {
+			continue
+		}
+		updates = append(updates, firestore.Update{
+			FieldPath: firestore.FieldPath{"snapshotLinks", charID, "sessionId"},
+			Value:     firestore.Delete,
+		})
+	}
+	if len(nonEmptyRemove) > 0 {
+		updates = append(updates, firestore.Update{
+			Path:  "characterIds",
+			Value: firestore.ArrayRemove(toAnySlice(nonEmptyRemove)...),
+		})
+		for _, charID := range nonEmptyRemove {
+			updates = append(updates,
+				firestore.Update{
+					FieldPath: firestore.FieldPath{"snapshotLinks", charID},
+					Value:     firestore.Delete,
+				},
+				firestore.Update{
+					FieldPath: firestore.FieldPath{"performance", charID},
+					Value:     firestore.Delete,
+				},
+			)
+		}
+	}
+	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
+		if status.Code(err) == codes.NotFound {
+			return domain.ErrAggregateNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *AggregateStore) StampSnapshotLinkParticipants(
+	ctx context.Context,
+	aggregateID string,
+	participants map[string]domain.SnapshotLinkParticipant,
+) error {
+	if s.db == nil || aggregateID == "" || len(participants) == 0 {
+		return nil
+	}
+	charIDs := make([]string, 0, len(participants))
+	for charID := range participants {
+		if charID != "" {
+			charIDs = append(charIDs, charID)
+		}
+	}
+	slices.Sort(charIDs)
+
+	updates := make([]firestore.Update, 0, len(charIDs)*4)
+	for _, charID := range charIDs {
+		meta := participants[charID]
+		if meta.UserID != "" {
+			updates = append(updates, firestore.Update{
+				FieldPath: firestore.FieldPath{"snapshotLinks", charID, "userId"},
+				Value:     meta.UserID,
+			})
+		}
+		if meta.DisplayName != "" {
+			updates = append(updates, firestore.Update{
+				FieldPath: firestore.FieldPath{"snapshotLinks", charID, "displayName"},
+				Value:     meta.DisplayName,
+			})
+		}
+		if meta.CharacterClass != "" {
+			updates = append(updates, firestore.Update{
+				FieldPath: firestore.FieldPath{"snapshotLinks", charID, "characterClass"},
+				Value:     meta.CharacterClass,
+			})
+		}
+		if meta.EmblemURL != "" {
+			updates = append(updates, firestore.Update{
+				FieldPath: firestore.FieldPath{"snapshotLinks", charID, "emblemUrl"},
+				Value:     meta.EmblemURL,
+			})
+		}
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
+		if status.Code(err) == codes.NotFound {
+			return domain.ErrAggregateNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *AggregateStore) BackfillMembershipIDs(
+	ctx context.Context,
+	aggregateID string,
+	sessionIDs, snapshotIDs, characterIDs []string,
+) error {
+	if s.db == nil || aggregateID == "" {
+		return nil
+	}
+	updates := make(map[string]any, 3)
+	if len(sessionIDs) > 0 {
+		updates["sessionIds"] = firestore.ArrayUnion(toAnySlice(sessionIDs)...)
+	}
+	if len(snapshotIDs) > 0 {
+		updates["snapshotIds"] = firestore.ArrayUnion(toAnySlice(snapshotIDs)...)
+	}
+	if len(characterIDs) > 0 {
+		updates["characterIds"] = firestore.ArrayUnion(toAnySlice(characterIDs)...)
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	_, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Set(ctx, updates, firestore.MergeAll)
+	return err
+}
+
+func (s *AggregateStore) Delete(ctx context.Context, aggregateID string) error {
+	if s.db == nil || aggregateID == "" {
+		return nil
+	}
+	_, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Delete(ctx)
+	return err
+}
+
+func decodeAggregateDocs(docs []*firestore.DocumentSnapshot) ([]domain.Aggregate, error) {
+	results := make([]domain.Aggregate, 0, len(docs))
+	for _, doc := range docs {
+		if doc == nil || !doc.Exists() {
+			continue
+		}
+		agg, err := decodeAggregateDoc(doc)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, agg)
+	}
+	return results, nil
+}
+
+func decodeAggregateDoc(doc *firestore.DocumentSnapshot) (domain.Aggregate, error) {
+	var raw aggregateDoc
+	if err := doc.DataTo(&raw); err != nil {
+		return domain.Aggregate{}, err
+	}
+	if raw.ID == "" && doc.Ref != nil {
+		raw.ID = doc.Ref.ID
+	}
+	return fromAggregateDoc(raw), nil
+}
+
+func toAggregateDoc(agg domain.Aggregate) aggregateDoc {
+	links := make(map[string]snapshotLinkDoc, len(agg.SnapshotLinks))
+	for charID, link := range agg.SnapshotLinks {
+		links[charID] = toSnapshotLinkDoc(link)
+	}
+	perfs := make(map[string]instancePerformanceDoc, len(agg.Performance))
+	for charID, perf := range agg.Performance {
+		perfs[charID] = toInstancePerformanceDoc(perf)
+	}
+	return aggregateDoc{
+		ID:              agg.ID,
+		ActivityID:      agg.ActivityID,
+		ActivityHistory: toActivityHistoryDoc(agg.ActivityDetails),
+		CharacterIDs:    agg.CharacterIDs,
+		SessionIDs:      agg.SessionIDs,
+		SnapshotIDs:     agg.SnapshotIDs,
+		SnapshotLinks:   links,
+		Performance:     perfs,
+		CreatedAt:       agg.CreatedAt,
+	}
+}
+
+func fromAggregateDoc(raw aggregateDoc) domain.Aggregate {
+	links := make(map[string]domain.SnapshotLink, len(raw.SnapshotLinks))
+	for charID, link := range raw.SnapshotLinks {
+		links[charID] = fromSnapshotLinkDoc(link)
+	}
+	perfs := make(map[string]domain.Performance, len(raw.Performance))
+	for charID, perf := range raw.Performance {
+		perfs[charID] = fromInstancePerformanceDoc(perf)
+	}
+	return domain.Aggregate{
+		ID:              raw.ID,
+		ActivityID:      raw.ActivityID,
+		ActivityDetails: fromActivityHistoryDoc(raw.ActivityHistory),
+		CharacterIDs:    raw.CharacterIDs,
+		SessionIDs:      raw.SessionIDs,
+		SnapshotIDs:     raw.SnapshotIDs,
+		SnapshotLinks:   links,
+		Performance:     perfs,
+		CreatedAt:       raw.CreatedAt,
+	}
+}
+
+func toActivityHistoryDoc(info domain.ActivityInfo) activityHistoryDoc {
+	doc := activityHistoryDoc{
+		Activity:          info.Activity,
+		ActivityHash:      info.ActivityHash,
+		ActivityIcon:      info.ActivityIcon,
+		Description:       info.Description,
+		EstimatedGameMode: ptr.NonEmpty(info.EstimatedGameMode),
+		ImageURL:          info.ImageURL,
+		InstanceID:        info.InstanceID,
+		Location:          info.Location,
+		Mode:              ptr.NonEmpty(info.Mode),
+		Period:            info.Period,
+		ReferenceID:       info.ReferenceID,
+	}
+	if info.HasIsPrivate {
+		v := info.IsPrivate
+		doc.IsPrivate = &v
+	}
+	return doc
+}
+
+func fromActivityHistoryDoc(raw activityHistoryDoc) domain.ActivityInfo {
+	info := domain.ActivityInfo{
+		Activity:          raw.Activity,
+		ActivityHash:      raw.ActivityHash,
+		ActivityIcon:      raw.ActivityIcon,
+		Description:       raw.Description,
+		EstimatedGameMode: ptr.Deref(raw.EstimatedGameMode),
+		ImageURL:          raw.ImageURL,
+		InstanceID:        raw.InstanceID,
+		Location:          raw.Location,
+		Mode:              ptr.Deref(raw.Mode),
+		Period:            raw.Period,
+		ReferenceID:       raw.ReferenceID,
+	}
+	if raw.IsPrivate != nil {
+		info.IsPrivate = *raw.IsPrivate
+		info.HasIsPrivate = true
+	}
+	return info
+}
+
+func toSnapshotLinkDoc(link domain.SnapshotLink) snapshotLinkDoc {
+	return snapshotLinkDoc{
+		CharacterID:        link.CharacterID,
+		SnapshotID:         ptr.NonEmpty(link.SnapshotID),
+		OriginalSnapshotID: ptr.NonEmpty(link.OriginalSnapshotID),
+		SessionID:          ptr.NonEmpty(link.SessionID),
+		ConfidenceLevel:    string(link.ConfidenceLevel),
+		ConfidenceSource:   string(link.ConfidenceSource),
+		CreatedAt:          link.CreatedAt,
+		UserID:             ptr.NonEmpty(link.UserID),
+		DisplayName:        ptr.NonEmpty(link.DisplayName),
+		CharacterClass:     ptr.NonEmpty(link.CharacterClass),
+		EmblemURL:          ptr.NonEmpty(link.EmblemURL),
+	}
+}
+
+func fromSnapshotLinkDoc(raw snapshotLinkDoc) domain.SnapshotLink {
+	return domain.SnapshotLink{
+		CharacterID:        raw.CharacterID,
+		SnapshotID:         ptr.Deref(raw.SnapshotID),
+		OriginalSnapshotID: ptr.Deref(raw.OriginalSnapshotID),
+		SessionID:          ptr.Deref(raw.SessionID),
+		ConfidenceLevel:    domain.ConfidenceLevel(raw.ConfidenceLevel),
+		ConfidenceSource:   domain.ConfidenceSource(raw.ConfidenceSource),
+		CreatedAt:          raw.CreatedAt,
+		UserID:             ptr.Deref(raw.UserID),
+		DisplayName:        ptr.Deref(raw.DisplayName),
+		CharacterClass:     ptr.Deref(raw.CharacterClass),
+		EmblemURL:          ptr.Deref(raw.EmblemURL),
+	}
+}
+
+func toInstancePerformanceDoc(perf domain.Performance) instancePerformanceDoc {
+	weapons := make(map[string]weaponInstanceMetricsDoc, len(perf.Weapons))
+	for k, w := range perf.Weapons {
+		weapons[k] = toWeaponMetricsDoc(w)
+	}
+	var extra *map[string]uniqueStatValueDoc
+	if len(perf.Extra) > 0 {
+		m := toUniqueStatsDocMap(perf.Extra)
+		extra = &m
+	}
+	return instancePerformanceDoc{
+		PlayerStats: toPlayerStatsDoc(perf.PlayerStats),
+		Weapons:     weapons,
+		Extra:       extra,
+	}
+}
+
+func fromInstancePerformanceDoc(raw instancePerformanceDoc) domain.Performance {
+	weapons := make(map[string]domain.WeaponMetrics, len(raw.Weapons))
+	for k, w := range raw.Weapons {
+		weapons[k] = fromWeaponMetricsDoc(w)
+	}
+	var extra map[string]domain.UniqueStatValue
+	if raw.Extra != nil {
+		extra = fromUniqueStatsDocMap(*raw.Extra)
+	}
+	return domain.Performance{
+		PlayerStats: fromPlayerStatsDoc(raw.PlayerStats),
+		Weapons:     weapons,
+		Extra:       extra,
+	}
+}
+
+func toPlayerStatsDoc(ps domain.PlayerStats) playerStatsDoc {
+	return playerStatsDoc{
+		Assists:    toStatValuePairDocPtr(ps.Assists),
+		Deaths:     toStatValuePairDocPtr(ps.Deaths),
+		FireTeamID: toStatValuePairDocPtr(ps.FireteamID),
+		KD:         toStatValuePairDocPtr(ps.KD),
+		KDA:        toStatValuePairDocPtr(ps.KDA),
+		Kills:      toStatValuePairDocPtr(ps.Kills),
+		Standing:   toStatValuePairDocPtr(ps.Standing),
+		Team:       toStatValuePairDocPtr(ps.Team),
+		TimePlayed: toStatValuePairDocPtr(ps.TimePlayed),
+	}
+}
+
+func fromPlayerStatsDoc(raw playerStatsDoc) domain.PlayerStats {
+	return domain.PlayerStats{
+		Assists:    fromStatValuePairDocPtr(raw.Assists),
+		Deaths:     fromStatValuePairDocPtr(raw.Deaths),
+		FireteamID: fromStatValuePairDocPtr(raw.FireTeamID),
+		KD:         fromStatValuePairDocPtr(raw.KD),
+		KDA:        fromStatValuePairDocPtr(raw.KDA),
+		Kills:      fromStatValuePairDocPtr(raw.Kills),
+		Standing:   fromStatValuePairDocPtr(raw.Standing),
+		Team:       fromStatValuePairDocPtr(raw.Team),
+		TimePlayed: fromStatValuePairDocPtr(raw.TimePlayed),
+	}
+}
+
+func toStatValuePairDocPtr(p domain.StatValuePair) *statsValuePairDoc {
+	if !p.Present {
+		return nil
+	}
+	v := p.Value
+	dv := p.DisplayValue
+	return &statsValuePairDoc{
+		Value:        &v,
+		DisplayValue: &dv,
+	}
+}
+
+func fromStatValuePairDocPtr(raw *statsValuePairDoc) domain.StatValuePair {
+	if raw == nil {
+		return domain.StatValuePair{}
+	}
+	return domain.StatValuePair{
+		Value:        ptr.Deref(raw.Value),
+		DisplayValue: ptr.Deref(raw.DisplayValue),
+		Present:      true,
+	}
+}
+
+func toStatValuePairDocVal(p domain.StatValuePair) statsValuePairDoc {
+	if !p.Present {
+		return statsValuePairDoc{}
+	}
+	v := p.Value
+	dv := p.DisplayValue
+	return statsValuePairDoc{
+		Value:        &v,
+		DisplayValue: &dv,
+	}
+}
+
+func fromStatValuePairDocVal(raw statsValuePairDoc) domain.StatValuePair {
+	if raw.Value == nil && raw.DisplayValue == nil {
+		return domain.StatValuePair{}
+	}
+	return domain.StatValuePair{
+		Value:        ptr.Deref(raw.Value),
+		DisplayValue: ptr.Deref(raw.DisplayValue),
+		Present:      true,
+	}
+}
+
+func toUniqueStatsDocMap(vals map[string]domain.UniqueStatValue) map[string]uniqueStatValueDoc {
+	out := make(map[string]uniqueStatValueDoc, len(vals))
+	for k, v := range vals {
+		out[k] = uniqueStatValueDoc{
+			ActivityID: v.ActivityID,
+			Basic:      toStatValuePairDocVal(v.Basic),
+			Name:       ptr.NonEmpty(v.Name),
+			PGA:        toStatValuePairDocPtr(v.PGA),
+			Weighted:   toStatValuePairDocPtr(v.Weighted),
+		}
+	}
+	return out
+}
+
+func fromUniqueStatsDocMap(vals map[string]uniqueStatValueDoc) map[string]domain.UniqueStatValue {
+	out := make(map[string]domain.UniqueStatValue, len(vals))
+	for k, v := range vals {
+		out[k] = domain.UniqueStatValue{
+			ActivityID: v.ActivityID,
+			Basic:      fromStatValuePairDocVal(v.Basic),
+			Name:       ptr.Deref(v.Name),
+			PGA:        fromStatValuePairDocPtr(v.PGA),
+			Weighted:   fromStatValuePairDocPtr(v.Weighted),
+		}
+	}
+	return out
+}
+
+func toWeaponMetricsDoc(w domain.WeaponMetrics) weaponInstanceMetricsDoc {
+	doc := weaponInstanceMetricsDoc{
+		ItemTypeDisplayName: ptr.NonEmpty(w.ItemTypeDisplayName),
+	}
+	if w.ReferenceID != 0 {
+		refID := w.ReferenceID
+		doc.ReferenceID = &refID
+	}
+	if w.BucketHash != 0 {
+		bh := w.BucketHash
+		doc.BucketHash = &bh
+	}
+	if w.HasDisplay || w.Display.Name != "" || w.Display.Description != "" || w.Display.Icon != "" || w.Display.HasIcon {
+		doc.Display = &weaponDisplayDoc{
+			Name:        w.Display.Name,
+			Description: w.Display.Description,
+			Icon:        ptr.NonEmpty(w.Display.Icon),
+			HasIcon:     w.Display.HasIcon,
+		}
+	}
+	if w.Properties != nil {
+		props := toItemPropertiesDoc(*w.Properties)
+		doc.ItemProperties = &props
+	}
+	if len(w.Stats) > 0 {
+		stats := toUniqueStatsDocMap(w.Stats)
+		doc.Stats = &stats
+	}
+	return doc
+}
+
+func fromWeaponMetricsDoc(raw weaponInstanceMetricsDoc) domain.WeaponMetrics {
+	wm := domain.WeaponMetrics{
+		ReferenceID:         ptr.Deref(raw.ReferenceID),
+		BucketHash:          ptr.Deref(raw.BucketHash),
+		ItemTypeDisplayName: ptr.Deref(raw.ItemTypeDisplayName),
+	}
+	if raw.Display != nil {
+		wm.HasDisplay = true
+		wm.Display = domain.WeaponDisplay{
+			Name:        raw.Display.Name,
+			Description: raw.Display.Description,
+			Icon:        ptr.Deref(raw.Display.Icon),
+			HasIcon:     raw.Display.HasIcon,
+		}
+	}
+	if raw.ItemProperties != nil {
+		props := fromItemPropertiesDoc(*raw.ItemProperties)
+		wm.Properties = &props
+	}
+	if raw.Stats != nil {
+		wm.Stats = fromUniqueStatsDocMap(*raw.Stats)
+	}
+	return wm
+}
+
+func toItemPropertiesDoc(p domain.ItemProperties) itemPropertiesDoc {
+	perks := make([]perkDoc, 0, len(p.Perks))
+	for _, pk := range p.Perks {
+		perks = append(perks, perkDoc{
+			Name:        pk.Name,
+			Description: ptr.NonEmpty(pk.Description),
+			Hash:        pk.Hash,
+			IconPath:    ptr.NonEmpty(pk.IconPath),
+		})
+	}
+	stats := make(map[string]gunStatDoc, len(p.Stats))
+	for k, st := range p.Stats {
+		stats[k] = gunStatDoc{
+			Hash:        st.Hash,
+			Value:       st.Value,
+			Name:        st.Name,
+			Description: st.Description,
+		}
+	}
+	doc := itemPropertiesDoc{
+		CharacterID:  ptr.NonEmpty(p.CharacterID),
+		BaseItemInfo: toBaseItemInfoDoc(p.BaseInfo),
+		Perks:        perks,
+		Stats:        stats,
+	}
+	if p.HasSockets {
+		sockets := make([]socketDoc, 0, len(p.Sockets))
+		for _, sk := range p.Sockets {
+			sockets = append(sockets, socketDoc{
+				PlugHash:                  sk.PlugHash,
+				IsEnabled:                 sk.IsEnabled,
+				IsVisible:                 sk.IsVisible,
+				Name:                      sk.Name,
+				Description:               sk.Description,
+				Icon:                      ptr.NonEmpty(sk.Icon),
+				ItemTypeDisplayName:       ptr.NonEmpty(sk.ItemTypeDisplayName),
+				ItemTypeTieredDisplayName: ptr.NonEmpty(sk.ItemTypeTieredDisplayName),
+			})
+		}
+		doc.Sockets = &sockets
+	}
+	return doc
+}
+
+func fromItemPropertiesDoc(raw itemPropertiesDoc) domain.ItemProperties {
+	perks := make([]domain.Perk, 0, len(raw.Perks))
+	for _, pk := range raw.Perks {
+		perks = append(perks, domain.Perk{
+			Name:        pk.Name,
+			Description: ptr.Deref(pk.Description),
+			Hash:        pk.Hash,
+			IconPath:    ptr.Deref(pk.IconPath),
+		})
+	}
+	stats := make(map[string]domain.GunStat, len(raw.Stats))
+	for k, st := range raw.Stats {
+		stats[k] = domain.GunStat{
+			Hash:        st.Hash,
+			Value:       st.Value,
+			Name:        st.Name,
+			Description: st.Description,
+		}
+	}
+	out := domain.ItemProperties{
+		CharacterID: ptr.Deref(raw.CharacterID),
+		BaseInfo:    fromBaseItemInfoDoc(raw.BaseItemInfo),
+		Perks:       perks,
+		Stats:       stats,
+	}
+	if raw.Sockets != nil {
+		out.HasSockets = true
+		sockets := make([]domain.Socket, 0, len(*raw.Sockets))
+		for _, sk := range *raw.Sockets {
+			sockets = append(sockets, domain.Socket{
+				PlugHash:                  sk.PlugHash,
+				IsEnabled:                 sk.IsEnabled,
+				IsVisible:                 sk.IsVisible,
+				Name:                      sk.Name,
+				Description:               sk.Description,
+				Icon:                      ptr.Deref(sk.Icon),
+				ItemTypeDisplayName:       ptr.Deref(sk.ItemTypeDisplayName),
+				ItemTypeTieredDisplayName: ptr.Deref(sk.ItemTypeTieredDisplayName),
+			})
+		}
+		out.Sockets = sockets
+	}
+	return out
+}
+
+func toBaseItemInfoDoc(b domain.BaseItemInfo) baseItemInfoDoc {
+	doc := baseItemInfoDoc{
+		Name:                       b.Name,
+		Icon:                       ptr.NonEmpty(b.Icon),
+		ItemHash:                   b.ItemHash,
+		InstanceID:                 b.InstanceID,
+		BucketHash:                 b.BucketHash,
+		ItemTypeAndTierDisplayName: b.ItemTypeAndTierDisplayName,
+		ItemTypeDisplayName:        b.ItemTypeDisplayName,
+		TierTypeName:               b.TierTypeName,
+		TierType:                   b.TierType,
+		EquipableItemSetHash:       b.EquipableItemSetHash,
+	}
+	if b.StyleBasicInfo != nil {
+		style := toBaseItemInfoDoc(*b.StyleBasicInfo)
+		doc.StyleBasicInfo = &style
+	}
+	if b.Damage != nil {
+		doc.DamageInfo = &damageInfoDoc{
+			DamageType:      b.Damage.DamageType,
+			DamageIcon:      b.Damage.DamageIcon,
+			TransparentIcon: b.Damage.TransparentIcon,
+			Color: colorDoc{
+				Red:   b.Damage.Color.Red,
+				Green: b.Damage.Color.Green,
+				Blue:  b.Damage.Color.Blue,
+				Alpha: b.Damage.Color.Alpha,
+			},
+		}
+	}
+	return doc
+}
+
+func fromBaseItemInfoDoc(raw baseItemInfoDoc) domain.BaseItemInfo {
+	out := domain.BaseItemInfo{
+		Name:                       raw.Name,
+		Icon:                       ptr.Deref(raw.Icon),
+		ItemHash:                   raw.ItemHash,
+		InstanceID:                 raw.InstanceID,
+		BucketHash:                 raw.BucketHash,
+		ItemTypeAndTierDisplayName: raw.ItemTypeAndTierDisplayName,
+		ItemTypeDisplayName:        raw.ItemTypeDisplayName,
+		TierTypeName:               raw.TierTypeName,
+		TierType:                   raw.TierType,
+		EquipableItemSetHash:       raw.EquipableItemSetHash,
+	}
+	if raw.StyleBasicInfo != nil {
+		style := fromBaseItemInfoDoc(*raw.StyleBasicInfo)
+		out.StyleBasicInfo = &style
+	}
+	if raw.DamageInfo != nil {
+		out.Damage = &domain.DamageInfo{
+			DamageType:      raw.DamageInfo.DamageType,
+			DamageIcon:      raw.DamageInfo.DamageIcon,
+			TransparentIcon: raw.DamageInfo.TransparentIcon,
+			Color: domain.Color{
+				Red:   raw.DamageInfo.Color.Red,
+				Green: raw.DamageInfo.Color.Green,
+				Blue:  raw.DamageInfo.Color.Blue,
+				Alpha: raw.DamageInfo.Color.Alpha,
+			},
+		}
+	}
+	return out
+}
+
+func toAnySlice(values []string) []any {
+	out := make([]any, len(values))
+	for i, v := range values {
+		out[i] = v
+	}
+	return out
+}

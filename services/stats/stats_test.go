@@ -683,7 +683,7 @@ func (f *fakeSnapshotService) GetByIDs(ctx context.Context, ids []string) ([]api
 }
 
 func TestGetBestPerformingLoadoutsEmpty(t *testing.T) {
-	s := NewService(nil, &fakeStatsStore{}, nil, nil, nil)
+	s := NewService(nil, &fakeStatsStore{}, nil, nil, nil, nil)
 	loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", nil, 3, 10)
 	if err != nil {
 		t.Fatalf("expected nil error when no loadouts found, got %v", err)
@@ -728,7 +728,7 @@ func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 				"snap-below-min":    {ID: "snap-below-min", Name: "BelowMin"},
 			},
 		}
-		s := NewService(nil, store, snaps, nil, nil)
+		s := NewService(nil, store, nil, snaps, nil, nil)
 
 		loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", &mode, 2, 2)
 		if err != nil {
@@ -794,7 +794,7 @@ func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 			},
 		}
 		store := &fakeStatsStore{matches: matches}
-		s := NewService(nil, store, snaps, nil, nil)
+		s := NewService(nil, store, nil, snaps, nil, nil)
 
 		loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", new(api.GameModeAll), 2, 1)
 		if err != nil {
@@ -852,7 +852,7 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 			},
 		}
 
-		svc := NewService(nil, store, snaps, nil, nil)
+		svc := NewService(nil, store, nil, snaps, nil, nil)
 		items, statsMap, countsMap, _, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", nil, 0, "kd_ratio", true, 10, 0)
 		if err != nil {
 			t.Fatalf("GetSnapshotsWithMetrics failed: %v", err)
@@ -875,7 +875,7 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 			Loadout:      makeBaseTestLoadout("k1", "e1", 1, "p3", 10),
 		})
 		snaps := &fakeSnapshotService{all: withArchived}
-		svc := NewService(nil, store, snaps, nil, nil)
+		svc := NewService(nil, store, nil, snaps, nil, nil)
 
 		items, statsMap, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", nil, 0, "created_at", false, 10, 0)
 		if err != nil {
@@ -901,7 +901,7 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 			},
 		}
 		store := &fakeStatsStore{err: wantErr}
-		svc := NewService(nil, store, snaps, nil, nil)
+		svc := NewService(nil, store, nil, snaps, nil, nil)
 
 		_, _, _, _, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", nil, 0, "kd_ratio", true, 10, 0)
 		if !errors.Is(err, wantErr) {
@@ -969,7 +969,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		matches = append(matches, repeatMatches(twoOffshoot.ID, 2)...)
 		matches = append(matches, repeatMatches(uniqueHigh.ID, 8)...)
 
-		svc := NewService(nil, &fakeStatsStore{matches: matches}, &fakeSnapshotService{byID: snapsByID, all: allSnaps}, nil, nil)
+		svc := NewService(nil, &fakeStatsStore{matches: matches}, nil, &fakeSnapshotService{byID: snapsByID, all: allSnaps}, nil, nil)
 
 		items, _, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(
 			context.Background(), "user-1", "char-1", nil, 5, "created_at", true, 10, 0,
@@ -1010,7 +1010,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		trialsMatches = append(trialsMatches, repeatMatches(uniqueHigh.ID, 4)...)
 
 		store := &fakeStatsStore{matches: trialsMatches}
-		svc := NewService(nil, store, &fakeSnapshotService{byID: snapsByID, all: allSnaps}, nil, nil)
+		svc := NewService(nil, store, nil, &fakeSnapshotService{byID: snapsByID, all: allSnaps}, nil, nil)
 
 		mode := api.GameModeTrials
 		items, _, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(
@@ -1082,7 +1082,7 @@ func TestGetSimilarSnapshotsUsesProjectedStoreAndConcurrentFetch(t *testing.T) {
 			},
 		}
 
-		svc := NewService(nil, store, snaps, nil, nil)
+		svc := NewService(nil, store, nil, snaps, nil, nil)
 		gotTarget, items, statsMap, countsMap, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   target.ID,
 			IncludeStats: true,
@@ -1114,7 +1114,7 @@ func TestGetSimilarSnapshotsUsesProjectedStoreAndConcurrentFetch(t *testing.T) {
 				{SnapshotID: archived.ID, Kills: 8, Deaths: 4, Assists: 2, Won: true},
 			},
 		}
-		svc := NewService(nil, store, snaps, nil, nil)
+		svc := NewService(nil, store, nil, snaps, nil, nil)
 		gotTarget, items, statsMap, countsMap, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   archived.ID,
 			IncludeStats: true,
@@ -1145,7 +1145,7 @@ func TestGetSimilarSnapshotsUsesProjectedStoreAndConcurrentFetch(t *testing.T) {
 			byID: map[string]*api.CharacterSnapshot{archived.ID: archived},
 		}
 		store := &fakeStatsStore{}
-		svc := NewService(nil, store, snaps, nil, nil)
+		svc := NewService(nil, store, nil, snaps, nil, nil)
 		gotTarget, items, statsMap, countsMap, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   archived.ID,
 			IncludeStats: false,
@@ -1207,7 +1207,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
 			all:  []api.CharacterSnapshot{targetSnap, candBaseNewest, candHighOlder, candHighNewerB, candHighNewerA},
 		}
-		svc := NewService(nil, store, snaps, nil, nil)
+		svc := NewService(nil, store, nil, snaps, nil, nil)
 
 		gotTarget, items, statsMap, countsMap, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   targetSnap.ID,
@@ -1254,7 +1254,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
 			all:  []api.CharacterSnapshot{targetSnap, candHigh, candBase},
 		}
-		svc := NewService(nil, store, snaps, nil, nil)
+		svc := NewService(nil, store, nil, snaps, nil, nil)
 
 		_, items, statsMap, countsMap, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   targetSnap.ID,
@@ -1295,7 +1295,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
 			all:  []api.CharacterSnapshot{targetSnap, candLowMatches, candHighMatches},
 		}
-		svc := NewService(nil, store, snaps, nil, nil)
+		svc := NewService(nil, store, nil, snaps, nil, nil)
 
 		_, items, statsMap, countsMap, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   targetSnap.ID,
@@ -1359,7 +1359,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
 			all:  []api.CharacterSnapshot{targetSnap, candHigh, candBase, nonMergeable, archived},
 		}
-		svc := NewService(nil, nil, snaps, nil, manifestMock)
+		svc := NewService(nil, nil, nil, snaps, nil, manifestMock)
 
 		_, items, statsMap, countsMap, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   targetSnap.ID,
@@ -1416,7 +1416,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
 			all:  []api.CharacterSnapshot{targetSnap, cand},
 		}
-		svc := NewService(nil, nil, snaps, nil, manifestMock)
+		svc := NewService(nil, nil, nil, snaps, nil, manifestMock)
 
 		_, items, _, _, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   targetSnap.ID,
@@ -1441,7 +1441,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
 			all:  []api.CharacterSnapshot{targetSnap, cand},
 		}
-		svc := NewService(nil, nil, snaps, nil, manifestMock)
+		svc := NewService(nil, nil, nil, snaps, nil, manifestMock)
 
 		_, items, _, _, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   targetSnap.ID,
@@ -1460,7 +1460,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
 			all:  []api.CharacterSnapshot{targetSnap},
 		}
-		svcNoCand := NewService(nil, nil, snapsNoCand, nil, manifestMockNoCand)
+		svcNoCand := NewService(nil, nil, nil, snapsNoCand, nil, manifestMockNoCand)
 		_, noCandItems, _, _, err := svcNoCand.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   targetSnap.ID,
 			IncludeStats: false,

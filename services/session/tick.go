@@ -538,10 +538,11 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses api.Se
 		ids[i] = h.InstanceID
 	}
 
-	existingAggs, err := r.svc.aggregateService.GetAggregatesByActivity(iterCtx, ids)
+	domainAggs, err := r.svc.aggregateService.GetByActivityIDs(iterCtx, ids)
 	if err != nil {
 		return linkActivitiesResult{}, true, fmt.Errorf("failed to fetch aggregates for session %s: %w", ses.ID, err)
 	}
+	existingAggs := toAPIAggregates(domainAggs)
 
 	existingByActivity := make(map[string]*api.Aggregate, len(existingAggs))
 	for i := range existingAggs {
@@ -683,10 +684,17 @@ func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses api
 
 	stampedLink := stampParticipantMetadata(*link, ses.ID, participant)
 
-	agg, err := r.svc.aggregateService.UpsertSessionActivity(actCtx, ses.CharacterID, history, stampedLink, *enrichedPerformance)
+	domainAgg, err := r.svc.aggregateService.UpsertSessionActivity(
+		actCtx,
+		ses.CharacterID,
+		fromAPIActivityHistory(history),
+		fromAPISnapshotLink(stampedLink),
+		fromAPIInstancePerformance(*enrichedPerformance),
+	)
 	if err != nil {
 		return activityLinkOutcome{}, fmt.Errorf("failed to add data to aggregate for activity %s: %w", history.InstanceID, err)
 	}
+	agg := toAPIAggregate(domainAgg)
 	if refreshing {
 		clog.WithGroupFields(actCtx, "activity", clog.Fields{
 			"refreshed":       true,
@@ -696,7 +704,7 @@ func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses api
 	}
 	return activityLinkOutcome{
 		aggregateID:     agg.ID,
-		dirtySessionIDs: collectAggregateSessionIDs(agg),
+		dirtySessionIDs: collectAggregateSessionIDs(&agg),
 		linked:          true,
 		refreshed:       refreshing,
 		pendingRetry:    incomplete,

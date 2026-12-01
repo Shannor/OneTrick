@@ -28,21 +28,21 @@ var (
 	ErrBungieThrottled    = domain.ErrBungieThrottled
 )
 
-type ConfidenceLevel string
+type ConfidenceLevel = domain.ConfidenceLevel
 
 const (
-	ConfidenceNotFound ConfidenceLevel = "notFound"
-	ConfidenceNoMatch  ConfidenceLevel = "noMatch"
-	ConfidenceLow      ConfidenceLevel = "low"
-	ConfidenceMedium   ConfidenceLevel = "medium"
-	ConfidenceHigh     ConfidenceLevel = "high"
+	ConfidenceNotFound = domain.ConfidenceNotFound
+	ConfidenceNoMatch  = domain.ConfidenceNoMatch
+	ConfidenceLow      = domain.ConfidenceLow
+	ConfidenceMedium   = domain.ConfidenceMedium
+	ConfidenceHigh     = domain.ConfidenceHigh
 )
 
-type ConfidenceSource string
+type ConfidenceSource = domain.ConfidenceSource
 
 const (
-	ConfidenceSourceSystem ConfidenceSource = "system"
-	ConfidenceSourceUser   ConfidenceSource = "user"
+	ConfidenceSourceSystem = domain.ConfidenceSourceSystem
+	ConfidenceSourceUser   = domain.ConfidenceSourceUser
 )
 
 type StatValuePair = domain.StatValuePair
@@ -82,32 +82,8 @@ type CharacterSnapshot struct {
 
 type ActivityInfo = domain.ActivityInfo
 type Team = domain.Team
-
-type SnapshotLink struct {
-	CharacterID        string
-	SnapshotID         string
-	OriginalSnapshotID string
-	SessionID          string
-	ConfidenceLevel    ConfidenceLevel
-	ConfidenceSource   ConfidenceSource
-	CreatedAt          time.Time
-	UserID             string
-	DisplayName        string
-	CharacterClass     string
-	EmblemURL          string
-}
-
-type Aggregate struct {
-	ID              string
-	ActivityID      string
-	SessionIDs      []string
-	CharacterIDs    []string
-	SnapshotIDs     []string
-	ActivityDetails ActivityInfo
-	SnapshotLinks   map[string]SnapshotLink
-	Performance     map[string]Performance
-	CreatedAt       time.Time
-}
+type SnapshotLink = domain.SnapshotLink
+type Aggregate = domain.Aggregate
 
 type Membership = domain.Membership
 type User = domain.User
@@ -276,42 +252,6 @@ func (q ActivityHistoryQuery) Normalize() (ActivityHistoryQuery, error) {
 		return ActivityHistoryQuery{}, fmt.Errorf("%w: unsupported mode %q", ErrInvalidQuery, normalized.Mode)
 	}
 	return normalized, nil
-}
-
-func (l SnapshotLink) ActiveConfidenceLevel(snapshotID string) ConfidenceLevel {
-	if strings.TrimSpace(l.SessionID) == "" && strings.TrimSpace(snapshotID) == "" {
-		return ""
-	}
-	return l.ConfidenceLevel
-}
-
-func (a Aggregate) LinkFor(characterID string) (SnapshotLink, bool) {
-	if len(a.SnapshotLinks) == 0 {
-		return SnapshotLink{}, false
-	}
-	link, ok := a.SnapshotLinks[characterID]
-	return link, ok
-}
-
-func (a Aggregate) PerformanceFor(characterID string) (Performance, bool) {
-	if len(a.Performance) == 0 {
-		return Performance{}, false
-	}
-	perf, ok := a.Performance[characterID]
-	return perf, ok
-}
-
-func (a Aggregate) UniqueSnapshotIDs() []string {
-	if len(a.SnapshotLinks) == 0 {
-		return nil
-	}
-	ids := set.NewOrdered[string]()
-	for _, link := range a.SnapshotLinks {
-		if id := strings.TrimSpace(link.SnapshotID); id != "" {
-			ids.Add(id)
-		}
-	}
-	return ids.ToSlice()
 }
 
 func (w CarnageWeapon) ToMetrics(def ItemManifest, hasDef bool, stored WeaponMetrics, hasStored bool) WeaponMetrics {

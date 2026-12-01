@@ -5,10 +5,10 @@ import (
 	"fmt"
 	telemetrydriven "oneTrick/adapters/driven/telemetry"
 	"oneTrick/api"
+	coreaggregate "oneTrick/core/aggregate"
 	"oneTrick/core/domain"
 	coretelemetry "oneTrick/core/telemetry"
 	coreuser "oneTrick/core/user"
-	"oneTrick/services/aggregate"
 	"oneTrick/services/snapshot"
 	"os"
 	"testing"
@@ -100,161 +100,164 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 		MergedIntoID: new(snapTargetID),
 	})
 
-	seedAgg := func(agg api.Aggregate) {
-		if _, err := db.Collection("aggregates").Doc(agg.ID).Set(ctx, agg); err != nil {
+	aggStore := NewAggregateStore(db)
+	seedAgg := func(agg domain.Aggregate) {
+		if _, err := aggStore.Create(ctx, agg); err != nil {
 			t.Fatalf("failed seeding aggregate %s: %v", agg.ID, err)
 		}
 		aggIDs = append(aggIDs, agg.ID)
 	}
+	statVal := func(v float64) domain.StatValuePair {
+		return domain.StatValuePair{Value: v, Present: true}
+	}
 
-	seedAgg(api.Aggregate{
+	seedAgg(domain.Aggregate{
 		ID:           runID + "-agg-1",
 		ActivityID:   "act-1",
-		CharacterIds: []string{charID, otherCharID},
-		SnapshotIds:  []string{snapActiveID},
-		SessionIds:   []string{"sess-1"},
+		CharacterIDs: []string{charID, otherCharID},
+		SnapshotIDs:  []string{snapActiveID},
+		SessionIDs:   []string{"sess-1"},
 		CreatedAt:    base.Add(40 * time.Minute),
-		ActivityDetails: api.ActivityHistory{
+		ActivityDetails: domain.ActivityInfo{
 			InstanceID:        "act-1",
 			Period:            base.Add(40 * time.Minute),
 			Location:          "Javelin-4",
 			Activity:          "Trials of Osiris",
-			Mode:              new("Trials of Osiris"),
-			EstimatedGameMode: new(api.GameModeTrials),
+			Mode:              "Trials of Osiris",
+			EstimatedGameMode: string(api.GameModeTrials),
 		},
-		Performance: map[string]api.InstancePerformance{
+		Performance: map[string]domain.Performance{
 			charID: {
-				PlayerStats: api.PlayerStats{
-					Kills:      new(api.StatsValuePair{Value: new(14.0)}),
-					Deaths:     new(api.StatsValuePair{Value: new(5.0)}),
-					Assists:    new(api.StatsValuePair{Value: new(6.0)}),
-					Standing:   new(api.StatsValuePair{Value: new(0.0)}),
-					TimePlayed: new(api.StatsValuePair{Value: new(512.0)}),
+				PlayerStats: domain.PlayerStats{
+					Kills:      statVal(14.0),
+					Deaths:     statVal(5.0),
+					Assists:    statVal(6.0),
+					Standing:   statVal(0.0),
+					TimePlayed: statVal(512.0),
 				},
-				Weapons: map[string]api.WeaponInstanceMetrics{
-					"12345": {ReferenceID: new(int64(12345))},
+				Weapons: map[string]domain.WeaponMetrics{
+					"12345": {ReferenceID: 12345},
 				},
-				Extra: &map[string]api.UniqueStatValue{
-					"precisionKills": {Basic: api.StatsValuePair{Value: new(9.0)}},
+				Extra: map[string]domain.UniqueStatValue{
+					"precisionKills": {Basic: statVal(9.0)},
 				},
 			},
 			otherCharID: {
-				PlayerStats: api.PlayerStats{
-					Kills:    new(api.StatsValuePair{Value: new(1.0)}),
-					Deaths:   new(api.StatsValuePair{Value: new(99.0)}),
-					Standing: new(api.StatsValuePair{Value: new(1.0)}),
+				PlayerStats: domain.PlayerStats{
+					Kills:    statVal(1.0),
+					Deaths:   statVal(99.0),
+					Standing: statVal(1.0),
 				},
 			},
 		},
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			charID: {
 				CharacterID:      charID,
-				SnapshotID:       new(snapActiveID),
-				SessionID:        new("sess-1"),
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       snapActiveID,
+				SessionID:        "sess-1",
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        base.Add(40 * time.Minute),
 			},
 			otherCharID: {
 				CharacterID:      otherCharID,
-				SnapshotID:       new("other-snap"),
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       "other-snap",
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        base.Add(40 * time.Minute),
 			},
 		},
 	})
 
-	seedAgg(api.Aggregate{
+	seedAgg(domain.Aggregate{
 		ID:           runID + "-agg-2",
 		ActivityID:   "act-2",
-		CharacterIds: []string{charID},
-		SnapshotIds:  []string{snapArchivedID},
+		CharacterIDs: []string{charID},
+		SnapshotIDs:  []string{snapArchivedID},
 		CreatedAt:    base.Add(30 * time.Minute),
-		ActivityDetails: api.ActivityHistory{
+		ActivityDetails: domain.ActivityInfo{
 			InstanceID: "act-2",
 			Period:     base.Add(30 * time.Minute),
 			Location:   "Burnout",
 			Activity:   "Trials of Osiris",
-			Mode:       new("Trials of Osiris"),
+			Mode:       "Trials of Osiris",
 		},
-		Performance: map[string]api.InstancePerformance{
+		Performance: map[string]domain.Performance{
 			charID: {
-				PlayerStats: api.PlayerStats{
-					Kills:    new(api.StatsValuePair{Value: new(8.0)}),
-					Deaths:   new(api.StatsValuePair{Value: new(7.0)}),
-					Assists:  new(api.StatsValuePair{Value: new(3.0)}),
-					Standing: new(api.StatsValuePair{Value: new(1.0)}),
+				PlayerStats: domain.PlayerStats{
+					Kills:    statVal(8.0),
+					Deaths:   statVal(7.0),
+					Assists:  statVal(3.0),
+					Standing: statVal(1.0),
 				},
 			},
 		},
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			charID: {
 				CharacterID:      charID,
-				SnapshotID:       new(snapArchivedID),
-				ConfidenceLevel:  api.MediumConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       snapArchivedID,
+				ConfidenceLevel:  domain.ConfidenceMedium,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        base.Add(30 * time.Minute),
 			},
 		},
 	})
 
-	seedAgg(api.Aggregate{
+	seedAgg(domain.Aggregate{
 		ID:           runID + "-agg-3",
 		ActivityID:   "act-3",
-		CharacterIds: []string{charID},
+		CharacterIDs: []string{charID},
 		CreatedAt:    base.Add(20 * time.Minute),
-		ActivityDetails: api.ActivityHistory{
+		ActivityDetails: domain.ActivityInfo{
 			InstanceID:        "act-3",
 			Period:            base.Add(20 * time.Minute),
 			Location:          "Endless Vale",
 			Activity:          "Control",
-			Mode:              nil,
-			EstimatedGameMode: new(api.GameModeQuickPlay),
+			EstimatedGameMode: string(api.GameModeQuickPlay),
 		},
-		Performance: map[string]api.InstancePerformance{
+		Performance: map[string]domain.Performance{
 			charID: {
-				PlayerStats: api.PlayerStats{
-					Kills:    new(api.StatsValuePair{Value: new(22.0)}),
-					Deaths:   new(api.StatsValuePair{Value: new(11.0)}),
-					Assists:  new(api.StatsValuePair{Value: new(5.0)}),
-					Standing: new(api.StatsValuePair{Value: new(0.0)}),
+				PlayerStats: domain.PlayerStats{
+					Kills:    statVal(22.0),
+					Deaths:   statVal(11.0),
+					Assists:  statVal(5.0),
+					Standing: statVal(0.0),
 				},
 			},
 		},
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			charID: {
 				CharacterID:      charID,
-				ConfidenceLevel:  api.NoMatchConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				ConfidenceLevel:  domain.ConfidenceNoMatch,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        base.Add(20 * time.Minute),
 			},
 		},
 	})
 
-	seedAgg(api.Aggregate{
+	seedAgg(domain.Aggregate{
 		ID:           runID + "-agg-corrupt",
 		ActivityID:   "act-corrupt",
-		CharacterIds: []string{charID},
+		CharacterIDs: []string{charID},
 		CreatedAt:    base.Add(10 * time.Minute),
-		ActivityDetails: api.ActivityHistory{
+		ActivityDetails: domain.ActivityInfo{
 			InstanceID:        "act-corrupt",
 			Period:            base.Add(10 * time.Minute),
 			Location:          "Dead Cliffs",
 			Activity:          "Control",
-			EstimatedGameMode: new(api.GameModeQuickPlay),
+			EstimatedGameMode: string(api.GameModeQuickPlay),
 		},
-		Performance: map[string]api.InstancePerformance{
+		Performance: map[string]domain.Performance{
 			otherCharID: {
-				PlayerStats: api.PlayerStats{Kills: new(api.StatsValuePair{Value: new(5.0)})},
+				PlayerStats: domain.PlayerStats{Kills: statVal(5.0)},
 			},
 		},
-		SnapshotLinks: map[string]api.SnapshotLink{},
+		SnapshotLinks: map[string]domain.SnapshotLink{},
 	})
 
 	userStore := NewUserStore(db)
 	userSvc := coreuser.NewService(userStore, nil, nil)
-	aggSvc := aggregate.NewService(db)
+	aggSvc := coreaggregate.NewService(aggStore)
 	snapSvc := snapshot.NewService(db, userSvc, nil, aggSvc)
 	store := NewTelemetryMatchStore(db)
 	svc := coretelemetry.NewService(userStore, telemetrydriven.NewSnapshotReader(snapSvc), store)
@@ -371,33 +374,38 @@ func TestFirestoreEmulatorListRecentUnfilteredCorruptDocsAndNullStats(t *testing
 		}
 	})
 
+	aggStore := NewAggregateStore(db)
+	statVal := func(v float64) domain.StatValuePair {
+		return domain.StatValuePair{Value: v, Present: true}
+	}
+
 	seedValid := func(docID, charID, actID string, period time.Time) {
 		t.Helper()
-		agg := api.Aggregate{
+		agg := domain.Aggregate{
 			ID:           docID,
 			ActivityID:   actID,
-			CharacterIds: []string{charID},
+			CharacterIDs: []string{charID},
 			CreatedAt:    period,
-			ActivityDetails: api.ActivityHistory{
+			ActivityDetails: domain.ActivityInfo{
 				InstanceID:        actID,
 				Period:            period,
 				Location:          "Javelin-4",
 				Activity:          "Control",
-				EstimatedGameMode: new(api.GameModeQuickPlay),
+				EstimatedGameMode: string(api.GameModeQuickPlay),
 			},
-			Performance: map[string]api.InstancePerformance{
+			Performance: map[string]domain.Performance{
 				charID: {
-					PlayerStats: api.PlayerStats{
-						Kills:    new(api.StatsValuePair{Value: new(10.0)}),
-						Deaths:   new(api.StatsValuePair{Value: new(5.0)}),
-						Assists:  new(api.StatsValuePair{Value: new(3.0)}),
-						Standing: new(api.StatsValuePair{Value: new(0.0)}),
+					PlayerStats: domain.PlayerStats{
+						Kills:    statVal(10.0),
+						Deaths:   statVal(5.0),
+						Assists:  statVal(3.0),
+						Standing: statVal(0.0),
 					},
 				},
 			},
-			SnapshotLinks: map[string]api.SnapshotLink{},
+			SnapshotLinks: map[string]domain.SnapshotLink{},
 		}
-		if _, err := db.Collection("aggregates").Doc(docID).Set(ctx, agg); err != nil {
+		if _, err := aggStore.Create(ctx, agg); err != nil {
 			t.Fatalf("failed seeding valid aggregate %s: %v", docID, err)
 		}
 		aggIDs = append(aggIDs, docID)
@@ -405,26 +413,26 @@ func TestFirestoreEmulatorListRecentUnfilteredCorruptDocsAndNullStats(t *testing
 
 	seedCorrupt := func(docID, charID, actID string, period time.Time) {
 		t.Helper()
-		agg := api.Aggregate{
+		agg := domain.Aggregate{
 			ID:           docID,
 			ActivityID:   actID,
-			CharacterIds: []string{charID},
+			CharacterIDs: []string{charID},
 			CreatedAt:    period,
-			ActivityDetails: api.ActivityHistory{
+			ActivityDetails: domain.ActivityInfo{
 				InstanceID:        actID,
 				Period:            period,
 				Location:          "Dead Cliffs",
 				Activity:          "Control",
-				EstimatedGameMode: new(api.GameModeQuickPlay),
+				EstimatedGameMode: string(api.GameModeQuickPlay),
 			},
-			Performance: map[string]api.InstancePerformance{
+			Performance: map[string]domain.Performance{
 				"other-char": {
-					PlayerStats: api.PlayerStats{Kills: new(api.StatsValuePair{Value: new(1.0)})},
+					PlayerStats: domain.PlayerStats{Kills: statVal(1.0)},
 				},
 			},
-			SnapshotLinks: map[string]api.SnapshotLink{},
+			SnapshotLinks: map[string]domain.SnapshotLink{},
 		}
-		if _, err := db.Collection("aggregates").Doc(docID).Set(ctx, agg); err != nil {
+		if _, err := aggStore.Create(ctx, agg); err != nil {
 			t.Fatalf("failed seeding corrupt aggregate %s: %v", docID, err)
 		}
 		aggIDs = append(aggIDs, docID)

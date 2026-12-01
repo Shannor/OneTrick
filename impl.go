@@ -8,11 +8,11 @@ import (
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/core/activity"
+	"oneTrick/core/aggregate"
 	"oneTrick/core/auth"
 	"oneTrick/core/fireteam"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/user"
-	"oneTrick/services/aggregate"
 	"oneTrick/services/session"
 	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
@@ -695,7 +695,7 @@ func (s Server) GetSnapshotAggregates(ctx context.Context, request api.GetSnapsh
 		return nil, err
 	}
 
-	return api.GetSnapshotAggregates200JSONResponse(aggs), nil
+	return api.GetSnapshotAggregates200JSONResponse(httpadapter.ToAPIAggregates(aggs)), nil
 }
 
 func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsRequestObject) (api.GetSnapshotsResponseObject, error) {
@@ -824,15 +824,12 @@ func (s Server) BackfillAllUsersCharacterIds(ctx context.Context, request api.Ba
 }
 
 func (s Server) BackfillAggregateData(ctx context.Context, request api.BackfillAggregateDataRequestObject) (api.BackfillAggregateDataResponseObject, error) {
-	count, err := s.AggregateService.UpdateAllAggregates(ctx)
+	res, err := s.AggregateService.BackfillAggregateData(ctx)
 	if err != nil {
 		return api.BackfillAggregateData200JSONResponse{}, err
 	}
 
-	return api.BackfillAggregateData200JSONResponse{
-		Updated: int32(count),
-		Failed:  0,
-	}, nil
+	return httpadapter.ToAPIBackfillAggregateDataResponse(res), nil
 }
 
 func (s Server) BackfillSessionSummaries(ctx context.Context, request api.BackfillSessionSummariesRequestObject) (api.BackfillSessionSummariesResponseObject, error) {

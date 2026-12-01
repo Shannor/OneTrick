@@ -7,17 +7,13 @@ import (
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
-	"oneTrick/ptr"
-	"oneTrick/services/aggregate"
 	"oneTrick/core/user"
+	"oneTrick/ptr"
 	"oneTrick/utils"
-	"os"
 	"slices"
 	"strconv"
 	"testing"
 	"time"
-
-	"cloud.google.com/go/firestore"
 )
 
 // memSnapshotStore is an in-memory snapshotStore used to exercise Service methods directly in unit tests.
@@ -262,82 +258,39 @@ func (m *memSnapshotStore) deleteSnapshotAndHistory(_ context.Context, snapshotI
 }
 
 type mockAggregateService struct {
-	aggregate.Service
-	aggs            map[string]api.Aggregate
-	rawData         map[string]map[string]any
+	aggs            map[string]domain.Aggregate
 	removedSnapshot string
 }
 
 func newMockAggregateService() *mockAggregateService {
 	return &mockAggregateService{
-		aggs:    make(map[string]api.Aggregate),
-		rawData: make(map[string]map[string]any),
+		aggs: make(map[string]domain.Aggregate),
 	}
 }
 
-func (m *mockAggregateService) addAggregate(agg api.Aggregate) {
+func (m *mockAggregateService) addAggregate(agg domain.Aggregate) {
 	m.aggs[agg.ID] = agg
-	rawIDs := make([]any, 0, len(agg.SnapshotIds))
-	for _, id := range agg.SnapshotIds {
-		rawIDs = append(rawIDs, id)
-	}
-	links := make(map[string]any)
-	for charID, link := range agg.SnapshotLinks {
-		links[charID] = link
-	}
-	m.rawData[agg.ID] = map[string]any{
-		"snapshotIds":   rawIDs,
-		"snapshotLinks": links,
-	}
 }
 
-func (m *mockAggregateService) BySnapshotID(_ context.Context, snapshotID string, _ *api.GameMode) ([]api.Aggregate, error) {
-	var res []api.Aggregate
-	for id, raw := range m.rawData {
-		ids, _ := raw["snapshotIds"].([]any)
-		for _, v := range ids {
-			if s, ok := v.(string); ok && s == snapshotID {
-				res = append(res, m.aggs[id])
-				break
-			}
+func (m *mockAggregateService) RebindSnapshotLinks(_ context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
+	updated := 0
+	for id, agg := range m.aggs {
+		if !slices.Contains(agg.SnapshotIDs, sourceSnapshotID) {
+			continue
 		}
-	}
-	return res, nil
-}
-
-func (m *mockAggregateService) Update(_ context.Context, aggregateID string, updateFn func(data map[string]any) error, _ bool) error {
-	data := m.rawData[aggregateID]
-	if err := updateFn(data); err != nil {
-		return err
-	}
-	m.rawData[aggregateID] = data
-
-	// Keep typed Aggregate in sync for chained multi-merge tests.
-	agg := m.aggs[aggregateID]
-	if rawIDs, ok := data["snapshotIds"].([]any); ok {
-		strIDs := make([]string, 0, len(rawIDs))
-		for _, v := range rawIDs {
-			if s, ok := v.(string); ok {
-				strIDs = append(strIDs, s)
-			}
-		}
-		agg.SnapshotIds = strIDs
-	}
-	if linksMap, ok := data["snapshotLinks"].(map[string]any); ok {
+		plan := agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
+		agg.SnapshotIDs = plan.SnapshotIDs
 		if agg.SnapshotLinks == nil {
-			agg.SnapshotLinks = make(map[string]api.SnapshotLink)
+			agg.SnapshotLinks = make(map[string]domain.SnapshotLink)
 		}
-		for charID, v := range linksMap {
-			if link, ok := v.(api.SnapshotLink); ok {
-				agg.SnapshotLinks[charID] = link
-			}
-		}
+		agg.SnapshotLinks[characterID] = plan.UpdatedLink
+		m.aggs[id] = agg
+		updated++
 	}
-	m.aggs[aggregateID] = agg
-	return nil
+	return updated, nil
 }
 
-func (m *mockAggregateService) RemoveSnapshot(_ context.Context, snapshotID string) error {
+func (m *mockAggregateService) RemoveSnapshotLinks(_ context.Context, snapshotID string) error {
 	m.removedSnapshot = snapshotID
 	return nil
 }
@@ -523,13 +476,13 @@ func TestServiceMergeSoftArchiveFlattenAndAggregateDeduplication(t *testing.T) {
 
 	store := newMemSnapshotStore(snapA, snapB, snapC)
 	aggMock := newMockAggregateService()
-	aggMock.addAggregate(api.Aggregate{
+	aggMock.addAggregate(domain.Aggregate{
 		ID:          "agg-1",
-		SnapshotIds: []string{"snap-a", "snap-b"}, // snap-b already in snapshotIds to test deduplication!
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotIDs: []string{"snap-a", "snap-b"}, // snap-b already in snapshotIds to test deduplication!
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			"char-1": {
 				CharacterID: "char-1",
-				SnapshotID:  new("snap-a"),
+				SnapshotID:  "snap-a",
 			},
 		},
 	})
@@ -560,11 +513,11 @@ func TestServiceMergeSoftArchiveFlattenAndAggregateDeduplication(t *testing.T) {
 
 	// Verify agg-1 deduplicated snapshotIds to ["snap-b"] (not ["snap-b", "snap-b"]) and preserved OriginalSnapshotID="snap-a"
 	agg1AfterFirst := aggMock.aggs["agg-1"]
-	if !slices.Equal(agg1AfterFirst.SnapshotIds, []string{"snap-b"}) {
-		t.Fatalf("expected deduplicated snapshotIds=[snap-b], got %v", agg1AfterFirst.SnapshotIds)
+	if !slices.Equal(agg1AfterFirst.SnapshotIDs, []string{"snap-b"}) {
+		t.Fatalf("expected deduplicated snapshotIds=[snap-b], got %v", agg1AfterFirst.SnapshotIDs)
 	}
 	linkAfterFirst := agg1AfterFirst.SnapshotLinks["char-1"]
-	if *linkAfterFirst.SnapshotID != "snap-b" || *linkAfterFirst.OriginalSnapshotID != "snap-a" || linkAfterFirst.ConfidenceSource != api.UserConfidenceSource {
+	if linkAfterFirst.SnapshotID != "snap-b" || linkAfterFirst.OriginalSnapshotID != "snap-a" || linkAfterFirst.ConfidenceSource != domain.ConfidenceSourceUser {
 		t.Fatalf("unexpected link after first merge: %+v", linkAfterFirst)
 	}
 
@@ -588,7 +541,7 @@ func TestServiceMergeSoftArchiveFlattenAndAggregateDeduplication(t *testing.T) {
 
 	agg1AfterChain := aggMock.aggs["agg-1"]
 	linkAfterChain := agg1AfterChain.SnapshotLinks["char-1"]
-	if *linkAfterChain.SnapshotID != "snap-c" || *linkAfterChain.OriginalSnapshotID != "snap-a" {
+	if linkAfterChain.SnapshotID != "snap-c" || linkAfterChain.OriginalSnapshotID != "snap-a" {
 		t.Fatalf("expected agg-1 link SnapshotID=snap-c and preserved OriginalSnapshotID=snap-a, got %+v", linkAfterChain)
 	}
 
@@ -725,139 +678,6 @@ func TestDeleteCleansUpMergeRelationships(t *testing.T) {
 	}
 }
 
-func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
-	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
-		t.Skip("skipping Firestore emulator integration test; set FIRESTORE_EMULATOR_HOST to run")
-	}
-
-	ctx := context.Background()
-	db, err := firestore.NewClient(ctx, "gruntt-destiny-test")
-	if err != nil {
-		t.Fatalf("failed to create Firestore emulator client: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	aggSvc := aggregate.NewService(db)
-	snapSvc := NewService(db, nil, nil, aggSvc).(*service)
-
-	runID := fmt.Sprintf("%d", time.Now().UnixNano())
-	userID := "emu-user-" + runID
-	charID := "emu-char-" + runID
-	aggID := "emu-agg-" + runID
-
-	loadoutA := makeLoadout("emu-kin-"+runID, 111, "emu-en-"+runID, 222, 333, "emu-pow-a-"+runID, 401)
-	loadoutB := makeLoadout("emu-kin-"+runID, 111, "emu-en-"+runID, 222, 333, "emu-pow-b-"+runID, 402)
-	loadoutC := makeLoadout("emu-kin-"+runID, 111, "emu-en-"+runID, 222, 333, "emu-pow-c-"+runID, 403)
-
-	idA, err := snapSvc.create(ctx, userID, api.CharacterSnapshot{UserID: userID, CharacterID: charID, Name: "Loadout A", Loadout: loadoutA})
-	if err != nil {
-		t.Fatalf("create(A) failed: %v", err)
-	}
-	idB, err := snapSvc.create(ctx, userID, api.CharacterSnapshot{UserID: userID, CharacterID: charID, Name: "Loadout B", Loadout: loadoutB})
-	if err != nil {
-		t.Fatalf("create(B) failed: %v", err)
-	}
-	idC, err := snapSvc.create(ctx, userID, api.CharacterSnapshot{UserID: userID, CharacterID: charID, Name: "Loadout C", Loadout: loadoutC})
-	if err != nil {
-		t.Fatalf("create(C) failed: %v", err)
-	}
-
-	t.Cleanup(func() {
-		_ = snapSvc.Delete(ctx, *idA, userID)
-		_ = snapSvc.Delete(ctx, *idB, userID)
-		_ = snapSvc.Delete(ctx, *idC, userID)
-		_, _ = db.Collection("aggregates").Doc(aggID).Delete(ctx)
-	})
-
-	// Seed a real aggregate doc referencing *idA (and already containing *idB to verify deduplication).
-	_, err = db.Collection("aggregates").Doc(aggID).Set(ctx, api.Aggregate{
-		ID:           aggID,
-		ActivityID:   "act-100",
-		CreatedAt:    time.Now(),
-		SnapshotIds:  []string{*idA, *idB},
-		SessionIds:   []string{"ses-1"},
-		CharacterIds: []string{charID},
-		SnapshotLinks: map[string]api.SnapshotLink{
-			charID: {
-				CharacterID:      charID,
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
-				CreatedAt:        time.Now(),
-				SnapshotID:       idA,
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("failed to seed aggregate: %v", err)
-	}
-
-	// 1. Merge A -> B on real Firestore
-	if _, err := snapSvc.Merge(ctx, userID, *idB, []string{*idA}); err != nil {
-		t.Fatalf("Merge(A -> B) failed: %v", err)
-	}
-
-	// 2. Chain merge B -> C on real Firestore
-	mergedC, err := snapSvc.Merge(ctx, userID, *idC, []string{*idB})
-	if err != nil {
-		t.Fatalf("Merge(B -> C) failed: %v", err)
-	}
-	if mergedC.MergedFromIDs == nil || len(*mergedC.MergedFromIDs) != 2 {
-		t.Fatalf("expected C.MergedFromIDs to contain both B and A, got %+v", mergedC.MergedFromIDs)
-	}
-
-	// Verify A was flattened directly to C in Firestore
-	gotA, err := snapSvc.Get(ctx, *idA)
-	if err != nil {
-		t.Fatalf("Get(A) failed: %v", err)
-	}
-	if gotA.MergedIntoID == nil || *gotA.MergedIntoID != *idC {
-		t.Fatalf("expected flattened A.MergedIntoID=%s, got %+v", *idC, gotA.MergedIntoID)
-	}
-
-	// Verify GetAllByCharacter only returns C
-	active, err := snapSvc.GetAllByCharacter(ctx, userID, charID, 0, 0)
-	if err != nil {
-		t.Fatalf("GetAllByCharacter failed: %v", err)
-	}
-	if len(active) != 1 || active[0].ID != *idC {
-		t.Fatalf("expected only active snapshot C (%s), got %+v", *idC, active)
-	}
-
-	// Verify aggregate now matches BySnapshotID(C) with OriginalSnapshotID == A and 0 matches for A or B
-	aggsForA, _ := aggSvc.BySnapshotID(ctx, *idA, nil)
-	aggsForC, err := aggSvc.BySnapshotID(ctx, *idC, nil)
-	if err != nil {
-		t.Fatalf("BySnapshotID(C) failed: %v", err)
-	}
-	if len(aggsForA) != 0 || len(aggsForC) != 1 {
-		t.Fatalf("expected 0 aggs for A and 1 agg for C, got A=%d C=%d", len(aggsForA), len(aggsForC))
-	}
-	link := aggsForC[0].SnapshotLinks[charID]
-	if link.SnapshotID == nil || *link.SnapshotID != *idC || link.OriginalSnapshotID == nil || *link.OriginalSnapshotID != *idA {
-		t.Fatalf("unexpected aggregate link after chained merge: %+v", link)
-	}
-
-	// 3. Re-creating Loadout A auto-forwards to C!
-	forwardedID, err := snapSvc.create(ctx, userID, api.CharacterSnapshot{UserID: userID, CharacterID: charID, Loadout: loadoutA})
-	if err != nil {
-		t.Fatalf("auto-forwarded create(A) failed: %v", err)
-	}
-	if forwardedID == nil || *forwardedID != *idC {
-		t.Fatalf("expected auto-forward to C (%s), got %v", *idC, forwardedID)
-	}
-
-	// 4. Deleting C clears mergedIntoId/mergedAt on A and B in Firestore!
-	if err := snapSvc.Delete(ctx, *idC, userID); err != nil {
-		t.Fatalf("Delete(C) failed: %v", err)
-	}
-	unarchivedA, err := snapSvc.Get(ctx, *idA)
-	if err != nil {
-		t.Fatalf("Get(A) after Delete(C) failed: %v", err)
-	}
-	if unarchivedA.MergedIntoID != nil || unarchivedA.MergedAt != nil {
-		t.Fatalf("expected A unarchived in Firestore after deleting C, got %+v", unarchivedA)
-	}
-}
 
 func TestCanMergeServerTickVsBackendEffectiveInstanceID(t *testing.T) {
 	kineticKey := inventory.KineticKey

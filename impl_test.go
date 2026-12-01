@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"oneTrick/api"
 	"oneTrick/core/activity"
+	"oneTrick/core/aggregate"
 	"oneTrick/core/auth"
 	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
@@ -3145,3 +3146,148 @@ func TestGetActivityHandler(t *testing.T) {
 		}
 	})
 }
+
+type mockAggregateService struct {
+	aggregate.Service
+	backfillRes aggregate.BackfillResult
+	backfillErr error
+}
+
+func (m *mockAggregateService) BackfillAggregateData(_ context.Context) (aggregate.BackfillResult, error) {
+	if m.backfillErr != nil {
+		return aggregate.BackfillResult{}, m.backfillErr
+	}
+	return m.backfillRes, nil
+}
+
+type mockSnapshotForAggregatesService struct {
+	snapshot.Service
+	snap *api.CharacterSnapshot
+	err  error
+}
+
+func (m *mockSnapshotForAggregatesService) Get(_ context.Context, _ string) (*api.CharacterSnapshot, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.snap, nil
+}
+
+type mockStatsForAggregatesService struct {
+	stats.Service
+	aggs []domain.Aggregate
+	err  error
+}
+
+func (m *mockStatsForAggregatesService) GetAggregatesForSnapshot(_ context.Context, _ string, _ *api.GameMode) ([]domain.Aggregate, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.aggs, nil
+}
+
+func TestServerBackfillAggregateData(t *testing.T) {
+	t.Run("maps core BackfillResult including non-zero failed count", func(t *testing.T) {
+		server := Server{
+			AggregateService: &mockAggregateService{
+				backfillRes: aggregate.BackfillResult{Total: 10, Updated: 7, Failed: 2},
+			},
+		}
+
+		resp, err := server.BackfillAggregateData(context.Background(), api.BackfillAggregateDataRequestObject{})
+		if err != nil {
+			t.Fatalf("BackfillAggregateData returned error: %v", err)
+		}
+		okResp, ok := resp.(api.BackfillAggregateData200JSONResponse)
+		if !ok {
+			t.Fatalf("expected BackfillAggregateData200JSONResponse, got %T", resp)
+		}
+		if okResp.Updated != 7 || okResp.Failed != 2 {
+			t.Fatalf("expected Updated=7 Failed=2, got %+v", okResp)
+		}
+	})
+
+	t.Run("propagates service error", func(t *testing.T) {
+		wantErr := errors.New("firestore unavailable")
+		server := Server{
+			AggregateService: &mockAggregateService{backfillErr: wantErr},
+		}
+
+		_, err := server.BackfillAggregateData(context.Background(), api.BackfillAggregateDataRequestObject{})
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("expected error %v, got %v", wantErr, err)
+		}
+	})
+}
+
+func TestServerGetSnapshotAggregates(t *testing.T) {
+	now := time.Date(2026, 11, 29, 18, 0, 0, 0, time.UTC)
+	server := Server{
+		SnapshotService: &mockSnapshotForAggregatesService{
+			snap: &api.CharacterSnapshot{ID: "snap-1"},
+		},
+		StatsService: &mockStatsForAggregatesService{
+			aggs: []domain.Aggregate{
+				{
+					ID:           "agg-1",
+					ActivityID:   "act-1",
+					CharacterIDs: []string{"char-1"},
+					SnapshotIDs:  []string{"snap-1"},
+					SessionIDs:   []string{"sess-1"},
+					CreatedAt:    now,
+					ActivityDetails: domain.ActivityInfo{
+						InstanceID:        "act-1",
+						Activity:          "Trials of Osiris",
+						Location:          "Javelin-4",
+						Period:            now,
+						EstimatedGameMode: string(api.GameModeTrials),
+					},
+					SnapshotLinks: map[string]domain.SnapshotLink{
+						"char-1": {
+							CharacterID:      "char-1",
+							SnapshotID:       "snap-1",
+							SessionID:        "sess-1",
+							ConfidenceLevel:  domain.ConfidenceHigh,
+							ConfidenceSource: domain.ConfidenceSourceSystem,
+							DisplayName:      "Guardian#1234",
+							CreatedAt:        now,
+						},
+					},
+					Performance: map[string]domain.Performance{
+						"char-1": {
+							PlayerStats: domain.PlayerStats{
+								Kills: domain.StatValuePair{Value: 14, DisplayValue: "14", Present: true},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	resp, err := server.GetSnapshotAggregates(clog.NewContext(context.Background()), api.GetSnapshotAggregatesRequestObject{
+		SnapshotID: "snap-1",
+	})
+	if err != nil {
+		t.Fatalf("GetSnapshotAggregates returned error: %v", err)
+	}
+	okResp, ok := resp.(api.GetSnapshotAggregates200JSONResponse)
+	if !ok {
+		t.Fatalf("expected GetSnapshotAggregates200JSONResponse, got %T", resp)
+	}
+	if len(okResp) != 1 {
+		t.Fatalf("expected 1 aggregate, got %d", len(okResp))
+	}
+	got := okResp[0]
+	if got.ID != "agg-1" || got.ActivityID != "act-1" || got.ActivityDetails.Location != "Javelin-4" {
+		t.Fatalf("unexpected aggregate mapping: %+v", got)
+	}
+	link := got.SnapshotLinks["char-1"]
+	if link.DisplayName == nil || *link.DisplayName != "Guardian#1234" || link.SnapshotID == nil || *link.SnapshotID != "snap-1" {
+		t.Fatalf("unexpected snapshot link mapping: %+v", link)
+	}
+	if got.Performance["char-1"].PlayerStats.Kills == nil || *got.Performance["char-1"].PlayerStats.Kills.Value != 14 {
+		t.Fatalf("unexpected performance mapping: %+v", got.Performance["char-1"])
+	}
+}
+

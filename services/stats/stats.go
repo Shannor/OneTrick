@@ -24,11 +24,16 @@ type ItemManifestReader interface {
 	GetItemsByIDs(ctx context.Context, ids []int64) (map[int64]domain.ItemManifest, error)
 }
 
+type AggregateReader interface {
+	ListBySnapshotID(ctx context.Context, snapshotID string, gameMode string) ([]domain.Aggregate, error)
+	ListByGameMode(ctx context.Context, gameMode string, limit int) ([]domain.Aggregate, error)
+}
+
 // Service defines operations for retrieving stats-related data.
 // Note: "Loadout" in product language corresponds to a Snapshot in code.
 // This service focuses on aggregating data to support stats views for a user's loadouts.
 type Service interface {
-	GetAggregatesForSnapshot(ctx context.Context, snapshotID string, gameMode *api.GameMode) ([]api.Aggregate, error)
+	GetAggregatesForSnapshot(ctx context.Context, snapshotID string, gameMode *api.GameMode) ([]domain.Aggregate, error)
 
 	GetBestPerformingLoadouts(ctx context.Context, characterID string, gameMode *api.GameMode, limit int, minimumGames int) ([]api.CharacterSnapshot, map[string]api.PlayerStats, map[string]int, error)
 	GetSnapshotsWithMetrics(ctx context.Context, userID string, characterID string, gameMode *api.GameMode, minimumGames int, sortBy string, includeStats bool, count int, offset int) ([]api.CharacterSnapshot, *map[string]api.PlayerStats, *map[string]int, *map[string]int, error)
@@ -40,16 +45,18 @@ type Service interface {
 type service struct {
 	DB              *firestore.Client
 	store           Store
+	aggregates      AggregateReader
 	snapshotService snapshot.Service
 	userService     user.Service
 	itemManifest    ItemManifestReader
 }
 
 // NewService creates a new Stats service instance.
-func NewService(db *firestore.Client, store Store, snapshotService snapshot.Service, userService user.Service, itemManifest ItemManifestReader) Service {
+func NewService(db *firestore.Client, store Store, aggregates AggregateReader, snapshotService snapshot.Service, userService user.Service, itemManifest ItemManifestReader) Service {
 	return &service{
 		DB:              db,
 		store:           store,
+		aggregates:      aggregates,
 		snapshotService: snapshotService,
 		userService:     userService,
 		itemManifest:    itemManifest,
@@ -57,8 +64,7 @@ func NewService(db *firestore.Client, store Store, snapshotService snapshot.Serv
 }
 
 const (
-	aggregatesCollection = "aggregates"
-	snapshotsCollection  = "snapshots"
+	snapshotsCollection = "snapshots"
 )
 
 type aggStatSummary struct {
@@ -193,26 +199,19 @@ func paginateSnapshots(snapshots []api.CharacterSnapshot, count int, offset int)
 	return snapshots
 }
 
-func (s *service) GetAggregatesForSnapshot(ctx context.Context, snapshotID string, gameMode *api.GameMode) ([]api.Aggregate, error) {
+func (s *service) GetAggregatesForSnapshot(ctx context.Context, snapshotID string, gameMode *api.GameMode) ([]domain.Aggregate, error) {
 	if snapshotID == "" {
 		return nil, fmt.Errorf("snapshotID is required")
 	}
 	clog.WithGroupField(ctx, "statsService.getAggregatesForSnapshot", "snapshotId", snapshotID)
 
-	q := s.DB.Collection(aggregatesCollection).
-		Where("snapshotIds", "array-contains", snapshotID)
-
+	modeFilter := ""
 	if hasGameModeFilter(gameMode) {
-		q = q.Where("activityHistory.estimatedGameMode", "==", string(*gameMode))
-		clog.WithGroupField(ctx, "statsService.getAggregatesForSnapshot", "gameMode", string(*gameMode))
+		modeFilter = string(*gameMode)
+		clog.WithGroupField(ctx, "statsService.getAggregatesForSnapshot", "gameMode", modeFilter)
 	}
 
-	docs, err := q.Documents(ctx).GetAll()
-
-	if err != nil {
-		return nil, err
-	}
-	results, err := fsutil.GetAllToStructs[api.Aggregate](docs)
+	results, err := s.aggregates.ListBySnapshotID(ctx, snapshotID, modeFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -696,42 +695,36 @@ func (s *service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *
 	clog.WithGroupField(ctx, "statsService.getFeaturedLoadouts", "requestedCount", count)
 
 	statsMap := make(map[string]*snapStats)
-	if s.DB != nil {
-		q := s.DB.Collection(aggregatesCollection).Query
+	if s.aggregates != nil {
+		modeFilter := ""
 		if hasGameModeFilter(gameMode) {
-			q = q.Where("activityHistory.estimatedGameMode", "==", string(*gameMode))
+			modeFilter = string(*gameMode)
 		}
-		aggDocs, err := q.Limit(500).Documents(ctx).GetAll()
+		aggs, err := s.aggregates.ListByGameMode(ctx, modeFilter, 500)
 		if err != nil {
 			clog.WithGroupField(ctx, "statsService.getFeaturedLoadouts", "warning", "failed fetching aggregates for featured loadouts")
-		} else if len(aggDocs) > 0 {
-			aggs, err := fsutil.GetAllToStructs[api.Aggregate](aggDocs)
-			if err == nil {
-				for _, agg := range aggs {
-					for charID, link := range agg.SnapshotLinks {
-						if link.SnapshotID == nil || *link.SnapshotID == "" {
-							continue
+		} else {
+			for _, agg := range aggs {
+				for charID, link := range agg.SnapshotLinks {
+					if link.SnapshotID == "" {
+						continue
+					}
+					st, exists := statsMap[link.SnapshotID]
+					if !exists {
+						st = &snapStats{}
+						statsMap[link.SnapshotID] = st
+					}
+					st.GamesCount++
+					if perf, ok := agg.Performance[charID]; ok && perf.PlayerStats.Kills.Present {
+						st.Kills += int(perf.PlayerStats.Kills.Value)
+						if perf.PlayerStats.Deaths.Present {
+							st.Deaths += int(perf.PlayerStats.Deaths.Value)
 						}
-						snapID := *link.SnapshotID
-						st, exists := statsMap[snapID]
-						if !exists {
-							st = &snapStats{}
-							statsMap[snapID] = st
+						if perf.PlayerStats.Assists.Present {
+							st.Assists += int(perf.PlayerStats.Assists.Value)
 						}
-						st.GamesCount++
-						if perf, ok := agg.Performance[charID]; ok && perf.PlayerStats.Kills != nil {
-							if perf.PlayerStats.Kills.Value != nil {
-								st.Kills += int(*perf.PlayerStats.Kills.Value)
-							}
-							if perf.PlayerStats.Deaths.Value != nil {
-								st.Deaths += int(*perf.PlayerStats.Deaths.Value)
-							}
-							if perf.PlayerStats.Assists.Value != nil {
-								st.Assists += int(*perf.PlayerStats.Assists.Value)
-							}
-							if perf.PlayerStats.Standing.Value != nil && *perf.PlayerStats.Standing.Value == 0 {
-								st.Wins++
-							}
+						if perf.PlayerStats.Standing.Present && perf.PlayerStats.Standing.Value == 0 {
+							st.Wins++
 						}
 					}
 				}

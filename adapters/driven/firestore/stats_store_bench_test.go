@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"oneTrick/adapters/driven/firestore/fsutil"
 	"oneTrick/api"
+	coreaggregate "oneTrick/core/aggregate"
+	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
-	"oneTrick/services/aggregate"
 	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
 	"os"
@@ -25,10 +25,10 @@ type benchStatSummary struct {
 	Wins    int
 }
 
-func buildBenchAggregate(aggID, targetCharID, snapID string, idx int, now time.Time) api.Aggregate {
+func buildBenchAggregate(aggID, targetCharID, snapID string, idx int, now time.Time) domain.Aggregate {
 	const lobbyPlayers = 12
 	charIDs := make([]string, 0, lobbyPlayers)
-	perf := make(map[string]api.InstancePerformance, lobbyPlayers)
+	perf := make(map[string]domain.Performance, lobbyPlayers)
 
 	extraStatNames := []string{
 		"opponentsDefeated", "efficiency", "combatRating", "precisionKills",
@@ -38,10 +38,11 @@ func buildBenchAggregate(aggID, targetCharID, snapID string, idx int, now time.T
 		"zonesCaptured", "zonesNeutralized",
 	}
 
-	makePair := func(v float64) *api.StatsValuePair {
-		return &api.StatsValuePair{
-			DisplayValue: new(fmt.Sprintf("%.2f", v)),
-			Value:        new(v),
+	makePair := func(v float64) domain.StatValuePair {
+		return domain.StatValuePair{
+			DisplayValue: fmt.Sprintf("%.2f", v),
+			Value:        v,
+			Present:      true,
 		}
 	}
 
@@ -52,28 +53,28 @@ func buildBenchAggregate(aggID, targetCharID, snapID string, idx int, now time.T
 		}
 		charIDs = append(charIDs, cID)
 
-		weapons := make(map[string]api.WeaponInstanceMetrics, 4)
+		weapons := make(map[string]domain.WeaponMetrics, 4)
 		for w := 0; w < 4; w++ {
 			refID := int64(3000000000 + w*100 + p)
-			wStats := map[string]api.UniqueStatValue{
-				"uniqueWeaponKills":          {Name: new("uniqueWeaponKills"), Basic: *makePair(float64((idx+w)%12 + 1))},
-				"uniqueWeaponPrecisionKills": {Name: new("uniqueWeaponPrecisionKills"), Basic: *makePair(float64((idx + w) % 6))},
+			wStats := map[string]domain.UniqueStatValue{
+				"uniqueWeaponKills":          {Name: "uniqueWeaponKills", Basic: makePair(float64((idx+w)%12 + 1))},
+				"uniqueWeaponPrecisionKills": {Name: "uniqueWeaponPrecisionKills", Basic: makePair(float64((idx + w) % 6))},
 				"uniqueWeaponKillsPrecisionKills": {
-					Name:  new("uniqueWeaponKillsPrecisionKills"),
-					Basic: *makePair(0.58),
+					Name:  "uniqueWeaponKillsPrecisionKills",
+					Basic: makePair(0.58),
 				},
 			}
-			weapons[strconv.FormatInt(refID, 10)] = api.WeaponInstanceMetrics{
-				ReferenceID: new(refID),
-				Stats:       &wStats,
+			weapons[strconv.FormatInt(refID, 10)] = domain.WeaponMetrics{
+				ReferenceID: refID,
+				Stats:       wStats,
 			}
 		}
 
-		extra := make(map[string]api.UniqueStatValue, len(extraStatNames))
+		extra := make(map[string]domain.UniqueStatValue, len(extraStatNames))
 		for ei, name := range extraStatNames {
-			extra[name] = api.UniqueStatValue{
-				Name:  new(name),
-				Basic: *makePair(float64((idx + ei + p) % 25)),
+			extra[name] = domain.UniqueStatValue{
+				Name:  name,
+				Basic: makePair(float64((idx + ei + p) % 25)),
 			}
 		}
 
@@ -81,49 +82,49 @@ func buildBenchAggregate(aggID, targetCharID, snapID string, idx int, now time.T
 		if (idx+p)%2 == 0 {
 			standingVal = 0.0
 		}
-		perf[cID] = api.InstancePerformance{
-			PlayerStats: api.PlayerStats{
+		perf[cID] = domain.Performance{
+			PlayerStats: domain.PlayerStats{
 				Kills:    makePair(float64(8 + (idx+p)%18)),
 				Deaths:   makePair(float64(4 + (idx+p)%10)),
 				Assists:  makePair(float64(2 + (idx+p)%8)),
-				Kd:       makePair(1.75),
-				Kda:      makePair(2.15),
+				KD:       makePair(1.75),
+				KDA:      makePair(2.15),
 				Standing: makePair(standingVal),
 			},
 			Weapons: weapons,
-			Extra:   &extra,
+			Extra:   extra,
 		}
 	}
 
-	return api.Aggregate{
+	return domain.Aggregate{
 		ID:           aggID,
 		ActivityID:   "act-" + aggID,
-		CharacterIds: charIDs,
-		SnapshotIds:  []string{snapID},
-		SessionIds:   []string{fmt.Sprintf("sess-%d", idx/10)},
+		CharacterIDs: charIDs,
+		SnapshotIDs:  []string{snapID},
+		SessionIDs:   []string{fmt.Sprintf("sess-%d", idx/10)},
 		CreatedAt:    now.Add(-time.Duration(idx) * time.Minute),
-		ActivityDetails: api.ActivityHistory{
+		ActivityDetails: domain.ActivityInfo{
 			InstanceID:        "act-" + aggID,
 			Period:            now.Add(-time.Duration(idx) * time.Minute),
 			Location:          "Javelin-4",
 			Activity:          "Control",
-			Mode:              new("Control"),
-			EstimatedGameMode: new(api.GameModeQuickPlay),
+			Mode:              "Control",
+			EstimatedGameMode: string(api.GameModeQuickPlay),
 		},
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			targetCharID: {
 				CharacterID:      targetCharID,
-				SnapshotID:       new(snapID),
-				SessionID:        new(fmt.Sprintf("sess-%d", idx/10)),
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       snapID,
+				SessionID:        fmt.Sprintf("sess-%d", idx/10),
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        now.Add(-time.Duration(idx) * time.Minute),
 			},
 			"lobby-char-01": {
 				CharacterID:      "lobby-char-01",
-				SnapshotID:       new("other-snap-1"),
-				ConfidenceLevel:  api.MediumConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       "other-snap-1",
+				ConfidenceLevel:  domain.ConfidenceMedium,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        now.Add(-time.Duration(idx) * time.Minute),
 			},
 		},
@@ -164,33 +165,33 @@ func makeBenchLoadout(kinID string, enID string, subclassHash int64, powerID str
 	}
 }
 
-func legacySummarizeBenchAggregates(aggs []api.Aggregate, characterID string) (map[string]benchStatSummary, map[string]int) {
+func legacySummarizeBenchAggregates(aggs []domain.Aggregate, characterID string) (map[string]benchStatSummary, map[string]int) {
 	summaries := make(map[string]benchStatSummary)
 	counts := make(map[string]int)
 	for _, agg := range aggs {
 		link, ok := agg.SnapshotLinks[characterID]
-		if !ok || link.SnapshotID == nil || *link.SnapshotID == "" {
+		if !ok || link.SnapshotID == "" {
 			continue
 		}
 		performance, ok := agg.Performance[characterID]
 		if !ok {
 			continue
 		}
-		st := summaries[*link.SnapshotID]
-		if performance.PlayerStats.Kills != nil && performance.PlayerStats.Kills.Value != nil {
-			st.Kills += int(*performance.PlayerStats.Kills.Value)
+		st := summaries[link.SnapshotID]
+		if performance.PlayerStats.Kills.Present {
+			st.Kills += int(performance.PlayerStats.Kills.Value)
 		}
-		if performance.PlayerStats.Deaths != nil && performance.PlayerStats.Deaths.Value != nil {
-			st.Deaths += int(*performance.PlayerStats.Deaths.Value)
+		if performance.PlayerStats.Deaths.Present {
+			st.Deaths += int(performance.PlayerStats.Deaths.Value)
 		}
-		if performance.PlayerStats.Assists != nil && performance.PlayerStats.Assists.Value != nil {
-			st.Assists += int(*performance.PlayerStats.Assists.Value)
+		if performance.PlayerStats.Assists.Present {
+			st.Assists += int(performance.PlayerStats.Assists.Value)
 		}
-		if performance.PlayerStats.Standing != nil && performance.PlayerStats.Standing.Value != nil && *performance.PlayerStats.Standing.Value == 0 {
+		if performance.PlayerStats.Standing.Present && performance.PlayerStats.Standing.Value == 0 {
 			st.Wins++
 		}
-		summaries[*link.SnapshotID] = st
-		counts[*link.SnapshotID]++
+		summaries[link.SnapshotID] = st
+		counts[link.SnapshotID]++
 	}
 	return summaries, counts
 }
@@ -215,14 +216,14 @@ func summarizeBenchMatchStats(matches []stats.CharacterMatchStat) (map[string]be
 	return summaries, counts
 }
 
-func legacyGetAggregatesByCharacterID(ctx context.Context, db *firestore.Client, characterID string) ([]api.Aggregate, error) {
+func legacyGetAggregatesByCharacterID(ctx context.Context, db *firestore.Client, characterID string) ([]domain.Aggregate, error) {
 	aggDocs, err := db.Collection(aggregatesCollection).
 		Where("characterIds", "array-contains", characterID).
 		Documents(ctx).GetAll()
 	if err != nil {
 		return nil, err
 	}
-	return fsutil.GetAllToStructs[api.Aggregate](aggDocs)
+	return decodeAggregateDocs(aggDocs)
 }
 
 func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
@@ -281,16 +282,17 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 		aggIDs[i] = id
 		snapID := snapIDs[i%50]
 		agg := buildBenchAggregate(id, charID, snapID, i, now)
-		if _, err := bw.Set(db.Collection("aggregates").Doc(id), agg); err != nil {
+		if _, err := bw.Set(db.Collection("aggregates").Doc(id), toAggregateDoc(agg)); err != nil {
 			b.Fatalf("bulk seed aggregate %s: %v", id, err)
 		}
 	}
 	bw.End()
 
-	aggSvc := aggregate.NewService(db)
+	aggStore := NewAggregateStore(db)
+	aggSvc := coreaggregate.NewService(aggStore)
 	snapSvc := snapshot.NewService(db, nil, nil, aggSvc)
 	store := NewStatsStore(db)
-	statsSvc := stats.NewService(db, store, snapSvc, nil, nil)
+	statsSvc := stats.NewService(db, store, aggStore, snapSvc, nil, nil)
 
 	fullSampleDocs, err := db.Collection(aggregatesCollection).Where("characterIds", "array-contains", charID).Limit(1).Documents(ctx).GetAll()
 	if err != nil || len(fullSampleDocs) == 0 {

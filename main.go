@@ -12,13 +12,13 @@ import (
 	"oneTrick/api"
 	"oneTrick/clients/gcp"
 	"oneTrick/core/activity"
+	"oneTrick/core/aggregate"
 	"oneTrick/core/auth"
 	"oneTrick/core/fireteam"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/user"
 	"oneTrick/envvars"
 	"oneTrick/logger"
-	"oneTrick/services/aggregate"
 	"oneTrick/services/session"
 	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
@@ -73,9 +73,10 @@ func main() {
 	activityHistoryGateway := bungiedriven.NewActivityHistoryGateway(bungieClient, manifestCache)
 
 	userStore := firestoredriven.NewUserStore(firestore)
+	aggregateStore := firestoredriven.NewAggregateStore(firestore)
 	sessionStore := session.NewFirestoreStore(firestore)
 	userService := user.NewService(userStore, characterGateway, userSearchGateway)
-	aggregateService := aggregate.NewService(firestore)
+	aggregateService := aggregate.NewService(aggregateStore)
 	snapshotService := snapshot.NewService(firestore, userService, liveLoadoutGateway, aggregateService)
 	sessionService := session.NewService(
 		sessionStore,
@@ -94,7 +95,7 @@ func main() {
 		compRankGateway,
 	)
 	statsStore := firestoredriven.NewStatsStore(firestore)
-	statsService := stats.NewService(firestore, statsStore, snapshotService, userService, manifestCache)
+	statsService := stats.NewService(firestore, statsStore, aggregateStore, snapshotService, userService, manifestCache)
 	telemetryService := telemetry.NewService(
 		userStore,
 		telemetrydriven.NewSnapshotReader(snapshotService),
@@ -104,7 +105,7 @@ func main() {
 		carnageGateway,
 		activityHistoryGateway,
 		manifestCache,
-		activitydriven.NewAggregateReader(aggregateService),
+		aggregateStore,
 		activitydriven.NewSnapshotReader(snapshotService),
 		userStore,
 	)

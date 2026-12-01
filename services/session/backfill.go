@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"maps"
 	"oneTrick/api"
+	"oneTrick/core/domain"
 	"oneTrick/ptr"
-	"oneTrick/services/aggregate"
 	"oneTrick/set"
 	"slices"
 	"strings"
@@ -24,10 +24,11 @@ func (s service) BackfillSessionSummaries(ctx context.Context, dryRun bool) (Bac
 		return res, fmt.Errorf("aggregate service is not configured")
 	}
 
-	allAggs, err := s.aggregateService.GetAllAggregates(ctx)
+	domainAggs, err := s.aggregateService.GetAll(ctx)
 	if err != nil {
 		return res, fmt.Errorf("failed to list aggregates: %w", err)
 	}
+	allAggs := toAPIAggregates(domainAggs)
 
 	aggsByID := make(map[string]api.Aggregate, len(allAggs))
 	multiCharAggIDs := make([]string, 0)
@@ -152,8 +153,8 @@ func linkNeedsParticipantBackfill(link api.SnapshotLink) bool {
 func buildAggregateParticipantPatches(
 	agg api.Aggregate,
 	metaByChar map[string]companionParticipantMeta,
-) map[string]aggregate.SnapshotLinkParticipant {
-	var patches map[string]aggregate.SnapshotLinkParticipant
+) map[string]domain.SnapshotLinkParticipant {
+	var patches map[string]domain.SnapshotLinkParticipant
 	for mapCharID, link := range agg.SnapshotLinks {
 		key := mapCharID
 		lookupCharID := firstNonEmpty(mapCharID, link.CharacterID)
@@ -164,7 +165,7 @@ func buildAggregateParticipantPatches(
 		if !ok {
 			continue
 		}
-		var patch aggregate.SnapshotLinkParticipant
+		var patch domain.SnapshotLinkParticipant
 		if ptr.Deref(link.UserID) == "" && meta.userID != "" {
 			patch.UserID = meta.userID
 		}
@@ -177,18 +178,18 @@ func buildAggregateParticipantPatches(
 		if ptr.Deref(link.EmblemURL) == "" && meta.emblemURL != "" {
 			patch.EmblemURL = meta.emblemURL
 		}
-		if patch == (aggregate.SnapshotLinkParticipant{}) {
+		if patch == (domain.SnapshotLinkParticipant{}) {
 			continue
 		}
 		if patches == nil {
-			patches = make(map[string]aggregate.SnapshotLinkParticipant, len(agg.SnapshotLinks))
+			patches = make(map[string]domain.SnapshotLinkParticipant, len(agg.SnapshotLinks))
 		}
 		patches[key] = patch
 	}
 	return patches
 }
 
-func applyParticipantPatches(agg api.Aggregate, patches map[string]aggregate.SnapshotLinkParticipant) api.Aggregate {
+func applyParticipantPatches(agg api.Aggregate, patches map[string]domain.SnapshotLinkParticipant) api.Aggregate {
 	if len(patches) == 0 {
 		return agg
 	}

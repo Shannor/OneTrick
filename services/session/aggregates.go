@@ -35,10 +35,11 @@ func (s service) GetSessionAggregates(ctx context.Context, sessionID string) (Se
 		return SessionAggregatesResult{}, fmt.Errorf("aggregate service is not configured")
 	}
 
-	aggregates, err := s.aggregateService.GetAggregates(ctx, ses.AggregateIDs)
+	domainAggs, err := s.aggregateService.GetByIDs(ctx, ses.AggregateIDs)
 	if err != nil {
 		return SessionAggregatesResult{}, err
 	}
+	aggregates := toAPIAggregates(domainAggs)
 
 	snapshotIDs := set.NewOrdered[string]()
 	companionChars := set.NewOrdered[string]()

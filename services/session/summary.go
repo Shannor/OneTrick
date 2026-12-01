@@ -33,10 +33,11 @@ func (s service) ComputeSessionSummary(ctx context.Context, ses api.Session) (*a
 		return nil, fmt.Errorf("aggregate service is not configured")
 	}
 
-	aggregates, err := s.aggregateService.GetAggregates(ctx, ses.AggregateIDs)
+	domainAggs, err := s.aggregateService.GetByIDs(ctx, ses.AggregateIDs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch aggregates for session %s: %w", ses.ID, err)
 	}
+	aggregates := toAPIAggregates(domainAggs)
 
 	summary := s.computeSessionSummaryFromAggregates(ctx, ses, aggregates, companionResolveOptions{})
 	clog.WithGroupFields(ctx, "sessionService.computeSummary", clog.Fields{

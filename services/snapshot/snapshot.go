@@ -10,7 +10,6 @@ import (
 	"oneTrick/core/inventory"
 	"oneTrick/generator"
 	"oneTrick/ptr"
-	"oneTrick/services/aggregate"
 	"oneTrick/core/user"
 	"oneTrick/utils"
 	"slices"
@@ -23,6 +22,11 @@ import (
 
 type LiveLoadoutReader interface {
 	GetLiveLoadout(ctx context.Context, membershipID int64, membershipType int64, characterID string) (domain.LiveLoadout, error)
+}
+
+type AggregateLinker interface {
+	RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error)
+	RemoveSnapshotLinks(ctx context.Context, snapshotID string) error
 }
 
 // Service defines the interface for working with character snapshots and aggregates.
@@ -72,7 +76,7 @@ type service struct {
 	store            snapshotStore
 	UserService      user.Service
 	liveLoadout      LiveLoadoutReader
-	aggregateService aggregate.Service
+	aggregateService AggregateLinker
 	nowFn            func() time.Time
 }
 
@@ -85,7 +89,7 @@ func (s *service) now() time.Time {
 	return time.Now()
 }
 
-func NewService(db *firestore.Client, userService user.Service, liveLoadout LiveLoadoutReader, aggregateService aggregate.Service) Service {
+func NewService(db *firestore.Client, userService user.Service, liveLoadout LiveLoadoutReader, aggregateService AggregateLinker) Service {
 	return &service{
 		store:            &firestoreStore{db: db},
 		UserService:      userService,
@@ -817,22 +821,11 @@ func (s *service) Merge(ctx context.Context, userID string, targetSnapshotID str
 	// Reassign aggregates from each source snapshot to targetSnapshotID.
 	totalUpdatedAggregates := 0
 	for _, src := range sourceSnapshots {
-		srcID := src.ID
-		aggs, err := s.aggregateService.BySnapshotID(ctx, srcID, nil)
+		updated, err := s.aggregateService.RebindSnapshotLinks(ctx, targetSnapshot.CharacterID, src.ID, targetSnapshotID)
 		if err != nil {
 			return api.CharacterSnapshot{}, err
 		}
-		for _, agg := range aggs {
-			existingLink := agg.SnapshotLinks[targetSnapshot.CharacterID]
-			err := s.aggregateService.Update(ctx, agg.ID, func(data map[string]any) error {
-				replaceSnapshotIDInAggregateData(data, targetSnapshot.CharacterID, srcID, targetSnapshotID, existingLink)
-				return nil
-			}, true)
-			if err != nil {
-				return api.CharacterSnapshot{}, err
-			}
-			totalUpdatedAggregates++
-		}
+		totalUpdatedAggregates += updated
 	}
 
 	// Soft-archive each source, flatten any 1-hop child merges, and record mergedFromIds on target.
@@ -873,78 +866,6 @@ func (s *service) Merge(ctx context.Context, userID string, targetSnapshotID str
 	targetSnapshot.MergedFromIDs = &mergedFromIDs
 	targetSnapshot.UpdatedAt = now
 	return *targetSnapshot, nil
-}
-
-func replaceSnapshotIDInAggregateData(
-	data map[string]any,
-	characterID string,
-	sourceSnapshotID string,
-	targetSnapshotID string,
-	existingLink api.SnapshotLink,
-) {
-	switch rawIDs := data["snapshotIds"].(type) {
-	case []any:
-		dedup := make([]any, 0, len(rawIDs)+1)
-		seenTarget := false
-		for _, raw := range rawIDs {
-			s, ok := raw.(string)
-			if !ok {
-				dedup = append(dedup, raw)
-				continue
-			}
-			if s == sourceSnapshotID {
-				continue
-			}
-			if s == targetSnapshotID {
-				if seenTarget {
-					continue
-				}
-				seenTarget = true
-			}
-			dedup = append(dedup, s)
-		}
-		if !seenTarget {
-			dedup = append(dedup, targetSnapshotID)
-		}
-		data["snapshotIds"] = dedup
-	case []string:
-		dedup := make([]string, 0, len(rawIDs)+1)
-		seenTarget := false
-		for _, s := range rawIDs {
-			if s == sourceSnapshotID {
-				continue
-			}
-			if s == targetSnapshotID {
-				if seenTarget {
-					continue
-				}
-				seenTarget = true
-			}
-			dedup = append(dedup, s)
-		}
-		if !seenTarget {
-			dedup = append(dedup, targetSnapshotID)
-		}
-		data["snapshotIds"] = dedup
-	default:
-		data["snapshotIds"] = []any{targetSnapshotID}
-	}
-
-	if existingLink.CharacterID == "" {
-		existingLink.CharacterID = characterID
-	}
-	existingLink.SnapshotID = &targetSnapshotID
-	existingLink.ConfidenceSource = api.UserConfidenceSource
-	if existingLink.OriginalSnapshotID == nil || *existingLink.OriginalSnapshotID == "" {
-		existingLink.OriginalSnapshotID = &sourceSnapshotID
-	}
-
-	linksMap, ok := data["snapshotLinks"].(map[string]any)
-	if !ok || linksMap == nil {
-		linksMap = make(map[string]any)
-	}
-	linksMap[characterID] = existingLink
-	data["snapshotLinks"] = linksMap
 }
 
 func deduplicateNonEmpty(ids []string) []string {
@@ -1006,7 +927,7 @@ func (s *service) Delete(ctx context.Context, snapshotID string, userID string) 
 	}
 
 	// Remove snapshot references from aggregates
-	if err := s.aggregateService.RemoveSnapshot(ctx, snapshotID); err != nil {
+	if err := s.aggregateService.RemoveSnapshotLinks(ctx, snapshotID); err != nil {
 		return fmt.Errorf("failed to clean up snapshot aggregates: %w", err)
 	}
 
