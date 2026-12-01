@@ -1,0 +1,250 @@
+package domain
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestAggregateIsOrphaned(t *testing.T) {
+	tests := []struct {
+		name string
+		agg  Aggregate
+		want bool
+	}{
+		{
+			name: "populated session and snapshot",
+			agg: Aggregate{
+				SessionIDs:  []string{"ses-1"},
+				SnapshotIDs: []string{"snap-1"},
+				SnapshotLinks: map[string]SnapshotLink{
+					"char-1": {SnapshotID: "snap-1", SessionID: "ses-1"},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "remaining session only",
+			agg: Aggregate{
+				SessionIDs: []string{"ses-2"},
+			},
+			want: false,
+		},
+		{
+			name: "remaining snapshotId inside links",
+			agg: Aggregate{
+				SnapshotLinks: map[string]SnapshotLink{
+					"char-1": {SnapshotID: "snap-2"},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "remaining sessionId inside links",
+			agg: Aggregate{
+				SnapshotLinks: map[string]SnapshotLink{
+					"char-1": {SessionID: "ses-2"},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "cleared links with only confidence metadata is orphaned",
+			agg: Aggregate{
+				SnapshotLinks: map[string]SnapshotLink{
+					"char-1": {ConfidenceLevel: ConfidenceMedium},
+				},
+			},
+			want: true,
+		},
+		{
+			name: "zero value aggregate is orphaned",
+			agg:  Aggregate{},
+			want: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.agg.IsOrphaned(); got != tc.want {
+				t.Fatalf("IsOrphaned() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAggregateDetachSession(t *testing.T) {
+	orig := Aggregate{
+		ID:           "agg-1",
+		SessionIDs:   []string{"ses-a", "ses-b"},
+		SnapshotIDs:  []string{"snap-a"},
+		CharacterIDs: []string{"char-a", "char-b", "char-c"},
+		SnapshotLinks: map[string]SnapshotLink{
+			"char-a": {CharacterID: "char-a", SessionID: "ses-a", SnapshotID: "snap-a"},
+			"char-b": {CharacterID: "char-b", SessionID: "ses-b"},
+			"char-c": {CharacterID: "char-c", SessionID: "ses-b", SnapshotID: "snap-c"},
+		},
+		Performance: map[string]Performance{
+			"char-a": {},
+			"char-b": {},
+			"char-c": {},
+		},
+	}
+
+	plan := orig.DetachSession("ses-b")
+
+	if !slices.Equal(plan.ClearSessionCharIDs, []string{"char-c"}) {
+		t.Fatalf("ClearSessionCharIDs = %v, want [char-c]", plan.ClearSessionCharIDs)
+	}
+	if !slices.Equal(plan.RemoveCharIDs, []string{"char-b"}) {
+		t.Fatalf("RemoveCharIDs = %v, want [char-b]", plan.RemoveCharIDs)
+	}
+	if !slices.Equal(plan.SurvivingSessionIDs, []string{"ses-a"}) {
+		t.Fatalf("SurvivingSessionIDs = %v, want [ses-a]", plan.SurvivingSessionIDs)
+	}
+	if !slices.Equal(plan.Cleaned.CharacterIDs, []string{"char-a", "char-c"}) {
+		t.Fatalf("Cleaned.CharacterIDs = %v, want [char-a char-c]", plan.Cleaned.CharacterIDs)
+	}
+	if _, exists := plan.Cleaned.SnapshotLinks["char-b"]; exists {
+		t.Fatal("expected unlinked char-b removed from Cleaned.SnapshotLinks")
+	}
+	if _, exists := plan.Cleaned.Performance["char-b"]; exists {
+		t.Fatal("expected unlinked char-b removed from Cleaned.Performance")
+	}
+	if plan.Cleaned.SnapshotLinks["char-c"].SessionID != "" || plan.Cleaned.SnapshotLinks["char-c"].SnapshotID != "snap-c" {
+		t.Fatalf("expected char-c session cleared and snapshot kept, got %+v", plan.Cleaned.SnapshotLinks["char-c"])
+	}
+	// Verify original aggregate was not mutated.
+	if orig.SnapshotLinks["char-b"].SessionID != "ses-b" || len(orig.CharacterIDs) != 3 {
+		t.Fatalf("original aggregate was mutated: %+v", orig)
+	}
+}
+
+func TestAggregateRemoveSnapshot(t *testing.T) {
+	orig := Aggregate{
+		ID:          "agg-1",
+		SessionIDs:  []string{"ses-1"},
+		SnapshotIDs: []string{"snap-a", "snap-b"},
+		SnapshotLinks: map[string]SnapshotLink{
+			"char-1": {CharacterID: "char-1", SessionID: "ses-1", SnapshotID: "snap-a", OriginalSnapshotID: "snap-a"},
+			"char-2": {CharacterID: "char-2", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a"},
+		},
+	}
+
+	plan := orig.RemoveSnapshot("snap-a")
+
+	if !slices.Equal(plan.Cleaned.SnapshotIDs, []string{"snap-b"}) {
+		t.Fatalf("Cleaned.SnapshotIDs = %v, want [snap-b]", plan.Cleaned.SnapshotIDs)
+	}
+	if !slices.Equal(plan.ClearSnapshotCharIDs, []string{"char-1"}) {
+		t.Fatalf("ClearSnapshotCharIDs = %v, want [char-1]", plan.ClearSnapshotCharIDs)
+	}
+	if !slices.Equal(plan.ClearOriginalSnapshotCharIDs, []string{"char-1", "char-2"}) {
+		t.Fatalf("ClearOriginalSnapshotCharIDs = %v, want [char-1 char-2]", plan.ClearOriginalSnapshotCharIDs)
+	}
+	if plan.Cleaned.IsOrphaned() {
+		t.Fatal("expected aggregate with remaining session/snapshot not to be orphaned")
+	}
+	// Verify original was not mutated.
+	if orig.SnapshotLinks["char-1"].SnapshotID != "snap-a" {
+		t.Fatalf("original aggregate was mutated: %+v", orig)
+	}
+}
+
+func TestAggregateRebindSnapshot(t *testing.T) {
+	t.Run("deduplicates target and records originalSnapshotId", func(t *testing.T) {
+		agg := Aggregate{
+			ID:          "agg-1",
+			SnapshotIDs: []string{"snap-a", "snap-b"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {
+					CharacterID:      "char-1",
+					SnapshotID:       "snap-a",
+					SessionID:        "ses-1",
+					ConfidenceLevel:  ConfidenceHigh,
+					ConfidenceSource: ConfidenceSourceSystem,
+					UserID:           "user-1",
+					DisplayName:      "Guardian#1234",
+				},
+			},
+		}
+
+		plan := agg.RebindSnapshot("char-1", "snap-a", "snap-b")
+		if !plan.Changed {
+			t.Fatal("expected Changed=true")
+		}
+		if !slices.Equal(plan.SnapshotIDs, []string{"snap-b"}) {
+			t.Fatalf("SnapshotIDs = %v, want [snap-b]", plan.SnapshotIDs)
+		}
+		if plan.UpdatedLink.SnapshotID != "snap-b" ||
+			plan.UpdatedLink.OriginalSnapshotID != "snap-a" ||
+			plan.UpdatedLink.ConfidenceSource != ConfidenceSourceUser ||
+			plan.UpdatedLink.UserID != "user-1" ||
+			plan.UpdatedLink.DisplayName != "Guardian#1234" {
+			t.Fatalf("unexpected UpdatedLink: %+v", plan.UpdatedLink)
+		}
+	})
+
+	t.Run("chain rebind preserves existing originalSnapshotId", func(t *testing.T) {
+		agg := Aggregate{
+			ID:          "agg-1",
+			SnapshotIDs: []string{"snap-b"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {
+					CharacterID:        "char-1",
+					SnapshotID:         "snap-b",
+					OriginalSnapshotID: "snap-a",
+					ConfidenceSource:   ConfidenceSourceUser,
+				},
+			},
+		}
+
+		plan := agg.RebindSnapshot("char-1", "snap-b", "snap-c")
+		if !plan.Changed {
+			t.Fatal("expected Changed=true")
+		}
+		if !slices.Equal(plan.SnapshotIDs, []string{"snap-c"}) {
+			t.Fatalf("SnapshotIDs = %v, want [snap-c]", plan.SnapshotIDs)
+		}
+		if plan.UpdatedLink.SnapshotID != "snap-c" || plan.UpdatedLink.OriginalSnapshotID != "snap-a" {
+			t.Fatalf("expected originalSnapshotId preserved as snap-a, got %+v", plan.UpdatedLink)
+		}
+	})
+
+	t.Run("skips when character link is missing, belongs to a different snapshot, or characterID is empty", func(t *testing.T) {
+		agg := Aggregate{
+			ID:          "agg-1",
+			SnapshotIDs: []string{"snap-a", "snap-other"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {
+					CharacterID: "char-1",
+					SnapshotID:  "snap-other",
+				},
+			},
+		}
+
+		if plan := agg.RebindSnapshot("", "snap-a", "snap-b"); plan.Changed {
+			t.Fatalf("expected Changed=false for empty characterID, got %+v", plan)
+		}
+		if plan := agg.RebindSnapshot("char-missing", "snap-a", "snap-b"); plan.Changed {
+			t.Fatalf("expected Changed=false for missing characterID, got %+v", plan)
+		}
+		if plan := agg.RebindSnapshot("char-1", "snap-a", "snap-b"); plan.Changed {
+			t.Fatalf("expected Changed=false for mismatched snapshot link, got %+v", plan)
+		}
+	})
+}
+
+func TestAggregateMembershipIDsFromLinks(t *testing.T) {
+	agg := Aggregate{
+		SnapshotLinks: map[string]SnapshotLink{
+			"char-b": {CharacterID: "char-b", SessionID: "ses-2", SnapshotID: "snap-2"},
+			"char-a": {CharacterID: "", SessionID: "ses-1", SnapshotID: "snap-1"},
+		},
+	}
+	sess, snaps, chars := agg.MembershipIDsFromLinks()
+	if !slices.Equal(sess, []string{"ses-1", "ses-2"}) ||
+		!slices.Equal(snaps, []string{"snap-1", "snap-2"}) ||
+		!slices.Equal(chars, []string{"char-a", "char-b"}) {
+		t.Fatalf("unexpected membership IDs: sess=%v snaps=%v chars=%v", sess, snaps, chars)
+	}
+}

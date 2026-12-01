@@ -7,7 +7,6 @@ import (
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/generator"
-	"oneTrick/services/aggregate"
 	"oneTrick/services/snapshot"
 	"oneTrick/core/user"
 	"oneTrick/utils"
@@ -19,6 +18,20 @@ import (
 	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
 )
+
+// AggregateService is a transitional consumer-side interface decoupling legacy
+// services/session from core/aggregate. Once services/session migrates to
+// core/session (OT-30) and tick orchestration moves to core/ticker (OT-15),
+// read methods become an AggregateReader backed directly by firestore.AggregateStore
+// and cross-domain mutations move into workflows.
+type AggregateService interface {
+	GetByIDs(ctx context.Context, ids []string) ([]domain.Aggregate, error)
+	GetByActivityIDs(ctx context.Context, activityIDs []string) ([]domain.Aggregate, error)
+	GetAll(ctx context.Context) ([]domain.Aggregate, error)
+	UpsertSessionActivity(ctx context.Context, characterID string, history domain.ActivityInfo, link domain.SnapshotLink, perf domain.Performance) (domain.Aggregate, error)
+	RemoveSession(ctx context.Context, sessionID string) ([]string, error)
+	StampSnapshotLinkParticipants(ctx context.Context, aggregateID string, participants map[string]domain.SnapshotLinkParticipant) error
+}
 
 type CompRankReader interface {
 	GetCompetitiveRank(ctx context.Context, primaryMembershipID int64, membershipType int64, characterID string) (domain.CompRankSnapshot, bool, error)
@@ -65,7 +78,7 @@ var (
 
 type service struct {
 	store                 Store
-	aggregateService      aggregate.Service
+	aggregateService      AggregateService
 	userService           user.Service
 	compRanks             CompRankReader
 	activityHistory       ActivityHistoryReader
@@ -84,7 +97,7 @@ var _ Service = (*service)(nil)
 
 func NewService(
 	store Store,
-	aggregateService aggregate.Service,
+	aggregateService AggregateService,
 	userService user.Service,
 	compRanks CompRankReader,
 	activityHistory ActivityHistoryReader,

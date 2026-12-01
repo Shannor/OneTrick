@@ -5,9 +5,9 @@ import (
 	"fmt"
 	firestoredriven "oneTrick/adapters/driven/firestore"
 	"oneTrick/api"
+	coreaggregate "oneTrick/core/aggregate"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
-	"oneTrick/services/aggregate"
 	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
 	"os"
@@ -87,6 +87,8 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
+	aggStore := firestoredriven.NewAggregateStore(db)
+
 	runID := fmt.Sprintf("sim-%d", time.Now().UnixNano())
 	userID := "user-" + runID
 	charID := "char-" + runID
@@ -100,7 +102,7 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 			_, _ = db.Collection("snapshots").Doc(id).Delete(context.Background())
 		}
 		for _, id := range aggDocIDs {
-			_, _ = db.Collection("aggregates").Doc(id).Delete(context.Background())
+			_ = aggStore.Delete(context.Background(), id)
 		}
 	})
 
@@ -137,37 +139,37 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 		for i := 0; i < n; i++ {
 			aggCounter++
 			aggID := fmt.Sprintf("%s-agg-%d", runID, aggCounter)
-			agg := api.Aggregate{
+			agg := domain.Aggregate{
 				ID:           aggID,
 				ActivityID:   aggID,
-				CharacterIds: []string{charID},
-				SnapshotIds:  []string{snapID},
-				ActivityDetails: api.ActivityHistory{
+				CharacterIDs: []string{charID},
+				SnapshotIDs:  []string{snapID},
+				ActivityDetails: domain.ActivityInfo{
 					Activity:          string(mode),
-					EstimatedGameMode: new(mode),
+					EstimatedGameMode: string(mode),
 					InstanceID:        aggID,
 				},
-				SnapshotLinks: map[string]api.SnapshotLink{
+				SnapshotLinks: map[string]domain.SnapshotLink{
 					charID: {
 						CharacterID:      charID,
-						SnapshotID:       new(snapID),
-						ConfidenceLevel:  api.HighConfidenceLevel,
-						ConfidenceSource: api.SystemConfidenceSource,
+						SnapshotID:       snapID,
+						ConfidenceLevel:  domain.ConfidenceHigh,
+						ConfidenceSource: domain.ConfidenceSourceSystem,
 						CreatedAt:        now,
 					},
 				},
-				Performance: map[string]api.InstancePerformance{
+				Performance: map[string]domain.Performance{
 					charID: {
-						PlayerStats: api.PlayerStats{
-							Kills:    new(api.StatsValuePair{Value: new(killsPerGame)}),
-							Deaths:   new(api.StatsValuePair{Value: new(deathsPerGame)}),
-							Assists:  new(api.StatsValuePair{Value: new(2.0)}),
-							Standing: new(api.StatsValuePair{Value: new(0.0)}),
+						PlayerStats: domain.PlayerStats{
+							Kills:    domain.StatValuePair{Value: killsPerGame, Present: true},
+							Deaths:   domain.StatValuePair{Value: deathsPerGame, Present: true},
+							Assists:  domain.StatValuePair{Value: 2.0, Present: true},
+							Standing: domain.StatValuePair{Value: 0.0, Present: true},
 						},
 					},
 				},
 			}
-			if _, err := db.Collection("aggregates").Doc(aggID).Set(ctx, agg); err != nil {
+			if _, err := aggStore.Create(ctx, agg); err != nil {
 				t.Fatalf("failed seeding aggregate %s: %v", aggID, err)
 			}
 			aggDocIDs = append(aggDocIDs, aggID)
@@ -207,9 +209,9 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 		callCount: make(map[int64]int),
 	}
 
-	aggSvc := aggregate.NewService(db)
+	aggSvc := coreaggregate.NewService(aggStore, aggStore, aggStore, aggStore)
 	snapSvc := snapshot.NewService(db, nil, nil, aggSvc)
-	statsSvc := stats.NewService(db, firestoredriven.NewStatsStore(db), snapSvc, nil, manifestMock)
+	statsSvc := stats.NewService(db, firestoredriven.NewStatsStore(db), aggStore, snapSvc, nil, manifestMock)
 
 	// 1. Critical Regression Test: minimumGames = 5
 	// Loadout B (1 game) and C (2 games) are filtered out by minimumGames=5, yet Loadout A MUST still report similarCounts[A] == 2!

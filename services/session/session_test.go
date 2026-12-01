@@ -11,7 +11,6 @@ import (
 	"oneTrick/core/domain"
 	"oneTrick/core/user"
 	"oneTrick/ptr"
-	"oneTrick/services/aggregate"
 	"oneTrick/services/snapshot"
 	"os"
 	"slices"
@@ -826,7 +825,6 @@ func (f *fakeSessionSnapshotService) EnrichInstancePerformance(snap *api.Charact
 }
 
 type fakeSessionAggregateService struct {
-	aggregate.Service
 	mu            sync.Mutex
 	writes        atomic.Int32
 	getCalls      atomic.Int32
@@ -837,6 +835,8 @@ type fakeSessionAggregateService struct {
 	seq           int
 	nowFn         func() time.Time
 }
+
+var _ AggregateService = (*fakeSessionAggregateService)(nil)
 
 func newFakeSessionAggregateService() *fakeSessionAggregateService {
 	return &fakeSessionAggregateService{
@@ -863,30 +863,30 @@ func (f *fakeSessionAggregateService) seed(agg api.Aggregate) {
 	f.byActivity[agg.ActivityID] = &cp
 }
 
-func (f *fakeSessionAggregateService) GetAggregates(_ context.Context, IDs []string) ([]api.Aggregate, error) {
+func (f *fakeSessionAggregateService) GetByIDs(_ context.Context, IDs []string) ([]domain.Aggregate, error) {
 	f.getCalls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]api.Aggregate, 0, len(IDs))
+	out := make([]domain.Aggregate, 0, len(IDs))
 	for _, id := range IDs {
 		if agg, ok := f.byID[id]; ok {
-			out = append(out, cloneAggregate(agg))
+			out = append(out, fromAPIAggregate(cloneAggregate(agg)))
 		}
 	}
 	return out, nil
 }
 
-func (f *fakeSessionAggregateService) GetAllAggregates(_ context.Context) ([]api.Aggregate, error) {
+func (f *fakeSessionAggregateService) GetAll(_ context.Context) ([]domain.Aggregate, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]api.Aggregate, 0, len(f.byID))
+	out := make([]domain.Aggregate, 0, len(f.byID))
 	for _, agg := range f.byID {
-		out = append(out, cloneAggregate(agg))
+		out = append(out, fromAPIAggregate(cloneAggregate(agg)))
 	}
 	return out, nil
 }
 
-func (f *fakeSessionAggregateService) StampSnapshotLinkParticipants(_ context.Context, aggregateID string, participants map[string]aggregate.SnapshotLinkParticipant) error {
+func (f *fakeSessionAggregateService) StampSnapshotLinkParticipants(_ context.Context, aggregateID string, participants map[string]domain.SnapshotLinkParticipant) error {
 	f.stampCalls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -895,7 +895,7 @@ func (f *fakeSessionAggregateService) StampSnapshotLinkParticipants(_ context.Co
 	}
 	agg, ok := f.byID[aggregateID]
 	if !ok {
-		return aggregate.NotFound
+		return domain.ErrAggregateNotFound
 	}
 	f.writes.Add(1)
 	updatedLinks := make(map[string]api.SnapshotLink, len(agg.SnapshotLinks))
@@ -925,22 +925,25 @@ func (f *fakeSessionAggregateService) StampSnapshotLinkParticipants(_ context.Co
 	return nil
 }
 
-func (f *fakeSessionAggregateService) GetAggregatesByActivity(_ context.Context, IDs []string) ([]api.Aggregate, error) {
+func (f *fakeSessionAggregateService) GetByActivityIDs(_ context.Context, IDs []string) ([]domain.Aggregate, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]api.Aggregate, 0, len(IDs))
+	out := make([]domain.Aggregate, 0, len(IDs))
 	for _, id := range IDs {
 		if agg, ok := f.byActivity[id]; ok {
-			out = append(out, cloneAggregate(agg))
+			out = append(out, fromAPIAggregate(cloneAggregate(agg)))
 		}
 	}
 	return out, nil
 }
 
-func (f *fakeSessionAggregateService) UpsertSessionActivity(_ context.Context, characterID string, activityHistory api.ActivityHistory, link api.SnapshotLink, performance api.InstancePerformance) (*api.Aggregate, error) {
+func (f *fakeSessionAggregateService) UpsertSessionActivity(_ context.Context, characterID string, history domain.ActivityInfo, domainLink domain.SnapshotLink, domainPerf domain.Performance) (domain.Aggregate, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writes.Add(1)
+	activityHistory := toAPIActivityHistory(history)
+	link := toAPISnapshotLink(domainLink)
+	performance := toAPIInstancePerformance(domainPerf)
 	if existing, ok := f.byActivity[activityHistory.InstanceID]; ok {
 		if existing.SnapshotLinks == nil {
 			existing.SnapshotLinks = make(map[string]api.SnapshotLink)
@@ -959,8 +962,7 @@ func (f *fakeSessionAggregateService) UpsertSessionActivity(_ context.Context, c
 		if characterID != "" && !slices.Contains(existing.CharacterIds, characterID) {
 			existing.CharacterIds = append(existing.CharacterIds, characterID)
 		}
-		cp := cloneAggregate(existing)
-		return &cp, nil
+		return fromAPIAggregate(cloneAggregate(existing)), nil
 	}
 
 	f.seq++
@@ -990,8 +992,7 @@ func (f *fakeSessionAggregateService) UpsertSessionActivity(_ context.Context, c
 	}
 	f.byID[id] = agg
 	f.byActivity[activityHistory.InstanceID] = agg
-	cp := cloneAggregate(agg)
-	return &cp, nil
+	return fromAPIAggregate(cloneAggregate(agg)), nil
 }
 
 func (f *fakeSessionAggregateService) RemoveSession(_ context.Context, sessionID string) ([]string, error) {
@@ -5003,12 +5004,12 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 		if got := d2Svc.perfCallsByAct["act-fireteam"]; got != 1 {
 			t.Fatalf("expected 1 GetPerformances call for shared fireteam match, got %d", got)
 		}
-		ftAggs, err := aggSvc.GetAggregatesByActivity(context.Background(), []string{"act-fireteam"})
+		ftAggs, err := aggSvc.GetByActivityIDs(context.Background(), []string{"act-fireteam"})
 		if err != nil || len(ftAggs) != 1 {
 			t.Fatalf("expected 1 shared fireteam aggregate, got len=%d err=%v", len(ftAggs), err)
 		}
-		if len(ftAggs[0].SnapshotLinks) != 3 || len(ftAggs[0].SessionIds) != 3 {
-			t.Fatalf("expected all 3 fireteam members persisted without overwrite, got links=%d sessions=%v", len(ftAggs[0].SnapshotLinks), ftAggs[0].SessionIds)
+		if len(ftAggs[0].SnapshotLinks) != 3 || len(ftAggs[0].SessionIDs) != 3 {
+			t.Fatalf("expected all 3 fireteam members persisted without overwrite, got links=%d sessions=%v", len(ftAggs[0].SnapshotLinks), ftAggs[0].SessionIDs)
 		}
 
 		if gotUsers := uSvc.userCalls.Load(); gotUsers != 21 {

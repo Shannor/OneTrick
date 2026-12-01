@@ -10,4 +10,5 @@ var (
 	ErrActivityNotFound   = errors.New("activity not found")
 	ErrInvalidActivityID  = errors.New("invalid activity id")
 	ErrUserNotFound       = errors.New("user not found")
+	ErrAggregateNotFound  = errors.New("aggregate not found")
 )

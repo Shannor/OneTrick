@@ -121,6 +121,7 @@ func TestCoreHexagonalArchitectureBoundaries(t *testing.T) {
 		"oneTrick/core/gamemode",
 		"oneTrick/core/inventory",
 		"oneTrick/core/activity",
+		"oneTrick/core/aggregate",
 		"oneTrick/core/auth",
 		"oneTrick/core/fireteam",
 		"oneTrick/core/telemetry",
@@ -457,6 +458,7 @@ var allowedBungieClientImporters = map[string]struct{}{
 var retiredDestinyPackages = []string{
 	"oneTrick/services/destiny",
 	"oneTrick/services/user",
+	"oneTrick/services/aggregate",
 	"oneTrick/adapters/driven/fireteam",
 	"github.com/go-resty/resty",
 	"github.com/fatih/structs",

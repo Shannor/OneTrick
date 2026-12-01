@@ -538,10 +538,11 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses api.Se
 		ids[i] = h.InstanceID
 	}
 
-	existingAggs, err := r.svc.aggregateService.GetAggregatesByActivity(iterCtx, ids)
+	domainAggs, err := r.svc.aggregateService.GetByActivityIDs(iterCtx, ids)
 	if err != nil {
 		return linkActivitiesResult{}, true, fmt.Errorf("failed to fetch aggregates for session %s: %w", ses.ID, err)
 	}
+	existingAggs := toAPIAggregates(domainAggs)
 
 	existingByActivity := make(map[string]*api.Aggregate, len(existingAggs))
 	for i := range existingAggs {
@@ -683,32 +684,35 @@ func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses api
 
 	stampedLink := stampParticipantMetadata(*link, ses.ID, participant)
 
-	agg, err := r.svc.aggregateService.UpsertSessionActivity(actCtx, ses.CharacterID, history, stampedLink, *enrichedPerformance)
+	domainAgg, err := r.svc.aggregateService.UpsertSessionActivity(
+		actCtx,
+		ses.CharacterID,
+		fromAPIActivityHistory(history),
+		fromAPISnapshotLink(stampedLink),
+		fromAPIInstancePerformance(*enrichedPerformance),
+	)
 	if err != nil {
 		return activityLinkOutcome{}, fmt.Errorf("failed to add data to aggregate for activity %s: %w", history.InstanceID, err)
 	}
 	if refreshing {
 		clog.WithGroupFields(actCtx, "activity", clog.Fields{
 			"refreshed":       true,
-			"aggregateId":     agg.ID,
+			"aggregateId":     domainAgg.ID,
 			"confidenceLevel": string(stampedLink.ConfidenceLevel),
 		})
 	}
 	return activityLinkOutcome{
-		aggregateID:     agg.ID,
-		dirtySessionIDs: collectAggregateSessionIDs(agg),
+		aggregateID:     domainAgg.ID,
+		dirtySessionIDs: collectAggregateSessionIDs(domainAgg),
 		linked:          true,
 		refreshed:       refreshing,
 		pendingRetry:    incomplete,
 	}, nil
 }
 
-func collectAggregateSessionIDs(agg *api.Aggregate) []string {
-	if agg == nil {
-		return nil
-	}
+func collectAggregateSessionIDs(agg domain.Aggregate) []string {
 	ids := set.NewOrdered[string]()
-	for _, sid := range agg.SessionIds {
+	for _, sid := range agg.SessionIDs {
 		if sid != "" {
 			ids.Add(sid)
 		}
@@ -716,8 +720,8 @@ func collectAggregateSessionIDs(agg *api.Aggregate) []string {
 	if len(agg.SnapshotLinks) > 0 {
 		extra := make([]string, 0, len(agg.SnapshotLinks))
 		for _, link := range agg.SnapshotLinks {
-			if link.SessionID != nil && *link.SessionID != "" {
-				extra = append(extra, *link.SessionID)
+			if link.SessionID != "" {
+				extra = append(extra, link.SessionID)
 			}
 		}
 		slices.Sort(extra)

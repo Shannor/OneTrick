@@ -6,7 +6,7 @@
 // (adapters/driven/firestore, adapters/driven/bungie, adapters/driven/cache) and talk
 // directly to external systems rather than wrapping sibling application services.
 //
-// This package intentionally wraps legacy services/aggregate and services/snapshot
+// This package intentionally wraps legacy services/snapshot
 // ONLY so core/activity can stay strictly isolated from api.*,
 // clients/bungie.*, firestore, and legacy services/* while the rest of the codebase
 // migrates incrementally.
@@ -14,7 +14,7 @@
 // Migration & Removal Checklist (delete each adapter as its backing domain migrates):
 //  1. [DONE in OT-24] CarnageReportGateway & ManifestLookup moved permanently into
 //     adapters/driven/bungie and adapters/driven/cache.
-//  2. NewAggregateReader: move into adapters/driven/firestore once services/aggregate migrates.
+//  2. [DONE in OT-28] AggregateReader moved permanently into adapters/driven/firestore.AggregateStore.
 //  3. NewSnapshotReader: move into adapters/driven/firestore once services/snapshot migrates.
 //  4. [DONE in OT-26] UserLookup moved permanently into adapters/driven/firestore.UserStore.
 //  5. Delete this entire package once all backing domains have migrated.
@@ -22,187 +22,11 @@ package activity
 
 import (
 	"context"
-	"errors"
 	"oneTrick/api"
 	coreactivity "oneTrick/core/activity"
 	"oneTrick/ptr"
-	"oneTrick/services/aggregate"
 	"oneTrick/services/snapshot"
 )
-
-type aggregateReaderAdapter struct {
-	svc aggregate.Service
-}
-
-func NewAggregateReader(svc aggregate.Service) coreactivity.AggregateReader {
-	return aggregateReaderAdapter{svc: svc}
-}
-
-func (a aggregateReaderAdapter) GetByActivityID(ctx context.Context, activityID string) (coreactivity.Aggregate, bool, error) {
-	agg, err := a.svc.GetAggregate(ctx, activityID)
-	if err != nil {
-		if errors.Is(err, aggregate.NotFound) {
-			return coreactivity.Aggregate{}, false, nil
-		}
-		return coreactivity.Aggregate{}, false, err
-	}
-	if agg == nil {
-		return coreactivity.Aggregate{}, false, nil
-	}
-	return toCoreAggregate(*agg), true, nil
-}
-
-func (a aggregateReaderAdapter) GetByActivityIDs(ctx context.Context, activityIDs []string) ([]coreactivity.Aggregate, error) {
-	if len(activityIDs) == 0 {
-		return []coreactivity.Aggregate{}, nil
-	}
-	aggs, err := a.svc.GetAggregatesByActivity(ctx, activityIDs)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]coreactivity.Aggregate, 0, len(aggs))
-	for _, agg := range aggs {
-		out = append(out, toCoreAggregate(agg))
-	}
-	return out, nil
-}
-
-func toCoreAggregate(agg api.Aggregate) coreactivity.Aggregate {
-	links := make(map[string]coreactivity.SnapshotLink, len(agg.SnapshotLinks))
-	for charID, l := range agg.SnapshotLinks {
-		links[charID] = coreactivity.SnapshotLink{
-			CharacterID:        l.CharacterID,
-			SnapshotID:         ptr.Deref(l.SnapshotID),
-			OriginalSnapshotID: ptr.Deref(l.OriginalSnapshotID),
-			SessionID:          ptr.Deref(l.SessionID),
-			ConfidenceLevel:    coreactivity.ConfidenceLevel(l.ConfidenceLevel),
-			ConfidenceSource:   coreactivity.ConfidenceSource(l.ConfidenceSource),
-			CreatedAt:          l.CreatedAt,
-			UserID:             ptr.Deref(l.UserID),
-			DisplayName:        ptr.Deref(l.DisplayName),
-			CharacterClass:     ptr.Deref(l.CharacterClass),
-			EmblemURL:          ptr.Deref(l.EmblemURL),
-		}
-	}
-
-	perfs := make(map[string]coreactivity.Performance, len(agg.Performance))
-	for charID, p := range agg.Performance {
-		perfs[charID] = toCorePerformance(p)
-	}
-
-	return coreactivity.Aggregate{
-		ID:              agg.ID,
-		ActivityID:      agg.ActivityID,
-		SessionIDs:      agg.SessionIds,
-		CharacterIDs:    agg.CharacterIds,
-		SnapshotIDs:     agg.SnapshotIds,
-		ActivityDetails: toCoreActivityInfo(agg.ActivityDetails),
-		SnapshotLinks:   links,
-		Performance:     perfs,
-		CreatedAt:       agg.CreatedAt,
-	}
-}
-
-func toCoreActivityInfo(h api.ActivityHistory) coreactivity.ActivityInfo {
-	info := coreactivity.ActivityInfo{
-		ReferenceID:  h.ReferenceID,
-		ActivityHash: h.ActivityHash,
-		InstanceID:   h.InstanceID,
-		Location:     h.Location,
-		Description:  h.Description,
-		Activity:     h.Activity,
-		ImageURL:     h.ImageURL,
-		ActivityIcon: h.ActivityIcon,
-		Period:       h.Period,
-		Mode:         ptr.Deref(h.Mode),
-	}
-	if h.IsPrivate != nil {
-		info.IsPrivate = *h.IsPrivate
-		info.HasIsPrivate = true
-	}
-	if h.EstimatedGameMode != nil {
-		info.EstimatedGameMode = string(*h.EstimatedGameMode)
-	}
-	return info
-}
-
-func toCorePerformance(p api.InstancePerformance) coreactivity.Performance {
-	weapons := make(map[string]coreactivity.WeaponMetrics, len(p.Weapons))
-	for k, w := range p.Weapons {
-		wm := coreactivity.WeaponMetrics{
-			ReferenceID:         ptr.Deref(w.ReferenceID),
-			BucketHash:          ptr.Deref(w.BucketHash),
-			ItemTypeDisplayName: ptr.Deref(w.ItemTypeDisplayName),
-		}
-		if w.Display != nil {
-			wm.HasDisplay = true
-			wm.Display = coreactivity.WeaponDisplay{
-				Name:        w.Display.Name,
-				Description: w.Display.Description,
-				Icon:        ptr.Deref(w.Display.Icon),
-				HasIcon:     w.Display.HasIcon,
-			}
-		}
-		if w.ItemProperties != nil {
-			props := toCoreItemProperties(*w.ItemProperties)
-			wm.Properties = &props
-		}
-		if w.Stats != nil {
-			wm.Stats = toCoreUniqueStatsFromAPI(*w.Stats)
-		}
-		weapons[k] = wm
-	}
-
-	var extra map[string]coreactivity.UniqueStatValue
-	if p.Extra != nil {
-		extra = toCoreUniqueStatsFromAPI(*p.Extra)
-	}
-
-	return coreactivity.Performance{
-		PlayerStats: toCorePlayerStatsFromAPI(p.PlayerStats),
-		Weapons:     weapons,
-		Extra:       extra,
-	}
-}
-
-func toCoreStatPairFromAPI(p *api.StatsValuePair) coreactivity.StatValuePair {
-	if p == nil {
-		return coreactivity.StatValuePair{}
-	}
-	return coreactivity.StatValuePair{
-		Value:        ptr.Deref(p.Value),
-		DisplayValue: ptr.Deref(p.DisplayValue),
-		Present:      true,
-	}
-}
-
-func toCorePlayerStatsFromAPI(ps api.PlayerStats) coreactivity.PlayerStats {
-	return coreactivity.PlayerStats{
-		Kills:      toCoreStatPairFromAPI(ps.Kills),
-		Assists:    toCoreStatPairFromAPI(ps.Assists),
-		Deaths:     toCoreStatPairFromAPI(ps.Deaths),
-		KD:         toCoreStatPairFromAPI(ps.Kd),
-		KDA:        toCoreStatPairFromAPI(ps.Kda),
-		Standing:   toCoreStatPairFromAPI(ps.Standing),
-		Team:       toCoreStatPairFromAPI(ps.Team),
-		FireteamID: toCoreStatPairFromAPI(ps.FireTeamID),
-		TimePlayed: toCoreStatPairFromAPI(ps.TimePlayed),
-	}
-}
-
-func toCoreUniqueStatsFromAPI(vals map[string]api.UniqueStatValue) map[string]coreactivity.UniqueStatValue {
-	out := make(map[string]coreactivity.UniqueStatValue, len(vals))
-	for k, v := range vals {
-		out[k] = coreactivity.UniqueStatValue{
-			Name:       ptr.Deref(v.Name),
-			Basic:      toCoreStatPairFromAPI(&v.Basic),
-			PGA:        toCoreStatPairFromAPI(v.Pga),
-			Weighted:   toCoreStatPairFromAPI(v.Weighted),
-			ActivityID: v.ActivityID,
-		}
-	}
-	return out
-}
 
 type snapshotReaderAdapter struct {
 	svc snapshot.Service

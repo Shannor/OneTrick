@@ -2,6 +2,16 @@ package gamemode
 
 import "strings"
 
+// Canonical game mode identifiers matching OpenAPI GameMode and Firestore
+// activityHistory.estimatedGameMode values.
+const (
+	All         = "allGameModes"
+	QuickPlay   = "quickplay"
+	Competitive = "competitive"
+	Trials      = "trials"
+	IronBanner  = "ironBanner"
+)
+
 var quickplayModesAndActivities = []string{
 	"Control Quickplay",
 	"Control",
@@ -30,16 +40,16 @@ func EstimateName(mode, activity string) string {
 	act := strings.TrimSpace(activity)
 
 	if isIronBannerActivity(m, act) {
-		return "ironBanner"
+		return IronBanner
 	}
 	if isTrialsActivity(m, act) {
-		return "trials"
+		return Trials
 	}
 	if isCompetitiveActivity(m, act) {
-		return "competitive"
+		return Competitive
 	}
 	if isQuickplayActivity(m, act) {
-		return "quickplay"
+		return QuickPlay
 	}
 	return ""
 }

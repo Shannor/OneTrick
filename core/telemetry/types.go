@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
 	"strings"
 	"time"
 )
@@ -22,11 +23,11 @@ var (
 type GameMode string
 
 const (
-	GameModeAll         GameMode = "allGameModes"
-	GameModeQuickPlay   GameMode = "quickplay"
-	GameModeCompetitive GameMode = "competitive"
-	GameModeTrials      GameMode = "trials"
-	GameModeIronBanner  GameMode = "ironBanner"
+	GameModeAll         GameMode = gamemode.All
+	GameModeQuickPlay   GameMode = gamemode.QuickPlay
+	GameModeCompetitive GameMode = gamemode.Competitive
+	GameModeTrials      GameMode = gamemode.Trials
+	GameModeIronBanner  GameMode = gamemode.IronBanner
 )
 
 func (g GameMode) IsValid() bool {

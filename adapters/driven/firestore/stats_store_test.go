@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 	"oneTrick/api"
-	"oneTrick/services/aggregate"
+	coreaggregate "oneTrick/core/aggregate"
+	"oneTrick/core/domain"
 	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
 	"os"
@@ -65,192 +66,196 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	seedSnap(snapGood, "Good Loadout")
 	seedSnap(snapPartial, "Partial Stats Loadout")
 
-	seedAgg := func(agg api.Aggregate) {
-		if _, err := db.Collection("aggregates").Doc(agg.ID).Set(ctx, agg); err != nil {
+	aggStore := NewAggregateStore(db)
+	seedAgg := func(agg domain.Aggregate) {
+		if _, err := aggStore.Create(ctx, agg); err != nil {
 			t.Fatalf("failed seeding aggregate %s: %v", agg.ID, err)
 		}
 		aggIDs = append(aggIDs, agg.ID)
 	}
+	statVal := func(v float64) domain.StatValuePair {
+		return domain.StatValuePair{Value: v, Present: true}
+	}
 
 	// 1. Full rich Trials match with multiple lobby players, weapons, and extra stats
-	seedAgg(api.Aggregate{
+	seedAgg(domain.Aggregate{
 		ID:           runID + "-agg-trials-win",
 		ActivityID:   "act-1",
-		CharacterIds: []string{charID, otherCharID},
-		SnapshotIds:  []string{snapGood},
-		SessionIds:   []string{"sess-1"},
+		CharacterIDs: []string{charID, otherCharID},
+		SnapshotIDs:  []string{snapGood},
+		SessionIDs:   []string{"sess-1"},
 		CreatedAt:    now,
-		ActivityDetails: api.ActivityHistory{
+		ActivityDetails: domain.ActivityInfo{
 			InstanceID:        "act-1",
 			Period:            now,
 			Location:          "Javelin-4",
 			Activity:          "Trials of Osiris",
-			Mode:              new("Trials of Osiris"),
-			EstimatedGameMode: new(api.GameModeTrials),
+			Mode:              "Trials of Osiris",
+			EstimatedGameMode: string(api.GameModeTrials),
 		},
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			charID: {
 				CharacterID:      charID,
-				SnapshotID:       new(snapGood),
-				SessionID:        new("sess-1"),
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       snapGood,
+				SessionID:        "sess-1",
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        now,
 			},
 			otherCharID: {
 				CharacterID:      otherCharID,
-				SnapshotID:       new("other-snap"),
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       "other-snap",
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        now,
 			},
 		},
-		Performance: map[string]api.InstancePerformance{
+		Performance: map[string]domain.Performance{
 			charID: {
-				PlayerStats: api.PlayerStats{
-					Kills:    new(api.StatsValuePair{Value: new(15.0)}),
-					Deaths:   new(api.StatsValuePair{Value: new(5.0)}),
-					Assists:  new(api.StatsValuePair{Value: new(4.0)}),
-					Standing: new(api.StatsValuePair{Value: new(0.0)}),
+				PlayerStats: domain.PlayerStats{
+					Kills:    statVal(15.0),
+					Deaths:   statVal(5.0),
+					Assists:  statVal(4.0),
+					Standing: statVal(0.0),
 				},
-				Weapons: map[string]api.WeaponInstanceMetrics{
-					"111": {ReferenceID: new(int64(111))},
+				Weapons: map[string]domain.WeaponMetrics{
+					"111": {ReferenceID: 111},
 				},
-				Extra: &map[string]api.UniqueStatValue{
-					"precisionKills": {Basic: api.StatsValuePair{Value: new(9.0)}},
+				Extra: map[string]domain.UniqueStatValue{
+					"precisionKills": {Basic: statVal(9.0)},
 				},
 			},
 			otherCharID: {
-				PlayerStats: api.PlayerStats{
-					Kills:    new(api.StatsValuePair{Value: new(99.0)}),
-					Deaths:   new(api.StatsValuePair{Value: new(1.0)}),
-					Standing: new(api.StatsValuePair{Value: new(1.0)}),
+				PlayerStats: domain.PlayerStats{
+					Kills:    statVal(99.0),
+					Deaths:   statVal(1.0),
+					Standing: statVal(1.0),
 				},
 			},
 		},
 	})
 
 	// 2. Regression case for production 500 panic: QuickPlay match with nil Standing (and nil Deaths/Assists)
-	seedAgg(api.Aggregate{
+	seedAgg(domain.Aggregate{
 		ID:           runID + "-agg-nil-standing",
 		ActivityID:   "act-2",
-		CharacterIds: []string{charID},
-		SnapshotIds:  []string{snapPartial},
+		CharacterIDs: []string{charID},
+		SnapshotIDs:  []string{snapPartial},
 		CreatedAt:    now,
-		ActivityDetails: api.ActivityHistory{
+		ActivityDetails: domain.ActivityInfo{
 			InstanceID:        "act-2",
 			Period:            now,
 			Activity:          "Control",
-			EstimatedGameMode: new(api.GameModeQuickPlay),
+			EstimatedGameMode: string(api.GameModeQuickPlay),
 		},
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			charID: {
 				CharacterID:      charID,
-				SnapshotID:       new(snapPartial),
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       snapPartial,
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        now,
 			},
 		},
-		Performance: map[string]api.InstancePerformance{
+		Performance: map[string]domain.Performance{
 			charID: {
-				PlayerStats: api.PlayerStats{
-					Kills:    new(api.StatsValuePair{Value: new(8.0)}),
-					Deaths:   nil,
-					Assists:  nil,
-					Standing: nil, // previously panicked at *performance.PlayerStats.Standing.Value
+				PlayerStats: domain.PlayerStats{
+					Kills: statVal(8.0),
 				},
 			},
 		},
 	})
 
 	// 3. Partial PlayerStats where Kills/Deaths/Assists/Standing all exist with nil Value pointers
-	seedAgg(api.Aggregate{
-		ID:           runID + "-agg-nil-values",
-		ActivityID:   "act-3",
-		CharacterIds: []string{charID},
-		SnapshotIds:  []string{snapPartial},
-		CreatedAt:    now,
-		ActivityDetails: api.ActivityHistory{
-			InstanceID:        "act-3",
-			Period:            now,
-			Activity:          "Control",
-			EstimatedGameMode: new(api.GameModeQuickPlay),
+	nilValuesDocID := runID + "-agg-nil-values"
+	if _, err := db.Collection("aggregates").Doc(nilValuesDocID).Set(ctx, map[string]any{
+		"id":           nilValuesDocID,
+		"activityId":   "act-3",
+		"characterIds": []string{charID},
+		"snapshotIds":  []string{snapPartial},
+		"createdAt":    now,
+		"activityHistory": map[string]any{
+			"instanceId":        "act-3",
+			"period":            now,
+			"activity":          "Control",
+			"estimatedGameMode": string(api.GameModeQuickPlay),
 		},
-		SnapshotLinks: map[string]api.SnapshotLink{
-			charID: {
-				CharacterID:      charID,
-				SnapshotID:       new(snapPartial),
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
-				CreatedAt:        now,
+		"snapshotLinks": map[string]any{
+			charID: map[string]any{
+				"characterId":      charID,
+				"snapshotId":       snapPartial,
+				"confidenceLevel":  string(domain.ConfidenceHigh),
+				"confidenceSource": string(domain.ConfidenceSourceSystem),
+				"createdAt":        now,
 			},
 		},
-		Performance: map[string]api.InstancePerformance{
-			charID: {
-				PlayerStats: api.PlayerStats{
-					Kills:    new(api.StatsValuePair{Value: nil}),
-					Deaths:   new(api.StatsValuePair{Value: new(4.0)}),
-					Assists:  new(api.StatsValuePair{Value: nil}),
-					Standing: new(api.StatsValuePair{Value: nil}),
+		"performance": map[string]any{
+			charID: map[string]any{
+				"playerStats": map[string]any{
+					"kills":    map[string]any{"value": nil},
+					"deaths":   map[string]any{"value": 4.0},
+					"assists":  map[string]any{"value": nil},
+					"standing": map[string]any{"value": nil},
 				},
 			},
 		},
-	})
+	}); err != nil {
+		t.Fatalf("failed seeding nil-values aggregate: %v", err)
+	}
+	aggIDs = append(aggIDs, nilValuesDocID)
 
-	// 4. Unlinked match (nil SnapshotID) -> must be skipped
-	seedAgg(api.Aggregate{
+	// 4. Unlinked match (empty SnapshotID) -> must be skipped
+	seedAgg(domain.Aggregate{
 		ID:           runID + "-agg-unlinked",
 		ActivityID:   "act-4",
-		CharacterIds: []string{charID},
+		CharacterIDs: []string{charID},
 		CreatedAt:    now,
-		ActivityDetails: api.ActivityHistory{
+		ActivityDetails: domain.ActivityInfo{
 			InstanceID:        "act-4",
 			Period:            now,
-			EstimatedGameMode: new(api.GameModeQuickPlay),
+			EstimatedGameMode: string(api.GameModeQuickPlay),
 		},
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			charID: {
 				CharacterID:      charID,
-				SnapshotID:       nil,
-				ConfidenceLevel:  api.NoMatchConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				ConfidenceLevel:  domain.ConfidenceNoMatch,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        now,
 			},
 		},
-		Performance: map[string]api.InstancePerformance{
+		Performance: map[string]domain.Performance{
 			charID: {
-				PlayerStats: api.PlayerStats{
-					Kills: new(api.StatsValuePair{Value: new(20.0)}),
+				PlayerStats: domain.PlayerStats{
+					Kills: statVal(20.0),
 				},
 			},
 		},
 	})
 
 	// 5. Missing performance entry for charID -> must be skipped
-	seedAgg(api.Aggregate{
+	seedAgg(domain.Aggregate{
 		ID:           runID + "-agg-missing-perf",
 		ActivityID:   "act-5",
-		CharacterIds: []string{charID},
-		SnapshotIds:  []string{snapGood},
+		CharacterIDs: []string{charID},
+		SnapshotIDs:  []string{snapGood},
 		CreatedAt:    now,
-		ActivityDetails: api.ActivityHistory{
+		ActivityDetails: domain.ActivityInfo{
 			InstanceID:        "act-5",
 			Period:            now,
-			EstimatedGameMode: new(api.GameModeTrials),
+			EstimatedGameMode: string(api.GameModeTrials),
 		},
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			charID: {
 				CharacterID:      charID,
-				SnapshotID:       new(snapGood),
-				ConfidenceLevel:  api.HighConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SnapshotID:       snapGood,
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        now,
 			},
 		},
-		Performance: map[string]api.InstancePerformance{
+		Performance: map[string]domain.Performance{
 			otherCharID: {
-				PlayerStats: api.PlayerStats{Kills: new(api.StatsValuePair{Value: new(10.0)})},
+				PlayerStats: domain.PlayerStats{Kills: statVal(10.0)},
 			},
 		},
 	})
@@ -359,9 +364,9 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	}
 
 	// Verify end-to-end GetBestPerformingLoadouts handles nil PlayerStats without panicking and does NOT count nil Standing as a win.
-	aggSvc := aggregate.NewService(db)
+	aggSvc := coreaggregate.NewService(aggStore, aggStore, aggStore, aggStore)
 	snapSvc := snapshot.NewService(db, nil, nil, aggSvc)
-	statsSvc := stats.NewService(db, store, snapSvc, nil, nil)
+	statsSvc := stats.NewService(db, store, aggStore, snapSvc, nil, nil)
 
 	loadouts, perfStats, counts, err := statsSvc.GetBestPerformingLoadouts(ctx, charID, new(api.GameModeAll), 5, 1)
 	if err != nil {
