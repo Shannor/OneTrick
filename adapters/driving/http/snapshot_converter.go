@@ -189,10 +189,14 @@ func ExtractMergeSourceIDs(body *api.MergeSnapshotsJSONRequestBody) []string {
 }
 
 func ToUpdateSnapshotInput(body api.UpdateSnapshotJSONRequestBody) snapshot.UpdateInput {
-	return snapshot.UpdateInput{
-		Name:        body.Name,
-		Description: body.Description,
+	input := snapshot.UpdateInput{
+		Name: body.Name,
 	}
+	if body.Description != nil {
+		input.Description = *body.Description
+		input.HasDescription = true
+	}
+	return input
 }
 
 func ToAPIDeleteSnapshotError(err error) api.DeleteSnapshotResponseObject {

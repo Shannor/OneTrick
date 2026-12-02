@@ -78,11 +78,11 @@ func (s *service) now() time.Time {
 	return time.Now()
 }
 
-func (s *service) create(ctx context.Context, userID string, snap domain.CharacterSnapshot) (string, error) {
+func (s *service) create(ctx context.Context, userID string, snap domain.CharacterSnapshot) (domain.CharacterSnapshot, error) {
 	if snap.Hash == "" {
 		hash, err := snap.Loadout.Hash()
 		if err != nil {
-			return "", err
+			return domain.CharacterSnapshot{}, err
 		}
 		snap.Hash = hash
 	}
@@ -99,7 +99,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 
 	existingSnapshot, err := s.store.GetByHashes(ctx, lookupHashes)
 	if err != nil {
-		return "", err
+		return domain.CharacterSnapshot{}, err
 	}
 	if existingSnapshot != nil {
 		if existingSnapshot.Hash != snap.Hash {
@@ -108,7 +108,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 		if existingSnapshot.IsArchived() {
 			targetSnap, err := s.resolveAutoForwardTarget(ctx, "snapshotService.create", existingSnapshot)
 			if err != nil {
-				return "", err
+				return domain.CharacterSnapshot{}, err
 			}
 			if targetSnap != nil {
 				clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
@@ -148,7 +148,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 	}
 	created, err := s.store.Create(ctx, snap)
 	if err != nil {
-		return "", err
+		return domain.CharacterSnapshot{}, err
 	}
 	clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
 		"snapshotId": created.ID,
@@ -187,7 +187,7 @@ func (s *service) resolveAutoForwardTarget(ctx context.Context, group string, ar
 	return &targetSnap, nil
 }
 
-func (s *service) createHistoryEntry(ctx context.Context, og domain.CharacterSnapshot) (string, error) {
+func (s *service) createHistoryEntry(ctx context.Context, og domain.CharacterSnapshot) (domain.CharacterSnapshot, error) {
 	now := s.now()
 	history := domain.HistoryEntry{
 		ParentID:    og.ID,
@@ -198,13 +198,14 @@ func (s *service) createHistoryEntry(ctx context.Context, og domain.CharacterSna
 	}
 	historyID, err := s.store.CreateHistory(ctx, history, now)
 	if err != nil {
-		return "", err
+		return domain.CharacterSnapshot{}, err
 	}
+	og.UpdatedAt = now
 	clog.WithGroupFields(ctx, "snapshotService.createHistoryEntry", clog.Fields{
 		"snapshotId": og.ID,
 		"historyId":  historyID,
 	})
-	return og.ID, nil
+	return og, nil
 }
 
 func (s *service) GetAllByCharacter(ctx context.Context, userID, characterID string, count, offset int) ([]domain.CharacterSnapshot, error) {
@@ -308,8 +309,8 @@ func (s *service) Update(ctx context.Context, userID, snapshotID string, input U
 		name = input.Name
 	}
 	description := snap.Description
-	if input.Description != nil && *input.Description != "" {
-		description = *input.Description
+	if input.HasDescription {
+		description = input.Description
 	}
 
 	now := s.now()
@@ -331,27 +332,41 @@ func (s *service) BackfillSnapshotInfo(ctx context.Context) (BackfillResult, err
 		return BackfillResult{}, err
 	}
 
+	var rawHashes []int64
+	for _, snap := range snapshots {
+		for _, item := range snap.Loadout {
+			rawHashes = append(rawHashes, item.ItemHash)
+		}
+	}
+	uniqueHashes := utils.UniqueNonZero(rawHashes)
+	var itemDefs map[int64]domain.ItemManifest
+	if len(uniqueHashes) > 0 {
+		itemDefs, err = s.itemManifest.GetItemsByIDs(ctx, uniqueHashes)
+		if err != nil {
+			return BackfillResult{}, err
+		}
+	}
+
 	updated := 0
 	failed := 0
 	now := s.now()
-	for _, snap := range snapshots {
+	_ = clog.LoopRollup(ctx, "snapshotService.backfillSnapshotItem", snapshots, func(iterCtx context.Context, _ int, snap domain.CharacterSnapshot) error {
+		clog.WithGroupField(iterCtx, "snapshot", "snapshotId", snap.ID)
 		if len(snap.Loadout) == 0 {
-			continue
+			return nil
 		}
 		updatedLoadout, itemFailures := snap.Loadout.WithManifestInfo(func(itemHash int64) (domain.ItemManifest, bool) {
-			def, found, err := s.itemManifest.GetItem(ctx, itemHash)
-			if err != nil || !found {
-				return domain.ItemManifest{}, false
-			}
-			return def, true
+			def, found := itemDefs[itemHash]
+			return def, found
 		})
 		failed += itemFailures
-		if err := s.store.UpdateLoadout(ctx, snap.ID, updatedLoadout, now); err != nil {
+		if err := s.store.UpdateLoadout(iterCtx, snap.ID, updatedLoadout, now); err != nil {
 			failed++
-			continue
+			return err
 		}
 		updated++
-	}
+		return nil
+	})
 
 	clog.WithGroupFields(ctx, "snapshotService.backfillSnapshotInfo", clog.Fields{
 		"totalSnapshots": len(snapshots),
@@ -486,18 +501,14 @@ func (s *service) Save(ctx context.Context, userID, membershipID, characterID st
 	if err != nil {
 		return domain.CharacterSnapshot{}, fmt.Errorf("failed to build data: %w", err)
 	}
-	id, err := s.create(ctx, userID, data)
+	saved, err := s.create(ctx, userID, data)
 	if err != nil {
 		return domain.CharacterSnapshot{}, fmt.Errorf("failed to create snapshot: %w", err)
 	}
-	if id != "" {
-		clog.WithGroupField(ctx, "snapshotService.save", "snapshotId", id)
-		if saved, getErr := s.Get(ctx, id); getErr == nil {
-			return saved, nil
-		}
-		data.ID = id
+	if saved.ID != "" {
+		clog.WithGroupField(ctx, "snapshotService.save", "snapshotId", saved.ID)
 	}
-	return data, nil
+	return saved, nil
 }
 
 func shouldThrottleCheckIn(opts SessionCheckInOptions, currentHash string, now time.Time) bool {
@@ -544,17 +555,17 @@ func (s *service) SaveSessionCheckIn(ctx context.Context, userID, membershipID, 
 		}, nil
 	}
 
-	snapshotID, err := s.create(ctx, userID, data)
+	saved, err := s.create(ctx, userID, data)
 	if err != nil {
 		return SessionCheckInResult{}, fmt.Errorf("failed to create snapshot: %w", err)
 	}
 	clog.WithGroupFields(ctx, "snapshotService.saveSessionCheckIn", clog.Fields{
-		"snapshotId":      snapshotID,
+		"snapshotId":      saved.ID,
 		"hash":            hash,
 		"historyRecorded": true,
 	})
 	return SessionCheckInResult{
-		SnapshotID:      snapshotID,
+		SnapshotID:      saved.ID,
 		SnapshotHash:    hash,
 		HistoryRecorded: true,
 		RecordedAt:      now,

@@ -144,7 +144,7 @@ func findInlineExoticArmor(loadout api.Loadout) (string, api.ItemSnapshot, bool)
 	return "", api.ItemSnapshot{}, false
 }
 
-func collectMissingArmorTierHashes(target *api.CharacterSnapshot, allSnapshots []api.CharacterSnapshot, candidateIndices []int) []int64 {
+func collectMissingArmorTierHashes(target *api.CharacterSnapshot, candidates []api.CharacterSnapshot) []int64 {
 	var missing *set.OrderedSet[int64]
 	collectFromLoadout := func(loadout api.Loadout) {
 		if loadout == nil {
@@ -170,8 +170,8 @@ func collectMissingArmorTierHashes(target *api.CharacterSnapshot, allSnapshots [
 	if target != nil {
 		collectFromLoadout(target.Loadout)
 	}
-	for _, idx := range candidateIndices {
-		collectFromLoadout(allSnapshots[idx].Loadout)
+	for i := range candidates {
+		collectFromLoadout(candidates[i].Loadout)
 	}
 	if missing == nil || missing.Size() == 0 {
 		return nil

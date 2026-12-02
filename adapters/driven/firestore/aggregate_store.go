@@ -424,15 +424,7 @@ func (s *AggregateStore) RebindSnapshotLink(
 	return changed, nil
 }
 
-func (s *AggregateStore) DetachSnapshot(
-	ctx context.Context,
-	aggregateID string,
-	snapshotID string,
-	clearSnapshotCharIDs, clearOriginalSnapshotCharIDs []string,
-) error {
-	if s.db == nil || aggregateID == "" {
-		return nil
-	}
+func buildDetachSnapshotUpdates(snapshotID string, clearSnapshotCharIDs, clearOriginalSnapshotCharIDs []string) []firestore.Update {
 	updates := make([]firestore.Update, 0, 1+len(clearSnapshotCharIDs)+len(clearOriginalSnapshotCharIDs))
 	updates = append(updates, firestore.Update{
 		Path:  "snapshotIds",
@@ -456,6 +448,19 @@ func (s *AggregateStore) DetachSnapshot(
 			Value:     firestore.Delete,
 		})
 	}
+	return updates
+}
+
+func (s *AggregateStore) DetachSnapshot(
+	ctx context.Context,
+	aggregateID string,
+	snapshotID string,
+	clearSnapshotCharIDs, clearOriginalSnapshotCharIDs []string,
+) error {
+	if s.db == nil || aggregateID == "" {
+		return nil
+	}
+	updates := buildDetachSnapshotUpdates(snapshotID, clearSnapshotCharIDs, clearOriginalSnapshotCharIDs)
 	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
 		if status.Code(err) == codes.NotFound {
 			return domain.ErrAggregateNotFound
@@ -670,21 +675,50 @@ func (s *AggregateStore) RemoveSnapshotLinks(ctx context.Context, snapshotID str
 	deletedOrphans := 0
 	updatedCount := 0
 	for _, agg := range aggs {
-		plan := agg.RemoveSnapshot(snapshotID)
-		if plan.Cleaned.IsOrphaned() {
-			if err := s.Delete(ctx, agg.ID); err != nil {
-				return fmt.Errorf("failed to delete orphaned aggregate %s: %w", agg.ID, err)
+		docRef := s.db.Collection(aggregatesCollection).Doc(agg.ID)
+		var txDeletedOrphan, txUpdated bool
+		err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+			txDeletedOrphan = false
+			txUpdated = false
+			doc, err := tx.Get(docRef)
+			if err != nil {
+				if status.Code(err) == codes.NotFound {
+					return nil
+				}
+				return err
 			}
+			freshAgg, err := decodeAggregateDoc(doc)
+			if err != nil {
+				return err
+			}
+			plan := freshAgg.RemoveSnapshot(snapshotID)
+			if !slices.Contains(freshAgg.SnapshotIDs, snapshotID) &&
+				len(plan.ClearSnapshotCharIDs) == 0 &&
+				len(plan.ClearOriginalSnapshotCharIDs) == 0 {
+				return nil
+			}
+			if plan.Cleaned.IsOrphaned() {
+				if err := tx.Delete(docRef); err != nil {
+					return err
+				}
+				txDeletedOrphan = true
+				return nil
+			}
+			updates := buildDetachSnapshotUpdates(snapshotID, plan.ClearSnapshotCharIDs, plan.ClearOriginalSnapshotCharIDs)
+			if err := tx.Update(docRef, updates); err != nil {
+				return err
+			}
+			txUpdated = true
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("failed to remove snapshot %s from aggregate %s: %w", snapshotID, agg.ID, err)
+		}
+		if txDeletedOrphan {
 			deletedOrphans++
-			continue
+		} else if txUpdated {
+			updatedCount++
 		}
-		if err := s.DetachSnapshot(ctx, agg.ID, snapshotID, plan.ClearSnapshotCharIDs, plan.ClearOriginalSnapshotCharIDs); err != nil {
-			if errors.Is(err, domain.ErrAggregateNotFound) {
-				continue
-			}
-			return fmt.Errorf("failed to update aggregate %s: %w", agg.ID, err)
-		}
-		updatedCount++
 	}
 	clog.WithGroupFields(ctx, "aggregateStore.removeSnapshotLinks", clog.Fields{
 		"snapshotId":         snapshotID,

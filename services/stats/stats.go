@@ -164,7 +164,7 @@ func filterSnapshotsByGameModeAndMinGames(allSnapshots []api.CharacterSnapshot, 
 	gameModeActive := hasGameModeFilter(gameMode)
 	filtered := make([]api.CharacterSnapshot, 0, len(allSnapshots))
 	for _, snap := range allSnapshots {
-		if fromAPICharacterSnapshot(snap).IsArchived() {
+		if snap.MergedIntoID != nil && *snap.MergedIntoID != "" {
 			continue
 		}
 		matchCount := counts[snap.ID]
@@ -179,10 +179,29 @@ func filterSnapshotsByGameModeAndMinGames(allSnapshots []api.CharacterSnapshot, 
 	return filtered
 }
 
-func paginateSnapshots(snapshots []api.CharacterSnapshot, count int, offset int) []api.CharacterSnapshot {
+func filterDomainSnapshotsByGameModeAndMinGames(allSnapshots []domain.CharacterSnapshot, counts map[string]int, gameMode *api.GameMode, minimumGames int) []domain.CharacterSnapshot {
+	gameModeActive := hasGameModeFilter(gameMode)
+	filtered := make([]domain.CharacterSnapshot, 0, len(allSnapshots))
+	for _, snap := range allSnapshots {
+		if snap.IsArchived() {
+			continue
+		}
+		matchCount := counts[snap.ID]
+		if gameModeActive && matchCount == 0 {
+			continue
+		}
+		if minimumGames > 0 && matchCount < minimumGames {
+			continue
+		}
+		filtered = append(filtered, snap)
+	}
+	return filtered
+}
+
+func paginateSlice[T any](snapshots []T, count int, offset int) []T {
 	if offset > 0 {
 		if offset >= len(snapshots) {
-			return []api.CharacterSnapshot{}
+			return []T{}
 		}
 		snapshots = snapshots[offset:]
 	}
@@ -255,13 +274,12 @@ func (s *service) GetSnapshotsWithMetrics(
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		allSnapshots := toAPICharacterSnapshots(filterActiveDomainSnapshots(domainSnaps))
-		allSimilarCounts := ComputeSimilarCounts(allSnapshots)
-		filtered := filterSnapshotsByGameModeAndMinGames(allSnapshots, nil, nil, 0)
-		slices.SortFunc(filtered, func(a, b api.CharacterSnapshot) int {
+		activeDomain := filterActiveDomainSnapshots(domainSnaps)
+		allSimilarCounts := ComputeDomainSimilarCounts(activeDomain)
+		slices.SortFunc(activeDomain, func(a, b domain.CharacterSnapshot) int {
 			return b.CreatedAt.Compare(a.CreatedAt)
 		})
-		paged := paginateSnapshots(filtered, count, offset)
+		paged := toAPICharacterSnapshots(paginateSlice(activeDomain, count, offset))
 		clog.WithGroupField(ctx, "statsService.getSnapshotsWithMetrics", "returnedCount", len(paged))
 		return paged, nil, nil, buildPageSimilarCounts(paged, allSimilarCounts), nil
 	}
@@ -271,7 +289,7 @@ func (s *service) GetSnapshotsWithMetrics(
 	}
 
 	var (
-		allSnapshots     []api.CharacterSnapshot
+		activeDomain     []domain.CharacterSnapshot
 		allSimilarCounts map[string]int
 		matchStats       []CharacterMatchStat
 		stats            map[string]aggStatSummary
@@ -284,8 +302,8 @@ func (s *service) GetSnapshotsWithMetrics(
 		if err != nil {
 			return err
 		}
-		allSnapshots = toAPICharacterSnapshots(filterActiveDomainSnapshots(domainSnaps))
-		allSimilarCounts = ComputeSimilarCounts(allSnapshots)
+		activeDomain = filterActiveDomainSnapshots(domainSnaps)
+		allSimilarCounts = ComputeDomainSimilarCounts(activeDomain)
 		return nil
 	})
 	g.Go(func() error {
@@ -301,11 +319,10 @@ func (s *service) GetSnapshotsWithMetrics(
 		return nil, nil, nil, nil, err
 	}
 
-	filteredSnapshots := filterSnapshotsByGameModeAndMinGames(allSnapshots, counts, gameMode, minimumGames)
-	passedFilterCount := len(filteredSnapshots)
+	filteredDomain := filterDomainSnapshotsByGameModeAndMinGames(activeDomain, counts, gameMode, minimumGames)
+	passedFilterCount := len(filteredDomain)
 
-	// Sort snapshots based on sortBy
-	slices.SortFunc(filteredSnapshots, func(a, b api.CharacterSnapshot) int {
+	slices.SortFunc(filteredDomain, func(a, b domain.CharacterSnapshot) int {
 		switch sortBy {
 		case "win_rate":
 			ca, cb := counts[a.ID], counts[b.ID]
@@ -342,11 +359,12 @@ func (s *service) GetSnapshotsWithMetrics(
 		}
 	})
 
-	filteredSnapshots = paginateSnapshots(filteredSnapshots, count, offset)
+	pagedDomain := paginateSlice(filteredDomain, count, offset)
+	filteredSnapshots := toAPICharacterSnapshots(pagedDomain)
 
 	clog.WithGroupFields(ctx, "statsService.getSnapshotsWithMetrics", clog.Fields{
 		"numAggregates":                 len(matchStats),
-		"totalSnapshotsInDb":            len(allSnapshots),
+		"totalSnapshotsInDb":            len(activeDomain),
 		"uniqueSnapshotsWithAggMatches": len(counts),
 		"passedFilterCount":             passedFilterCount,
 		"returnedCount":                 len(filteredSnapshots),
@@ -461,7 +479,7 @@ func (s *service) GetSimilarSnapshots(
 		domainAllSnapshots = snaps
 	}
 
-	candidateIndices := make([]int, 0)
+	candidates := make([]api.CharacterSnapshot, 0, len(domainAllSnapshots))
 	for i := range domainAllSnapshots {
 		cand := &domainAllSnapshots[i]
 		if cand.ID == "" || cand.ID == targetDomain.ID || cand.IsArchived() {
@@ -470,11 +488,10 @@ func (s *service) GetSimilarSnapshots(
 		if !targetDomain.CanMerge(*cand) {
 			continue
 		}
-		candidateIndices = append(candidateIndices, i)
+		candidates = append(candidates, toAPICharacterSnapshot(*cand))
 	}
 
-	allSnapshots := toAPICharacterSnapshots(domainAllSnapshots)
-	tierByHash := s.batchResolveItemTiers(ctx, target, allSnapshots, candidateIndices)
+	tierByHash := s.batchResolveItemTiers(ctx, target, candidates)
 	var tierLookup func(int64) int32
 	if len(tierByHash) > 0 {
 		tierLookup = func(itemHash int64) int32 {
@@ -482,9 +499,9 @@ func (s *service) GetSimilarSnapshots(
 		}
 	}
 
-	items := make([]api.SimilarSnapshotItem, 0, len(candidateIndices))
-	for _, idx := range candidateIndices {
-		item := CompareSimilarLoadout(target, &allSnapshots[idx], tierLookup)
+	items := make([]api.SimilarSnapshotItem, 0, len(candidates))
+	for i := range candidates {
+		item := CompareSimilarLoadout(target, &candidates[i], tierLookup)
 		if tier == SimilarTierHigh && item.Tier != api.SimilarityTierHigh {
 			continue
 		}
@@ -538,13 +555,12 @@ func (s *service) GetSimilarSnapshots(
 func (s *service) batchResolveItemTiers(
 	ctx context.Context,
 	target *api.CharacterSnapshot,
-	allSnapshots []api.CharacterSnapshot,
-	candidateIndices []int,
+	candidates []api.CharacterSnapshot,
 ) map[int64]int32 {
-	if len(candidateIndices) == 0 || s.itemManifest == nil {
+	if len(candidates) == 0 || s.itemManifest == nil {
 		return nil
 	}
-	missingHashes := collectMissingArmorTierHashes(target, allSnapshots, candidateIndices)
+	missingHashes := collectMissingArmorTierHashes(target, candidates)
 	if len(missingHashes) == 0 {
 		return nil
 	}

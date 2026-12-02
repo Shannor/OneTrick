@@ -30,8 +30,6 @@ type Service interface {
 		link domain.SnapshotLink,
 		perf domain.Performance,
 	) (domain.Aggregate, error)
-	RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error)
-	RemoveSnapshotLinks(ctx context.Context, snapshotID string) error
 	RemoveSession(ctx context.Context, sessionID string) ([]string, error)
 	StampSnapshotLinkParticipants(ctx context.Context, aggregateID string, participants map[string]domain.SnapshotLinkParticipant) error
 	BackfillAggregateData(ctx context.Context) (BackfillResult, error)
@@ -254,86 +252,6 @@ func (s *service) UpsertSessionActivity(
 	return created, nil
 }
 
-func (s *service) RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
-	if characterID == "" || sourceSnapshotID == "" || targetSnapshotID == "" || sourceSnapshotID == targetSnapshotID {
-		return 0, nil
-	}
-	aggs, err := s.reader.ListBySnapshotID(ctx, sourceSnapshotID, "")
-	if err != nil {
-		return 0, err
-	}
-	updated := 0
-	for _, agg := range aggs {
-		if !agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID).Changed {
-			continue
-		}
-		var changed bool
-		err := s.withActivityLock(agg.ActivityID, func() error {
-			var rebindErr error
-			changed, rebindErr = s.links.RebindSnapshotLink(ctx, agg.ID, characterID, sourceSnapshotID, targetSnapshotID)
-			return rebindErr
-		})
-		if err != nil {
-			if errors.Is(err, ErrNotFound) {
-				continue
-			}
-			return updated, fmt.Errorf("failed to rebind snapshot link on aggregate %s: %w", agg.ID, err)
-		}
-		if changed {
-			updated++
-		}
-	}
-	clog.WithGroupFields(ctx, "aggregateService.rebindSnapshotLinks", clog.Fields{
-		"characterId":       characterID,
-		"sourceSnapshotId":  sourceSnapshotID,
-		"targetSnapshotId":  targetSnapshotID,
-		"updatedAggregates": updated,
-	})
-	return updated, nil
-}
-
-func (s *service) RemoveSnapshotLinks(ctx context.Context, snapshotID string) error {
-	if snapshotID == "" {
-		return nil
-	}
-	clog.WithGroupField(ctx, "aggregateService.removeSnapshotLinks", "snapshotId", snapshotID)
-	aggs, err := s.reader.ListBySnapshotID(ctx, snapshotID, "")
-	if err != nil {
-		return fmt.Errorf("failed to query aggregates for snapshot %s: %w", snapshotID, err)
-	}
-
-	deletedOrphans := 0
-	updatedCount := 0
-	for _, agg := range aggs {
-		err := s.withActivityLock(agg.ActivityID, func() error {
-			plan := agg.RemoveSnapshot(snapshotID)
-			if plan.Cleaned.IsOrphaned() {
-				if err := s.links.Delete(ctx, agg.ID); err != nil {
-					return fmt.Errorf("failed to delete orphaned aggregate %s: %w", agg.ID, err)
-				}
-				deletedOrphans++
-				return nil
-			}
-			if err := s.links.DetachSnapshot(ctx, agg.ID, snapshotID, plan.ClearSnapshotCharIDs, plan.ClearOriginalSnapshotCharIDs); err != nil {
-				if errors.Is(err, ErrNotFound) {
-					return nil
-				}
-				return fmt.Errorf("failed to update aggregate %s: %w", agg.ID, err)
-			}
-			updatedCount++
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-	}
-	clog.WithGroupFields(ctx, "aggregateService.removeSnapshotLinks", clog.Fields{
-		"affectedAggregates": len(aggs),
-		"deletedOrphans":     deletedOrphans,
-		"updatedAggregates":  updatedCount,
-	})
-	return nil
-}
 
 func (s *service) RemoveSession(ctx context.Context, sessionID string) ([]string, error) {
 	if sessionID == "" {

@@ -328,12 +328,19 @@ func (m *mockAggregateLinkUpdater) RemoveSnapshotLinks(_ context.Context, snapsh
 }
 
 type fakeItemManifestReader struct {
-	items map[int64]domain.ItemManifest
+	items      map[int64]domain.ItemManifest
+	batchCalls int
 }
 
-func (f *fakeItemManifestReader) GetItem(_ context.Context, id int64) (domain.ItemManifest, bool, error) {
-	item, ok := f.items[id]
-	return item, ok, nil
+func (f *fakeItemManifestReader) GetItemsByIDs(_ context.Context, ids []int64) (map[int64]domain.ItemManifest, error) {
+	f.batchCalls++
+	res := make(map[int64]domain.ItemManifest, len(ids))
+	for _, id := range ids {
+		if item, ok := f.items[id]; ok {
+			res[id] = item
+		}
+	}
+	return res, nil
 }
 
 func makeLoadout(kinInst string, kinHash int64, enInst string, enHash int64, subHash int64, powInst string, powHash int64) domain.Loadout {
@@ -707,19 +714,32 @@ func TestSaveSessionCheckInThrottlingAndHeartbeat(t *testing.T) {
 func TestUpdateAndBackfillSnapshotInfo(t *testing.T) {
 	ctx := context.Background()
 	setHash := int64(500001)
-	store := newMemSnapshotStore(domain.CharacterSnapshot{
-		ID:          "snap-1",
-		UserID:      "user-1",
-		CharacterID: "char-1",
-		Name:        "Old Name",
-		Description: "Old Desc",
-		Loadout: domain.Loadout{
-			"3448274439": {
-				ItemHash: 111222,
-				Details:  domain.ItemProperties{BaseInfo: domain.BaseItemInfo{ItemHash: 111222}},
+	store := newMemSnapshotStore(
+		domain.CharacterSnapshot{
+			ID:          "snap-1",
+			UserID:      "user-1",
+			CharacterID: "char-1",
+			Name:        "Old Name",
+			Description: "Old Desc",
+			Loadout: domain.Loadout{
+				"3448274439": {
+					ItemHash: 111222,
+					Details:  domain.ItemProperties{BaseInfo: domain.BaseItemInfo{ItemHash: 111222}},
+				},
 			},
 		},
-	})
+		domain.CharacterSnapshot{
+			ID:          "snap-2",
+			UserID:      "user-1",
+			CharacterID: "char-1",
+			Loadout: domain.Loadout{
+				"3448274439": {
+					ItemHash: 111222,
+					Details:  domain.ItemProperties{BaseInfo: domain.BaseItemInfo{ItemHash: 111222}},
+				},
+			},
+		},
+	)
 	manifest := &fakeItemManifestReader{
 		items: map[int64]domain.ItemManifest{
 			111222: {
@@ -741,8 +761,11 @@ func TestUpdateAndBackfillSnapshotInfo(t *testing.T) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 
-	newDesc := "Updated Desc"
-	updated, err := svc.Update(ctx, "user-1", "snap-1", snapshot.UpdateInput{Name: "New Name", Description: &newDesc})
+	updated, err := svc.Update(ctx, "user-1", "snap-1", snapshot.UpdateInput{
+		Name:           "New Name",
+		Description:    "Updated Desc",
+		HasDescription: true,
+	})
 	if err != nil {
 		t.Fatalf("Update failed: %v", err)
 	}
@@ -750,12 +773,31 @@ func TestUpdateAndBackfillSnapshotInfo(t *testing.T) {
 		t.Fatalf("unexpected updated snapshot: %+v", updated)
 	}
 
+	preserved, err := svc.Update(ctx, "user-1", "snap-1", snapshot.UpdateInput{Name: "Renamed Only"})
+	if err != nil {
+		t.Fatalf("Update(preserve description) failed: %v", err)
+	}
+	if preserved.Name != "Renamed Only" || preserved.Description != "Updated Desc" {
+		t.Fatalf("expected preserved description 'Updated Desc', got %+v", preserved)
+	}
+
+	cleared, err := svc.Update(ctx, "user-1", "snap-1", snapshot.UpdateInput{HasDescription: true, Description: ""})
+	if err != nil {
+		t.Fatalf("Update(clear description) failed: %v", err)
+	}
+	if cleared.Name != "Renamed Only" || cleared.Description != "" {
+		t.Fatalf("expected cleared description '', got %+v", cleared)
+	}
+
 	res, err := svc.BackfillSnapshotInfo(ctx)
 	if err != nil {
 		t.Fatalf("BackfillSnapshotInfo failed: %v", err)
 	}
-	if res.Updated != 1 || res.Failed != 0 {
-		t.Fatalf("expected Updated=1 Failed=0, got %+v", res)
+	if res.Updated != 2 || res.Failed != 0 {
+		t.Fatalf("expected Updated=2 Failed=0, got %+v", res)
+	}
+	if manifest.batchCalls != 1 {
+		t.Fatalf("expected 1 batched GetItemsByIDs call, got %d", manifest.batchCalls)
 	}
 	after, _ := svc.Get(ctx, "snap-1")
 	gotHash := after.Loadout["3448274439"].Details.BaseInfo.EquipableItemSetHash

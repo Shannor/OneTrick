@@ -4,6 +4,7 @@ import (
 	"context"
 	"oneTrick/core/activity"
 	"oneTrick/core/domain"
+	"oneTrick/core/snapshot"
 	"oneTrick/utils"
 	"sync"
 
@@ -247,7 +248,10 @@ type ManifestCache struct {
 	progressionsByHash  hashCache[domain.ProgressionManifest]
 }
 
-var _ activity.ManifestLookup = (*ManifestCache)(nil)
+var (
+	_ activity.ManifestLookup       = (*ManifestCache)(nil)
+	_ snapshot.ItemDefinitionReader = (*ManifestCache)(nil)
+)
 
 func NewManifestCache(inner ManifestReader) *ManifestCache {
 	return &ManifestCache{inner: inner}

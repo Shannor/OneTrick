@@ -105,3 +105,20 @@ func TestSnapshotErrorConverters(t *testing.T) {
 		t.Fatal("expected UpdateSnapshot401JSONResponse")
 	}
 }
+
+func TestToUpdateSnapshotInput(t *testing.T) {
+	omitted := ToUpdateSnapshotInput(api.UpdateSnapshotJSONRequestBody{Name: "Name Only"})
+	if omitted.Name != "Name Only" || omitted.HasDescription || omitted.Description != "" {
+		t.Fatalf("expected HasDescription=false when omitted, got %+v", omitted)
+	}
+
+	cleared := ToUpdateSnapshotInput(api.UpdateSnapshotJSONRequestBody{Name: "Keep", Description: new("")})
+	if !cleared.HasDescription || cleared.Description != "" {
+		t.Fatalf("expected HasDescription=true Description='' when empty string sent, got %+v", cleared)
+	}
+
+	updated := ToUpdateSnapshotInput(api.UpdateSnapshotJSONRequestBody{Name: "Keep", Description: new("Notes")})
+	if !updated.HasDescription || updated.Description != "Notes" {
+		t.Fatalf("expected HasDescription=true Description='Notes', got %+v", updated)
+	}
+}

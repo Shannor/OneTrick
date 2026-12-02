@@ -28,8 +28,9 @@ type SessionCheckInResult struct {
 }
 
 type UpdateInput struct {
-	Name        string
-	Description *string
+	Name           string
+	Description    string
+	HasDescription bool
 }
 
 type BackfillResult struct {
@@ -73,5 +74,5 @@ type AggregateLinkUpdater interface {
 }
 
 type ItemDefinitionReader interface {
-	GetItem(ctx context.Context, id int64) (domain.ItemManifest, bool, error)
+	GetItemsByIDs(ctx context.Context, ids []int64) (map[int64]domain.ItemManifest, error)
 }

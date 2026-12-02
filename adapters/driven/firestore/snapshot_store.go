@@ -402,17 +402,30 @@ func (s *SnapshotStore) RemoveMergedFromID(ctx context.Context, targetID, source
 
 func (s *SnapshotStore) DeleteSnapshotAndHistory(ctx context.Context, snapshotID string) error {
 	docRef := s.db.Collection(snapshotsCollection).Doc(snapshotID)
-	historyDocs, err := docRef.Collection(historiesCollection).Documents(ctx).GetAll()
+	historyDocs, err := docRef.Collection(historiesCollection).Select().Documents(ctx).GetAll()
 	if err != nil {
 		clog.WithGroupField(ctx, "snapshotStore.delete", "warning", "failed to fetch snapshot history subcollection")
 	} else {
 		deletedHistoryCount := 0
 		failedHistoryCount := 0
-		for _, hDoc := range historyDocs {
-			if _, err := hDoc.Ref.Delete(ctx); err != nil {
-				failedHistoryCount++
-			} else {
-				deletedHistoryCount++
+		if len(historyDocs) > 0 {
+			bw := s.db.BulkWriter(ctx)
+			jobs := make([]*firestore.BulkWriterJob, 0, len(historyDocs))
+			for _, hDoc := range historyDocs {
+				job, err := bw.Delete(hDoc.Ref)
+				if err != nil {
+					failedHistoryCount++
+					continue
+				}
+				jobs = append(jobs, job)
+			}
+			bw.End()
+			for _, job := range jobs {
+				if _, err := job.Results(); err != nil {
+					failedHistoryCount++
+				} else {
+					deletedHistoryCount++
+				}
 			}
 		}
 		clog.WithGroupFields(ctx, "snapshotStore.delete", clog.Fields{

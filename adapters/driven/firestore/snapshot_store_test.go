@@ -255,8 +255,33 @@ func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
 		t.Fatalf("expected auto-forward to %s, got %s", snapC.ID, forwarded.ID)
 	}
 
+	if _, err := snapSvc.Update(ctx, userID, snapC.ID, coresnapshot.UpdateInput{
+		Name:           "Trials C",
+		Description:    "Temp notes",
+		HasDescription: true,
+	}); err != nil {
+		t.Fatalf("Update(set description) failed: %v", err)
+	}
+	clearedC, err := snapSvc.Update(ctx, userID, snapC.ID, coresnapshot.UpdateInput{
+		Description:    "",
+		HasDescription: true,
+	})
+	if err != nil {
+		t.Fatalf("Update(clear description) failed: %v", err)
+	}
+	if clearedC.Name != "Trials C" || clearedC.Description != "" {
+		t.Fatalf("expected cleared description on snapC, got %+v", clearedC)
+	}
+
 	if err := snapSvc.Delete(ctx, snapC.ID, userID); err != nil {
 		t.Fatalf("Delete(C) failed: %v", err)
+	}
+	remHistories, err := db.Collection(snapshotsCollection).Doc(snapC.ID).Collection(historiesCollection).Documents(ctx).GetAll()
+	if err != nil {
+		t.Fatalf("fetching snapC histories after Delete failed: %v", err)
+	}
+	if len(remHistories) != 0 {
+		t.Fatalf("expected 0 remaining histories for deleted snapC, got %d", len(remHistories))
 	}
 	unarchivedA, err := snapSvc.Get(ctx, snapA.ID)
 	if err != nil {
