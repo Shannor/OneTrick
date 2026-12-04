@@ -7,6 +7,7 @@ import (
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
+	"oneTrick/core/user"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -643,12 +644,15 @@ type fakeSnapshotService struct {
 	getErr     error
 	getAllErr  error
 	recentErr  error
-	getByIDsFn func(ctx context.Context, ids []string) ([]api.CharacterSnapshot, error)
-	getAllFn   func(ctx context.Context, userID, characterID string, count, offset int) ([]api.CharacterSnapshot, error)
-	getAllHits atomic.Int32
+	getByIDsFn   func(ctx context.Context, ids []string) ([]api.CharacterSnapshot, error)
+	getAllFn     func(ctx context.Context, userID, characterID string, count, offset int) ([]api.CharacterSnapshot, error)
+	getHits      atomic.Int32
+	getByIDsHits atomic.Int32
+	getAllHits   atomic.Int32
 }
 
 func (f *fakeSnapshotService) Get(_ context.Context, snapshotID string) (domain.CharacterSnapshot, error) {
+	f.getHits.Add(1)
 	if f.getErr != nil {
 		return domain.CharacterSnapshot{}, f.getErr
 	}
@@ -681,6 +685,7 @@ func (f *fakeSnapshotService) ListByCharacter(ctx context.Context, userID, chara
 }
 
 func (f *fakeSnapshotService) GetByIDs(ctx context.Context, ids []string) ([]domain.CharacterSnapshot, error) {
+	f.getByIDsHits.Add(1)
 	if f.getByIDsFn != nil {
 		snaps, err := f.getByIDsFn(ctx, ids)
 		if err != nil {
@@ -1546,6 +1551,101 @@ func TestGetFeaturedLoadoutsRecentFallbackSkipsArchived(t *testing.T) {
 		if f.Snapshot.ID == "snap-archived" {
 			t.Fatalf("expected archived snapshot excluded from featured recent fallback")
 		}
+	}
+}
+
+type fakeAggregateReader struct {
+	aggs []domain.Aggregate
+}
+
+func (f *fakeAggregateReader) ListBySnapshotID(_ context.Context, _ string, _ string) ([]domain.Aggregate, error) {
+	return f.aggs, nil
+}
+
+func (f *fakeAggregateReader) ListByGameMode(_ context.Context, _ string, _ int) ([]domain.Aggregate, error) {
+	return f.aggs, nil
+}
+
+type fakeUserReaderSvc struct {
+	user.Service
+	users       map[string]domain.User
+	getUserHits atomic.Int32
+}
+
+func (f *fakeUserReaderSvc) GetUser(_ context.Context, lookupID string) (domain.User, error) {
+	f.getUserHits.Add(1)
+	u, ok := f.users[lookupID]
+	if !ok {
+		return domain.User{}, user.ErrNotFound
+	}
+	return u, nil
+}
+
+func TestGetFeaturedLoadoutsBatchesSnapshotsAndMemoizesUsers(t *testing.T) {
+	now := time.Now().UTC()
+	var aggs []domain.Aggregate
+	for i := 0; i < 6; i++ {
+		aggs = append(aggs, domain.Aggregate{
+			ID:         fmt.Sprintf("agg-primary-%d", i),
+			ActivityID: fmt.Sprintf("act-primary-%d", i),
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-p1"},
+				"char-2": {CharacterID: "char-2", SnapshotID: "snap-p2"},
+			},
+			Performance: map[string]domain.Performance{
+				"char-1": {PlayerStats: domain.PlayerStats{Kills: domain.StatValuePair{Value: 15, Present: true}, Deaths: domain.StatValuePair{Value: 5, Present: true}, Standing: domain.StatValuePair{Value: 0, Present: true}}},
+				"char-2": {PlayerStats: domain.PlayerStats{Kills: domain.StatValuePair{Value: 12, Present: true}, Deaths: domain.StatValuePair{Value: 6, Present: true}, Standing: domain.StatValuePair{Value: 0, Present: true}}},
+			},
+		})
+	}
+	aggs = append(aggs, domain.Aggregate{
+		ID:         "agg-fallback-1",
+		ActivityID: "act-fallback-1",
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			"char-3": {CharacterID: "char-3", SnapshotID: "snap-f1"},
+		},
+		Performance: map[string]domain.Performance{
+			"char-3": {PlayerStats: domain.PlayerStats{Kills: domain.StatValuePair{Value: 20, Present: true}, Deaths: domain.StatValuePair{Value: 4, Present: true}, Standing: domain.StatValuePair{Value: 0, Present: true}}},
+		},
+	})
+
+	snaps := &fakeSnapshotService{
+		byID: map[string]*api.CharacterSnapshot{
+			"snap-p1": {ID: "snap-p1", UserID: "user-shared", CharacterID: "char-1", CreatedAt: now},
+			"snap-p2": {ID: "snap-p2", UserID: "user-shared", CharacterID: "char-2", CreatedAt: now},
+			"snap-f1": {ID: "snap-f1", UserID: "user-shared", CharacterID: "char-3", CreatedAt: now},
+		},
+	}
+	users := &fakeUserReaderSvc{
+		users: map[string]domain.User{
+			"user-shared": {
+				ID:          "user-shared",
+				DisplayName: "Guardian#1234",
+				Characters: []domain.Character{
+					{ID: "char-1", Class: "Hunter"},
+					{ID: "char-2", Class: "Warlock"},
+					{ID: "char-3", Class: "Titan"},
+				},
+			},
+		},
+	}
+
+	svc := NewService(nil, &fakeAggregateReader{aggs: aggs}, snaps, users, nil)
+	featured, err := svc.GetFeaturedLoadouts(context.Background(), 3, nil)
+	if err != nil {
+		t.Fatalf("GetFeaturedLoadouts failed: %v", err)
+	}
+	if len(featured) == 0 {
+		t.Fatalf("expected non-empty featured loadouts")
+	}
+	if snaps.getHits.Load() != 0 {
+		t.Fatalf("expected 0 single-doc Get calls, got %d", snaps.getHits.Load())
+	}
+	if snaps.getByIDsHits.Load() != 2 {
+		t.Fatalf("expected 2 batched GetByIDs calls (primary + fallback), got %d", snaps.getByIDsHits.Load())
+	}
+	if users.getUserHits.Load() != 1 {
+		t.Fatalf("expected 1 memoized GetUser call for user-shared across 3 snapshots, got %d", users.getUserHits.Load())
 	}
 }
 

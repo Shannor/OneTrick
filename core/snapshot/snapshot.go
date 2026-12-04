@@ -9,6 +9,7 @@ import (
 	"oneTrick/utils"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	clog "github.com/Shannor/canonical-logger"
@@ -675,6 +676,9 @@ func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
 		"snapshotId": snapshotID,
 		"userId":     userID,
 	})
+	if strings.TrimSpace(userID) == "" {
+		return ErrUnauthorized
+	}
 	snap, err := s.store.Get(ctx, snapshotID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {

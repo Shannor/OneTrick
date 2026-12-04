@@ -2,6 +2,7 @@ package firestore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
@@ -275,6 +276,18 @@ func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
 
 	if err := snapSvc.Delete(ctx, snapC.ID, userID); err != nil {
 		t.Fatalf("Delete(C) failed: %v", err)
+	}
+	_, createHistErr := snapStore.CreateHistory(ctx, domain.HistoryEntry{
+		ParentID:    snapC.ID,
+		UserID:      userID,
+		CharacterID: charID,
+		Timestamp:   now.Add(time.Minute),
+	}, now.Add(time.Minute))
+	if !errors.Is(createHistErr, domain.ErrSnapshotNotFound) {
+		t.Fatalf("expected ErrSnapshotNotFound when CreateHistory targets deleted snapshot, got %v", createHistErr)
+	}
+	if parentDoc, getErr := db.Collection(snapshotsCollection).Doc(snapC.ID).Get(ctx); getErr == nil && parentDoc.Exists() {
+		t.Fatalf("expected deleted snapC not to be resurrected by CreateHistory, got %v", parentDoc.Data())
 	}
 	remHistories, err := db.Collection(snapshotsCollection).Doc(snapC.ID).Collection(historiesCollection).Documents(ctx).GetAll()
 	if err != nil {

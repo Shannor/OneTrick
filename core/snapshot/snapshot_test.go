@@ -537,9 +537,20 @@ func TestDeleteCleansUpMergeRelationshipsAndEnforcesOwnership(t *testing.T) {
 	snapB := domain.CharacterSnapshot{ID: "snap-b", UserID: "user-1", CharacterID: "char-1", MergedIntoID: "snap-c", MergedAt: &now}
 	snapC := domain.CharacterSnapshot{ID: "snap-c", UserID: "user-1", CharacterID: "char-1", MergedFromIDs: []string{"snap-a", "snap-b"}}
 
-	store := newMemSnapshotStore(snapA, snapB, snapC)
+	legacyUnowned := domain.CharacterSnapshot{ID: "snap-legacy-unowned", UserID: "", CharacterID: "char-1"}
+	store := newMemSnapshotStore(snapA, snapB, snapC, legacyUnowned)
 	aggMock := newMockAggregateLinkUpdater()
 	svc := snapshot.NewService(store, nil, nil, aggMock, nil)
+
+	if err := svc.Delete(ctx, "snap-legacy-unowned", ""); !errors.Is(err, snapshot.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for empty userID on legacy unowned snapshot, got %v", err)
+	}
+	if err := svc.Delete(ctx, "snap-legacy-unowned", "   "); !errors.Is(err, snapshot.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for whitespace userID, got %v", err)
+	}
+	if _, err := svc.Get(ctx, "snap-legacy-unowned"); err != nil {
+		t.Fatalf("expected legacy unowned snapshot to remain untouched, got %v", err)
+	}
 
 	if err := svc.Delete(ctx, "snap-a", "intruder"); !errors.Is(err, snapshot.ErrUnauthorized) {
 		t.Fatalf("expected ErrUnauthorized, got %v", err)

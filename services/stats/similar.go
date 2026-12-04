@@ -218,8 +218,8 @@ func exoticArmorMatches(target, candidate api.Loadout, tierLookup func(int64) in
 		if tItem.ItemHash != 0 && cItem.ItemHash != 0 && tItem.ItemHash != cItem.ItemHash {
 			return false
 		}
-		tInst := fromAPIItemSnapshot(tItem).EffectiveInstanceID()
-		cInst := fromAPIItemSnapshot(cItem).EffectiveInstanceID()
+		tInst := effectiveAPIItemInstanceID(tItem)
+		cInst := effectiveAPIItemInstanceID(cItem)
 		tHashStr := strconv.FormatInt(tItem.ItemHash, 10)
 		cHashStr := strconv.FormatInt(cItem.ItemHash, 10)
 
@@ -230,6 +230,18 @@ func exoticArmorMatches(target, candidate api.Loadout, tierLookup func(int64) in
 	}
 
 	return tItem.ItemHash != 0 && tItem.ItemHash == cItem.ItemHash
+}
+
+func effectiveAPIItemInstanceID(item api.ItemSnapshot) string {
+	return (domain.ItemSnapshot{
+		InstanceID: item.InstanceID,
+		ItemHash:   item.ItemHash,
+		Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{
+				InstanceID: item.ItemProperties.BaseInfo.InstanceId,
+			},
+		},
+	}).EffectiveInstanceID()
 }
 
 func equalPerkHashes(a, b []api.Perk) bool {
@@ -271,8 +283,8 @@ func powerWeaponMatches(target, candidate api.Loadout) bool {
 		return false
 	}
 
-	tInst := fromAPIItemSnapshot(tPow).EffectiveInstanceID()
-	cInst := fromAPIItemSnapshot(cPow).EffectiveInstanceID()
+	tInst := effectiveAPIItemInstanceID(tPow)
+	cInst := effectiveAPIItemInstanceID(cPow)
 	tHashStr := strconv.FormatInt(tPow.ItemHash, 10)
 	cHashStr := strconv.FormatInt(cPow.ItemHash, 10)
 

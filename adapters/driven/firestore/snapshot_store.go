@@ -266,12 +266,25 @@ func (s *SnapshotStore) CreateHistory(ctx context.Context, history domain.Histor
 	parentRef := s.db.Collection(snapshotsCollection).Doc(history.ParentID)
 	ref := parentRef.Collection(historiesCollection).NewDoc()
 	history.ID = ref.ID
-	if _, err := ref.Set(ctx, toHistoryDoc(history)); err != nil {
-		return "", err
-	}
-	if _, err := parentRef.Set(ctx, map[string]any{
-		"updatedAt": updatedAt,
-	}, firestore.MergeAll); err != nil {
+	historyDoc := toHistoryDoc(history)
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		if _, err := tx.Get(parentRef); err != nil {
+			if status.Code(err) == codes.NotFound {
+				return domain.ErrSnapshotNotFound
+			}
+			return err
+		}
+		if err := tx.Update(parentRef, []firestore.Update{
+			{Path: "updatedAt", Value: updatedAt},
+		}); err != nil {
+			if status.Code(err) == codes.NotFound {
+				return domain.ErrSnapshotNotFound
+			}
+			return err
+		}
+		return tx.Set(ref, historyDoc)
+	})
+	if err != nil {
 		return "", err
 	}
 	return history.ID, nil

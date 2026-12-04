@@ -757,76 +757,24 @@ func (s *service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *
 	}
 
 	var candidates []snapCandidate
-	if s.snapshots != nil {
-		for id, st := range statsMap {
-			if st.GamesCount <= 5 {
-				continue
-			}
-			domainSnap, err := s.snapshots.Get(ctx, id)
-			if err != nil || domainSnap.IsArchived() {
-				continue
-			}
-			snap := new(toAPICharacterSnapshot(domainSnap))
-
-			var u *api.User
-			var charClass string
-			if snap.UserID != "" && s.userService != nil {
-				userObj, err := s.userService.GetUser(ctx, snap.UserID)
-				if err == nil {
-					u = &api.User{
-						ID:                  userObj.ID,
-						DisplayName:         userObj.DisplayName,
-						UniqueName:          userObj.UniqueName,
-						MemberID:            userObj.MemberID,
-						PrimaryMembershipID: userObj.PrimaryMembershipID,
-						CreatedAt:           userObj.CreatedAt,
-						CharacterIDs:        userObj.CharacterIDs,
-					}
-					for _, c := range userObj.Characters {
-						if c.ID == snap.CharacterID && c.Class != "" {
-							charClass = c.Class
-							break
-						}
-					}
-				}
-			}
-
-			subclassName := ""
-			if snap.Loadout != nil {
-				subClassKey := inventory.SubClassKey
-				if item, ok := snap.Loadout[subClassKey]; ok {
-					subclassName = item.ItemProperties.BaseInfo.Name
-				}
-			}
-
-			detectedClass := determineClass(charClass, subclassName)
-			candidates = append(candidates, snapCandidate{
-				snapID: id,
-				stats:  st,
-				snap:   snap,
-				user:   u,
-				class:  detectedClass,
-			})
+	if s.snapshots != nil && len(statsMap) > 0 {
+		type cachedUser struct {
+			domainUser domain.User
+			apiUser    *api.User
+			ok         bool
 		}
-
-		// If fewer candidates have > 5 games, loosen threshold to > 0 games
-		if len(candidates) < count {
-			for id, st := range statsMap {
-				if st.GamesCount > 5 {
-					continue // already included
-				}
-				domainSnap, err := s.snapshots.Get(ctx, id)
-				if err != nil || domainSnap.IsArchived() {
-					continue
-				}
-				snap := new(toAPICharacterSnapshot(domainSnap))
-
-				var u *api.User
-				var charClass string
-				if snap.UserID != "" && s.userService != nil {
-					userObj, err := s.userService.GetUser(ctx, snap.UserID)
-					if err == nil {
-						u = &api.User{
+		userCache := make(map[string]cachedUser)
+		resolveUser := func(userID, characterID string) (*api.User, string) {
+			if userID == "" || s.userService == nil {
+				return nil, ""
+			}
+			entry, cached := userCache[userID]
+			if !cached {
+				userObj, err := s.userService.GetUser(ctx, userID)
+				if err == nil {
+					entry = cachedUser{
+						domainUser: userObj,
+						apiUser: &api.User{
 							ID:                  userObj.ID,
 							DisplayName:         userObj.DisplayName,
 							UniqueName:          userObj.UniqueName,
@@ -834,33 +782,68 @@ func (s *service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *
 							PrimaryMembershipID: userObj.PrimaryMembershipID,
 							CreatedAt:           userObj.CreatedAt,
 							CharacterIDs:        userObj.CharacterIDs,
-						}
-						for _, c := range userObj.Characters {
-							if c.ID == snap.CharacterID && c.Class != "" {
-								charClass = c.Class
-								break
-							}
-						}
+						},
+						ok: true,
 					}
 				}
+				userCache[userID] = entry
+			}
+			if !entry.ok {
+				return nil, ""
+			}
+			var charClass string
+			for _, c := range entry.domainUser.Characters {
+				if c.ID == characterID && c.Class != "" {
+					charClass = c.Class
+					break
+				}
+			}
+			return entry.apiUser, charClass
+		}
 
+		appendCandidates := func(ids []string) {
+			if len(ids) == 0 {
+				return
+			}
+			domainSnaps, err := s.snapshots.GetByIDs(ctx, ids)
+			if err != nil {
+				return
+			}
+			for _, domainSnap := range domainSnaps {
+				if domainSnap.IsArchived() {
+					continue
+				}
+				st := statsMap[domainSnap.ID]
+				if st == nil {
+					continue
+				}
+				u, charClass := resolveUser(domainSnap.UserID, domainSnap.CharacterID)
 				subclassName := ""
-				if snap.Loadout != nil {
-					subClassKey := inventory.SubClassKey
-					if item, ok := snap.Loadout[subClassKey]; ok {
-						subclassName = item.ItemProperties.BaseInfo.Name
-					}
+				if item, ok := domainSnap.Loadout[inventory.SubClassKey]; ok {
+					subclassName = item.Details.BaseInfo.Name
 				}
-
-				detectedClass := determineClass(charClass, subclassName)
+				snap := new(toAPICharacterSnapshot(domainSnap))
 				candidates = append(candidates, snapCandidate{
-					snapID: id,
+					snapID: domainSnap.ID,
 					stats:  st,
 					snap:   snap,
 					user:   u,
-					class:  detectedClass,
+					class:  determineClass(charClass, subclassName),
 				})
 			}
+		}
+
+		var primaryIDs, fallbackIDs []string
+		for id, st := range statsMap {
+			if st.GamesCount > 5 {
+				primaryIDs = append(primaryIDs, id)
+			} else {
+				fallbackIDs = append(fallbackIDs, id)
+			}
+		}
+		appendCandidates(primaryIDs)
+		if len(candidates) < count {
+			appendCandidates(fallbackIDs)
 		}
 	}
 
@@ -877,7 +860,7 @@ func (s *service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *
 		if kda > kdb {
 			return -1
 		}
-		return 0
+		return strings.Compare(a.snapID, b.snapID)
 	})
 
 	daySeed := time.Now().YearDay() + time.Now().Year()*365
