@@ -105,7 +105,7 @@ func (s service) GetSessionAggregates(ctx context.Context, sessionID string) (Se
 			return SessionAggregatesResult{}, err
 		}
 		for _, snap := range snapshots {
-			snapshotByID[snap.ID] = snap
+			snapshotByID[snap.ID] = toAPICharacterSnapshot(snap)
 		}
 	}
 

@@ -546,3 +546,113 @@ func TestFirestoreEmulatorAggregateStore(t *testing.T) {
 		t.Fatalf("expected standing with {value: null} to decode Present=false, got %+v", ps.Standing)
 	}
 }
+
+func TestFirestoreEmulator_AggregateStore_SnapshotLinkLifecycle(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST not set; skipping Firestore emulator integration test")
+	}
+
+	ctx := context.Background()
+	db, err := firestore.NewClient(ctx, "gruntt-destiny-test")
+	if err != nil {
+		t.Fatalf("failed to create emulator firestore client: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	store := NewAggregateStore(db)
+	runID := fmt.Sprintf("agglinks-%d", time.Now().UnixNano())
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	snapOld := "snap-old-" + runID
+	snapTarget := "snap-target-" + runID
+	snapKeep := "snap-keep-" + runID
+	sessKeep := "sess-keep-" + runID
+
+	orphanSeed := sampleDomainAggregate("", "act-orphan-"+runID, now)
+	orphanSeed.SessionIDs = nil
+	orphanSeed.SnapshotIDs = []string{snapOld}
+	orphanSeed.SnapshotLinks = map[string]domain.SnapshotLink{
+		"char-1": {
+			CharacterID:      "char-1",
+			SnapshotID:       snapOld,
+			ConfidenceLevel:  domain.ConfidenceHigh,
+			ConfidenceSource: domain.ConfidenceSourceSystem,
+		},
+	}
+
+	survivingSeed := sampleDomainAggregate("", "act-survive-"+runID, now)
+	survivingSeed.SessionIDs = []string{sessKeep}
+	survivingSeed.CharacterIDs = []string{"char-1", "char-2", "char-3"}
+	survivingSeed.SnapshotIDs = []string{snapOld, snapKeep}
+	survivingSeed.SnapshotLinks = map[string]domain.SnapshotLink{
+		"char-1": {
+			CharacterID:      "char-1",
+			SnapshotID:       snapOld,
+			SessionID:        sessKeep,
+			ConfidenceLevel:  domain.ConfidenceHigh,
+			ConfidenceSource: domain.ConfidenceSourceSystem,
+		},
+		"char-2": {
+			CharacterID: "char-2",
+			SnapshotID:  snapKeep,
+			SessionID:   sessKeep,
+		},
+		"char-3": {
+			CharacterID: "char-3",
+			SnapshotID:  snapOld,
+			SessionID:   sessKeep,
+		},
+	}
+
+	orphanCreated, err := store.Create(ctx, orphanSeed)
+	if err != nil {
+		t.Fatalf("Create(orphan) failed: %v", err)
+	}
+	survivingCreated, err := store.Create(ctx, survivingSeed)
+	if err != nil {
+		t.Fatalf("Create(surviving) failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Collection(aggregatesCollection).Doc(orphanCreated.ID).Delete(context.Background())
+		_, _ = db.Collection(aggregatesCollection).Doc(survivingCreated.ID).Delete(context.Background())
+	})
+
+	updated, err := store.RebindSnapshotLinks(ctx, "char-1", snapOld, snapTarget)
+	if err != nil {
+		t.Fatalf("RebindSnapshotLinks failed: %v", err)
+	}
+	if updated != 2 {
+		t.Fatalf("expected 2 rebound aggregates, got %d", updated)
+	}
+
+	if err := store.RemoveSnapshotLinks(ctx, snapTarget); err != nil {
+		t.Fatalf("RemoveSnapshotLinks(%s) failed: %v", snapTarget, err)
+	}
+	if err := store.RemoveSnapshotLinks(ctx, snapOld); err != nil {
+		t.Fatalf("RemoveSnapshotLinks(%s) failed: %v", snapOld, err)
+	}
+
+	_, orphanFound, err := store.GetByActivityID(ctx, orphanSeed.ActivityID)
+	if err != nil {
+		t.Fatalf("GetByActivityID(orphan) failed: %v", err)
+	}
+	if orphanFound {
+		t.Fatalf("expected orphaned aggregate %s to be deleted", orphanCreated.ID)
+	}
+
+	survivingAfter, survFound, err := store.GetByActivityID(ctx, survivingSeed.ActivityID)
+	if err != nil || !survFound {
+		t.Fatalf("GetByActivityID(surviving) failed: found=%v err=%v", survFound, err)
+	}
+	if !slices.Equal(survivingAfter.SnapshotIDs, []string{snapKeep}) {
+		t.Fatalf("expected surviving snapshotIds [%s], got %v", snapKeep, survivingAfter.SnapshotIDs)
+	}
+	if survivingAfter.SnapshotLinks["char-1"].SnapshotID != "" || survivingAfter.SnapshotLinks["char-1"].OriginalSnapshotID != "" {
+		t.Fatalf("expected char-1 snapshotId and originalSnapshotId cleared, got %+v", survivingAfter.SnapshotLinks["char-1"])
+	}
+	if survivingAfter.SnapshotLinks["char-3"].SnapshotID != "" {
+		t.Fatalf("expected char-3 snapshotId cleared, got %+v", survivingAfter.SnapshotLinks["char-3"])
+	}
+	if survivingAfter.SnapshotLinks["char-2"].SnapshotID != snapKeep {
+		t.Fatalf("expected char-2 snapshotId preserved, got %+v", survivingAfter.SnapshotLinks["char-2"])
+	}
+}

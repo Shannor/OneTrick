@@ -1,0 +1,237 @@
+package domain_test
+
+import (
+	"oneTrick/core/domain"
+	"oneTrick/core/inventory"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func makeTestLoadout(kinInst string, kinHash int64, enInst string, enHash int64, subHash int64, powInst string, powHash int64) domain.Loadout {
+	return domain.Loadout{
+		inventory.KineticKey: {
+			InstanceID: kinInst,
+			ItemHash:   kinHash,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: kinInst, ItemHash: kinHash},
+				Perks:    []domain.Perk{{Hash: 101}, {Hash: 102}},
+			},
+		},
+		inventory.EnergyKey: {
+			InstanceID: enInst,
+			ItemHash:   enHash,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: enInst, ItemHash: enHash},
+				Perks:    []domain.Perk{{Hash: 201}},
+			},
+		},
+		inventory.SubClassKey: {
+			InstanceID: "sub-inst",
+			ItemHash:   subHash,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: "sub-inst", ItemHash: subHash},
+			},
+		},
+		inventory.PowerKey: {
+			InstanceID: powInst,
+			ItemHash:   powHash,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: powInst, ItemHash: powHash},
+				Perks:    []domain.Perk{{Hash: 301}},
+			},
+		},
+	}
+}
+
+func TestLoadoutHashAndLegacyHash(t *testing.T) {
+	l1 := makeTestLoadout("kin-64", 1001, "en-64", 2002, 3003, "pow-64", 4004)
+	l2 := makeTestLoadout("kin-64", 1001, "en-64", 2002, 3003, "pow-64", 4004)
+	kin := l2[inventory.KineticKey]
+	kin.Details.Perks = []domain.Perk{{Hash: 102}, {Hash: 101}}
+	l2[inventory.KineticKey] = kin
+
+	h1, err := l1.Hash()
+	if err != nil || h1 == "" {
+		t.Fatalf("Hash() error = %v, hash = %q", err, h1)
+	}
+	h2, err := l2.Hash()
+	if err != nil {
+		t.Fatalf("Hash() error = %v", err)
+	}
+	if h1 != h2 {
+		t.Fatalf("expected deterministic hash across perk ordering: %q vs %q", h1, h2)
+	}
+
+	legacyLoadout := makeTestLoadout("kin-64", 1001, "en-64", 2002, 3003, "pow-64", 4004)
+	for k, item := range legacyLoadout {
+		if item.ItemHash != 0 {
+			item.InstanceID = strconv.FormatInt(item.ItemHash, 10)
+			legacyLoadout[k] = item
+		}
+	}
+	legacyFromCanonical, err := l1.LegacyHash()
+	if err != nil {
+		t.Fatalf("LegacyHash() error = %v", err)
+	}
+	directLegacyHash, err := legacyLoadout.Hash()
+	if err != nil {
+		t.Fatalf("Hash() on legacy loadout error = %v", err)
+	}
+	if legacyFromCanonical != directLegacyHash {
+		t.Fatalf("expected LegacyHash (%q) to equal historical server-tick Hash (%q)", legacyFromCanonical, directLegacyHash)
+	}
+	if legacyFromCanonical == h1 {
+		t.Fatalf("expected LegacyHash to differ from canonical Hash when InstanceID != ItemHash")
+	}
+}
+
+func TestEffectiveInstanceIDAndCanMerge(t *testing.T) {
+	backendItem := domain.ItemSnapshot{
+		InstanceID: "999000111",
+		ItemHash:   12345,
+		Details:    domain.ItemProperties{BaseInfo: domain.BaseItemInfo{InstanceID: "999000111"}},
+	}
+	if got := backendItem.EffectiveInstanceID(); got != "999000111" {
+		t.Fatalf("expected 999000111, got %q", got)
+	}
+
+	serverTickItem := domain.ItemSnapshot{
+		InstanceID: "12345",
+		ItemHash:   12345,
+		Details:    domain.ItemProperties{BaseInfo: domain.BaseItemInfo{InstanceID: "999000111"}},
+	}
+	if got := serverTickItem.EffectiveInstanceID(); got != "999000111" {
+		t.Fatalf("expected BaseInfo.InstanceID 999000111 over itemHash string, got %q", got)
+	}
+
+	snapA := domain.CharacterSnapshot{
+		Loadout: makeTestLoadout("kin-1", 1001, "en-1", 2002, 3003, "pow-1", 4004),
+	}
+	snapB := domain.CharacterSnapshot{
+		Loadout: makeTestLoadout("kin-1", 1001, "en-1", 2002, 3003, "pow-999", 9999),
+	}
+	kinB := snapB.Loadout[inventory.KineticKey]
+	kinB.InstanceID = "1001"
+	snapB.Loadout[inventory.KineticKey] = kinB
+
+	if !snapA.CanMerge(snapB) {
+		t.Fatalf("expected snapshots with matching Kinetic/Energy effective instance IDs and Subclass hash to merge")
+	}
+
+	snapDiffSubclass := domain.CharacterSnapshot{
+		Loadout: makeTestLoadout("kin-1", 1001, "en-1", 2002, 9999, "pow-1", 4004),
+	}
+	if snapA.CanMerge(snapDiffSubclass) {
+		t.Fatalf("expected different subclass hash to block merge")
+	}
+}
+
+func TestSnapshotOwnershipAndArchiveHelpers(t *testing.T) {
+	active := domain.CharacterSnapshot{ID: "s1", UserID: "u1", CharacterID: "c1"}
+	if active.IsArchived() {
+		t.Fatalf("expected active snapshot not to be archived")
+	}
+	if !active.IsActiveFor("u1", "c1") {
+		t.Fatalf("expected active snapshot to be active for u1/c1")
+	}
+	if active.BelongsTo("u2", "c1") {
+		t.Fatalf("expected BelongsTo false for different user")
+	}
+
+	archived := active
+	archived.MergedIntoID = "target-1"
+	if !archived.IsArchived() {
+		t.Fatalf("expected MergedIntoID to mark snapshot archived")
+	}
+	if archived.IsActiveFor("u1", "c1") {
+		t.Fatalf("expected archived snapshot not to be active")
+	}
+}
+
+func TestLoadoutWithManifestInfo(t *testing.T) {
+	loadout := makeTestLoadout("kin-1", 1001, "en-1", 2002, 3003, "pow-1", 4004)
+	setHash := int64(777)
+	updated, failed := loadout.WithManifestInfo(func(itemHash int64) (domain.ItemManifest, bool) {
+		if itemHash == 1001 {
+			return domain.ItemManifest{
+				Hash:                       1001,
+				ItemTypeDisplayName:        "Hand Cannon",
+				ItemTypeAndTierDisplayName: "Exotic Hand Cannon",
+				TierTypeName:               "Exotic",
+				TierType:                   6,
+				EquipableItemSetHash:       &setHash,
+			}, true
+		}
+		return domain.ItemManifest{}, false
+	})
+	if failed != 3 {
+		t.Fatalf("expected 3 failed lookups, got %d", failed)
+	}
+	gotKin := updated[inventory.KineticKey].Details.BaseInfo
+	if gotKin.ItemTypeDisplayName != "Hand Cannon" || gotKin.TierType != 6 || gotKin.EquipableItemSetHash == nil || *gotKin.EquipableItemSetHash != 777 {
+		t.Fatalf("unexpected backfilled BaseInfo: %+v", gotKin)
+	}
+	if loadout[inventory.KineticKey].Details.BaseInfo.ItemTypeDisplayName != "" {
+		t.Fatalf("expected original loadout to remain unmutated")
+	}
+}
+
+func TestEnrichPerformance(t *testing.T) {
+	snap := domain.CharacterSnapshot{
+		Loadout: makeTestLoadout("kin-1", 1001, "en-1", 2002, 3003, "pow-1", 4004),
+	}
+	perf := domain.Performance{
+		Weapons: map[string]domain.WeaponMetrics{
+			"1001": {
+				ReferenceID: 1001,
+				HasDisplay:  true,
+				Display:     domain.WeaponDisplay{Name: "Ace of Spades"},
+				Stats: map[string]domain.UniqueStatValue{
+					"uniqueWeaponKills": {Basic: domain.StatValuePair{Value: 12, Present: true}},
+				},
+			},
+			"zero": {ReferenceID: 0},
+		},
+	}
+
+	enriched := snap.EnrichPerformance(perf)
+	if len(enriched.Weapons) != 1 {
+		t.Fatalf("expected 1 enriched weapon (zero ref skipped), got %d", len(enriched.Weapons))
+	}
+	w := enriched.Weapons["1001"]
+	if w.Properties == nil || w.Properties.BaseInfo.InstanceID != "kin-1" {
+		t.Fatalf("expected weapon properties attached from snapshot loadout, got %+v", w.Properties)
+	}
+	if !w.HasDisplay || w.Display.Name != "Ace of Spades" {
+		t.Fatalf("expected weapon display preserved, got %+v", w.Display)
+	}
+	if perf.Weapons["1001"].Properties != nil {
+		t.Fatalf("expected input performance not to be mutated")
+	}
+}
+
+func TestMatchBestFitHistory(t *testing.T) {
+	base := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+
+	if _, conf, ok := domain.MatchBestFitHistory(nil, base, nil); ok || conf != domain.ConfidenceNotFound {
+		t.Fatalf("expected empty histories -> ConfidenceNotFound, got ok=%v conf=%s", ok, conf)
+	}
+
+	histories := []domain.HistoryEntry{
+		{ID: "h-far", ParentID: "s-far", Timestamp: base.Add(-20 * time.Minute), Meta: domain.HistoryMeta{KineticID: "100", EnergyID: "200", PowerID: "300"}},
+		{ID: "h-near", ParentID: "s-near", Timestamp: base.Add(-5 * time.Minute), Meta: domain.HistoryMeta{KineticID: "100", EnergyID: "200", PowerID: "999"}},
+	}
+
+	if _, conf, ok := domain.MatchBestFitHistory(histories, base, map[string]domain.WeaponMetrics{"888": {ReferenceID: 888}}); ok || conf != domain.ConfidenceNoMatch {
+		t.Fatalf("expected unmatched weapons -> ConfidenceNoMatch, got ok=%v conf=%s", ok, conf)
+	}
+
+	best, conf, ok := domain.MatchBestFitHistory(histories, base, map[string]domain.WeaponMetrics{
+		"100": {ReferenceID: 100},
+		"200": {ReferenceID: 200},
+	})
+	if !ok || conf != domain.ConfidenceHigh || best.ID != "h-near" {
+		t.Fatalf("expected tie-break to pick closer h-near with High confidence, got id=%q conf=%s ok=%v", best.ID, conf, ok)
+	}
+}

@@ -3,19 +3,16 @@ package stats
 import (
 	"context"
 	"fmt"
-	"oneTrick/adapters/driven/firestore/fsutil"
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
 	"oneTrick/core/inventory"
-	"oneTrick/ptr"
-	"oneTrick/services/snapshot"
 	"oneTrick/core/user"
+	"oneTrick/ptr"
 	"slices"
 	"strings"
 	"time"
 
-	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
 	"golang.org/x/sync/errgroup"
 )
@@ -27,6 +24,13 @@ type ItemManifestReader interface {
 type AggregateReader interface {
 	ListBySnapshotID(ctx context.Context, snapshotID string, gameMode string) ([]domain.Aggregate, error)
 	ListByGameMode(ctx context.Context, gameMode string, limit int) ([]domain.Aggregate, error)
+}
+
+type SnapshotReader interface {
+	Get(ctx context.Context, snapshotID string) (domain.CharacterSnapshot, error)
+	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
+	ListByCharacter(ctx context.Context, userID, characterID string) ([]domain.CharacterSnapshot, error)
+	ListRecent(ctx context.Context, limit int) ([]domain.CharacterSnapshot, error)
 }
 
 // Service defines operations for retrieving stats-related data.
@@ -43,29 +47,22 @@ type Service interface {
 }
 
 type service struct {
-	DB              *firestore.Client
-	store           Store
-	aggregates      AggregateReader
-	snapshotService snapshot.Service
-	userService     user.Service
-	itemManifest    ItemManifestReader
+	store        Store
+	aggregates   AggregateReader
+	snapshots    SnapshotReader
+	userService  user.Service
+	itemManifest ItemManifestReader
 }
 
-// NewService creates a new Stats service instance.
-func NewService(db *firestore.Client, store Store, aggregates AggregateReader, snapshotService snapshot.Service, userService user.Service, itemManifest ItemManifestReader) Service {
+func NewService(store Store, aggregates AggregateReader, snapshots SnapshotReader, userService user.Service, itemManifest ItemManifestReader) Service {
 	return &service{
-		DB:              db,
-		store:           store,
-		aggregates:      aggregates,
-		snapshotService: snapshotService,
-		userService:     userService,
-		itemManifest:    itemManifest,
+		store:        store,
+		aggregates:   aggregates,
+		snapshots:    snapshots,
+		userService:  userService,
+		itemManifest: itemManifest,
 	}
 }
-
-const (
-	snapshotsCollection = "snapshots"
-)
 
 type aggStatSummary struct {
 	Kills   int
@@ -167,7 +164,7 @@ func filterSnapshotsByGameModeAndMinGames(allSnapshots []api.CharacterSnapshot, 
 	gameModeActive := hasGameModeFilter(gameMode)
 	filtered := make([]api.CharacterSnapshot, 0, len(allSnapshots))
 	for _, snap := range allSnapshots {
-		if snapshot.IsArchived(&snap) {
+		if snap.MergedIntoID != nil && *snap.MergedIntoID != "" {
 			continue
 		}
 		matchCount := counts[snap.ID]
@@ -182,10 +179,29 @@ func filterSnapshotsByGameModeAndMinGames(allSnapshots []api.CharacterSnapshot, 
 	return filtered
 }
 
-func paginateSnapshots(snapshots []api.CharacterSnapshot, count int, offset int) []api.CharacterSnapshot {
+func filterDomainSnapshotsByGameModeAndMinGames(allSnapshots []domain.CharacterSnapshot, counts map[string]int, gameMode *api.GameMode, minimumGames int) []domain.CharacterSnapshot {
+	gameModeActive := hasGameModeFilter(gameMode)
+	filtered := make([]domain.CharacterSnapshot, 0, len(allSnapshots))
+	for _, snap := range allSnapshots {
+		if snap.IsArchived() {
+			continue
+		}
+		matchCount := counts[snap.ID]
+		if gameModeActive && matchCount == 0 {
+			continue
+		}
+		if minimumGames > 0 && matchCount < minimumGames {
+			continue
+		}
+		filtered = append(filtered, snap)
+	}
+	return filtered
+}
+
+func paginateSlice[T any](snapshots []T, count int, offset int) []T {
 	if offset > 0 {
 		if offset >= len(snapshots) {
-			return []api.CharacterSnapshot{}
+			return []T{}
 		}
 		snapshots = snapshots[offset:]
 	}
@@ -254,13 +270,16 @@ func (s *service) GetSnapshotsWithMetrics(
 	// Always load all active character snapshots upfront so similarCounts is computed across
 	// the full active character pool BEFORE applying minimumGames or gameMode filters.
 	if !needsAggs && sortBy == "created_at" {
-		allSnapshots, err := s.snapshotService.GetAllByCharacter(ctx, userID, characterID, 0, 0)
+		domainSnaps, err := s.snapshots.ListByCharacter(ctx, userID, characterID)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		allSimilarCounts := ComputeSimilarCounts(allSnapshots)
-		filtered := filterSnapshotsByGameModeAndMinGames(allSnapshots, nil, nil, 0)
-		paged := paginateSnapshots(filtered, count, offset)
+		activeDomain := filterActiveDomainSnapshots(domainSnaps)
+		allSimilarCounts := ComputeDomainSimilarCounts(activeDomain)
+		slices.SortFunc(activeDomain, func(a, b domain.CharacterSnapshot) int {
+			return b.CreatedAt.Compare(a.CreatedAt)
+		})
+		paged := toAPICharacterSnapshots(paginateSlice(activeDomain, count, offset))
 		clog.WithGroupField(ctx, "statsService.getSnapshotsWithMetrics", "returnedCount", len(paged))
 		return paged, nil, nil, buildPageSimilarCounts(paged, allSimilarCounts), nil
 	}
@@ -270,7 +289,7 @@ func (s *service) GetSnapshotsWithMetrics(
 	}
 
 	var (
-		allSnapshots     []api.CharacterSnapshot
+		activeDomain     []domain.CharacterSnapshot
 		allSimilarCounts map[string]int
 		matchStats       []CharacterMatchStat
 		stats            map[string]aggStatSummary
@@ -279,12 +298,12 @@ func (s *service) GetSnapshotsWithMetrics(
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		snaps, err := s.snapshotService.GetAllByCharacter(gctx, userID, characterID, 0, 0)
+		domainSnaps, err := s.snapshots.ListByCharacter(gctx, userID, characterID)
 		if err != nil {
 			return err
 		}
-		allSnapshots = snaps
-		allSimilarCounts = ComputeSimilarCounts(snaps)
+		activeDomain = filterActiveDomainSnapshots(domainSnaps)
+		allSimilarCounts = ComputeDomainSimilarCounts(activeDomain)
 		return nil
 	})
 	g.Go(func() error {
@@ -300,11 +319,10 @@ func (s *service) GetSnapshotsWithMetrics(
 		return nil, nil, nil, nil, err
 	}
 
-	filteredSnapshots := filterSnapshotsByGameModeAndMinGames(allSnapshots, counts, gameMode, minimumGames)
-	passedFilterCount := len(filteredSnapshots)
+	filteredDomain := filterDomainSnapshotsByGameModeAndMinGames(activeDomain, counts, gameMode, minimumGames)
+	passedFilterCount := len(filteredDomain)
 
-	// Sort snapshots based on sortBy
-	slices.SortFunc(filteredSnapshots, func(a, b api.CharacterSnapshot) int {
+	slices.SortFunc(filteredDomain, func(a, b domain.CharacterSnapshot) int {
 		switch sortBy {
 		case "win_rate":
 			ca, cb := counts[a.ID], counts[b.ID]
@@ -341,11 +359,12 @@ func (s *service) GetSnapshotsWithMetrics(
 		}
 	})
 
-	filteredSnapshots = paginateSnapshots(filteredSnapshots, count, offset)
+	pagedDomain := paginateSlice(filteredDomain, count, offset)
+	filteredSnapshots := toAPICharacterSnapshots(pagedDomain)
 
 	clog.WithGroupFields(ctx, "statsService.getSnapshotsWithMetrics", clog.Fields{
 		"numAggregates":                 len(matchStats),
-		"totalSnapshotsInDb":            len(allSnapshots),
+		"totalSnapshotsInDb":            len(activeDomain),
 		"uniqueSnapshotsWithAggMatches": len(counts),
 		"passedFilterCount":             passedFilterCount,
 		"returnedCount":                 len(filteredSnapshots),
@@ -380,7 +399,7 @@ func (s *service) GetSimilarSnapshots(
 	params SimilarSnapshotsParams,
 ) (*api.CharacterSnapshot, []api.SimilarSnapshotItem, map[string]api.PlayerStats, map[string]int, error) {
 	if params.SnapshotID == "" {
-		return nil, nil, nil, nil, snapshot.NotFound
+		return nil, nil, nil, nil, domain.ErrSnapshotNotFound
 	}
 	if params.IncludeStats && s.store == nil {
 		return nil, nil, nil, nil, fmt.Errorf("stats store is not configured")
@@ -401,15 +420,13 @@ func (s *service) GetSimilarSnapshots(
 		clog.WithGroupField(ctx, "statsService.getSimilarSnapshots", "gameMode", gameMode)
 	}
 
-	target, err := s.snapshotService.Get(ctx, params.SnapshotID)
+	targetDomain, err := s.snapshots.Get(ctx, params.SnapshotID)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	if target == nil {
-		return nil, nil, nil, nil, snapshot.NotFound
-	}
+	target := new(toAPICharacterSnapshot(targetDomain))
 
-	if snapshot.IsArchived(target) {
+	if targetDomain.IsArchived() {
 		clog.WithGroupFields(ctx, "statsService.getSimilarSnapshots", clog.Fields{
 			"characterId":    target.CharacterID,
 			"candidateCount": 0,
@@ -428,9 +445,9 @@ func (s *service) GetSimilarSnapshots(
 	}
 
 	var (
-		aggStats     map[string]aggStatSummary
-		aggCounts    map[string]int
-		allSnapshots []api.CharacterSnapshot
+		aggStats           map[string]aggStatSummary
+		aggCounts          map[string]int
+		domainAllSnapshots []domain.CharacterSnapshot
 	)
 
 	if params.IncludeStats {
@@ -444,37 +461,37 @@ func (s *service) GetSimilarSnapshots(
 			return nil
 		})
 		g.Go(func() error {
-			snaps, err := s.snapshotService.GetAllByCharacter(gctx, target.UserID, target.CharacterID, 0, 0)
+			snaps, err := s.snapshots.ListByCharacter(gctx, targetDomain.UserID, targetDomain.CharacterID)
 			if err != nil {
 				return err
 			}
-			allSnapshots = snaps
+			domainAllSnapshots = snaps
 			return nil
 		})
 		if err := g.Wait(); err != nil {
 			return nil, nil, nil, nil, err
 		}
 	} else {
-		snaps, err := s.snapshotService.GetAllByCharacter(ctx, target.UserID, target.CharacterID, 0, 0)
+		snaps, err := s.snapshots.ListByCharacter(ctx, targetDomain.UserID, targetDomain.CharacterID)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		allSnapshots = snaps
+		domainAllSnapshots = snaps
 	}
 
-	candidateIndices := make([]int, 0)
-	for i := range allSnapshots {
-		cand := &allSnapshots[i]
-		if cand.ID == "" || cand.ID == target.ID || snapshot.IsArchived(cand) {
+	candidates := make([]api.CharacterSnapshot, 0, len(domainAllSnapshots))
+	for i := range domainAllSnapshots {
+		cand := &domainAllSnapshots[i]
+		if cand.ID == "" || cand.ID == targetDomain.ID || cand.IsArchived() {
 			continue
 		}
-		if !snapshot.CanMerge(target, cand) {
+		if !targetDomain.CanMerge(*cand) {
 			continue
 		}
-		candidateIndices = append(candidateIndices, i)
+		candidates = append(candidates, toAPICharacterSnapshot(*cand))
 	}
 
-	tierByHash := s.batchResolveItemTiers(ctx, target, allSnapshots, candidateIndices)
+	tierByHash := s.batchResolveItemTiers(ctx, target, candidates)
 	var tierLookup func(int64) int32
 	if len(tierByHash) > 0 {
 		tierLookup = func(itemHash int64) int32 {
@@ -482,9 +499,9 @@ func (s *service) GetSimilarSnapshots(
 		}
 	}
 
-	items := make([]api.SimilarSnapshotItem, 0, len(candidateIndices))
-	for _, idx := range candidateIndices {
-		item := CompareSimilarLoadout(target, &allSnapshots[idx], tierLookup)
+	items := make([]api.SimilarSnapshotItem, 0, len(candidates))
+	for i := range candidates {
+		item := CompareSimilarLoadout(target, &candidates[i], tierLookup)
 		if tier == SimilarTierHigh && item.Tier != api.SimilarityTierHigh {
 			continue
 		}
@@ -538,13 +555,12 @@ func (s *service) GetSimilarSnapshots(
 func (s *service) batchResolveItemTiers(
 	ctx context.Context,
 	target *api.CharacterSnapshot,
-	allSnapshots []api.CharacterSnapshot,
-	candidateIndices []int,
+	candidates []api.CharacterSnapshot,
 ) map[int64]int32 {
-	if len(candidateIndices) == 0 || s.itemManifest == nil {
+	if len(candidates) == 0 || s.itemManifest == nil {
 		return nil
 	}
-	missingHashes := collectMissingArmorTierHashes(target, allSnapshots, candidateIndices)
+	missingHashes := collectMissingArmorTierHashes(target, candidates)
 	if len(missingHashes) == 0 {
 		return nil
 	}
@@ -635,17 +651,17 @@ func (s *service) GetBestPerformingLoadouts(ctx context.Context, characterID str
 			batchIDs[i] = p.id
 		}
 
-		fetched, err := s.snapshotService.GetByIDs(ctx, batchIDs)
+		fetched, err := s.snapshots.GetByIDs(ctx, batchIDs)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 
 		activeByID := make(map[string]api.CharacterSnapshot, len(fetched))
 		for _, snap := range fetched {
-			if snapshot.IsArchived(&snap) {
+			if snap.IsArchived() {
 				continue
 			}
-			activeByID[snap.ID] = snap
+			activeByID[snap.ID] = toAPICharacterSnapshot(snap)
 		}
 
 		for _, p := range batch {
@@ -740,108 +756,94 @@ func (s *service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *
 		class  string
 	}
 
-	// Filter candidates with > 5 games minimum requirement
 	var candidates []snapCandidate
-	for id, st := range statsMap {
-		if st.GamesCount <= 5 {
-			continue
+	if s.snapshots != nil && len(statsMap) > 0 {
+		type cachedUser struct {
+			domainUser domain.User
+			apiUser    *api.User
+			ok         bool
 		}
-		snap, err := s.snapshotService.Get(ctx, id)
-		if err != nil || snap == nil || snapshot.IsArchived(snap) {
-			continue
-		}
-
-		var u *api.User
-		var charClass string
-		if snap.UserID != "" && s.userService != nil {
-			userObj, err := s.userService.GetUser(ctx, snap.UserID)
-			if err == nil {
-				u = &api.User{
-					ID:                  userObj.ID,
-					DisplayName:         userObj.DisplayName,
-					UniqueName:          userObj.UniqueName,
-					MemberID:            userObj.MemberID,
-					PrimaryMembershipID: userObj.PrimaryMembershipID,
-					CreatedAt:           userObj.CreatedAt,
-					CharacterIDs:        userObj.CharacterIDs,
-				}
-				for _, c := range userObj.Characters {
-					if c.ID == snap.CharacterID && c.Class != "" {
-						charClass = c.Class
-						break
+		userCache := make(map[string]cachedUser)
+		resolveUser := func(userID, characterID string) (*api.User, string) {
+			if userID == "" || s.userService == nil {
+				return nil, ""
+			}
+			entry, cached := userCache[userID]
+			if !cached {
+				userObj, err := s.userService.GetUser(ctx, userID)
+				if err == nil {
+					entry = cachedUser{
+						domainUser: userObj,
+						apiUser: &api.User{
+							ID:                  userObj.ID,
+							DisplayName:         userObj.DisplayName,
+							UniqueName:          userObj.UniqueName,
+							MemberID:            userObj.MemberID,
+							PrimaryMembershipID: userObj.PrimaryMembershipID,
+							CreatedAt:           userObj.CreatedAt,
+							CharacterIDs:        userObj.CharacterIDs,
+						},
+						ok: true,
 					}
 				}
+				userCache[userID] = entry
+			}
+			if !entry.ok {
+				return nil, ""
+			}
+			var charClass string
+			for _, c := range entry.domainUser.Characters {
+				if c.ID == characterID && c.Class != "" {
+					charClass = c.Class
+					break
+				}
+			}
+			return entry.apiUser, charClass
+		}
+
+		appendCandidates := func(ids []string) {
+			if len(ids) == 0 {
+				return
+			}
+			domainSnaps, err := s.snapshots.GetByIDs(ctx, ids)
+			if err != nil {
+				return
+			}
+			for _, domainSnap := range domainSnaps {
+				if domainSnap.IsArchived() {
+					continue
+				}
+				st := statsMap[domainSnap.ID]
+				if st == nil {
+					continue
+				}
+				u, charClass := resolveUser(domainSnap.UserID, domainSnap.CharacterID)
+				subclassName := ""
+				if item, ok := domainSnap.Loadout[inventory.SubClassKey]; ok {
+					subclassName = item.Details.BaseInfo.Name
+				}
+				snap := new(toAPICharacterSnapshot(domainSnap))
+				candidates = append(candidates, snapCandidate{
+					snapID: domainSnap.ID,
+					stats:  st,
+					snap:   snap,
+					user:   u,
+					class:  determineClass(charClass, subclassName),
+				})
 			}
 		}
 
-		subclassName := ""
-		if snap.Loadout != nil {
-			subClassKey := inventory.SubClassKey
-			if item, ok := snap.Loadout[subClassKey]; ok {
-				subclassName = item.ItemProperties.BaseInfo.Name
-			}
-		}
-
-		detectedClass := determineClass(charClass, subclassName)
-		candidates = append(candidates, snapCandidate{
-			snapID: id,
-			stats:  st,
-			snap:   snap,
-			user:   u,
-			class:  detectedClass,
-		})
-	}
-
-	// If fewer candidates have > 5 games, loosen threshold to > 0 games
-	if len(candidates) < count {
+		var primaryIDs, fallbackIDs []string
 		for id, st := range statsMap {
 			if st.GamesCount > 5 {
-				continue // already included
+				primaryIDs = append(primaryIDs, id)
+			} else {
+				fallbackIDs = append(fallbackIDs, id)
 			}
-			snap, err := s.snapshotService.Get(ctx, id)
-			if err != nil || snap == nil || snapshot.IsArchived(snap) {
-				continue
-			}
-
-			var u *api.User
-			var charClass string
-			if snap.UserID != "" && s.userService != nil {
-				userObj, err := s.userService.GetUser(ctx, snap.UserID)
-				if err == nil {
-					u = &api.User{
-						ID:                  userObj.ID,
-						DisplayName:         userObj.DisplayName,
-						UniqueName:          userObj.UniqueName,
-						MemberID:            userObj.MemberID,
-						PrimaryMembershipID: userObj.PrimaryMembershipID,
-						CreatedAt:           userObj.CreatedAt,
-						CharacterIDs:        userObj.CharacterIDs,
-					}
-					for _, c := range userObj.Characters {
-						if c.ID == snap.CharacterID && c.Class != "" {
-							charClass = c.Class
-							break
-						}
-					}
-				}
-			}
-
-			subclassName := ""
-			if snap.Loadout != nil {
-				subClassKey := inventory.SubClassKey
-				if item, ok := snap.Loadout[subClassKey]; ok {
-					subclassName = item.ItemProperties.BaseInfo.Name
-				}
-			}
-
-			detectedClass := determineClass(charClass, subclassName)
-			candidates = append(candidates, snapCandidate{
-				snapID: id,
-				stats:  st,
-				snap:   snap,
-				user:   u,
-				class:  detectedClass,
-			})
+		}
+		appendCandidates(primaryIDs)
+		if len(candidates) < count {
+			appendCandidates(fallbackIDs)
 		}
 	}
 
@@ -858,7 +860,7 @@ func (s *service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *
 		if kda > kdb {
 			return -1
 		}
-		return 0
+		return strings.Compare(a.snapID, b.snapID)
 	})
 
 	daySeed := time.Now().YearDay() + time.Now().Year()*365
@@ -937,46 +939,40 @@ func (s *service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *
 		addCandidate(cand)
 	}
 
-	// Fallback to recent snapshots if we still have fewer than count
-	if len(featured) < count && s.DB != nil {
-		recentDocs, err := s.DB.Collection(snapshotsCollection).
-			OrderBy("createdAt", firestore.Desc).
-			Limit(count * 5).
-			Documents(ctx).GetAll()
+	if len(featured) < count && s.snapshots != nil {
+		recentSnaps, err := s.snapshots.ListRecent(ctx, count*5)
 		if err == nil {
-			recentSnaps, err := fsutil.GetAllToStructs[api.CharacterSnapshot](recentDocs)
-			if err == nil {
-				if len(recentSnaps) > count {
-					offset := daySeed % len(recentSnaps)
-					rotated := make([]api.CharacterSnapshot, len(recentSnaps))
-					for i := 0; i < len(recentSnaps); i++ {
-						rotated[i] = recentSnaps[(i+offset)%len(recentSnaps)]
-					}
-					recentSnaps = rotated
+			if len(recentSnaps) > count {
+				offset := daySeed % len(recentSnaps)
+				rotated := make([]domain.CharacterSnapshot, len(recentSnaps))
+				for i := range recentSnaps {
+					rotated[i] = recentSnaps[(i+offset)%len(recentSnaps)]
+				}
+				recentSnaps = rotated
+			}
+
+			for _, domainSnap := range recentSnaps {
+				if len(featured) >= count {
+					break
+				}
+				if domainSnap.IsArchived() {
+					continue
+				}
+				if seenSnapIDs[domainSnap.ID] {
+					continue
+				}
+				if domainSnap.UserID != "" && seenUserIDs[domainSnap.UserID] {
+					continue
 				}
 
-				for _, snap := range recentSnaps {
-					if len(featured) >= count {
-						break
-					}
-					if snapshot.IsArchived(&snap) {
-						continue
-					}
-					if seenSnapIDs[snap.ID] {
-						continue
-					}
-					if snap.UserID != "" && seenUserIDs[snap.UserID] {
-						continue
-					}
-
-					seenSnapIDs[snap.ID] = true
-					if snap.UserID != "" {
-						seenUserIDs[snap.UserID] = true
-					}
-
-					featItem := s.buildFeaturedLoadout(ctx, &snap, nil)
-					featured = append(featured, featItem)
+				seenSnapIDs[domainSnap.ID] = true
+				if domainSnap.UserID != "" {
+					seenUserIDs[domainSnap.UserID] = true
 				}
+
+				apiSnap := toAPICharacterSnapshot(domainSnap)
+				featItem := s.buildFeaturedLoadout(ctx, &apiSnap, nil)
+				featured = append(featured, featItem)
 			}
 		}
 	}

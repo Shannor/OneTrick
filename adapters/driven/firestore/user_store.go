@@ -8,6 +8,7 @@ import (
 	coreactivity "oneTrick/core/activity"
 	"oneTrick/core/domain"
 	corefireteam "oneTrick/core/fireteam"
+	coresnapshot "oneTrick/core/snapshot"
 	coretelemetry "oneTrick/core/telemetry"
 	coreuser "oneTrick/core/user"
 	"oneTrick/utils"
@@ -47,6 +48,7 @@ var (
 	_ coreuser.Store           = (*UserStore)(nil)
 	_ coreactivity.UserLookup  = (*UserStore)(nil)
 	_ corefireteam.UserReader  = (*UserStore)(nil)
+	_ coresnapshot.UserReader  = (*UserStore)(nil)
 	_ coretelemetry.UserReader = (*UserStore)(nil)
 )
 

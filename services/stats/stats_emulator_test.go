@@ -5,10 +5,9 @@ import (
 	"fmt"
 	firestoredriven "oneTrick/adapters/driven/firestore"
 	"oneTrick/api"
-	coreaggregate "oneTrick/core/aggregate"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
-	"oneTrick/services/snapshot"
+	"oneTrick/ptr"
 	"oneTrick/services/stats"
 	"os"
 	"slices"
@@ -42,34 +41,34 @@ func (m *emulatorMockManifestService) GetItemsByIDs(_ context.Context, ids []int
 	return out, nil
 }
 
-func makeEmulatorBaseLoadout(kinID string, enID string, subclassHash int64, powerID string, powerHash int64) api.Loadout {
-	return api.Loadout{
+func makeEmulatorBaseLoadout(kinID string, enID string, subclassHash int64, powerID string, powerHash int64) domain.Loadout {
+	return domain.Loadout{
 		inventory.KineticKey: {
 			InstanceID: kinID,
 			ItemHash:   1001,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: kinID, TierType: 6},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: kinID, TierType: 6},
 			},
 		},
 		inventory.EnergyKey: {
 			InstanceID: enID,
 			ItemHash:   2002,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: enID, TierType: 5},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: enID, TierType: 5},
 			},
 		},
 		inventory.SubClassKey: {
 			InstanceID: "sub-inst",
 			ItemHash:   subclassHash,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{Name: "Gunslinger"},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{Name: "Gunslinger"},
 			},
 		},
 		inventory.PowerKey: {
 			InstanceID: powerID,
 			ItemHash:   powerHash,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: powerID, TierType: 5},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: powerID, TierType: 5},
 			},
 		},
 	}
@@ -88,6 +87,7 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	aggStore := firestoredriven.NewAggregateStore(db)
+	snapStore := firestoredriven.NewSnapshotStore(db)
 
 	runID := fmt.Sprintf("sim-%d", time.Now().UnixNano())
 	userID := "user-" + runID
@@ -99,7 +99,7 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	var aggDocIDs []string
 	t.Cleanup(func() {
 		for _, id := range snapDocIDs {
-			_, _ = db.Collection("snapshots").Doc(id).Delete(context.Background())
+			_ = snapStore.DeleteSnapshotAndHistory(context.Background(), id)
 		}
 		for _, id := range aggDocIDs {
 			_ = aggStore.Delete(context.Background(), id)
@@ -109,15 +109,15 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	seedSnap := func(id string, createdOffset time.Duration, kin, en string, sub int64, exoticHelmHash int64, tierInDoc int32, mergedInto *string) {
 		lo := makeEmulatorBaseLoadout(kin, en, sub, "pow-"+id, 4001)
 		if exoticHelmHash != 0 {
-			lo[helmetKey] = api.ItemSnapshot{
+			lo[helmetKey] = domain.ItemSnapshot{
 				InstanceID: "helm-" + id,
 				ItemHash:   exoticHelmHash,
-				ItemProperties: api.ItemProperties{
-					BaseInfo: api.BaseItemInfo{TierType: tierInDoc},
+				Details: domain.ItemProperties{
+					BaseInfo: domain.BaseItemInfo{TierType: tierInDoc},
 				},
 			}
 		}
-		s := api.CharacterSnapshot{
+		s := domain.CharacterSnapshot{
 			ID:           id,
 			UserID:       userID,
 			CharacterID:  charID,
@@ -126,9 +126,9 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 			CreatedAt:    now.Add(createdOffset),
 			UpdatedAt:    now.Add(createdOffset),
 			Loadout:      lo,
-			MergedIntoID: mergedInto,
+			MergedIntoID: ptr.Deref(mergedInto),
 		}
-		if _, err := db.Collection("snapshots").Doc(id).Set(ctx, s); err != nil {
+		if _, err := snapStore.Create(ctx, s); err != nil {
 			t.Fatalf("failed seeding snapshot %s: %v", id, err)
 		}
 		snapDocIDs = append(snapDocIDs, id)
@@ -209,9 +209,7 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 		callCount: make(map[int64]int),
 	}
 
-	aggSvc := coreaggregate.NewService(aggStore, aggStore, aggStore, aggStore)
-	snapSvc := snapshot.NewService(db, nil, nil, aggSvc)
-	statsSvc := stats.NewService(db, firestoredriven.NewStatsStore(db), aggStore, snapSvc, nil, manifestMock)
+	statsSvc := stats.NewService(firestoredriven.NewStatsStore(db), aggStore, snapStore, nil, manifestMock)
 
 	// 1. Critical Regression Test: minimumGames = 5
 	// Loadout B (1 game) and C (2 games) are filtered out by minimumGames=5, yet Loadout A MUST still report similarCounts[A] == 2!

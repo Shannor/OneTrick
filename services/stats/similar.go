@@ -3,8 +3,8 @@ package stats
 import (
 	"cmp"
 	"oneTrick/api"
+	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
-	"oneTrick/services/snapshot"
 	"oneTrick/set"
 	"slices"
 	"strconv"
@@ -31,26 +31,26 @@ const (
 	powerStatHash          = "1935470627"
 )
 
-// ComputeSimilarCounts groups all active (non-archived) snapshots by their BaseIdentityKey
+// ComputeDomainSimilarCounts groups all active (non-archived) snapshots by their BaseIdentityKey
 // ("{kineticInstanceId}:{energyInstanceId}:{subclassItemHash}") and returns a map of
 // snapshot ID -> count of other active mergeable snapshots on the character (len(group)-1).
-func ComputeSimilarCounts(snapshots []api.CharacterSnapshot) map[string]int {
+func ComputeDomainSimilarCounts(snapshots []domain.CharacterSnapshot) map[string]int {
 	similarCounts := make(map[string]int)
 
 	byKey := make(map[string][]string)
-	seen := make(map[string]struct{}, len(snapshots))
+	seen := set.New[string]()
 
 	for i := range snapshots {
-		snap := &snapshots[i]
-		if snap.ID == "" || snapshot.IsArchived(snap) {
+		snap := snapshots[i]
+		if snap.ID == "" || snap.IsArchived() {
 			continue
 		}
-		if _, dup := seen[snap.ID]; dup {
+		if seen.Contains(snap.ID) {
 			continue
 		}
-		seen[snap.ID] = struct{}{}
+		seen.Add(snap.ID)
 
-		key, ok := snapshot.BaseIdentityKey(snap)
+		key, ok := snap.BaseIdentityKey()
 		if !ok {
 			continue
 		}
@@ -68,6 +68,14 @@ func ComputeSimilarCounts(snapshots []api.CharacterSnapshot) map[string]int {
 	}
 
 	return similarCounts
+}
+
+func ComputeSimilarCounts(snapshots []api.CharacterSnapshot) map[string]int {
+	domainSnaps := make([]domain.CharacterSnapshot, len(snapshots))
+	for i := range snapshots {
+		domainSnaps[i] = fromAPICharacterSnapshot(snapshots[i])
+	}
+	return ComputeDomainSimilarCounts(domainSnaps)
 }
 
 // CompareSimilarLoadout classifies a candidate snapshot against a target snapshot ('high' vs 'base')
@@ -136,7 +144,7 @@ func findInlineExoticArmor(loadout api.Loadout) (string, api.ItemSnapshot, bool)
 	return "", api.ItemSnapshot{}, false
 }
 
-func collectMissingArmorTierHashes(target *api.CharacterSnapshot, allSnapshots []api.CharacterSnapshot, candidateIndices []int) []int64 {
+func collectMissingArmorTierHashes(target *api.CharacterSnapshot, candidates []api.CharacterSnapshot) []int64 {
 	var missing *set.OrderedSet[int64]
 	collectFromLoadout := func(loadout api.Loadout) {
 		if loadout == nil {
@@ -162,8 +170,8 @@ func collectMissingArmorTierHashes(target *api.CharacterSnapshot, allSnapshots [
 	if target != nil {
 		collectFromLoadout(target.Loadout)
 	}
-	for _, idx := range candidateIndices {
-		collectFromLoadout(allSnapshots[idx].Loadout)
+	for i := range candidates {
+		collectFromLoadout(candidates[i].Loadout)
 	}
 	if missing == nil || missing.Size() == 0 {
 		return nil
@@ -210,8 +218,8 @@ func exoticArmorMatches(target, candidate api.Loadout, tierLookup func(int64) in
 		if tItem.ItemHash != 0 && cItem.ItemHash != 0 && tItem.ItemHash != cItem.ItemHash {
 			return false
 		}
-		tInst := snapshot.EffectiveInstanceID(tItem)
-		cInst := snapshot.EffectiveInstanceID(cItem)
+		tInst := effectiveAPIItemInstanceID(tItem)
+		cInst := effectiveAPIItemInstanceID(cItem)
 		tHashStr := strconv.FormatInt(tItem.ItemHash, 10)
 		cHashStr := strconv.FormatInt(cItem.ItemHash, 10)
 
@@ -222,6 +230,18 @@ func exoticArmorMatches(target, candidate api.Loadout, tierLookup func(int64) in
 	}
 
 	return tItem.ItemHash != 0 && tItem.ItemHash == cItem.ItemHash
+}
+
+func effectiveAPIItemInstanceID(item api.ItemSnapshot) string {
+	return (domain.ItemSnapshot{
+		InstanceID: item.InstanceID,
+		ItemHash:   item.ItemHash,
+		Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{
+				InstanceID: item.ItemProperties.BaseInfo.InstanceId,
+			},
+		},
+	}).EffectiveInstanceID()
 }
 
 func equalPerkHashes(a, b []api.Perk) bool {
@@ -263,8 +283,8 @@ func powerWeaponMatches(target, candidate api.Loadout) bool {
 		return false
 	}
 
-	tInst := snapshot.EffectiveInstanceID(tPow)
-	cInst := snapshot.EffectiveInstanceID(cPow)
+	tInst := effectiveAPIItemInstanceID(tPow)
+	cInst := effectiveAPIItemInstanceID(cPow)
 	tHashStr := strconv.FormatInt(tPow.ItemHash, 10)
 	cHashStr := strconv.FormatInt(cPow.ItemHash, 10)
 

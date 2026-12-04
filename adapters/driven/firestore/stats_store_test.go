@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"oneTrick/api"
-	coreaggregate "oneTrick/core/aggregate"
 	"oneTrick/core/domain"
-	"oneTrick/services/snapshot"
 	"oneTrick/services/stats"
 	"os"
 	"testing"
@@ -35,11 +33,12 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	snapPartial := "snap-partial-" + runID
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
+	snapStore := NewSnapshotStore(db)
 	var snapIDs []string
 	var aggIDs []string
 	t.Cleanup(func() {
 		for _, id := range snapIDs {
-			_, _ = db.Collection("snapshots").Doc(id).Delete(context.Background())
+			_ = snapStore.DeleteSnapshotAndHistory(context.Background(), id)
 		}
 		for _, id := range aggIDs {
 			_, _ = db.Collection("aggregates").Doc(id).Delete(context.Background())
@@ -47,7 +46,7 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	})
 
 	seedSnap := func(id, name string) {
-		s := api.CharacterSnapshot{
+		s := domain.CharacterSnapshot{
 			ID:          id,
 			UserID:      userID,
 			CharacterID: charID,
@@ -55,9 +54,9 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 			Hash:        "hash-" + id,
 			CreatedAt:   now,
 			UpdatedAt:   now,
-			Loadout:     api.Loadout{},
+			Loadout:     domain.Loadout{},
 		}
-		if _, err := db.Collection("snapshots").Doc(id).Set(ctx, s); err != nil {
+		if _, err := snapStore.Create(ctx, s); err != nil {
 			t.Fatalf("failed seeding snapshot %s: %v", id, err)
 		}
 		snapIDs = append(snapIDs, id)
@@ -364,9 +363,7 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	}
 
 	// Verify end-to-end GetBestPerformingLoadouts handles nil PlayerStats without panicking and does NOT count nil Standing as a win.
-	aggSvc := coreaggregate.NewService(aggStore, aggStore, aggStore, aggStore)
-	snapSvc := snapshot.NewService(db, nil, nil, aggSvc)
-	statsSvc := stats.NewService(db, store, aggStore, snapSvc, nil, nil)
+	statsSvc := stats.NewService(store, aggStore, snapStore, nil, nil)
 
 	loadouts, perfStats, counts, err := statsSvc.GetBestPerformingLoadouts(ctx, charID, new(api.GameModeAll), 5, 1)
 	if err != nil {

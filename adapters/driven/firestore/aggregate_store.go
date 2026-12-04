@@ -3,15 +3,18 @@ package firestore
 import (
 	"context"
 	"errors"
+	"fmt"
 	coreactivity "oneTrick/core/activity"
 	coreaggregate "oneTrick/core/aggregate"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
+	coresnapshot "oneTrick/core/snapshot"
 	"oneTrick/ptr"
 	"oneTrick/utils"
 	"slices"
 
 	"cloud.google.com/go/firestore"
+	clog "github.com/Shannor/canonical-logger"
 	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -25,11 +28,12 @@ type AggregateStore struct {
 }
 
 var (
-	_ coreaggregate.Reader         = (*AggregateStore)(nil)
-	_ coreaggregate.ActivityWriter = (*AggregateStore)(nil)
-	_ coreaggregate.LinkMutator    = (*AggregateStore)(nil)
-	_ coreaggregate.BackfillStore  = (*AggregateStore)(nil)
-	_ coreactivity.AggregateReader = (*AggregateStore)(nil)
+	_ coreaggregate.Reader              = (*AggregateStore)(nil)
+	_ coreaggregate.ActivityWriter      = (*AggregateStore)(nil)
+	_ coreaggregate.LinkMutator         = (*AggregateStore)(nil)
+	_ coreaggregate.BackfillStore       = (*AggregateStore)(nil)
+	_ coreactivity.AggregateReader      = (*AggregateStore)(nil)
+	_ coresnapshot.AggregateLinkUpdater = (*AggregateStore)(nil)
 )
 
 func NewAggregateStore(db *firestore.Client) *AggregateStore {
@@ -420,15 +424,7 @@ func (s *AggregateStore) RebindSnapshotLink(
 	return changed, nil
 }
 
-func (s *AggregateStore) DetachSnapshot(
-	ctx context.Context,
-	aggregateID string,
-	snapshotID string,
-	clearSnapshotCharIDs, clearOriginalSnapshotCharIDs []string,
-) error {
-	if s.db == nil || aggregateID == "" {
-		return nil
-	}
+func buildDetachSnapshotUpdates(snapshotID string, clearSnapshotCharIDs, clearOriginalSnapshotCharIDs []string) []firestore.Update {
 	updates := make([]firestore.Update, 0, 1+len(clearSnapshotCharIDs)+len(clearOriginalSnapshotCharIDs))
 	updates = append(updates, firestore.Update{
 		Path:  "snapshotIds",
@@ -452,6 +448,19 @@ func (s *AggregateStore) DetachSnapshot(
 			Value:     firestore.Delete,
 		})
 	}
+	return updates
+}
+
+func (s *AggregateStore) DetachSnapshot(
+	ctx context.Context,
+	aggregateID string,
+	snapshotID string,
+	clearSnapshotCharIDs, clearOriginalSnapshotCharIDs []string,
+) error {
+	if s.db == nil || aggregateID == "" {
+		return nil
+	}
+	updates := buildDetachSnapshotUpdates(snapshotID, clearSnapshotCharIDs, clearOriginalSnapshotCharIDs)
 	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
 		if status.Code(err) == codes.NotFound {
 			return domain.ErrAggregateNotFound
@@ -619,6 +628,105 @@ func (s *AggregateStore) Delete(ctx context.Context, aggregateID string) error {
 	}
 	_, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Delete(ctx)
 	return err
+}
+
+func (s *AggregateStore) RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
+	if s.db == nil || characterID == "" || sourceSnapshotID == "" || targetSnapshotID == "" || sourceSnapshotID == targetSnapshotID {
+		return 0, nil
+	}
+	aggs, err := s.ListBySnapshotID(ctx, sourceSnapshotID, "")
+	if err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, agg := range aggs {
+		if !agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID).Changed {
+			continue
+		}
+		changed, err := s.RebindSnapshotLink(ctx, agg.ID, characterID, sourceSnapshotID, targetSnapshotID)
+		if err != nil {
+			if errors.Is(err, domain.ErrAggregateNotFound) {
+				continue
+			}
+			return updated, fmt.Errorf("failed to rebind snapshot link on aggregate %s: %w", agg.ID, err)
+		}
+		if changed {
+			updated++
+		}
+	}
+	clog.WithGroupFields(ctx, "aggregateStore.rebindSnapshotLinks", clog.Fields{
+		"characterId":       characterID,
+		"sourceSnapshotId":  sourceSnapshotID,
+		"targetSnapshotId":  targetSnapshotID,
+		"updatedAggregates": updated,
+	})
+	return updated, nil
+}
+
+func (s *AggregateStore) RemoveSnapshotLinks(ctx context.Context, snapshotID string) error {
+	if s.db == nil || snapshotID == "" {
+		return nil
+	}
+	aggs, err := s.ListBySnapshotID(ctx, snapshotID, "")
+	if err != nil {
+		return fmt.Errorf("failed to query aggregates for snapshot %s: %w", snapshotID, err)
+	}
+
+	deletedOrphans := 0
+	updatedCount := 0
+	for _, agg := range aggs {
+		docRef := s.db.Collection(aggregatesCollection).Doc(agg.ID)
+		var txDeletedOrphan, txUpdated bool
+		err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+			txDeletedOrphan = false
+			txUpdated = false
+			doc, err := tx.Get(docRef)
+			if err != nil {
+				if status.Code(err) == codes.NotFound {
+					return nil
+				}
+				return err
+			}
+			freshAgg, err := decodeAggregateDoc(doc)
+			if err != nil {
+				return err
+			}
+			plan := freshAgg.RemoveSnapshot(snapshotID)
+			if !slices.Contains(freshAgg.SnapshotIDs, snapshotID) &&
+				len(plan.ClearSnapshotCharIDs) == 0 &&
+				len(plan.ClearOriginalSnapshotCharIDs) == 0 {
+				return nil
+			}
+			if plan.Cleaned.IsOrphaned() {
+				if err := tx.Delete(docRef); err != nil {
+					return err
+				}
+				txDeletedOrphan = true
+				return nil
+			}
+			updates := buildDetachSnapshotUpdates(snapshotID, plan.ClearSnapshotCharIDs, plan.ClearOriginalSnapshotCharIDs)
+			if err := tx.Update(docRef, updates); err != nil {
+				return err
+			}
+			txUpdated = true
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("failed to remove snapshot %s from aggregate %s: %w", snapshotID, agg.ID, err)
+		}
+		if txDeletedOrphan {
+			deletedOrphans++
+		} else if txUpdated {
+			updatedCount++
+		}
+	}
+	clog.WithGroupFields(ctx, "aggregateStore.removeSnapshotLinks", clog.Fields{
+		"snapshotId":         snapshotID,
+		"affectedAggregates": len(aggs),
+		"deletedOrphans":     deletedOrphans,
+		"updatedAggregates":  updatedCount,
+	})
+	return nil
 }
 
 func decodeAggregateDocs(docs []*firestore.DocumentSnapshot) ([]domain.Aggregate, error) {

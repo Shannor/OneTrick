@@ -101,26 +101,7 @@ func (q Query) NormalizeAndValidate() (Query, error) {
 }
 
 type User = domain.User
-
-type Snapshot struct {
-	ID           string
-	UserID       string
-	CharacterID  string
-	Name         string
-	MergedIntoID string
-}
-
-func (s Snapshot) IsArchived() bool {
-	return s.MergedIntoID != ""
-}
-
-func (s Snapshot) BelongsTo(userID, characterID string) bool {
-	return s.CharacterID == characterID && (s.UserID == "" || s.UserID == userID)
-}
-
-func (s Snapshot) IsActiveFor(userID, characterID string) bool {
-	return !s.IsArchived() && s.BelongsTo(userID, characterID)
-}
+type Snapshot = domain.CharacterSnapshot
 
 type SnapshotSummary struct {
 	ID   string
@@ -174,8 +155,8 @@ type UserReader interface {
 }
 
 type SnapshotReader interface {
-	GetSnapshot(ctx context.Context, snapshotID string) (Snapshot, error)
-	GetSnapshotsByIDs(ctx context.Context, snapshotIDs []string) ([]Snapshot, error)
+	Get(ctx context.Context, snapshotID string) (Snapshot, error)
+	GetByIDs(ctx context.Context, snapshotIDs []string) ([]Snapshot, error)
 }
 
 type MatchStore interface {

@@ -1,0 +1,818 @@
+package snapshot_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"oneTrick/core/domain"
+	"oneTrick/core/inventory"
+	"oneTrick/core/snapshot"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+)
+
+type memSnapshotStore struct {
+	docs      map[string]domain.CharacterSnapshot
+	histories map[string][]domain.HistoryEntry
+	nextSeq   int
+}
+
+func newMemSnapshotStore(initial ...domain.CharacterSnapshot) *memSnapshotStore {
+	m := &memSnapshotStore{
+		docs:      make(map[string]domain.CharacterSnapshot),
+		histories: make(map[string][]domain.HistoryEntry),
+	}
+	for _, s := range initial {
+		m.docs[s.ID] = cloneSnap(s)
+	}
+	return m
+}
+
+func cloneSnap(s domain.CharacterSnapshot) domain.CharacterSnapshot {
+	cp := s
+	if s.MergedAt != nil {
+		t := *s.MergedAt
+		cp.MergedAt = &t
+	}
+	cp.MergedFromIDs = slices.Clone(s.MergedFromIDs)
+	cp.Stats = maps.Clone(s.Stats)
+	if s.Loadout != nil {
+		cp.Loadout = maps.Clone(s.Loadout)
+	}
+	if s.ArmorSetBonuses != nil {
+		bonuses := make([]domain.ArmorSetBonus, len(s.ArmorSetBonuses))
+		for i, b := range s.ArmorSetBonuses {
+			bCopy := b
+			bCopy.ActivePerks = slices.Clone(b.ActivePerks)
+			bonuses[i] = bCopy
+		}
+		cp.ArmorSetBonuses = bonuses
+	}
+	return cp
+}
+
+func (m *memSnapshotStore) Create(_ context.Context, snap domain.CharacterSnapshot) (domain.CharacterSnapshot, error) {
+	if snap.ID == "" {
+		m.nextSeq++
+		snap.ID = fmt.Sprintf("snap-gen-%d", m.nextSeq)
+	}
+	m.docs[snap.ID] = cloneSnap(snap)
+	return cloneSnap(snap), nil
+}
+
+func (m *memSnapshotStore) GetByHashes(_ context.Context, hashes []string) (*domain.CharacterSnapshot, error) {
+	for _, h := range hashes {
+		for _, doc := range m.docs {
+			if doc.Hash == h {
+				cp := cloneSnap(doc)
+				return &cp, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (m *memSnapshotStore) Get(_ context.Context, snapshotID string) (domain.CharacterSnapshot, error) {
+	doc, ok := m.docs[snapshotID]
+	if !ok {
+		return domain.CharacterSnapshot{}, snapshot.ErrNotFound
+	}
+	return cloneSnap(doc), nil
+}
+
+func (m *memSnapshotStore) ListByCharacter(_ context.Context, userID, characterID string) ([]domain.CharacterSnapshot, error) {
+	var res []domain.CharacterSnapshot
+	for _, doc := range m.docs {
+		if doc.UserID == userID && doc.CharacterID == characterID {
+			res = append(res, cloneSnap(doc))
+		}
+	}
+	return res, nil
+}
+
+func (m *memSnapshotStore) ListAll(_ context.Context) ([]domain.CharacterSnapshot, error) {
+	res := make([]domain.CharacterSnapshot, 0, len(m.docs))
+	for _, doc := range m.docs {
+		res = append(res, cloneSnap(doc))
+	}
+	return res, nil
+}
+
+func (m *memSnapshotStore) ListRecent(_ context.Context, limit int) ([]domain.CharacterSnapshot, error) {
+	res, _ := m.ListAll(context.Background())
+	slices.SortFunc(res, func(a, b domain.CharacterSnapshot) int {
+		return b.CreatedAt.Compare(a.CreatedAt)
+	})
+	if limit > 0 && len(res) > limit {
+		res = res[:limit]
+	}
+	return res, nil
+}
+
+func (m *memSnapshotStore) GetByIDs(_ context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error) {
+	var res []domain.CharacterSnapshot
+	for _, id := range snapshotIDs {
+		if doc, ok := m.docs[id]; ok {
+			res = append(res, cloneSnap(doc))
+		}
+	}
+	return res, nil
+}
+
+func (m *memSnapshotStore) CreateHistory(_ context.Context, history domain.HistoryEntry, updatedAt time.Time) (string, error) {
+	m.nextSeq++
+	history.ID = fmt.Sprintf("hist-%d", m.nextSeq)
+	m.histories[history.ParentID] = append(m.histories[history.ParentID], history)
+	if doc, ok := m.docs[history.ParentID]; ok {
+		doc.UpdatedAt = updatedAt
+		m.docs[history.ParentID] = doc
+	}
+	return history.ID, nil
+}
+
+func (m *memSnapshotStore) ListHistoriesInWindow(_ context.Context, userID, characterID string, minTime, maxTime time.Time) ([]domain.HistoryEntry, error) {
+	var res []domain.HistoryEntry
+	for _, list := range m.histories {
+		for _, h := range list {
+			if h.UserID != userID || h.CharacterID != characterID {
+				continue
+			}
+			if h.Timestamp.Before(minTime) || h.Timestamp.After(maxTime) {
+				continue
+			}
+			res = append(res, h)
+		}
+	}
+	slices.SortFunc(res, func(a, b domain.HistoryEntry) int {
+		return b.Timestamp.Compare(a.Timestamp)
+	})
+	return res, nil
+}
+
+func (m *memSnapshotStore) UpdateMetadata(_ context.Context, snapshotID, name, description string, updatedAt time.Time) error {
+	doc, ok := m.docs[snapshotID]
+	if !ok {
+		return snapshot.ErrNotFound
+	}
+	doc.Name = name
+	doc.Description = description
+	doc.UpdatedAt = updatedAt
+	m.docs[snapshotID] = doc
+	return nil
+}
+
+func (m *memSnapshotStore) UpdateLoadout(_ context.Context, snapshotID string, loadout domain.Loadout, updatedAt time.Time) error {
+	doc, ok := m.docs[snapshotID]
+	if !ok {
+		return snapshot.ErrNotFound
+	}
+	doc.Loadout = maps.Clone(loadout)
+	doc.UpdatedAt = updatedAt
+	m.docs[snapshotID] = doc
+	return nil
+}
+
+func (m *memSnapshotStore) UpdateArmorSetBonuses(_ context.Context, snapshotID string, bonuses []domain.ArmorSetBonus, updatedAt time.Time) error {
+	doc, ok := m.docs[snapshotID]
+	if !ok {
+		return snapshot.ErrNotFound
+	}
+	doc.ArmorSetBonuses = slices.Clone(bonuses)
+	doc.UpdatedAt = updatedAt
+	m.docs[snapshotID] = doc
+	return nil
+}
+
+func (m *memSnapshotStore) ArchiveSource(_ context.Context, sourceID, targetID string, mergedAt time.Time) error {
+	doc, ok := m.docs[sourceID]
+	if !ok {
+		return snapshot.ErrNotFound
+	}
+	doc.MergedIntoID = targetID
+	t := mergedAt
+	doc.MergedAt = &t
+	doc.UpdatedAt = mergedAt
+	doc.MergedFromIDs = nil
+	m.docs[sourceID] = doc
+	return nil
+}
+
+func (m *memSnapshotStore) RepointArchivedChild(_ context.Context, childID, targetID string, updatedAt time.Time) error {
+	doc, ok := m.docs[childID]
+	if !ok {
+		return nil
+	}
+	doc.MergedIntoID = targetID
+	doc.UpdatedAt = updatedAt
+	m.docs[childID] = doc
+	return nil
+}
+
+func (m *memSnapshotStore) UpdateMergedFromIDs(_ context.Context, targetID string, mergedFromIDs []string, updatedAt time.Time) error {
+	doc, ok := m.docs[targetID]
+	if !ok {
+		return snapshot.ErrNotFound
+	}
+	doc.MergedFromIDs = slices.Clone(mergedFromIDs)
+	doc.UpdatedAt = updatedAt
+	m.docs[targetID] = doc
+	return nil
+}
+
+func (m *memSnapshotStore) ClearMergeArchiveFields(_ context.Context, snapshotID string, updatedAt time.Time) error {
+	doc, ok := m.docs[snapshotID]
+	if !ok {
+		return nil
+	}
+	doc.MergedIntoID = ""
+	doc.MergedAt = nil
+	doc.UpdatedAt = updatedAt
+	m.docs[snapshotID] = doc
+	return nil
+}
+
+func (m *memSnapshotStore) RemoveMergedFromID(_ context.Context, targetID, sourceID string) error {
+	doc, ok := m.docs[targetID]
+	if !ok || len(doc.MergedFromIDs) == 0 {
+		return nil
+	}
+	doc.MergedFromIDs = slices.DeleteFunc(slices.Clone(doc.MergedFromIDs), func(id string) bool {
+		return id == sourceID
+	})
+	m.docs[targetID] = doc
+	return nil
+}
+
+func (m *memSnapshotStore) DeleteSnapshotAndHistory(_ context.Context, snapshotID string) error {
+	delete(m.docs, snapshotID)
+	delete(m.histories, snapshotID)
+	return nil
+}
+
+type fakeUserReader struct {
+	membershipID   string
+	membershipType int64
+	calls          int
+}
+
+func (f *fakeUserReader) GetUser(_ context.Context, userID string) (domain.User, error) {
+	f.calls++
+	memID := f.membershipID
+	if memID == "" {
+		memID = "4611686018467484863"
+	}
+	return domain.User{
+		ID: userID,
+		Memberships: []domain.Membership{
+			{ID: memID, Type: f.membershipType},
+		},
+	}, nil
+}
+
+type fakeLiveLoadoutReader struct {
+	loadout            domain.Loadout
+	stats              map[string]domain.ClassStat
+	bonuses            []domain.ArmorSetBonus
+	ts                 *time.Time
+	lastMembershipType int64
+}
+
+func (f *fakeLiveLoadoutReader) GetLiveLoadout(_ context.Context, _ int64, membershipType int64, _ string) (domain.LiveLoadout, error) {
+	f.lastMembershipType = membershipType
+	return domain.LiveLoadout{
+		Loadout:         f.loadout,
+		Stats:           f.stats,
+		ArmorSetBonuses: f.bonuses,
+		MintedAt:        f.ts,
+	}, nil
+}
+
+type mockAggregateLinkUpdater struct {
+	aggs            map[string]domain.Aggregate
+	removedSnapshot string
+}
+
+func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
+	return &mockAggregateLinkUpdater{
+		aggs: make(map[string]domain.Aggregate),
+	}
+}
+
+func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
+	updated := 0
+	for id, agg := range m.aggs {
+		if !slices.Contains(agg.SnapshotIDs, sourceSnapshotID) {
+			continue
+		}
+		plan := agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
+		if !plan.Changed {
+			continue
+		}
+		agg.SnapshotIDs = plan.SnapshotIDs
+		if agg.SnapshotLinks == nil {
+			agg.SnapshotLinks = make(map[string]domain.SnapshotLink)
+		}
+		agg.SnapshotLinks[characterID] = plan.UpdatedLink
+		m.aggs[id] = agg
+		updated++
+	}
+	return updated, nil
+}
+
+func (m *mockAggregateLinkUpdater) RemoveSnapshotLinks(_ context.Context, snapshotID string) error {
+	m.removedSnapshot = snapshotID
+	return nil
+}
+
+type fakeItemManifestReader struct {
+	items      map[int64]domain.ItemManifest
+	batchCalls int
+}
+
+func (f *fakeItemManifestReader) GetItemsByIDs(_ context.Context, ids []int64) (map[int64]domain.ItemManifest, error) {
+	f.batchCalls++
+	res := make(map[int64]domain.ItemManifest, len(ids))
+	for _, id := range ids {
+		if item, ok := f.items[id]; ok {
+			res[id] = item
+		}
+	}
+	return res, nil
+}
+
+func makeLoadout(kinInst string, kinHash int64, enInst string, enHash int64, subHash int64, powInst string, powHash int64) domain.Loadout {
+	loadout := make(domain.Loadout)
+	if kinInst != "" || kinHash != 0 {
+		loadout[inventory.KineticKey] = domain.ItemSnapshot{
+			InstanceID: kinInst,
+			ItemHash:   kinHash,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: kinInst, ItemHash: kinHash, BucketHash: inventory.Kinetic},
+				Perks:    []domain.Perk{{Hash: 200}, {Hash: 100}},
+			},
+		}
+	}
+	if enInst != "" || enHash != 0 {
+		loadout[inventory.EnergyKey] = domain.ItemSnapshot{
+			InstanceID: enInst,
+			ItemHash:   enHash,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: enInst, ItemHash: enHash, BucketHash: inventory.Energy},
+				Perks:    []domain.Perk{{Hash: 400}, {Hash: 300}},
+			},
+		}
+	}
+	if subHash != 0 {
+		loadout[inventory.SubClassKey] = domain.ItemSnapshot{
+			InstanceID: "sub-inst-1",
+			ItemHash:   subHash,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: "sub-inst-1", ItemHash: subHash, BucketHash: inventory.SubClass},
+			},
+		}
+	}
+	if powInst != "" || powHash != 0 {
+		loadout[inventory.PowerKey] = domain.ItemSnapshot{
+			InstanceID: powInst,
+			ItemHash:   powHash,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: powInst, ItemHash: powHash, BucketHash: inventory.Power},
+			},
+		}
+	}
+	return loadout
+}
+
+func makeWeaponsMap(refs ...int64) map[string]domain.WeaponMetrics {
+	m := make(map[string]domain.WeaponMetrics, len(refs))
+	for _, r := range refs {
+		m[strconv.FormatInt(r, 10)] = domain.WeaponMetrics{ReferenceID: r}
+	}
+	return m
+}
+
+func TestServiceMergeSoftArchiveFlattenAndAggregateDeduplication(t *testing.T) {
+	ctx := context.Background()
+	snapA := domain.CharacterSnapshot{
+		ID:          "snap-a",
+		UserID:      "user-1",
+		CharacterID: "char-1",
+		Loadout:     makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401),
+	}
+	snapB := domain.CharacterSnapshot{
+		ID:          "snap-b",
+		UserID:      "user-1",
+		CharacterID: "char-1",
+		Loadout:     makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-b", 402),
+	}
+	snapC := domain.CharacterSnapshot{
+		ID:          "snap-c",
+		UserID:      "user-1",
+		CharacterID: "char-1",
+		Loadout:     makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-c", 403),
+	}
+
+	store := newMemSnapshotStore(snapA, snapB, snapC)
+	aggMock := newMockAggregateLinkUpdater()
+	aggMock.aggs["agg-1"] = domain.Aggregate{
+		ID:          "agg-1",
+		SnapshotIDs: []string{"snap-a", "snap-b"},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			"char-1": {CharacterID: "char-1", SnapshotID: "snap-a"},
+		},
+	}
+
+	svc := snapshot.NewService(store, nil, nil, aggMock, nil)
+
+	if _, err := svc.Merge(ctx, "intruder", "snap-b", []string{"snap-a"}); !errors.Is(err, snapshot.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for intruder, got %v", err)
+	}
+
+	mergedB, err := svc.Merge(ctx, "user-1", "snap-b", []string{"snap-a"})
+	if err != nil {
+		t.Fatalf("Merge(A -> B) unexpected error: %v", err)
+	}
+	if !slices.Equal(mergedB.MergedFromIDs, []string{"snap-a"}) {
+		t.Fatalf("expected B.MergedFromIDs=[snap-a], got %+v", mergedB.MergedFromIDs)
+	}
+
+	storedA, _ := svc.Get(ctx, "snap-a")
+	if storedA.MergedIntoID != "snap-b" || storedA.MergedAt == nil {
+		t.Fatalf("expected snap-a archived into snap-b, got %+v", storedA)
+	}
+
+	agg1AfterFirst := aggMock.aggs["agg-1"]
+	if !slices.Equal(agg1AfterFirst.SnapshotIDs, []string{"snap-b"}) {
+		t.Fatalf("expected deduplicated snapshotIds=[snap-b], got %v", agg1AfterFirst.SnapshotIDs)
+	}
+	linkAfterFirst := agg1AfterFirst.SnapshotLinks["char-1"]
+	if linkAfterFirst.SnapshotID != "snap-b" || linkAfterFirst.OriginalSnapshotID != "snap-a" || linkAfterFirst.ConfidenceSource != domain.ConfidenceSourceUser {
+		t.Fatalf("unexpected link after first merge: %+v", linkAfterFirst)
+	}
+
+	mergedC, err := svc.Merge(ctx, "user-1", "snap-c", []string{"snap-b"})
+	if err != nil {
+		t.Fatalf("Merge(B -> C) unexpected error: %v", err)
+	}
+	if !slices.Equal(mergedC.MergedFromIDs, []string{"snap-b", "snap-a"}) {
+		t.Fatalf("expected C.MergedFromIDs=[snap-b snap-a], got %+v", mergedC.MergedFromIDs)
+	}
+
+	storedA, _ = svc.Get(ctx, "snap-a")
+	storedB, _ := svc.Get(ctx, "snap-b")
+	if storedA.MergedIntoID != "snap-c" {
+		t.Fatalf("expected flattened child snap-a.MergedIntoID=snap-c, got %q", storedA.MergedIntoID)
+	}
+	if storedB.MergedIntoID != "snap-c" || len(storedB.MergedFromIDs) != 0 {
+		t.Fatalf("expected snap-b archived into snap-c with cleared MergedFromIDs, got %+v", storedB)
+	}
+
+	active, err := svc.GetAllByCharacter(ctx, "user-1", "char-1", 0, 0)
+	if err != nil {
+		t.Fatalf("GetAllByCharacter error: %v", err)
+	}
+	if len(active) != 1 || active[0].ID != "snap-c" {
+		t.Fatalf("expected only [snap-c] from GetAllByCharacter, got %+v", active)
+	}
+}
+
+func TestSaveAutoForwardsArchivedHashAndDeletedTargetFallback(t *testing.T) {
+	ctx := context.Background()
+	loadoutA := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401)
+	hashA, _ := loadoutA.Hash()
+	loadoutB := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-b", 402)
+	hashB, _ := loadoutB.Hash()
+	now := time.Now()
+
+	snapA := domain.CharacterSnapshot{
+		ID:           "snap-a",
+		UserID:       "user-1",
+		CharacterID:  "char-1",
+		Hash:         hashA,
+		Loadout:      loadoutA,
+		MergedIntoID: "snap-b",
+		MergedAt:     &now,
+	}
+	snapB := domain.CharacterSnapshot{
+		ID:            "snap-b",
+		UserID:        "user-1",
+		CharacterID:   "char-1",
+		Hash:          hashB,
+		Loadout:       loadoutB,
+		MergedFromIDs: []string{"snap-a"},
+	}
+
+	store := newMemSnapshotStore(snapA, snapB)
+	live := &fakeLiveLoadoutReader{loadout: loadoutA, ts: &now}
+	svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, newMockAggregateLinkUpdater(), nil)
+
+	saved, err := svc.Save(ctx, "user-1", "4611686018467484863", "char-1")
+	if err != nil {
+		t.Fatalf("Save auto-forward unexpected error: %v", err)
+	}
+	if saved.ID != "snap-b" {
+		t.Fatalf("expected Save to auto-forward to snap-b, got %q", saved.ID)
+	}
+	if len(store.histories["snap-b"]) != 1 || len(store.histories["snap-a"]) != 0 {
+		t.Fatalf("expected history recorded under snap-b (1) and not snap-a (0), got %+v", store.histories)
+	}
+
+	delete(store.docs, "snap-b")
+	fallback, err := svc.Save(ctx, "user-1", "4611686018467484863", "char-1")
+	if err != nil {
+		t.Fatalf("Save fallback unexpected error: %v", err)
+	}
+	if fallback.ID != "snap-a" || fallback.IsArchived() {
+		t.Fatalf("expected fallback to restored snap-a, got %+v", fallback)
+	}
+}
+
+func TestDeleteCleansUpMergeRelationshipsAndEnforcesOwnership(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	snapA := domain.CharacterSnapshot{ID: "snap-a", UserID: "user-1", CharacterID: "char-1", MergedIntoID: "snap-c", MergedAt: &now}
+	snapB := domain.CharacterSnapshot{ID: "snap-b", UserID: "user-1", CharacterID: "char-1", MergedIntoID: "snap-c", MergedAt: &now}
+	snapC := domain.CharacterSnapshot{ID: "snap-c", UserID: "user-1", CharacterID: "char-1", MergedFromIDs: []string{"snap-a", "snap-b"}}
+
+	legacyUnowned := domain.CharacterSnapshot{ID: "snap-legacy-unowned", UserID: "", CharacterID: "char-1"}
+	store := newMemSnapshotStore(snapA, snapB, snapC, legacyUnowned)
+	aggMock := newMockAggregateLinkUpdater()
+	svc := snapshot.NewService(store, nil, nil, aggMock, nil)
+
+	if err := svc.Delete(ctx, "snap-legacy-unowned", ""); !errors.Is(err, snapshot.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for empty userID on legacy unowned snapshot, got %v", err)
+	}
+	if err := svc.Delete(ctx, "snap-legacy-unowned", "   "); !errors.Is(err, snapshot.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for whitespace userID, got %v", err)
+	}
+	if _, err := svc.Get(ctx, "snap-legacy-unowned"); err != nil {
+		t.Fatalf("expected legacy unowned snapshot to remain untouched, got %v", err)
+	}
+
+	if err := svc.Delete(ctx, "snap-a", "intruder"); !errors.Is(err, snapshot.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized, got %v", err)
+	}
+	if err := svc.Delete(ctx, "missing", "user-1"); !errors.Is(err, snapshot.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	if err := svc.Delete(ctx, "snap-a", "user-1"); err != nil {
+		t.Fatalf("Delete(snap-a) error: %v", err)
+	}
+	afterSourceDel, _ := svc.Get(ctx, "snap-c")
+	if !slices.Equal(afterSourceDel.MergedFromIDs, []string{"snap-b"}) {
+		t.Fatalf("expected snap-c.MergedFromIDs=[snap-b], got %v", afterSourceDel.MergedFromIDs)
+	}
+
+	if err := svc.Delete(ctx, "snap-c", "user-1"); err != nil {
+		t.Fatalf("Delete(snap-c) error: %v", err)
+	}
+	restoredB, err := svc.Get(ctx, "snap-b")
+	if err != nil {
+		t.Fatalf("Get(snap-b) error: %v", err)
+	}
+	if restoredB.IsArchived() || restoredB.MergedAt != nil {
+		t.Fatalf("expected snap-b archive fields cleared after deleting target snap-c, got %+v", restoredB)
+	}
+}
+
+func TestLegacyHashFallbackAndArmorSetBonusSelfHeal(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	loadout := makeLoadout("6917529027641081234", 123456789, "en-1", 222, 333, "pow-1", 444)
+	legacyHash, _ := loadout.LegacyHash()
+	canonicalHash, _ := loadout.Hash()
+
+	t.Run("reuses legacy server-tick snapshot and backfills armorSetBonuses", func(t *testing.T) {
+		store := newMemSnapshotStore(domain.CharacterSnapshot{
+			ID:          "snap-legacy",
+			UserID:      "u1",
+			CharacterID: "c1",
+			Hash:        legacyHash,
+			Loadout:     loadout,
+		})
+		bonuses := []domain.ArmorSetBonus{{SetHash: 500001, SetName: "Techsec", ActiveCount: 2}}
+		live := &fakeLiveLoadoutReader{loadout: loadout, bonuses: bonuses, ts: &now}
+		svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, nil, nil)
+
+		saved, err := svc.Save(ctx, "u1", "4611686018467484863", "c1")
+		if err != nil {
+			t.Fatalf("Save failed: %v", err)
+		}
+		if saved.ID != "snap-legacy" || len(saved.ArmorSetBonuses) != 1 {
+			t.Fatalf("expected reused snap-legacy with backfilled bonuses, got %+v", saved)
+		}
+		if len(store.docs) != 1 {
+			t.Fatalf("expected 1 stored doc, got %d", len(store.docs))
+		}
+	})
+
+	t.Run("prefers canonical hash snapshot when both canonical and legacy exist", func(t *testing.T) {
+		store := newMemSnapshotStore(
+			domain.CharacterSnapshot{ID: "snap-legacy", UserID: "u1", CharacterID: "c1", Hash: legacyHash, Loadout: loadout},
+			domain.CharacterSnapshot{ID: "snap-canonical", UserID: "u1", CharacterID: "c1", Hash: canonicalHash, Loadout: loadout},
+		)
+		live := &fakeLiveLoadoutReader{loadout: loadout, ts: &now}
+		svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, nil, nil)
+
+		saved, err := svc.Save(ctx, "u1", "4611686018467484863", "c1")
+		if err != nil {
+			t.Fatalf("Save failed: %v", err)
+		}
+		if saved.ID != "snap-canonical" {
+			t.Fatalf("expected snap-canonical, got %q", saved.ID)
+		}
+	})
+}
+
+func TestFindBestFitAndAutoForward(t *testing.T) {
+	ctx := context.Background()
+	basePeriod := time.Date(2026, 4, 10, 18, 0, 0, 0, time.UTC)
+
+	t.Run("notFound outside window and auto-forward on archived snapshot", func(t *testing.T) {
+		store := newMemSnapshotStore(
+			domain.CharacterSnapshot{ID: "snap-archived", UserID: "u1", CharacterID: "c1", MergedIntoID: "snap-target"},
+			domain.CharacterSnapshot{ID: "snap-target", UserID: "u1", CharacterID: "c1"},
+		)
+		store.histories["snap-archived"] = []domain.HistoryEntry{
+			{ID: "h-1", ParentID: "snap-archived", UserID: "u1", CharacterID: "c1", Timestamp: basePeriod, Meta: domain.HistoryMeta{KineticID: "100", EnergyID: "200"}},
+		}
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		snapMiss, linkMiss, err := svc.FindBestFit(ctx, "u1", "c1", basePeriod.Add(2*time.Hour), makeWeaponsMap(100))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if snapMiss != nil || linkMiss.ConfidenceLevel != domain.ConfidenceNotFound {
+			t.Fatalf("expected ConfidenceNotFound, got snap=%+v link=%+v", snapMiss, linkMiss)
+		}
+
+		snapHit, linkHit, err := svc.FindBestFit(ctx, "u1", "c1", basePeriod, makeWeaponsMap(100, 200))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if snapHit == nil || snapHit.ID != "snap-target" {
+			t.Fatalf("expected snap-target, got %+v", snapHit)
+		}
+		if linkHit.SnapshotID != "snap-target" || linkHit.OriginalSnapshotID != "snap-archived" || linkHit.ConfidenceLevel != domain.ConfidenceHigh {
+			t.Fatalf("unexpected forwarded link: %+v", linkHit)
+		}
+	})
+}
+
+func TestSaveSessionCheckInThrottlingAndHeartbeat(t *testing.T) {
+	start := time.Date(2026, 5, 1, 14, 0, 0, 0, time.UTC)
+	now := start
+	loadoutA := makeLoadout("kin-inst-1", 1001, "en-inst-1", 2002, 3003, "pw-inst-1", 4004)
+	loadoutB := makeLoadout("kin-inst-2", 1001, "en-inst-1", 2002, 3003, "pw-inst-1", 4004)
+
+	store := newMemSnapshotStore()
+	userFake := &fakeUserReader{membershipType: 3}
+	liveFake := &fakeLiveLoadoutReader{loadout: loadoutA, ts: &now}
+	calls := 0
+	clockFn := func() time.Time { return now }
+	svc := snapshot.NewService(store, userFake, liveFake, nil, nil, snapshot.WithClock(func() time.Time {
+		return clockFn()
+	}))
+
+	ctx := context.Background()
+	opts := snapshot.SessionCheckInOptions{
+		MembershipType:    3,
+		HeartbeatInterval: 30 * time.Minute,
+	}
+	recorded := 0
+	for step := 0; step <= 90; step += 5 {
+		now = start.Add(time.Duration(step) * time.Minute)
+		res, err := svc.SaveSessionCheckIn(ctx, "user-1", "4611686018467484863", "char-1", opts)
+		if err != nil {
+			t.Fatalf("step %dm failed: %v", step, err)
+		}
+		if res.HistoryRecorded != (step%30 == 0) {
+			t.Fatalf("step %dm HistoryRecorded=%v, want %v", step, res.HistoryRecorded, step%30 == 0)
+		}
+		if res.HistoryRecorded {
+			recorded++
+			opts.LastSnapshotID = res.SnapshotID
+			opts.LastSnapshotHash = res.SnapshotHash
+			opts.LastSnapshotRecordedAt = res.RecordedAt
+		}
+	}
+	if recorded != 4 {
+		t.Fatalf("expected 4 heartbeat writes, got %d", recorded)
+	}
+	if userFake.calls != 0 {
+		t.Fatalf("expected 0 UserReader calls when MembershipType provided, got %d", userFake.calls)
+	}
+
+	// Pre-write clock stability check
+	clockFn = func() time.Time {
+		ts := start.Add(120*time.Minute + time.Duration(calls)*200*time.Millisecond)
+		calls++
+		return ts
+	}
+	liveFake.loadout = loadoutB
+	resDrift, err := svc.SaveSessionCheckIn(ctx, "user-1", "4611686018467484863", "char-1", snapshot.SessionCheckInOptions{
+		HeartbeatInterval: 30 * time.Minute,
+	})
+	if err != nil || !resDrift.RecordedAt.Equal(start.Add(120*time.Minute)) {
+		t.Fatalf("expected pre-write timestamp %v, got res=%+v err=%v", start.Add(120*time.Minute), resDrift, err)
+	}
+}
+
+func TestUpdateAndBackfillSnapshotInfo(t *testing.T) {
+	ctx := context.Background()
+	setHash := int64(500001)
+	store := newMemSnapshotStore(
+		domain.CharacterSnapshot{
+			ID:          "snap-1",
+			UserID:      "user-1",
+			CharacterID: "char-1",
+			Name:        "Old Name",
+			Description: "Old Desc",
+			Loadout: domain.Loadout{
+				"3448274439": {
+					ItemHash: 111222,
+					Details:  domain.ItemProperties{BaseInfo: domain.BaseItemInfo{ItemHash: 111222}},
+				},
+			},
+		},
+		domain.CharacterSnapshot{
+			ID:          "snap-2",
+			UserID:      "user-1",
+			CharacterID: "char-1",
+			Loadout: domain.Loadout{
+				"3448274439": {
+					ItemHash: 111222,
+					Details:  domain.ItemProperties{BaseInfo: domain.BaseItemInfo{ItemHash: 111222}},
+				},
+			},
+		},
+	)
+	manifest := &fakeItemManifestReader{
+		items: map[int64]domain.ItemManifest{
+			111222: {
+				Hash:                       111222,
+				ItemTypeDisplayName:        "Helmet",
+				ItemTypeAndTierDisplayName: "Legendary Helmet",
+				TierType:                   5,
+				TierTypeName:               "Legendary",
+				EquipableItemSetHash:       &setHash,
+			},
+		},
+	}
+	svc := snapshot.NewService(store, nil, nil, nil, manifest)
+
+	if _, err := svc.Update(ctx, "intruder", "snap-1", snapshot.UpdateInput{Name: "Hacked"}); !errors.Is(err, snapshot.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized, got %v", err)
+	}
+	if _, err := svc.Update(ctx, "user-1", "missing", snapshot.UpdateInput{Name: "New"}); !errors.Is(err, snapshot.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	updated, err := svc.Update(ctx, "user-1", "snap-1", snapshot.UpdateInput{
+		Name:           "New Name",
+		Description:    "Updated Desc",
+		HasDescription: true,
+	})
+	if err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	if updated.Name != "New Name" || updated.Description != "Updated Desc" {
+		t.Fatalf("unexpected updated snapshot: %+v", updated)
+	}
+
+	preserved, err := svc.Update(ctx, "user-1", "snap-1", snapshot.UpdateInput{Name: "Renamed Only"})
+	if err != nil {
+		t.Fatalf("Update(preserve description) failed: %v", err)
+	}
+	if preserved.Name != "Renamed Only" || preserved.Description != "Updated Desc" {
+		t.Fatalf("expected preserved description 'Updated Desc', got %+v", preserved)
+	}
+
+	cleared, err := svc.Update(ctx, "user-1", "snap-1", snapshot.UpdateInput{HasDescription: true, Description: ""})
+	if err != nil {
+		t.Fatalf("Update(clear description) failed: %v", err)
+	}
+	if cleared.Name != "Renamed Only" || cleared.Description != "" {
+		t.Fatalf("expected cleared description '', got %+v", cleared)
+	}
+
+	res, err := svc.BackfillSnapshotInfo(ctx)
+	if err != nil {
+		t.Fatalf("BackfillSnapshotInfo failed: %v", err)
+	}
+	if res.Updated != 2 || res.Failed != 0 {
+		t.Fatalf("expected Updated=2 Failed=0, got %+v", res)
+	}
+	if manifest.batchCalls != 1 {
+		t.Fatalf("expected 1 batched GetItemsByIDs call, got %d", manifest.batchCalls)
+	}
+	after, _ := svc.Get(ctx, "snap-1")
+	gotHash := after.Loadout["3448274439"].Details.BaseInfo.EquipableItemSetHash
+	if gotHash == nil || *gotHash != setHash {
+		t.Fatalf("expected backfilled EquipableItemSetHash=%d, got %v", setHash, gotHash)
+	}
+}

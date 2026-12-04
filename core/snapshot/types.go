@@ -1,0 +1,78 @@
+package snapshot
+
+import (
+	"context"
+	"oneTrick/core/domain"
+	"time"
+)
+
+var (
+	ErrNotFound     = domain.ErrSnapshotNotFound
+	ErrUnauthorized = domain.ErrSnapshotUnauthorized
+	ErrInvalidMerge = domain.ErrInvalidSnapshotMerge
+)
+
+type SessionCheckInOptions struct {
+	MembershipType         int64
+	LastSnapshotID         string
+	LastSnapshotHash       string
+	LastSnapshotRecordedAt time.Time
+	HeartbeatInterval      time.Duration
+}
+
+type SessionCheckInResult struct {
+	SnapshotID      string
+	SnapshotHash    string
+	HistoryRecorded bool
+	RecordedAt      time.Time
+}
+
+type UpdateInput struct {
+	Name           string
+	Description    string
+	HasDescription bool
+}
+
+type BackfillResult struct {
+	TotalSnapshots int
+	Updated        int
+	Failed         int
+}
+
+type Store interface {
+	Create(ctx context.Context, snap domain.CharacterSnapshot) (domain.CharacterSnapshot, error)
+	GetByHashes(ctx context.Context, hashes []string) (*domain.CharacterSnapshot, error)
+	Get(ctx context.Context, snapshotID string) (domain.CharacterSnapshot, error)
+	ListByCharacter(ctx context.Context, userID, characterID string) ([]domain.CharacterSnapshot, error)
+	ListAll(ctx context.Context) ([]domain.CharacterSnapshot, error)
+	ListRecent(ctx context.Context, limit int) ([]domain.CharacterSnapshot, error)
+	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
+	CreateHistory(ctx context.Context, history domain.HistoryEntry, updatedAt time.Time) (string, error)
+	ListHistoriesInWindow(ctx context.Context, userID, characterID string, minTime, maxTime time.Time) ([]domain.HistoryEntry, error)
+	UpdateMetadata(ctx context.Context, snapshotID, name, description string, updatedAt time.Time) error
+	UpdateLoadout(ctx context.Context, snapshotID string, loadout domain.Loadout, updatedAt time.Time) error
+	UpdateArmorSetBonuses(ctx context.Context, snapshotID string, bonuses []domain.ArmorSetBonus, updatedAt time.Time) error
+	ArchiveSource(ctx context.Context, sourceID, targetID string, mergedAt time.Time) error
+	RepointArchivedChild(ctx context.Context, childID, targetID string, updatedAt time.Time) error
+	UpdateMergedFromIDs(ctx context.Context, targetID string, mergedFromIDs []string, updatedAt time.Time) error
+	ClearMergeArchiveFields(ctx context.Context, snapshotID string, updatedAt time.Time) error
+	RemoveMergedFromID(ctx context.Context, targetID, sourceID string) error
+	DeleteSnapshotAndHistory(ctx context.Context, snapshotID string) error
+}
+
+type UserReader interface {
+	GetUser(ctx context.Context, lookupID string) (domain.User, error)
+}
+
+type LiveLoadoutReader interface {
+	GetLiveLoadout(ctx context.Context, membershipID int64, membershipType int64, characterID string) (domain.LiveLoadout, error)
+}
+
+type AggregateLinkUpdater interface {
+	RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error)
+	RemoveSnapshotLinks(ctx context.Context, snapshotID string) error
+}
+
+type ItemDefinitionReader interface {
+	GetItemsByIDs(ctx context.Context, ids []int64) (map[int64]domain.ItemManifest, error)
+}

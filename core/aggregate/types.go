@@ -36,19 +36,6 @@ type ActivityWriter interface {
 }
 
 type LinkMutator interface {
-	RebindSnapshotLink(
-		ctx context.Context,
-		aggregateID string,
-		characterID string,
-		sourceSnapshotID string,
-		targetSnapshotID string,
-	) (bool, error)
-	DetachSnapshot(
-		ctx context.Context,
-		aggregateID string,
-		snapshotID string,
-		clearSnapshotCharIDs, clearOriginalSnapshotCharIDs []string,
-	) error
 	DetachSession(
 		ctx context.Context,
 		aggregateID string,

@@ -71,9 +71,9 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 	effectiveSnapshotID := q.SnapshotID
 	preloadedSnapshots := make(map[string]Snapshot)
 	if q.SnapshotID != "" {
-		snap, err := s.snapshots.GetSnapshot(ctx, q.SnapshotID)
+		snap, err := s.snapshots.Get(ctx, q.SnapshotID)
 		if err != nil {
-			if errors.Is(err, ErrNotFound) {
+			if errors.Is(err, ErrNotFound) || errors.Is(err, domain.ErrSnapshotNotFound) {
 				return Result{}, fmt.Errorf("snapshot %s: %w", q.SnapshotID, ErrNotFound)
 			}
 			return Result{}, fmt.Errorf("fetch snapshot %s: %w", q.SnapshotID, err)
@@ -83,9 +83,9 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 		}
 		preloadedSnapshots[snap.ID] = snap
 		if snap.IsArchived() {
-			target, err := s.snapshots.GetSnapshot(ctx, snap.MergedIntoID)
+			target, err := s.snapshots.Get(ctx, snap.MergedIntoID)
 			if err != nil {
-				if errors.Is(err, ErrNotFound) {
+				if errors.Is(err, ErrNotFound) || errors.Is(err, domain.ErrSnapshotNotFound) {
 					return Result{}, fmt.Errorf("merged target snapshot %s: %w", snap.MergedIntoID, ErrNotFound)
 				}
 				return Result{}, fmt.Errorf("fetch merged target snapshot %s: %w", snap.MergedIntoID, err)
@@ -192,7 +192,7 @@ func (s *service) resolveSnapshots(ctx context.Context, matches []Match, preload
 	}
 
 	if len(missingIDs) > 0 {
-		snaps, err := s.snapshots.GetSnapshotsByIDs(ctx, missingIDs)
+		snaps, err := s.snapshots.GetByIDs(ctx, missingIDs)
 		if err != nil {
 			return nil, fmt.Errorf("fetch referenced snapshots: %w", err)
 		}
@@ -216,7 +216,7 @@ func (s *service) resolveSnapshots(ctx context.Context, matches []Match, preload
 	}
 
 	if missingTargets.Size() > 0 {
-		targets, err := s.snapshots.GetSnapshotsByIDs(ctx, missingTargets.ToSlice())
+		targets, err := s.snapshots.GetByIDs(ctx, missingTargets.ToSlice())
 		if err != nil {
 			return nil, fmt.Errorf("fetch merged target snapshots: %w", err)
 		}
