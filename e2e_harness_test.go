@@ -55,7 +55,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	bungieStub := newFakeBungieServer()
 
 	router, err := buildRouter(appConfig{
-		firestore:          db,
+		appDB:              db,
 		httpClient:         bungieStub.server.Client(),
 		bungieAPIKey:       "e2e-test-bungie-api-key",
 		bungieClientID:     "e2e-test-client-id",

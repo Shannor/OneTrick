@@ -33,7 +33,8 @@ import (
 )
 
 type appConfig struct {
-	firestore          *firestore.Client
+	appDB              *firestore.Client
+	manifestDB         *firestore.Client
 	httpClient         *http.Client
 	bungieAPIKey       string
 	bungieClientID     string
@@ -71,7 +72,13 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		return nil, err
 	}
 
-	manifestCache := cachedriven.NewManifestCache(firestoredriven.NewManifestStore(cfg.firestore))
+	appDB := cfg.appDB
+	manifestDB := cfg.manifestDB
+	if manifestDB == nil {
+		manifestDB = appDB
+	}
+
+	manifestCache := cachedriven.NewManifestCache(firestoredriven.NewManifestStore(manifestDB))
 
 	oauthGateway := bungiedriven.NewOAuthGateway(hc, bungieClient, cfg.bungieClientID, cfg.bungieClientSecret, oauthOpts...)
 	partyGateway := bungiedriven.NewPartyGateway(bungieClient)
@@ -82,10 +89,10 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	userSearchGateway := bungiedriven.NewUserSearchGateway(bungieClient)
 	activityHistoryGateway := bungiedriven.NewActivityHistoryGateway(bungieClient, manifestCache)
 
-	userStore := firestoredriven.NewUserStore(cfg.firestore)
-	aggregateStore := firestoredriven.NewAggregateStore(cfg.firestore)
-	snapshotStore := firestoredriven.NewSnapshotStore(cfg.firestore)
-	sessionStore := session.NewFirestoreStore(cfg.firestore)
+	userStore := firestoredriven.NewUserStore(appDB)
+	aggregateStore := firestoredriven.NewAggregateStore(appDB)
+	snapshotStore := firestoredriven.NewSnapshotStore(appDB)
+	sessionStore := session.NewFirestoreStore(appDB)
 	userService := user.NewService(userStore, characterGateway, userSearchGateway)
 	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore, aggregateStore)
 	snapshotService := snapshot.NewService(snapshotStore, userStore, liveLoadoutGateway, aggregateStore, manifestCache)
@@ -102,15 +109,15 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	fireteamService := fireteam.NewService(
 		userStore,
 		partyGateway,
-		firestoredriven.NewFireteamSessionStore(cfg.firestore),
+		firestoredriven.NewFireteamSessionStore(appDB),
 		compRankGateway,
 	)
-	statsStore := firestoredriven.NewStatsStore(cfg.firestore)
+	statsStore := firestoredriven.NewStatsStore(appDB)
 	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userService, manifestCache)
 	telemetryService := telemetry.NewService(
 		userStore,
 		snapshotStore,
-		firestoredriven.NewTelemetryMatchStore(cfg.firestore),
+		firestoredriven.NewTelemetryMatchStore(appDB),
 	)
 	activityService := activity.NewService(
 		carnageGateway,
@@ -182,17 +189,38 @@ func main() {
 		slog.SetDefault(slog.New(logger.NewGCPHandler(clog.LevelInfo)))
 	}
 
-	slog.Info("Starting Up", "env", string(env.Environment))
+	slog.Info(
+		"Starting Up",
+		"env", string(env.Environment),
+		"gcpProjectId", env.GCPProjectID,
+		"firestoreDatabaseId", env.FirestoreDatabaseID,
+		"manifestDatabaseId", env.ManifestDatabaseID,
+	)
 
 	if envvars.IsProd(env) {
 		gin.SetMode(gin.ReleaseMode)
 	}
 
-	fsClient := gcp.CreateFirestore(context.Background())
-	defer fsClient.Close()
+	appDB, err := gcp.NewFirestoreClient(context.Background(), env.GCPProjectID, env.FirestoreDatabaseID)
+	if err != nil {
+		slog.Error("failed to initialize app firestore client", "projectId", env.GCPProjectID, "databaseId", env.FirestoreDatabaseID, "error", err)
+		os.Exit(1)
+	}
+	defer appDB.Close()
+
+	manifestDB := appDB
+	if env.ManifestDatabaseID != env.FirestoreDatabaseID {
+		manifestDB, err = gcp.NewFirestoreClient(context.Background(), env.GCPProjectID, env.ManifestDatabaseID)
+		if err != nil {
+			slog.Error("failed to initialize manifest firestore client", "projectId", env.GCPProjectID, "databaseId", env.ManifestDatabaseID, "error", err)
+			os.Exit(1)
+		}
+		defer manifestDB.Close()
+	}
 
 	r, err := buildRouter(appConfig{
-		firestore:          fsClient,
+		appDB:              appDB,
+		manifestDB:         manifestDB,
 		bungieAPIKey:       env.ApiKey,
 		bungieClientID:     env.D2ClientID,
 		bungieClientSecret: env.D2ClientSecret,
