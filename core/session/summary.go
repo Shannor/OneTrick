@@ -124,6 +124,7 @@ func (s *service) ComputeSessionSummary(ctx context.Context, ses domain.Session)
 	if err != nil {
 		return domain.SessionSummary{}, fmt.Errorf("failed to fetch aggregates for session %s: %w", ses.ID, err)
 	}
+	domain.SortAggregatesChronological(aggregates)
 
 	summary := computeSummaryFromAggregates(ctx, ses, aggregates, s.users, s.manifests, companionResolveOptions{})
 	clog.WithGroupFields(ctx, "sessionService.computeSummary", clog.Fields{

@@ -8,9 +8,7 @@ import (
 	"maps"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
-	"oneTrick/set"
 	"oneTrick/utils"
-	"slices"
 	"sync"
 	"time"
 
@@ -19,10 +17,8 @@ import (
 
 type Service interface {
 	GetByActivityID(ctx context.Context, activityID string) (domain.Aggregate, error)
-	GetByIDs(ctx context.Context, ids []string) ([]domain.Aggregate, error)
 	GetByActivityIDs(ctx context.Context, activityIDs []string) ([]domain.Aggregate, error)
 	ListBySnapshotID(ctx context.Context, snapshotID string, gameMode string) ([]domain.Aggregate, error)
-	GetAll(ctx context.Context) ([]domain.Aggregate, error)
 	UpsertSessionActivity(
 		ctx context.Context,
 		characterID string,
@@ -30,15 +26,12 @@ type Service interface {
 		link domain.SnapshotLink,
 		perf domain.Performance,
 	) (domain.Aggregate, error)
-	RemoveSession(ctx context.Context, sessionID string) ([]string, error)
-	StampSnapshotLinkParticipants(ctx context.Context, aggregateID string, participants map[string]domain.SnapshotLinkParticipant) error
 	BackfillAggregateData(ctx context.Context) (BackfillResult, error)
 }
 
 type service struct {
 	reader        Reader
 	writer        ActivityWriter
-	links         LinkMutator
 	backfill      BackfillStore
 	nowFn         func() time.Time
 	activityLocks [64]sync.Mutex
@@ -49,13 +42,11 @@ var _ Service = (*service)(nil)
 func NewService(
 	reader Reader,
 	writer ActivityWriter,
-	links LinkMutator,
 	backfill BackfillStore,
 ) Service {
 	return &service{
 		reader:   reader,
 		writer:   writer,
-		links:    links,
 		backfill: backfill,
 		nowFn:    time.Now,
 	}
@@ -69,14 +60,6 @@ func (s *service) lockActivity(activityID string) *sync.Mutex {
 	return mu
 }
 
-func (s *service) withActivityLock(activityID string, fn func() error) error {
-	if activityID != "" {
-		mu := s.lockActivity(activityID)
-		defer mu.Unlock()
-	}
-	return fn()
-}
-
 func (s *service) GetByActivityID(ctx context.Context, activityID string) (domain.Aggregate, error) {
 	clog.WithGroupField(ctx, "aggregateService.getByActivityId", "activityId", activityID)
 	agg, found, err := s.reader.GetByActivityID(ctx, activityID)
@@ -88,23 +71,6 @@ func (s *service) GetByActivityID(ctx context.Context, activityID string) (domai
 	}
 	clog.WithGroupField(ctx, "aggregateService.getByActivityId", "aggregateId", agg.ID)
 	return agg, nil
-}
-
-func (s *service) GetByIDs(ctx context.Context, ids []string) ([]domain.Aggregate, error) {
-	clog.WithGroupField(ctx, "aggregateService.getByIds", "requestedCount", len(ids))
-	if len(ids) == 0 {
-		clog.WithGroupField(ctx, "aggregateService.getByIds", "returnedCount", 0)
-		return []domain.Aggregate{}, nil
-	}
-	aggs, err := s.reader.ListByIDs(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	slices.SortFunc(aggs, func(a, b domain.Aggregate) int {
-		return a.CreatedAt.Compare(b.CreatedAt)
-	})
-	clog.WithGroupField(ctx, "aggregateService.getByIds", "returnedCount", len(aggs))
-	return aggs, nil
 }
 
 func (s *service) GetByActivityIDs(ctx context.Context, activityIDs []string) ([]domain.Aggregate, error) {
@@ -134,15 +100,6 @@ func (s *service) ListBySnapshotID(ctx context.Context, snapshotID string, gameM
 		return nil, err
 	}
 	clog.WithGroupField(ctx, "aggregateService.listBySnapshotId", "returnedCount", len(aggs))
-	return aggs, nil
-}
-
-func (s *service) GetAll(ctx context.Context) ([]domain.Aggregate, error) {
-	aggs, err := s.reader.ListAll(ctx)
-	if err != nil {
-		return nil, err
-	}
-	clog.WithGroupField(ctx, "aggregateService.getAll", "returnedCount", len(aggs))
 	return aggs, nil
 }
 
@@ -250,71 +207,6 @@ func (s *service) UpsertSessionActivity(
 		"updatedExisting": false,
 	})
 	return created, nil
-}
-
-
-func (s *service) RemoveSession(ctx context.Context, sessionID string) ([]string, error) {
-	if sessionID == "" {
-		return nil, nil
-	}
-	clog.WithGroupField(ctx, "aggregateService.removeSession", "sessionId", sessionID)
-	aggs, err := s.reader.ListBySessionID(ctx, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query aggregates for session %s: %w", sessionID, err)
-	}
-
-	deletedOrphans := 0
-	updatedCount := 0
-	survivingSiblings := set.NewOrdered[string]()
-	for _, agg := range aggs {
-		err := s.withActivityLock(agg.ActivityID, func() error {
-			plan := agg.DetachSession(sessionID)
-			if plan.Cleaned.IsOrphaned() {
-				if err := s.links.Delete(ctx, agg.ID); err != nil {
-					return fmt.Errorf("failed to delete orphaned aggregate %s: %w", agg.ID, err)
-				}
-				deletedOrphans++
-				return nil
-			}
-			if err := s.links.DetachSession(ctx, agg.ID, sessionID, plan.ClearSessionCharIDs, plan.RemoveCharIDs); err != nil {
-				if errors.Is(err, ErrNotFound) {
-					return nil
-				}
-				return fmt.Errorf("failed to update aggregate %s: %w", agg.ID, err)
-			}
-			updatedCount++
-			for _, siblingID := range plan.SurvivingSessionIDs {
-				survivingSiblings.Add(siblingID)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	siblings := survivingSiblings.ToSlice()
-	clog.WithGroupFields(ctx, "aggregateService.removeSession", clog.Fields{
-		"affectedAggregates":       len(aggs),
-		"deletedOrphans":           deletedOrphans,
-		"updatedAggregates":        updatedCount,
-		"survivingSiblingSessions": len(siblings),
-	})
-	return siblings, nil
-}
-
-func (s *service) StampSnapshotLinkParticipants(ctx context.Context, aggregateID string, participants map[string]domain.SnapshotLinkParticipant) error {
-	if aggregateID == "" || len(participants) == 0 {
-		return nil
-	}
-	if err := s.links.StampSnapshotLinkParticipants(ctx, aggregateID, participants); err != nil {
-		return fmt.Errorf("failed to stamp snapshot link participants on aggregate %s: %w", aggregateID, err)
-	}
-	clog.WithGroupFields(ctx, "aggregateService.stampSnapshotLinkParticipants", clog.Fields{
-		"aggregateId":      aggregateID,
-		"participantCount": len(participants),
-	})
-	return nil
 }
 
 func (s *service) BackfillAggregateData(ctx context.Context) (BackfillResult, error) {

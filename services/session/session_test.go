@@ -316,7 +316,7 @@ func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince
 	return out, nil
 }
 
-func (m *memorySessionStore) UpdateMetadata(_ context.Context, sessionID, name, description string) error {
+func (m *memorySessionStore) UpdateMetadata(_ context.Context, sessionID string, input coresession.UpdateInput) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writes.Add(1)
@@ -324,11 +324,15 @@ func (m *memorySessionStore) UpdateMetadata(_ context.Context, sessionID, name, 
 	if !ok {
 		return domain.ErrSessionNotFound
 	}
-	if name != "" {
-		s.Name = new(name)
+	if input.Name != "" {
+		s.Name = new(input.Name)
 	}
-	if description != "" {
-		s.Description = new(description)
+	if input.HasDescription {
+		if input.Description == "" {
+			s.Description = nil
+		} else {
+			s.Description = new(input.Description)
+		}
 	}
 	return nil
 }
@@ -881,15 +885,13 @@ func (f *fakeSessionSnapshotService) FindBestFit(_ context.Context, userID, char
 }
 
 type fakeSessionAggregateService struct {
-	mu            sync.Mutex
-	writes        atomic.Int32
-	getCalls      atomic.Int32
-	stampCalls    atomic.Int32
-	stampErrByAgg map[string]error
-	byID          map[string]*api.Aggregate
-	byActivity    map[string]*api.Aggregate
-	seq           int
-	nowFn         func() time.Time
+	mu         sync.Mutex
+	writes     atomic.Int32
+	getCalls   atomic.Int32
+	byID       map[string]*api.Aggregate
+	byActivity map[string]*api.Aggregate
+	seq        int
+	nowFn      func() time.Time
 }
 
 var (
@@ -922,11 +924,7 @@ func (f *fakeSessionAggregateService) seed(agg api.Aggregate) {
 	f.byActivity[agg.ActivityID] = &cp
 }
 
-func (f *fakeSessionAggregateService) ListByIDs(ctx context.Context, IDs []string) ([]domain.Aggregate, error) {
-	return f.GetByIDs(ctx, IDs)
-}
-
-func (f *fakeSessionAggregateService) GetByIDs(_ context.Context, IDs []string) ([]domain.Aggregate, error) {
+func (f *fakeSessionAggregateService) ListByIDs(_ context.Context, IDs []string) ([]domain.Aggregate, error) {
 	f.getCalls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -937,55 +935,6 @@ func (f *fakeSessionAggregateService) GetByIDs(_ context.Context, IDs []string) 
 		}
 	}
 	return out, nil
-}
-
-func (f *fakeSessionAggregateService) GetAll(_ context.Context) ([]domain.Aggregate, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]domain.Aggregate, 0, len(f.byID))
-	for _, agg := range f.byID {
-		out = append(out, fromAPIAggregate(cloneAggregate(agg)))
-	}
-	return out, nil
-}
-
-func (f *fakeSessionAggregateService) StampSnapshotLinkParticipants(_ context.Context, aggregateID string, participants map[string]domain.SnapshotLinkParticipant) error {
-	f.stampCalls.Add(1)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err, ok := f.stampErrByAgg[aggregateID]; ok && err != nil {
-		return err
-	}
-	agg, ok := f.byID[aggregateID]
-	if !ok {
-		return domain.ErrAggregateNotFound
-	}
-	f.writes.Add(1)
-	updatedLinks := make(map[string]api.SnapshotLink, len(agg.SnapshotLinks))
-	for k, v := range agg.SnapshotLinks {
-		updatedLinks[k] = v
-	}
-	for charID, patch := range participants {
-		link, exists := updatedLinks[charID]
-		if !exists {
-			continue
-		}
-		if patch.UserID != "" {
-			link.UserID = new(patch.UserID)
-		}
-		if patch.DisplayName != "" {
-			link.DisplayName = new(patch.DisplayName)
-		}
-		if patch.CharacterClass != "" {
-			link.CharacterClass = new(patch.CharacterClass)
-		}
-		if patch.EmblemURL != "" {
-			link.EmblemURL = new(patch.EmblemURL)
-		}
-		updatedLinks[charID] = link
-	}
-	agg.SnapshotLinks = updatedLinks
-	return nil
 }
 
 func (f *fakeSessionAggregateService) GetByActivityIDs(_ context.Context, IDs []string) ([]domain.Aggregate, error) {
@@ -1058,11 +1007,7 @@ func (f *fakeSessionAggregateService) UpsertSessionActivity(_ context.Context, c
 	return fromAPIAggregate(cloneAggregate(agg)), nil
 }
 
-func (f *fakeSessionAggregateService) RemoveSessionLinks(ctx context.Context, sessionID string) ([]string, error) {
-	return f.RemoveSession(ctx, sessionID)
-}
-
-func (f *fakeSessionAggregateService) RemoveSession(_ context.Context, sessionID string) ([]string, error) {
+func (f *fakeSessionAggregateService) RemoveSessionLinks(_ context.Context, sessionID string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	siblings := make([]string, 0)
@@ -1232,7 +1177,7 @@ func (s *service) RunTick(ctx context.Context, opts TickOptions) (*api.SessionTi
 	}
 	var summaries SummaryUpdater
 	if coreStore != nil {
-		summaries = coresession.NewService(coreStore, aggStore, snapRead, coreUser, s.compRanks, s.manifestService, nil)
+		summaries = coresession.NewService(coreStore, aggStore, snapRead, coreUser, s.manifestService)
 	}
 	var compFinalizer CompFinalizer
 	if compStore != nil && compUser != nil && s.compRanks != nil {

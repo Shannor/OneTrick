@@ -37,8 +37,9 @@ type ListFilter struct {
 }
 
 type UpdateInput struct {
-	Name        string
-	Description string
+	Name           string
+	Description    string
+	HasDescription bool
 }
 
 type SessionParticipant struct {
@@ -67,13 +68,9 @@ type BackfillSessionSummariesResult struct {
 
 type Store interface {
 	Get(ctx context.Context, sessionID string) (domain.Session, error)
-	GetWithMeta(ctx context.Context, sessionID string) (domain.SessionWithMeta, error)
 	List(ctx context.Context, filter ListFilter) ([]domain.Session, error)
-	UpdateMetadata(ctx context.Context, sessionID, name, description string) error
-	Complete(ctx context.Context, sessionID string, completedAt time.Time) error
+	UpdateMetadata(ctx context.Context, sessionID string, input UpdateInput) error
 	UpdateSummary(ctx context.Context, sessionID string, summary *domain.SessionSummary, updatedAt time.Time) error
-	UpdateCompTrackingEnd(ctx context.Context, sessionID string, end domain.CompRankSnapshot, pointDelta *int) error
-	SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error
 	Delete(ctx context.Context, sessionID string) error
 }
 
@@ -87,7 +84,6 @@ type SnapshotReader interface {
 }
 
 type UserReader interface {
-	GetUser(ctx context.Context, lookupID string) (domain.User, error)
 	FindByCharacterIDs(ctx context.Context, characterIDs []string) ([]domain.User, error)
 }
 
@@ -103,6 +99,13 @@ type ManifestReader interface {
 
 type LoadoutCheckInRecorder interface {
 	SaveSessionCheckIn(ctx context.Context, userID, membershipID, characterID string, opts domain.SessionCheckInOptions) (domain.SessionCheckInResult, error)
+}
+
+type CompletionStore interface {
+	GetWithMeta(ctx context.Context, sessionID string) (domain.SessionWithMeta, error)
+	Complete(ctx context.Context, sessionID string, completedAt time.Time) error
+	UpdateCompTrackingEnd(ctx context.Context, sessionID string, end domain.CompRankSnapshot, pointDelta *int) error
+	SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error
 }
 
 type CompFinalizationStore interface {

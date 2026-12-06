@@ -76,15 +76,19 @@ func main() {
 	snapshotStore := firestoredriven.NewSnapshotStore(firestore)
 	sessionStore := firestoredriven.NewSessionStore(firestore)
 	userService := user.NewService(userStore, characterGateway, userSearchGateway)
-	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore, aggregateStore)
+	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore)
 	snapshotService := snapshot.NewService(snapshotStore, userStore, liveLoadoutGateway, aggregateStore, manifestCache)
 	sessionService := coresession.NewService(
 		sessionStore,
 		aggregateStore,
 		snapshotStore,
 		userStore,
-		compRankGateway,
 		manifestCache,
+	)
+	sessionCompletionWorkflow := coresession.NewCompletionWorkflow(
+		sessionStore,
+		userStore,
+		compRankGateway,
 		snapshotService,
 	)
 	compFinalizationWorkflow := coresession.NewCompFinalizationWorkflow(
@@ -137,6 +141,7 @@ func main() {
 		snapshotService,
 		aggregateService,
 		sessionService,
+		sessionCompletionWorkflow,
 		compFinalizationWorkflow,
 		sessionMaintenanceWorkflow,
 		sessionTicker,

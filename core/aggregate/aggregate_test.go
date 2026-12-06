@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	clog "github.com/Shannor/canonical-logger"
 )
@@ -32,7 +31,7 @@ func newMemStore() *memStore {
 }
 
 func newTestService(store *memStore) Service {
-	return NewService(store, store, store, store)
+	return NewService(store, store, store)
 }
 
 func cloneAggregate(a domain.Aggregate) domain.Aggregate {
@@ -165,7 +164,6 @@ func (m *memStore) MergeSessionActivity(
 	m.docs[aggregateID] = doc
 	return nil
 }
-
 
 func (m *memStore) DetachSession(
 	_ context.Context,
@@ -358,103 +356,6 @@ func TestGetByActivityID_NotFound(t *testing.T) {
 	_, err := svc.GetByActivityID(context.Background(), "missing")
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
-	}
-}
-
-func TestGetByIDs_SortsByCreatedAtAscending(t *testing.T) {
-	store := newMemStore()
-	t1 := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
-	t2 := t1.Add(10 * time.Minute)
-	t3 := t1.Add(20 * time.Minute)
-	store.docs["a3"] = domain.Aggregate{ID: "a3", CreatedAt: t3}
-	store.docs["a1"] = domain.Aggregate{ID: "a1", CreatedAt: t1}
-	store.docs["a2"] = domain.Aggregate{ID: "a2", CreatedAt: t2}
-
-	svc := newTestService(store)
-	got, err := svc.GetByIDs(context.Background(), []string{"a3", "a1", "a2"})
-	if err != nil {
-		t.Fatalf("GetByIDs failed: %v", err)
-	}
-	ids := []string{got[0].ID, got[1].ID, got[2].ID}
-	if !slices.Equal(ids, []string{"a1", "a2", "a3"}) {
-		t.Fatalf("expected sorted [a1 a2 a3], got %v", ids)
-	}
-}
-
-
-func TestRemoveSession(t *testing.T) {
-	store := newMemStore()
-	store.docs["orphan"] = domain.Aggregate{
-		ID:           "orphan",
-		SessionIDs:   []string{"sess-1"},
-		CharacterIDs: []string{"char-1"},
-		SnapshotLinks: map[string]domain.SnapshotLink{
-			"char-1": {CharacterID: "char-1", SessionID: "sess-1"},
-		},
-	}
-	store.docs["shared"] = domain.Aggregate{
-		ID:           "shared",
-		SessionIDs:   []string{"sess-1", "sess-2"},
-		CharacterIDs: []string{"char-1", "char-2", "char-3"},
-		SnapshotIDs:  []string{"snap-1", "snap-2"},
-		SnapshotLinks: map[string]domain.SnapshotLink{
-			"char-1": {CharacterID: "char-1", SessionID: "sess-1", SnapshotID: "snap-1"},
-			"char-2": {CharacterID: "char-2", SessionID: "sess-2", SnapshotID: "snap-2"},
-			"char-3": {CharacterID: "char-3", SessionID: "sess-1"},
-		},
-		Performance: map[string]domain.Performance{
-			"char-1": {},
-			"char-2": {},
-			"char-3": {},
-		},
-	}
-
-	svc := newTestService(store)
-	siblings, err := svc.RemoveSession(context.Background(), "sess-1")
-	if err != nil {
-		t.Fatalf("RemoveSession failed: %v", err)
-	}
-	if !slices.Equal(siblings, []string{"sess-2"}) {
-		t.Fatalf("expected surviving sibling [sess-2], got %v", siblings)
-	}
-	if _, exists := store.docs["orphan"]; exists {
-		t.Fatalf("expected orphan deleted")
-	}
-	shared := store.docs["shared"]
-	if shared.SnapshotLinks["char-1"].SessionID != "" || shared.SnapshotLinks["char-1"].SnapshotID != "snap-1" {
-		t.Fatalf("expected snapshot-backed char-1 preserved with cleared session, got %+v", shared.SnapshotLinks["char-1"])
-	}
-	if _, exists := shared.SnapshotLinks["char-3"]; exists {
-		t.Fatalf("expected unlinked char-3 removed")
-	}
-	if _, exists := shared.Performance["char-3"]; exists {
-		t.Fatalf("expected unlinked char-3 performance removed")
-	}
-}
-
-func TestStampSnapshotLinkParticipants(t *testing.T) {
-	store := newMemStore()
-	store.docs["agg-1"] = domain.Aggregate{
-		ID: "agg-1",
-		SnapshotLinks: map[string]domain.SnapshotLink{
-			"char-1": {CharacterID: "char-1", SnapshotID: "snap-1"},
-		},
-	}
-	svc := newTestService(store)
-	err := svc.StampSnapshotLinkParticipants(context.Background(), "agg-1", map[string]domain.SnapshotLinkParticipant{
-		"char-1": {
-			UserID:         "u-1",
-			DisplayName:    "Shannor#1234",
-			CharacterClass: "Hunter",
-			EmblemURL:      "https://bungie.net/emblem.jpg",
-		},
-	})
-	if err != nil {
-		t.Fatalf("StampSnapshotLinkParticipants failed: %v", err)
-	}
-	got := store.docs["agg-1"].SnapshotLinks["char-1"]
-	if got.UserID != "u-1" || got.DisplayName != "Shannor#1234" || got.CharacterClass != "Hunter" || got.EmblemURL != "https://bungie.net/emblem.jpg" {
-		t.Fatalf("unexpected stamped link: %+v", got)
 	}
 }
 

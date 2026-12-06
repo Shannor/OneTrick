@@ -515,7 +515,11 @@ func TestFirestoreEmulatorSessionStore_ListAndCRUD(t *testing.T) {
 	})
 
 	t.Run("mutations preserve wire schema and GetWithMeta decodes tick metadata", func(t *testing.T) {
-		if err := store.UpdateMetadata(ctx, s5Pending, "Ranked Grind", "Duo queue"); err != nil {
+		if err := store.UpdateMetadata(ctx, s5Pending, coresession.UpdateInput{
+			Name:           "Ranked Grind",
+			Description:    "Duo queue",
+			HasDescription: true,
+		}); err != nil {
 			t.Fatalf("UpdateMetadata failed: %v", err)
 		}
 		seenAt := base.Add(10 * time.Minute)
@@ -557,6 +561,20 @@ func TestFirestoreEmulatorSessionStore_ListAndCRUD(t *testing.T) {
 		}
 		if withMeta.Session.Summary == nil || withMeta.Session.Summary.TotalMatches != 1 {
 			t.Fatalf("summary mismatch: %+v", withMeta.Session.Summary)
+		}
+
+		if err := store.UpdateMetadata(ctx, s5Pending, coresession.UpdateInput{
+			Description:    "",
+			HasDescription: true,
+		}); err != nil {
+			t.Fatalf("UpdateMetadata clear description failed: %v", err)
+		}
+		cleared, err := store.Get(ctx, s5Pending)
+		if err != nil {
+			t.Fatalf("Get after clear description failed: %v", err)
+		}
+		if cleared.Name != "Ranked Grind" || cleared.Description != "" {
+			t.Fatalf("expected name preserved and description cleared, got %+v", cleared)
 		}
 	})
 }

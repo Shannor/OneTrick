@@ -58,6 +58,29 @@ func TestSessionStateTransitionsAndPredicates(t *testing.T) {
 		t.Fatal("expected second Complete call to be idempotent")
 	}
 
+	legacyCompleted := Session{
+		ID:     "ses-legacy",
+		Status: SessionStatusComplete,
+	}
+	legacyOut, legacyTransitioned := legacyCompleted.Complete(completedAt)
+	if legacyTransitioned {
+		t.Fatal("expected legacy completed session with nil CompletedAt not to transition again")
+	}
+	if legacyOut.Status != SessionStatusComplete || legacyOut.CompletedAt != nil {
+		t.Fatalf("expected legacy completed session to preserve nil CompletedAt and complete status, got %+v", legacyOut)
+	}
+
+	unnormalizedCompletedAt := completedAt
+	completedWithPendingStatus := Session{
+		ID:          "ses-ts-only",
+		Status:      SessionStatusPending,
+		CompletedAt: &unnormalizedCompletedAt,
+	}
+	tsOut, tsTransitioned := completedWithPendingStatus.Complete(completedAt.Add(time.Minute))
+	if tsTransitioned || tsOut.Status != SessionStatusComplete {
+		t.Fatalf("expected timestamp-completed session not to transition and normalize status, got %+v transitioned=%v", tsOut, tsTransitioned)
+	}
+
 	cutoff := 2 * time.Hour
 	if !ses.IsInactive(base.Add(cutoff), cutoff) {
 		t.Fatal("expected session at cutoff to be inactive")

@@ -208,3 +208,20 @@ func TestToAPIBackfillSessionSummariesErrors(t *testing.T) {
 		t.Fatalf("unexpected 500 payload: %+v", serverErr)
 	}
 }
+
+func TestToUpdateSessionInput(t *testing.T) {
+	omitted := ToUpdateSessionInput(api.UpdateSessionJSONRequestBody{Name: "Trials"})
+	if omitted.Name != "Trials" || omitted.Description != "" || omitted.HasDescription {
+		t.Fatalf("expected HasDescription=false when Description is nil, got %+v", omitted)
+	}
+
+	populated := ToUpdateSessionInput(api.UpdateSessionJSONRequestBody{Name: "Trials", Description: new("Flawless")})
+	if populated.Name != "Trials" || populated.Description != "Flawless" || !populated.HasDescription {
+		t.Fatalf("expected HasDescription=true with description, got %+v", populated)
+	}
+
+	cleared := ToUpdateSessionInput(api.UpdateSessionJSONRequestBody{Description: new("")})
+	if cleared.Name != "" || cleared.Description != "" || !cleared.HasDescription {
+		t.Fatalf("expected HasDescription=true with empty description, got %+v", cleared)
+	}
+}

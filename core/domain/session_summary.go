@@ -449,6 +449,12 @@ func ApplyParticipantPatches(agg Aggregate, patches map[string]SnapshotLinkParti
 	return agg
 }
 
+func SortAggregatesChronological(aggs []Aggregate) {
+	slices.SortFunc(aggs, func(a, b Aggregate) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
+	})
+}
+
 func CollectSessionAggregates(aggIDs []string, aggsByID map[string]Aggregate) []Aggregate {
 	if len(aggIDs) == 0 {
 		return nil
@@ -464,9 +470,7 @@ func CollectSessionAggregates(aggIDs []string, aggsByID map[string]Aggregate) []
 			out = append(out, agg)
 		}
 	}
-	slices.SortFunc(out, func(a, b Aggregate) int {
-		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
-	})
+	SortAggregatesChronological(out)
 	return out
 }
 

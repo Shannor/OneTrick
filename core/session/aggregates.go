@@ -39,6 +39,7 @@ func (s *service) GetSessionAggregates(ctx context.Context, sessionID string) (S
 	if err != nil {
 		return SessionAggregatesResult{}, err
 	}
+	domain.SortAggregatesChronological(aggregates)
 
 	snapshotIDs := set.NewOrdered[string]()
 	companionChars := set.NewOrdered[string]()

@@ -32,7 +32,6 @@ type AggregateStore struct {
 var (
 	_ coreaggregate.Reader                  = (*AggregateStore)(nil)
 	_ coreaggregate.ActivityWriter          = (*AggregateStore)(nil)
-	_ coreaggregate.LinkMutator             = (*AggregateStore)(nil)
 	_ coreaggregate.BackfillStore           = (*AggregateStore)(nil)
 	_ coreactivity.AggregateReader          = (*AggregateStore)(nil)
 	_ coresnapshot.AggregateLinkUpdater     = (*AggregateStore)(nil)

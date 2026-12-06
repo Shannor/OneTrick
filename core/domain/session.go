@@ -154,7 +154,8 @@ func (s Session) IsCompleted() bool {
 func (s Session) Complete(completedAt time.Time) (Session, bool) {
 	out := s
 	out.AggregateIDs = s.NormalizedAggregateIDs()
-	if s.CompletedAt != nil {
+	if s.IsCompleted() {
+		out.Status = SessionStatusComplete
 		return out, false
 	}
 	ts := completedAt

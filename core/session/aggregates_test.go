@@ -97,7 +97,7 @@ func TestService_GetSessionAggregates(t *testing.T) {
 
 		users := &fakeUserReader{}
 		snaps := &fakeSnapshotReader{}
-		svc := NewService(store, aggStore, snaps, users, nil, nil, nil)
+		svc := NewService(store, aggStore, snaps, users, nil)
 
 		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-A")
 		if err != nil {
@@ -176,7 +176,7 @@ func TestService_GetSessionAggregates(t *testing.T) {
 			},
 		}
 		snaps := &fakeSnapshotReader{}
-		svc := NewService(store, aggStore, snaps, users, nil, nil, nil)
+		svc := NewService(store, aggStore, snaps, users, nil)
 
 		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-A")
 		if err != nil {
@@ -222,7 +222,7 @@ func TestService_GetSessionAggregates(t *testing.T) {
 		}
 		snaps := &fakeSnapshotReader{}
 		users := &fakeUserReader{}
-		svc := NewService(store, aggStore, snaps, users, nil, nil, nil)
+		svc := NewService(store, aggStore, snaps, users, nil)
 
 		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-1")
 		if err != nil {
@@ -236,12 +236,42 @@ func TestService_GetSessionAggregates(t *testing.T) {
 		}
 	})
 
+	t.Run("sorts returned aggregates ascending by CreatedAt with ID tie-breaker", func(t *testing.T) {
+		store := newFakeSessionStore()
+		store.docs["ses-order"] = domain.Session{
+			ID:           "ses-order",
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			AggregateIDs: []string{"agg-3", "agg-1b", "agg-1a", "agg-2"},
+		}
+		aggStore := newFakeAggregateStore()
+		aggStore.seed(domain.Aggregate{ID: "agg-3", CreatedAt: now.Add(-10 * time.Minute)})
+		aggStore.seed(domain.Aggregate{ID: "agg-1b", CreatedAt: now.Add(-30 * time.Minute)})
+		aggStore.seed(domain.Aggregate{ID: "agg-1a", CreatedAt: now.Add(-30 * time.Minute)})
+		aggStore.seed(domain.Aggregate{ID: "agg-2", CreatedAt: now.Add(-20 * time.Minute)})
+
+		svc := NewService(store, aggStore, &fakeSnapshotReader{}, &fakeUserReader{}, nil)
+		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-order")
+		if err != nil {
+			t.Fatalf("GetSessionAggregates failed: %v", err)
+		}
+		wantOrder := []string{"agg-1a", "agg-1b", "agg-2", "agg-3"}
+		if len(res.Aggregates) != len(wantOrder) {
+			t.Fatalf("expected %d aggregates, got %d", len(wantOrder), len(res.Aggregates))
+		}
+		for i, wantID := range wantOrder {
+			if res.Aggregates[i].ID != wantID {
+				t.Fatalf("position %d: expected %s, got %s", i, wantID, res.Aggregates[i].ID)
+			}
+		}
+	})
+
 	t.Run("empty session returns non-nil empty collections with zero downstream reads", func(t *testing.T) {
 		store := newFakeSessionStore()
 		store.docs["ses-empty"] = domain.Session{ID: "ses-empty", UserID: "user-1", CharacterID: "char-1"}
 		aggStore := newFakeAggregateStore()
 		snaps := &fakeSnapshotReader{}
-		svc := NewService(store, aggStore, snaps, &fakeUserReader{}, nil, nil, nil)
+		svc := NewService(store, aggStore, snaps, &fakeUserReader{}, nil)
 
 		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-empty")
 		if err != nil {
@@ -281,7 +311,7 @@ func TestService_GetSessionAggregates(t *testing.T) {
 				"char-B":            makeCompanionPerf(0, 17, 12345, "12345"),
 			},
 		})
-		svc := NewService(store, aggStore, &fakeSnapshotReader{}, &fakeUserReader{}, nil, nil, nil)
+		svc := NewService(store, aggStore, &fakeSnapshotReader{}, &fakeUserReader{}, nil)
 
 		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-legacy")
 		if err != nil {
@@ -296,7 +326,7 @@ func TestService_GetSessionAggregates(t *testing.T) {
 	})
 
 	t.Run("missing session returns ErrNotFound", func(t *testing.T) {
-		svc := NewService(newFakeSessionStore(), newFakeAggregateStore(), &fakeSnapshotReader{}, &fakeUserReader{}, nil, nil, nil)
+		svc := NewService(newFakeSessionStore(), newFakeAggregateStore(), &fakeSnapshotReader{}, &fakeUserReader{}, nil)
 		_, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "missing-id")
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("expected ErrNotFound, got %v", err)

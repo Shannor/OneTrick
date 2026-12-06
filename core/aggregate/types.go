@@ -16,9 +16,7 @@ type BackfillResult struct {
 type Reader interface {
 	GetByActivityID(ctx context.Context, activityID string) (domain.Aggregate, bool, error)
 	GetByActivityIDs(ctx context.Context, activityIDs []string) ([]domain.Aggregate, error)
-	ListByIDs(ctx context.Context, ids []string) ([]domain.Aggregate, error)
 	ListAll(ctx context.Context) ([]domain.Aggregate, error)
-	ListBySessionID(ctx context.Context, sessionID string) ([]domain.Aggregate, error)
 	ListBySnapshotID(ctx context.Context, snapshotID string, gameMode string) ([]domain.Aggregate, error)
 }
 
@@ -33,17 +31,6 @@ type ActivityWriter interface {
 		sessionIDs, snapshotIDs, characterIDs []string,
 		estimatedGameMode string,
 	) error
-}
-
-type LinkMutator interface {
-	DetachSession(
-		ctx context.Context,
-		aggregateID string,
-		sessionID string,
-		clearSessionCharIDs, removeCharIDs []string,
-	) error
-	StampSnapshotLinkParticipants(ctx context.Context, aggregateID string, participants map[string]domain.SnapshotLinkParticipant) error
-	Delete(ctx context.Context, aggregateID string) error
 }
 
 type BackfillStore interface {

@@ -35,6 +35,7 @@ type Server struct {
 	SnapshotService            snapshot.Service
 	AggregateService           aggregate.Service
 	SessionService             coresession.Service
+	SessionCompletionWorkflow  coresession.CompletionWorkflow
 	CompFinalizationWorkflow   coresession.CompFinalizationWorkflow
 	SessionMaintenanceWorkflow coresession.MaintenanceWorkflow
 	SessionTicker              legacysession.Ticker
@@ -51,6 +52,7 @@ func NewServer(
 	snapshotService snapshot.Service,
 	aggregateService aggregate.Service,
 	sessionService coresession.Service,
+	sessionCompletionWorkflow coresession.CompletionWorkflow,
 	compFinalizationWorkflow coresession.CompFinalizationWorkflow,
 	sessionMaintenanceWorkflow coresession.MaintenanceWorkflow,
 	sessionTicker legacysession.Ticker,
@@ -66,6 +68,7 @@ func NewServer(
 		SnapshotService:            snapshotService,
 		AggregateService:           aggregateService,
 		SessionService:             sessionService,
+		SessionCompletionWorkflow:  sessionCompletionWorkflow,
 		CompFinalizationWorkflow:   compFinalizationWorkflow,
 		SessionMaintenanceWorkflow: sessionMaintenanceWorkflow,
 		SessionTicker:              sessionTicker,
@@ -426,7 +429,7 @@ func (s Server) CompleteSession(ctx context.Context, request api.CompleteSession
 	}
 	clog.WithGroupField(ctx, "request", "sessionId", request.SessionId)
 	if request.Body != nil && request.Body.CompletedAt != nil {
-		ses, err := s.SessionService.Complete(ctx, request.SessionId)
+		ses, err := s.SessionCompletionWorkflow.Complete(ctx, request.SessionId)
 		if err != nil {
 			return nil, err
 		}
@@ -489,15 +492,11 @@ func (s Server) RunSessionTick(ctx context.Context, request api.RunSessionTickRe
 
 func (s Server) UpdateSession(ctx context.Context, request api.UpdateSessionRequestObject) (api.UpdateSessionResponseObject, error) {
 	clog.WithGroupField(ctx, "request", "sessionId", request.SessionID)
-	description := ""
-	if request.Body.Description != nil {
-		description = *request.Body.Description
+	if request.Body == nil {
+		return nil, fmt.Errorf("%w: body cannot be empty", coresession.ErrInvalidRequest)
 	}
 
-	ses, err := s.SessionService.Update(ctx, request.SessionID, coresession.UpdateInput{
-		Name:        request.Body.Name,
-		Description: description,
-	})
+	ses, err := s.SessionService.Update(ctx, request.SessionID, httpadapter.ToUpdateSessionInput(*request.Body))
 	if err != nil {
 		return nil, err
 	}

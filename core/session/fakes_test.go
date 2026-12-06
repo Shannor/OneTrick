@@ -168,7 +168,7 @@ func (f *fakeSessionStore) ListCompletedInWindow(_ context.Context, since, until
 	return out, nil
 }
 
-func (f *fakeSessionStore) UpdateMetadata(_ context.Context, sessionID, name, description string) error {
+func (f *fakeSessionStore) UpdateMetadata(_ context.Context, sessionID string, input UpdateInput) error {
 	if f.updateMetadataErr != nil {
 		return f.updateMetadataErr
 	}
@@ -179,11 +179,11 @@ func (f *fakeSessionStore) UpdateMetadata(_ context.Context, sessionID, name, de
 		return ErrNotFound
 	}
 	f.writes.Add(1)
-	if name != "" {
-		s.Name = name
+	if input.Name != "" {
+		s.Name = input.Name
 	}
-	if description != "" {
-		s.Description = description
+	if input.HasDescription {
+		s.Description = input.Description
 	}
 	f.docs[sessionID] = s
 	return nil

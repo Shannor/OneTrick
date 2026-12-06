@@ -25,7 +25,7 @@ func TestService_GetUpdateDelete(t *testing.T) {
 			Status:      domain.SessionStatusPending,
 			StartedAt:   now,
 		}
-		svc := NewService(store, nil, nil, nil, nil, nil, nil)
+		svc := NewService(store, nil, nil, nil, nil)
 
 		got, err := svc.Get(clog.NewContext(context.Background()), "ses-1")
 		if err != nil {
@@ -41,7 +41,7 @@ func TestService_GetUpdateDelete(t *testing.T) {
 		}
 	})
 
-	t.Run("Update persists non-empty metadata and returns refreshed session", func(t *testing.T) {
+	t.Run("Update persists metadata, supports clearing description, and skips empty updates", func(t *testing.T) {
 		store := newFakeSessionStore()
 		store.docs["ses-1"] = domain.Session{
 			ID:          "ses-1",
@@ -52,11 +52,12 @@ func TestService_GetUpdateDelete(t *testing.T) {
 			Status:      domain.SessionStatusPending,
 			StartedAt:   now,
 		}
-		svc := NewService(store, nil, nil, nil, nil, nil, nil)
+		svc := NewService(store, nil, nil, nil, nil)
 
 		updated, err := svc.Update(clog.NewContext(context.Background()), "ses-1", UpdateInput{
-			Name:        "New Name",
-			Description: "New Desc",
+			Name:           "New Name",
+			Description:    "New Desc",
+			HasDescription: true,
 		})
 		if err != nil {
 			t.Fatalf("Update failed: %v", err)
@@ -68,18 +69,52 @@ func TestService_GetUpdateDelete(t *testing.T) {
 			t.Fatalf("expected 1 write, got %d", store.writes.Load())
 		}
 
+		// Updating only name without HasDescription preserves existing description.
+		renamed, err := svc.Update(clog.NewContext(context.Background()), "ses-1", UpdateInput{
+			Name: "Renamed",
+		})
+		if err != nil {
+			t.Fatalf("name-only Update failed: %v", err)
+		}
+		if renamed.Name != "Renamed" || renamed.Description != "New Desc" {
+			t.Fatalf("expected description preserved when HasDescription=false, got %+v", renamed)
+		}
+		if store.writes.Load() != 2 {
+			t.Fatalf("expected 2 writes, got %d", store.writes.Load())
+		}
+
+		// Explicitly passing empty description clears it.
+		cleared, err := svc.Update(clog.NewContext(context.Background()), "ses-1", UpdateInput{
+			Description:    "",
+			HasDescription: true,
+		})
+		if err != nil {
+			t.Fatalf("clear-description Update failed: %v", err)
+		}
+		if cleared.Name != "Renamed" || cleared.Description != "" {
+			t.Fatalf("expected description cleared, got %+v", cleared)
+		}
+		if store.writes.Load() != 3 {
+			t.Fatalf("expected 3 writes, got %d", store.writes.Load())
+		}
+
 		// Empty update skips write and still returns current session.
 		same, err := svc.Update(clog.NewContext(context.Background()), "ses-1", UpdateInput{})
 		if err != nil {
 			t.Fatalf("empty Update failed: %v", err)
 		}
-		if same.Name != "New Name" || store.writes.Load() != 1 {
+		if same.Name != "Renamed" || store.writes.Load() != 3 {
 			t.Fatalf("expected no write on empty Update, writes=%d got=%+v", store.writes.Load(), same)
 		}
 	})
 
-	t.Run("Delete enforces ownership, detaches aggregates, and refreshes surviving sibling summaries", func(t *testing.T) {
+	t.Run("Delete enforces ownership, fails closed on blank userID, detaches aggregates, and refreshes surviving sibling summaries", func(t *testing.T) {
 		store := newFakeSessionStore()
+		store.docs["ses-orphan"] = domain.Session{
+			ID:     "ses-orphan",
+			UserID: "",
+			Status: domain.SessionStatusPending,
+		}
 		store.docs["ses-A"] = domain.Session{
 			ID:           "ses-A",
 			UserID:       "user-A",
@@ -123,7 +158,19 @@ func TestService_GetUpdateDelete(t *testing.T) {
 			},
 		})
 
-		svc := NewService(store, aggStore, nil, nil, nil, nil, nil)
+		svc := NewService(store, aggStore, nil, nil, nil)
+
+		for _, blankUser := range []string{"", "   "} {
+			if err := svc.Delete(clog.NewContext(context.Background()), "ses-orphan", blankUser); !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("expected ErrUnauthorized for blank userID %q, got %v", blankUser, err)
+			}
+		}
+		if store.getCalls.Load() != 0 {
+			t.Fatalf("expected 0 store Get calls when userID is blank, got %d", store.getCalls.Load())
+		}
+		if _, exists := store.docs["ses-orphan"]; !exists {
+			t.Fatal("expected malformed ses-orphan not to be deleted by blank userID")
+		}
 
 		if err := svc.Delete(clog.NewContext(context.Background()), "ses-A", "user-other"); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("expected ErrUnauthorized for non-owner, got %v", err)
@@ -183,7 +230,7 @@ func TestService_GetAllPaginationAndSorting(t *testing.T) {
 		Status:      domain.SessionStatusComplete,
 	}
 
-	svc := NewService(store, nil, nil, nil, nil, nil, nil)
+	svc := NewService(store, nil, nil, nil, nil)
 
 	t.Run("pushes default limit=10 and clamped offset=0 when limit<=0 and offset<0", func(t *testing.T) {
 		got, err := svc.GetAll(clog.NewContext(context.Background()), ListFilter{
@@ -263,7 +310,7 @@ func TestService_GetAllPaginationAndSorting(t *testing.T) {
 	})
 }
 
-func TestService_CompleteAsyncFinalization(t *testing.T) {
+func TestCompletionWorkflow_CompleteAsyncFinalization(t *testing.T) {
 	t0 := time.Date(2026, 11, 23, 7, 0, 0, 0, time.UTC)
 
 	t.Run("completes immediately, runs check-in and comp concurrently with one user read, and skips on idempotent retry", func(t *testing.T) {
@@ -342,20 +389,14 @@ func TestService_CompleteAsyncFinalization(t *testing.T) {
 			},
 		}
 
-		svc := &service{
-			store:                 store,
-			users:                 users,
-			loadoutCheckIn:        checkIns,
-			compRanks:             compRanks,
-			inFlightFinalizations: &sync.Map{},
-			onFinalizeDone: func(bgCtx context.Context, _ error) {
-				finalizeDone <- bgCtx
-			},
+		wf := NewCompletionWorkflow(store, users, compRanks, checkIns).(*completionWorkflow)
+		wf.onFinalizeDone = func(bgCtx context.Context, _ error) {
+			finalizeDone <- bgCtx
 		}
 
 		beforeComplete := time.Now()
 		parentCtx, cancelParent := context.WithCancel(clog.NewContext(context.Background()))
-		completed, err := svc.Complete(parentCtx, "ses-1")
+		completed, err := wf.Complete(parentCtx, "ses-1")
 		if err != nil {
 			t.Fatalf("Complete failed: %v", err)
 		}
@@ -428,7 +469,7 @@ func TestService_CompleteAsyncFinalization(t *testing.T) {
 		}
 
 		secondCtx := clog.NewContext(context.Background())
-		secondSes, err := svc.Complete(secondCtx, "ses-1")
+		secondSes, err := wf.Complete(secondCtx, "ses-1")
 		if err != nil {
 			t.Fatalf("second Complete failed: %v", err)
 		}
@@ -440,6 +481,35 @@ func TestService_CompleteAsyncFinalization(t *testing.T) {
 		}
 		if checkIns.calls.Load() != 1 || compRanks.calls.Load() != 1 || users.getUserCalls.Load() != 1 {
 			t.Fatalf("expected no additional external calls on idempotent retry")
+		}
+	})
+
+	t.Run("legacy completed session without completedAt does not re-complete or schedule loadout check-in", func(t *testing.T) {
+		store := newFakeSessionStore()
+		store.docs["ses-legacy-done"] = domain.Session{
+			ID:          "ses-legacy-done",
+			UserID:      "user-1",
+			CharacterID: "char-1",
+			StartedAt:   t0.Add(-20 * time.Minute),
+			Status:      domain.SessionStatusComplete,
+		}
+		checkIns := &fakeLoadoutCheckInRecorder{}
+		users := &fakeUserReader{}
+		wf := NewCompletionWorkflow(store, users, nil, checkIns)
+
+		ctx := clog.NewContext(context.Background())
+		got, err := wf.Complete(ctx, "ses-legacy-done")
+		if err != nil {
+			t.Fatalf("Complete failed: %v", err)
+		}
+		if got.Status != domain.SessionStatusComplete || got.CompletedAt != nil {
+			t.Fatalf("expected legacy completed session unchanged, got %+v", got)
+		}
+		if store.writes.Load() != 0 || checkIns.calls.Load() != 0 {
+			t.Fatalf("expected 0 writes and 0 check-in calls, got writes=%d checkIns=%d", store.writes.Load(), checkIns.calls.Load())
+		}
+		if async, ok := findBoolAttr(clog.BagFromContext(ctx).Attrs(), "finalizationAsync"); !ok || async {
+			t.Fatalf("expected finalizationAsync=false, got %v (found=%v)", async, ok)
 		}
 	})
 }
@@ -462,7 +532,7 @@ func TestService_ComputeSessionSummary(t *testing.T) {
 		},
 	}
 
-	svc := NewService(nil, aggStore, nil, nil, nil, manifests, nil)
+	svc := NewService(nil, aggStore, nil, nil, manifests)
 
 	t.Run("empty session returns zeroed summary", func(t *testing.T) {
 		sum, err := svc.ComputeSessionSummary(context.Background(), domain.Session{ID: "ses-empty"})
@@ -556,6 +626,61 @@ func TestService_ComputeSessionSummary(t *testing.T) {
 		}
 		if sum.TopWeapons[2].Name != "Igneous Hammer" || sum.TopWeapons[2].Kills != 9 || sum.TopWeapons[2].Icon != "https://cdn.example.com/igneous.png" {
 			t.Fatalf("unexpected top[2]: %+v", sum.TopWeapons[2])
+		}
+	})
+
+	t.Run("out-of-order AggregateIDs still yield chronological ModesPlayed matching backfill order", func(t *testing.T) {
+		base := time.Date(2026, 6, 1, 20, 0, 0, 0, time.UTC)
+		localStore := newFakeAggregateStore()
+		a1 := domain.Aggregate{
+			ID:              "agg-first",
+			CreatedAt:       base,
+			SessionIDs:      []string{"ses-chrono"},
+			ActivityDetails: domain.ActivityInfo{InstanceID: "act-1", Mode: "Control"},
+			Performance:     map[string]domain.Performance{"char-1": makeCompanionPerf(0, 17, 0, "")},
+		}
+		a2 := domain.Aggregate{
+			ID:              "agg-second",
+			CreatedAt:       base.Add(10 * time.Minute),
+			SessionIDs:      []string{"ses-chrono"},
+			ActivityDetails: domain.ActivityInfo{InstanceID: "act-2", Mode: "Rumble"},
+			Performance:     map[string]domain.Performance{"char-1": makeCompanionPerf(1, 17, 0, "")},
+		}
+		a3 := domain.Aggregate{
+			ID:              "agg-third",
+			CreatedAt:       base.Add(20 * time.Minute),
+			SessionIDs:      []string{"ses-chrono"},
+			ActivityDetails: domain.ActivityInfo{InstanceID: "act-3", Mode: "Clash"},
+			Performance:     map[string]domain.Performance{"char-1": makeCompanionPerf(0, 17, 0, "")},
+		}
+		localStore.seed(a3)
+		localStore.seed(a1)
+		localStore.seed(a2)
+
+		ses := domain.Session{
+			ID:           "ses-chrono",
+			CharacterID:  "char-1",
+			AggregateIDs: []string{"agg-third", "agg-first", "agg-second"},
+		}
+		localSvc := NewService(nil, localStore, nil, nil, manifests)
+		liveSum, err := localSvc.ComputeSessionSummary(context.Background(), ses)
+		if err != nil {
+			t.Fatalf("ComputeSessionSummary failed: %v", err)
+		}
+		if !slices.Equal(liveSum.ModesPlayed, []string{"Control", "Rumble", "Clash"}) {
+			t.Fatalf("expected chronological ModesPlayed [Control Rumble Clash], got %v", liveSum.ModesPlayed)
+		}
+
+		collected := domain.CollectSessionAggregates(ses.AggregateIDs, map[string]domain.Aggregate{
+			a3.ID: a3,
+			a1.ID: a1,
+			a2.ID: a2,
+		})
+		backfillSum := domain.PrepareSessionSummary(ses, collected).Build(domain.SessionSummaryLookups{
+			ItemDefs: manifests.items,
+		})
+		if !domain.SessionSummariesEqual(&liveSum, &backfillSum) {
+			t.Fatalf("expected live summary to match backfill summary:\nlive=%+v\nbackfill=%+v", liveSum, backfillSum)
 		}
 	})
 
@@ -688,7 +813,7 @@ func TestService_ComputeSessionSummary_Companions(t *testing.T) {
 			},
 		})
 
-		svc := NewService(nil, aggStore, nil, users, nil, &fakeManifestReader{}, nil)
+		svc := NewService(nil, aggStore, nil, users, &fakeManifestReader{})
 		summary, err := svc.ComputeSessionSummary(clog.NewContext(context.Background()), domain.Session{
 			ID:           "ses-A",
 			UserID:       "user-A",
@@ -752,7 +877,7 @@ func TestService_ComputeSessionSummary_Companions(t *testing.T) {
 			},
 		})
 
-		svc := NewService(nil, aggStore, nil, users, nil, &fakeManifestReader{}, nil)
+		svc := NewService(nil, aggStore, nil, users, &fakeManifestReader{})
 		summary, err := svc.ComputeSessionSummary(clog.NewContext(context.Background()), domain.Session{
 			ID:           "ses-A",
 			UserID:       "user-A",

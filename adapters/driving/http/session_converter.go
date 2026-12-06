@@ -44,6 +44,17 @@ func ToAPISessions(sessions []domain.Session) []api.Session {
 	return out
 }
 
+func ToUpdateSessionInput(body api.UpdateSessionJSONRequestBody) coresession.UpdateInput {
+	input := coresession.UpdateInput{
+		Name: body.Name,
+	}
+	if body.Description != nil {
+		input.Description = *body.Description
+		input.HasDescription = true
+	}
+	return input
+}
+
 func toAPIAuditField(a *domain.AuditField) *api.AuditField {
 	if a == nil {
 		return nil

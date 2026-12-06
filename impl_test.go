@@ -2794,6 +2794,7 @@ func TestStartSessionAndStartUserSessionFireteamGuard(t *testing.T) {
 
 type mockSessionCompleteService struct {
 	coresession.Service
+	coresession.CompletionWorkflow
 	completeCalls       atomic.Int32
 	getCalls            atomic.Int32
 	updateCalls         atomic.Int32
@@ -2879,7 +2880,7 @@ func TestCompleteSessionHandler(t *testing.T) {
 				AggregateIDs: []string{},
 			},
 		}
-		server := Server{SessionService: sesMock}
+		server := Server{SessionService: sesMock, SessionCompletionWorkflow: sesMock}
 		ctx := clog.NewContext(context.Background())
 
 		resp, err := server.CompleteSession(ctx, api.CompleteSessionRequestObject{
@@ -2915,7 +2916,7 @@ func TestCompleteSessionHandler(t *testing.T) {
 
 	t.Run("falls back to Get without calling Complete when completedAt is nil", func(t *testing.T) {
 		sesMock := &mockSessionCompleteService{}
-		server := Server{SessionService: sesMock}
+		server := Server{SessionService: sesMock, SessionCompletionWorkflow: sesMock}
 
 		resp, err := server.CompleteSession(clog.NewContext(context.Background()), api.CompleteSessionRequestObject{
 			SessionId: "ses-73",
@@ -2941,7 +2942,7 @@ func TestCompleteSessionHandler(t *testing.T) {
 		sesMock := &mockSessionCompleteService{
 			completeErr: errors.New("firestore unavailable"),
 		}
-		server := Server{SessionService: sesMock}
+		server := Server{SessionService: sesMock, SessionCompletionWorkflow: sesMock}
 
 		_, err := server.CompleteSession(clog.NewContext(context.Background()), api.CompleteSessionRequestObject{
 			SessionId: "ses-73",
@@ -2984,11 +2985,46 @@ func TestUpdateAndDeleteSessionHandlers(t *testing.T) {
 		if sesMock.getCalls.Load() != 0 {
 			t.Fatalf("expected 0 redundant Get calls, got %d", sesMock.getCalls.Load())
 		}
-		if sesMock.capturedUpdateID != "ses-99" || sesMock.capturedUpdateInput.Name != "Trials Card" || sesMock.capturedUpdateInput.Description != "Flawless run" {
+		if sesMock.capturedUpdateID != "ses-99" || sesMock.capturedUpdateInput.Name != "Trials Card" || sesMock.capturedUpdateInput.Description != "Flawless run" || !sesMock.capturedUpdateInput.HasDescription {
 			t.Fatalf("unexpected Update capture: id=%q input=%+v", sesMock.capturedUpdateID, sesMock.capturedUpdateInput)
 		}
 		if okResp.ID != "ses-99" || okResp.Name == nil || *okResp.Name != "Trials Card" || okResp.Description == nil || *okResp.Description != "Flawless run" {
 			t.Fatalf("unexpected UpdateSession response: %+v", okResp)
+		}
+	})
+
+	t.Run("UpdateSession guards nil body and preserves explicit empty vs omitted description", func(t *testing.T) {
+		sesMock := &mockSessionCompleteService{}
+		server := Server{SessionService: sesMock}
+
+		if _, err := server.UpdateSession(clog.NewContext(context.Background()), api.UpdateSessionRequestObject{
+			SessionID: "ses-99",
+			Body:      nil,
+		}); !errors.Is(err, coresession.ErrInvalidRequest) {
+			t.Fatalf("expected ErrInvalidRequest on nil body, got %v", err)
+		}
+		if sesMock.updateCalls.Load() != 0 {
+			t.Fatalf("expected 0 Update calls on nil body, got %d", sesMock.updateCalls.Load())
+		}
+
+		if _, err := server.UpdateSession(clog.NewContext(context.Background()), api.UpdateSessionRequestObject{
+			SessionID: "ses-99",
+			Body:      &api.UpdateSessionJSONRequestBody{Description: new("")},
+		}); err != nil {
+			t.Fatalf("UpdateSession clear description failed: %v", err)
+		}
+		if !sesMock.capturedUpdateInput.HasDescription || sesMock.capturedUpdateInput.Description != "" {
+			t.Fatalf("expected HasDescription=true with empty Description, got %+v", sesMock.capturedUpdateInput)
+		}
+
+		if _, err := server.UpdateSession(clog.NewContext(context.Background()), api.UpdateSessionRequestObject{
+			SessionID: "ses-99",
+			Body:      &api.UpdateSessionJSONRequestBody{Name: "Name Only"},
+		}); err != nil {
+			t.Fatalf("UpdateSession name-only failed: %v", err)
+		}
+		if sesMock.capturedUpdateInput.HasDescription || sesMock.capturedUpdateInput.Name != "Name Only" {
+			t.Fatalf("expected HasDescription=false when Description is nil, got %+v", sesMock.capturedUpdateInput)
 		}
 	})
 

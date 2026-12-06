@@ -28,6 +28,7 @@ type SessionStore struct {
 var (
 	_ corefireteam.SessionStore         = (*SessionStore)(nil)
 	_ coresession.Store                 = (*SessionStore)(nil)
+	_ coresession.CompletionStore       = (*SessionStore)(nil)
 	_ coresession.CompFinalizationStore = (*SessionStore)(nil)
 	_ coresession.MaintenanceStore      = (*SessionStore)(nil)
 )
@@ -371,22 +372,29 @@ func (s *SessionStore) CreateSessionsIfInactive(
 	return results, nil
 }
 
-func (s *SessionStore) UpdateMetadata(ctx context.Context, sessionID, name, description string) error {
+func (s *SessionStore) UpdateMetadata(ctx context.Context, sessionID string, input coresession.UpdateInput) error {
 	if s.db == nil || sessionID == "" {
 		return domain.ErrSessionNotFound
 	}
 	updates := make([]firestore.Update, 0, 2)
-	if name != "" {
+	if input.Name != "" {
 		updates = append(updates, firestore.Update{
 			Path:  "name",
-			Value: name,
+			Value: input.Name,
 		})
 	}
-	if description != "" {
-		updates = append(updates, firestore.Update{
-			Path:  "description",
-			Value: description,
-		})
+	if input.HasDescription {
+		if input.Description == "" {
+			updates = append(updates, firestore.Update{
+				Path:  "description",
+				Value: firestore.Delete,
+			})
+		} else {
+			updates = append(updates, firestore.Update{
+				Path:  "description",
+				Value: input.Description,
+			})
+		}
 	}
 	if len(updates) == 0 {
 		return nil
