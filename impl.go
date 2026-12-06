@@ -12,10 +12,11 @@ import (
 	"oneTrick/core/auth"
 	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
+	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/user"
-	"oneTrick/services/session"
+	legacysession "oneTrick/services/session"
 	"oneTrick/services/stats"
 	"oneTrick/utils"
 	"slices"
@@ -29,16 +30,20 @@ import (
 var _ api.StrictServerInterface = (*Server)(nil)
 
 type Server struct {
-	AuthWorkflow     auth.LoginWorkflow
-	UserService      user.Service
-	SnapshotService  snapshot.Service
-	AggregateService aggregate.Service
-	SessionService   session.Service
-	FireteamService  fireteam.Service
-	StatsService     stats.Service
-	TelemetryService telemetry.Service
-	ActivityService  activity.Service
-	InternalAPIKey   string
+	AuthWorkflow               auth.LoginWorkflow
+	UserService                user.Service
+	SnapshotService            snapshot.Service
+	AggregateService           aggregate.Service
+	SessionService             coresession.Service
+	SessionCompletionWorkflow  coresession.CompletionWorkflow
+	CompFinalizationWorkflow   coresession.CompFinalizationWorkflow
+	SessionMaintenanceWorkflow coresession.MaintenanceWorkflow
+	SessionTicker              legacysession.Ticker
+	FireteamService            fireteam.Service
+	StatsService               stats.Service
+	TelemetryService           telemetry.Service
+	ActivityService            activity.Service
+	InternalAPIKey             string
 }
 
 func NewServer(
@@ -46,7 +51,11 @@ func NewServer(
 	userService user.Service,
 	snapshotService snapshot.Service,
 	aggregateService aggregate.Service,
-	sessionService session.Service,
+	sessionService coresession.Service,
+	sessionCompletionWorkflow coresession.CompletionWorkflow,
+	compFinalizationWorkflow coresession.CompFinalizationWorkflow,
+	sessionMaintenanceWorkflow coresession.MaintenanceWorkflow,
+	sessionTicker legacysession.Ticker,
 	fireteamService fireteam.Service,
 	statsService stats.Service,
 	telemetrySvc telemetry.Service,
@@ -54,16 +63,20 @@ func NewServer(
 	internalAPIKey string,
 ) Server {
 	return Server{
-		AuthWorkflow:     authWorkflow,
-		UserService:      userService,
-		SnapshotService:  snapshotService,
-		AggregateService: aggregateService,
-		SessionService:   sessionService,
-		FireteamService:  fireteamService,
-		StatsService:     statsService,
-		TelemetryService: telemetrySvc,
-		ActivityService:  activitySvc,
-		InternalAPIKey:   internalAPIKey,
+		AuthWorkflow:               authWorkflow,
+		UserService:                userService,
+		SnapshotService:            snapshotService,
+		AggregateService:           aggregateService,
+		SessionService:             sessionService,
+		SessionCompletionWorkflow:  sessionCompletionWorkflow,
+		CompFinalizationWorkflow:   compFinalizationWorkflow,
+		SessionMaintenanceWorkflow: sessionMaintenanceWorkflow,
+		SessionTicker:              sessionTicker,
+		FireteamService:            fireteamService,
+		StatsService:               statsService,
+		TelemetryService:           telemetrySvc,
+		ActivityService:            activitySvc,
+		InternalAPIKey:             internalAPIKey,
 	}
 }
 
@@ -71,15 +84,8 @@ func (s Server) DeleteSession(ctx context.Context, request api.DeleteSessionRequ
 	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
 	clog.WithGroupField(ctx, "request", "sessionId", request.SessionID)
 
-	err := s.SessionService.Delete(ctx, request.SessionID, request.Params.XUserID)
-	if err != nil {
-		if errors.Is(err, session.ErrNotFound) {
-			return api.DeleteSession404JSONResponse{Message: "session not found"}, nil
-		}
-		if errors.Is(err, session.ErrUnauthorized) {
-			return api.DeleteSession401JSONResponse{Message: "unauthorized"}, nil
-		}
-		return api.DeleteSession500JSONResponse{Message: err.Error()}, nil
+	if err := s.SessionService.Delete(ctx, request.SessionID, request.Params.XUserID); err != nil {
+		return httpadapter.ToAPIDeleteSessionError(err), nil
 	}
 	return api.DeleteSession204Response{}, nil
 }
@@ -202,22 +208,20 @@ func (s Server) GetUserSessions(ctx context.Context, request api.GetUserSessions
 		"page":        request.Params.Page,
 		"offset":      offset,
 	})
-	var charID *string
-	if request.Params.CharacterID != "" {
-		charID = &request.Params.CharacterID
+	filter := coresession.ListFilter{
+		UserID:      request.UserID,
+		CharacterID: request.Params.CharacterID,
+		Limit:       int(request.Params.Count),
+		Offset:      offset,
 	}
-	result, err := s.SessionService.GetAll(
-		ctx,
-		&request.UserID,
-		charID,
-		(*api.SessionStatus)(request.Params.Status),
-		int(request.Params.Count),
-		offset,
-	)
+	if request.Params.Status != nil {
+		filter.Status = domain.SessionStatus(*request.Params.Status)
+	}
+	result, err := s.SessionService.GetAll(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
-	return api.GetUserSessions200JSONResponse(result), nil
+	return api.GetUserSessions200JSONResponse(httpadapter.ToAPISessions(result)), nil
 }
 
 func (s Server) GetUser(ctx context.Context, request api.GetUserRequestObject) (api.GetUserResponseObject, error) {
@@ -334,7 +338,7 @@ func (s Server) GetSession(ctx context.Context, request api.GetSessionRequestObj
 	if err != nil {
 		return httpadapter.ToAPIGetSessionError(err), nil
 	}
-	return api.GetSession200JSONResponse(*ses), nil
+	return api.GetSession200JSONResponse(httpadapter.ToAPISession(ses)), nil
 }
 
 func (s Server) Search(ctx context.Context, request api.SearchRequestObject) (api.SearchResponseObject, error) {
@@ -371,19 +375,25 @@ func (s Server) GetSessions(ctx context.Context, request api.GetSessionsRequestO
 		"offset": offset,
 	})
 
-	result, err := s.SessionService.GetAll(
-		ctx,
-		request.Params.UserID,
-		request.Params.CharacterID,
-		(*api.SessionStatus)(request.Params.Status),
-		int(request.Params.Count),
-		offset,
-	)
+	filter := coresession.ListFilter{
+		Limit:  int(request.Params.Count),
+		Offset: offset,
+	}
+	if request.Params.UserID != nil {
+		filter.UserID = *request.Params.UserID
+	}
+	if request.Params.CharacterID != nil {
+		filter.CharacterID = *request.Params.CharacterID
+	}
+	if request.Params.Status != nil {
+		filter.Status = domain.SessionStatus(*request.Params.Status)
+	}
+
+	result, err := s.SessionService.GetAll(ctx, filter)
 	if err != nil {
-		// Return a 500 error
 		return nil, err
 	}
-	return api.GetSessions200JSONResponse(result), nil
+	return api.GetSessions200JSONResponse(httpadapter.ToAPISessions(result)), nil
 }
 
 func (s Server) StartSession(ctx context.Context, request api.StartSessionRequestObject) (api.StartSessionResponseObject, error) {
@@ -419,18 +429,18 @@ func (s Server) CompleteSession(ctx context.Context, request api.CompleteSession
 	}
 	clog.WithGroupField(ctx, "request", "sessionId", request.SessionId)
 	if request.Body != nil && request.Body.CompletedAt != nil {
-		ses, err := s.SessionService.Complete(ctx, request.SessionId)
+		ses, err := s.SessionCompletionWorkflow.Complete(ctx, request.SessionId)
 		if err != nil {
 			return nil, err
 		}
-		return api.CompleteSession200JSONResponse(*ses), nil
+		return api.CompleteSession200JSONResponse(httpadapter.ToAPISession(ses)), nil
 	}
 
 	ses, err := s.SessionService.Get(ctx, request.SessionId)
 	if err != nil {
 		return nil, err
 	}
-	return api.CompleteSession200JSONResponse(*ses), nil
+	return api.CompleteSession200JSONResponse(httpadapter.ToAPISession(ses)), nil
 }
 
 func (s Server) FinalizeSessionsComp(ctx context.Context, request api.FinalizeSessionsCompRequestObject) (api.FinalizeSessionsCompResponseObject, error) {
@@ -442,13 +452,8 @@ func (s Server) FinalizeSessionsComp(ctx context.Context, request api.FinalizeSe
 		return api.FinalizeSessionsComp400JSONResponse{Message: "body cannot be empty"}, nil
 	}
 
-	if err := clog.LoopRollup(ctx, "sessionService.finalizeCompBatch", request.Body.SessionIDs, func(iterCtx context.Context, _ int, sessionID string) error {
-		if sessionID == "" {
-			return nil
-		}
-		return s.SessionService.FinalizeCompTracking(iterCtx, sessionID)
-	}); err != nil {
-		return api.FinalizeSessionsComp500JSONResponse{Message: "failed to finalize one or more sessions"}, nil
+	if err := s.CompFinalizationWorkflow.FinalizeSessions(ctx, request.Body.SessionIDs); err != nil {
+		return httpadapter.ToAPIFinalizeSessionsCompError(err), nil
 	}
 
 	return api.FinalizeSessionsComp204Response{}, nil
@@ -460,7 +465,7 @@ func (s Server) RunSessionTick(ctx context.Context, request api.RunSessionTickRe
 		return api.RunSessionTick401JSONResponse{Message: "unauthorized"}, nil
 	}
 
-	opts := session.TickOptions{}
+	opts := legacysession.TickOptions{}
 	if request.Body != nil {
 		if request.Body.DryRun != nil {
 			opts.DryRun = *request.Body.DryRun
@@ -475,7 +480,7 @@ func (s Server) RunSessionTick(ctx context.Context, request api.RunSessionTickRe
 		"skipSave": opts.SkipSave,
 	})
 
-	result, err := s.SessionService.RunTick(ctx, opts)
+	result, err := s.SessionTicker.RunTick(ctx, opts)
 	if err != nil {
 		return api.RunSessionTick500JSONResponse{Message: err.Error()}, nil
 	}
@@ -487,21 +492,15 @@ func (s Server) RunSessionTick(ctx context.Context, request api.RunSessionTickRe
 
 func (s Server) UpdateSession(ctx context.Context, request api.UpdateSessionRequestObject) (api.UpdateSessionResponseObject, error) {
 	clog.WithGroupField(ctx, "request", "sessionId", request.SessionID)
-	description := ""
-	if request.Body.Description != nil {
-		description = *request.Body.Description
+	if request.Body == nil {
+		return nil, fmt.Errorf("%w: body cannot be empty", coresession.ErrInvalidRequest)
 	}
 
-	err := s.SessionService.Update(ctx, request.SessionID, request.Body.Name, description)
+	ses, err := s.SessionService.Update(ctx, request.SessionID, httpadapter.ToUpdateSessionInput(*request.Body))
 	if err != nil {
 		return nil, err
 	}
-
-	ses, err := s.SessionService.Get(ctx, request.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	return api.UpdateSession200JSONResponse(*ses), nil
+	return api.UpdateSession200JSONResponse(httpadapter.ToAPISession(ses)), nil
 }
 
 func (s Server) GetSessionAggregates(ctx context.Context, request api.GetSessionAggregatesRequestObject) (api.GetSessionAggregatesResponseObject, error) {
@@ -744,7 +743,7 @@ func (s Server) BackfillSessionSummaries(ctx context.Context, request api.Backfi
 	dryRun := request.Params.DryRun != nil && *request.Params.DryRun
 	clog.WithGroupField(ctx, "request", "dryRun", dryRun)
 
-	res, err := s.SessionService.BackfillSessionSummaries(ctx, dryRun)
+	res, err := s.SessionMaintenanceWorkflow.BackfillSessionSummaries(ctx, dryRun)
 	if err != nil {
 		return httpadapter.ToAPIBackfillSessionSummariesError(err), nil
 	}

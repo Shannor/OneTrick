@@ -124,6 +124,7 @@ func TestCoreHexagonalArchitectureBoundaries(t *testing.T) {
 		"oneTrick/core/aggregate",
 		"oneTrick/core/auth",
 		"oneTrick/core/fireteam",
+		"oneTrick/core/session",
 		"oneTrick/core/snapshot",
 		"oneTrick/core/telemetry",
 		"oneTrick/core/user",

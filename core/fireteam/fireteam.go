@@ -1,13 +1,12 @@
 package fireteam
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"maps"
+	"oneTrick/core/domain"
 	"oneTrick/set"
 	"oneTrick/utils"
-	"slices"
 	"strings"
 	"time"
 
@@ -144,7 +143,7 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 			MembershipID:   p.PrimaryMembershipID,
 			DisplayName:    p.DisplayName,
 			Characters:     chars,
-			ActiveSessions: sortActiveSessions(sessionsByUser[p.ID]),
+			ActiveSessions: domain.SortActiveSessions(sessionsByUser[p.ID]),
 		})
 	}
 
@@ -155,23 +154,6 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 		"activeSessions":       totalActiveSessions,
 	})
 	return members, nil
-}
-
-func sortActiveSessions(sessions []ActiveSession) []ActiveSession {
-	if len(sessions) == 0 {
-		return []ActiveSession{}
-	}
-	sorted := slices.Clone(sessions)
-	slices.SortFunc(sorted, func(a, b ActiveSession) int {
-		if a.StartedAt.After(b.StartedAt) {
-			return -1
-		}
-		if a.StartedAt.Before(b.StartedAt) {
-			return 1
-		}
-		return cmp.Compare(a.SessionID, b.SessionID)
-	})
-	return sorted
 }
 
 func indexPlayersByMembership(base map[string]Player, players ...Player) map[string]Player {

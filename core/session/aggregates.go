@@ -3,16 +3,16 @@ package session
 import (
 	"context"
 	"fmt"
-	"oneTrick/api"
+	"oneTrick/core/domain"
 	"oneTrick/set"
 
 	clog "github.com/Shannor/canonical-logger"
 )
 
-func (s service) GetSessionAggregates(ctx context.Context, sessionID string) (SessionAggregatesResult, error) {
+func (s *service) GetSessionAggregates(ctx context.Context, sessionID string) (SessionAggregatesResult, error) {
 	clog.WithGroupField(ctx, "sessionService.getSessionAggregates", "sessionId", sessionID)
 
-	ses, err := s.store.GetDoc(ctx, sessionID)
+	ses, err := s.store.Get(ctx, sessionID)
 	if err != nil {
 		return SessionAggregatesResult{}, err
 	}
@@ -26,42 +26,42 @@ func (s service) GetSessionAggregates(ctx context.Context, sessionID string) (Se
 			"participantCount": 0,
 		})
 		return SessionAggregatesResult{
-			Aggregates:   []api.Aggregate{},
-			Snapshots:    map[string]api.CharacterSnapshot{},
+			Aggregates:   []domain.Aggregate{},
+			Snapshots:    map[string]domain.CharacterSnapshot{},
 			Participants: map[string]SessionParticipant{},
 		}, nil
 	}
-	if s.aggregateService == nil {
-		return SessionAggregatesResult{}, fmt.Errorf("aggregate service is not configured")
+	if s.aggregates == nil {
+		return SessionAggregatesResult{}, fmt.Errorf("aggregate store is not configured")
 	}
 
-	domainAggs, err := s.aggregateService.GetByIDs(ctx, ses.AggregateIDs)
+	aggregates, err := s.aggregates.ListByIDs(ctx, ses.AggregateIDs)
 	if err != nil {
 		return SessionAggregatesResult{}, err
 	}
-	aggregates := toAPIAggregates(domainAggs)
+	domain.SortAggregatesChronological(aggregates)
 
 	snapshotIDs := set.NewOrdered[string]()
 	companionChars := set.NewOrdered[string]()
-	stampedMeta := make(map[string]companionParticipantMeta)
+	stampedMeta := make(map[string]domain.ParticipantMeta)
 	companionSnapIDs := make(map[string][]string)
 
 	for _, agg := range aggregates {
-		if ownerLink, ok := agg.SnapshotLinks[ses.CharacterID]; ok && ownerLink.SnapshotID != nil && *ownerLink.SnapshotID != "" {
-			snapshotIDs.Add(*ownerLink.SnapshotID)
+		if ownerLink, ok := agg.SnapshotLinks[ses.CharacterID]; ok && ownerLink.SnapshotID != "" {
+			snapshotIDs.Add(ownerLink.SnapshotID)
 		}
 
 		ownerPerf, ok := agg.Performance[ses.CharacterID]
 		if !ok {
 			continue
 		}
-		for _, cl := range verifiedCompanionLinks(agg, *ses, ownerPerf.PlayerStats) {
-			companionChars.Add(cl.characterID)
-			if cl.meta.userID != "" || cl.meta.displayName != "" || cl.meta.characterClass != "" || cl.meta.emblemURL != "" {
-				stampedMeta[cl.characterID] = mergeParticipantMeta(stampedMeta[cl.characterID], cl.meta)
+		for _, cl := range domain.VerifiedCompanionLinks(agg, ses, ownerPerf.PlayerStats) {
+			companionChars.Add(cl.CharacterID)
+			if cl.Meta.UserID != "" || cl.Meta.DisplayName != "" || cl.Meta.CharacterClass != "" || cl.Meta.EmblemURL != "" {
+				stampedMeta[cl.CharacterID] = stampedMeta[cl.CharacterID].Merge(cl.Meta)
 			}
-			if cl.snapshotID != "" {
-				companionSnapIDs[cl.characterID] = append(companionSnapIDs[cl.characterID], cl.snapshotID)
+			if cl.SnapshotID != "" {
+				companionSnapIDs[cl.CharacterID] = append(companionSnapIDs[cl.CharacterID], cl.SnapshotID)
 			}
 		}
 	}
@@ -69,25 +69,25 @@ func (s service) GetSessionAggregates(ctx context.Context, sessionID string) (Se
 	orderedCompanions := companionChars.ToSlice()
 	missingCharIDs := make([]string, 0)
 	for _, charID := range orderedCompanions {
-		if meta, ok := stampedMeta[charID]; !ok || meta.userID == "" {
+		if meta, ok := stampedMeta[charID]; !ok || meta.UserID == "" {
 			missingCharIDs = append(missingCharIDs, charID)
 		}
 	}
 
-	metaByChar := s.resolveParticipantMetadata(ctx, stampedMeta, missingCharIDs, "sessionService.getSessionAggregates")
+	metaByChar := resolveParticipantMetadata(ctx, s.users, stampedMeta, missingCharIDs, "sessionService.getSessionAggregates")
 
 	participants := make(map[string]SessionParticipant, len(orderedCompanions))
 	for _, charID := range orderedCompanions {
 		meta := metaByChar[charID]
-		if meta.userID == "" || (ses.UserID != "" && meta.userID == ses.UserID) {
+		if meta.UserID == "" || (ses.UserID != "" && meta.UserID == ses.UserID) {
 			continue
 		}
 		participants[charID] = SessionParticipant{
-			UserID:         meta.userID,
-			DisplayName:    meta.displayName,
+			UserID:         meta.UserID,
+			DisplayName:    meta.DisplayName,
 			CharacterID:    charID,
-			CharacterClass: meta.characterClass,
-			EmblemURL:      meta.emblemURL,
+			CharacterClass: meta.CharacterClass,
+			EmblemURL:      meta.EmblemURL,
 		}
 		for _, snapID := range companionSnapIDs[charID] {
 			snapshotIDs.Add(snapID)
@@ -95,17 +95,17 @@ func (s service) GetSessionAggregates(ctx context.Context, sessionID string) (Se
 	}
 
 	uniqueSnapshotIDs := snapshotIDs.ToSlice()
-	snapshotByID := make(map[string]api.CharacterSnapshot, len(uniqueSnapshotIDs))
+	snapshotByID := make(map[string]domain.CharacterSnapshot, len(uniqueSnapshotIDs))
 	if len(uniqueSnapshotIDs) > 0 {
-		if s.snapshotService == nil {
-			return SessionAggregatesResult{}, fmt.Errorf("snapshot service is not configured")
+		if s.snapshots == nil {
+			return SessionAggregatesResult{}, fmt.Errorf("snapshot reader is not configured")
 		}
-		snapshots, err := s.snapshotService.GetByIDs(ctx, uniqueSnapshotIDs)
+		snapshots, err := s.snapshots.GetByIDs(ctx, uniqueSnapshotIDs)
 		if err != nil {
 			return SessionAggregatesResult{}, err
 		}
 		for _, snap := range snapshots {
-			snapshotByID[snap.ID] = toAPICharacterSnapshot(snap)
+			snapshotByID[snap.ID] = snap
 		}
 	}
 

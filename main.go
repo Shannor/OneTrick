@@ -13,12 +13,13 @@ import (
 	"oneTrick/core/aggregate"
 	"oneTrick/core/auth"
 	"oneTrick/core/fireteam"
+	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/user"
 	"oneTrick/envvars"
 	"oneTrick/logger"
-	"oneTrick/services/session"
+	legacysession "oneTrick/services/session"
 	"oneTrick/services/stats"
 	"oneTrick/validator"
 	"os"
@@ -92,24 +93,49 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	userStore := firestoredriven.NewUserStore(appDB)
 	aggregateStore := firestoredriven.NewAggregateStore(appDB)
 	snapshotStore := firestoredriven.NewSnapshotStore(appDB)
-	sessionStore := session.NewFirestoreStore(appDB)
+	sessionStore := firestoredriven.NewSessionStore(appDB)
 	userService := user.NewService(userStore, characterGateway, userSearchGateway)
-	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore, aggregateStore)
+	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore)
 	snapshotService := snapshot.NewService(snapshotStore, userStore, liveLoadoutGateway, aggregateStore, manifestCache)
-	sessionService := session.NewService(
+	sessionService := coresession.NewService(
+		sessionStore,
+		aggregateStore,
+		snapshotStore,
+		userStore,
+		manifestCache,
+	)
+	sessionCompletionWorkflow := coresession.NewCompletionWorkflow(
+		sessionStore,
+		userStore,
+		compRankGateway,
+		snapshotService,
+	)
+	compFinalizationWorkflow := coresession.NewCompFinalizationWorkflow(
+		sessionStore,
+		userStore,
+		compRankGateway,
+	)
+	sessionMaintenanceWorkflow := coresession.NewMaintenanceWorkflow(
+		sessionStore,
+		aggregateStore,
+		userStore,
+		manifestCache,
+	)
+	sessionTicker := legacysession.NewTicker(
 		sessionStore,
 		aggregateService,
-		userService,
-		compRankGateway,
+		userStore,
 		activityHistoryGateway,
 		carnageGateway,
 		snapshotService,
-		manifestCache,
+		sessionService,
+		compFinalizationWorkflow,
+		sessionMaintenanceWorkflow,
 	)
 	fireteamService := fireteam.NewService(
 		userStore,
 		partyGateway,
-		firestoredriven.NewFireteamSessionStore(appDB),
+		sessionStore,
 		compRankGateway,
 	)
 	statsStore := firestoredriven.NewStatsStore(appDB)
@@ -134,6 +160,10 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		snapshotService,
 		aggregateService,
 		sessionService,
+		sessionCompletionWorkflow,
+		compFinalizationWorkflow,
+		sessionMaintenanceWorkflow,
+		sessionTicker,
 		fireteamService,
 		statsService,
 		telemetryService,

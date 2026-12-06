@@ -1,0 +1,869 @@
+package firestore
+
+import (
+	"context"
+	"fmt"
+	"oneTrick/core/domain"
+	corefireteam "oneTrick/core/fireteam"
+	coresession "oneTrick/core/session"
+	"oneTrick/ptr"
+	"oneTrick/set"
+	"oneTrick/utils"
+	"time"
+
+	"cloud.google.com/go/firestore"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+const (
+	sessionsCollection    = "sessions"
+	firestoreInBatchLimit = 30
+)
+
+type SessionStore struct {
+	db *firestore.Client
+}
+
+var (
+	_ corefireteam.SessionStore         = (*SessionStore)(nil)
+	_ coresession.Store                 = (*SessionStore)(nil)
+	_ coresession.CompletionStore       = (*SessionStore)(nil)
+	_ coresession.CompFinalizationStore = (*SessionStore)(nil)
+	_ coresession.MaintenanceStore      = (*SessionStore)(nil)
+)
+
+func NewSessionStore(db *firestore.Client) *SessionStore {
+	return &SessionStore{db: db}
+}
+
+type activeSessionProjectionDoc struct {
+	ID           string    `firestore:"id"`
+	UserID       string    `firestore:"userId"`
+	CharacterID  string    `firestore:"characterId"`
+	StartedAt    time.Time `firestore:"startedAt"`
+	CompTracking *struct {
+		Enabled bool `firestore:"enabled"`
+	} `firestore:"compTracking"`
+}
+
+type auditFieldDoc struct {
+	ID       string `firestore:"id"`
+	Username string `firestore:"username"`
+}
+
+type compRankSnapshotDoc struct {
+	DivisionName *string    `firestore:"divisionName"`
+	Icon         *string    `firestore:"icon"`
+	Points       int        `firestore:"points"`
+	RecordedAt   *time.Time `firestore:"recordedAt"`
+	StepIndex    *int       `firestore:"stepIndex"`
+}
+
+type compTrackingDoc struct {
+	Enabled    bool                 `firestore:"enabled"`
+	End        *compRankSnapshotDoc `firestore:"end"`
+	PointDelta *int                 `firestore:"pointDelta"`
+	Start      *compRankSnapshotDoc `firestore:"start"`
+}
+
+type sessionWeaponSummaryDoc struct {
+	Icon  *string `firestore:"icon"`
+	Kills *int    `firestore:"kills"`
+	Name  *string `firestore:"name"`
+}
+
+type companionInstanceDoc struct {
+	CharacterID   string  `firestore:"characterId"`
+	Class         *string `firestore:"class,omitempty"`
+	EmblemURL     *string `firestore:"emblemUrl,omitempty"`
+	SessionID     string  `firestore:"sessionId"`
+	SharedMatches int     `firestore:"sharedMatches"`
+}
+
+type sessionCompanionDoc struct {
+	DisplayName   string                 `firestore:"displayName"`
+	Losses        int                    `firestore:"losses"`
+	Sessions      []companionInstanceDoc `firestore:"sessions"`
+	SharedMatches int                    `firestore:"sharedMatches"`
+	UserID        string                 `firestore:"userId"`
+	Wins          int                    `firestore:"wins"`
+}
+
+type sessionSummaryDoc struct {
+	Assists      *int                       `firestore:"assists"`
+	Companions   *[]sessionCompanionDoc     `firestore:"companions"`
+	Deaths       *int                       `firestore:"deaths"`
+	KDRatio      *float64                   `firestore:"kdRatio"`
+	KDARatio     *float64                   `firestore:"kdaRatio"`
+	Kills        *int                       `firestore:"kills"`
+	Losses       *int                       `firestore:"losses"`
+	ModesPlayed  *[]string                  `firestore:"modesPlayed"`
+	TopWeapons   *[]sessionWeaponSummaryDoc `firestore:"topWeapons"`
+	TotalMatches *int                       `firestore:"totalMatches"`
+	WinRate      *float64                   `firestore:"winRate"`
+	Wins         *int                       `firestore:"wins"`
+}
+
+type sessionDoc struct {
+	AggregateIDs           []string           `firestore:"aggregateIds"`
+	CharacterID            string             `firestore:"characterId"`
+	CompTracking           *compTrackingDoc   `firestore:"compTracking"`
+	CompletedAt            *time.Time         `firestore:"completedAt"`
+	CompletedBy            *auditFieldDoc     `firestore:"completedBy"`
+	Description            *string            `firestore:"description"`
+	ID                     string             `firestore:"id"`
+	LastSeenActivityID     *string            `firestore:"lastSeenActivityId"`
+	LastSeenTimestamp      *time.Time         `firestore:"lastSeenTimestamp"`
+	Name                   *string            `firestore:"name"`
+	StartedAt              time.Time          `firestore:"startedAt"`
+	StartedBy              *auditFieldDoc     `firestore:"startedBy"`
+	Status                 *string            `firestore:"status"`
+	Summary                *sessionSummaryDoc `firestore:"sessionSummary"`
+	UserID                 string             `firestore:"userId"`
+	UpdatedAt              *time.Time         `firestore:"updatedAt,omitempty"`
+	LastSnapshotID         string             `firestore:"lastSnapshotId,omitempty"`
+	LastSnapshotHash       string             `firestore:"lastSnapshotHash,omitempty"`
+	LastSnapshotRecordedAt *time.Time         `firestore:"lastSnapshotRecordedAt,omitempty"`
+}
+
+func (s *SessionStore) Get(ctx context.Context, sessionID string) (domain.Session, error) {
+	if s.db == nil || sessionID == "" {
+		return domain.Session{}, domain.ErrSessionNotFound
+	}
+	doc, err := s.db.Collection(sessionsCollection).Doc(sessionID).Get(ctx)
+	if err != nil {
+		return domain.Session{}, mapSessionNotFound(err)
+	}
+	return decodeSessionSnapshot(doc)
+}
+
+func (s *SessionStore) GetWithMeta(ctx context.Context, sessionID string) (domain.SessionWithMeta, error) {
+	if s.db == nil || sessionID == "" {
+		return domain.SessionWithMeta{}, domain.ErrSessionNotFound
+	}
+	doc, err := s.db.Collection(sessionsCollection).Doc(sessionID).Get(ctx)
+	if err != nil {
+		return domain.SessionWithMeta{}, mapSessionNotFound(err)
+	}
+	return decodeSessionWithMeta(doc)
+}
+
+func (s *SessionStore) List(ctx context.Context, filter coresession.ListFilter) ([]domain.Session, error) {
+	if s.db == nil {
+		return []domain.Session{}, nil
+	}
+	query := s.db.Collection(sessionsCollection).Query
+	if filter.UserID != "" {
+		query = query.Where("userId", "==", filter.UserID)
+	}
+	if filter.CharacterID != "" {
+		query = query.Where("characterId", "==", filter.CharacterID)
+	}
+	if filter.Status != "" {
+		query = query.Where("status", "==", string(filter.Status))
+	}
+	query = query.OrderBy("startedAt", firestore.Desc)
+	if filter.Offset > 0 {
+		query = query.Offset(filter.Offset)
+	}
+	if filter.Limit > 0 {
+		query = query.Limit(filter.Limit)
+	}
+
+	docs, err := query.Documents(ctx).GetAll()
+	if err != nil {
+		return nil, fmt.Errorf("failed to query sessions: %w", err)
+	}
+	return decodeSessionSnapshots(docs)
+}
+
+func (s *SessionStore) ListCompletedInWindow(ctx context.Context, since, until time.Time) ([]domain.Session, error) {
+	if s.db == nil {
+		return []domain.Session{}, nil
+	}
+	docs, err := s.db.Collection(sessionsCollection).
+		Where("status", "==", string(domain.SessionStatusComplete)).
+		Where("completedAt", ">=", since).
+		Where("completedAt", "<=", until).
+		Documents(ctx).
+		GetAll()
+	if err != nil {
+		return nil, fmt.Errorf("failed to query completed sessions in cleanup window: %w", err)
+	}
+	return decodeSessionSnapshots(docs)
+}
+
+func (s *SessionStore) GetTickCandidates(ctx context.Context, completedSince time.Time) ([]domain.SessionWithMeta, error) {
+	if s.db == nil {
+		return []domain.SessionWithMeta{}, nil
+	}
+	orFilter := firestore.OrFilter{
+		Filters: []firestore.EntityFilter{
+			firestore.PropertyFilter{
+				Path:     "status",
+				Operator: "==",
+				Value:    string(domain.SessionStatusPending),
+			},
+			firestore.PropertyFilter{
+				Path:     "completedAt",
+				Operator: ">=",
+				Value:    completedSince,
+			},
+		},
+	}
+
+	docs, err := s.db.Collection(sessionsCollection).
+		WhereEntity(orFilter).
+		Documents(ctx).
+		GetAll()
+	if err != nil {
+		return nil, err
+	}
+
+	candidates := make([]domain.SessionWithMeta, 0, len(docs))
+	for _, doc := range docs {
+		if doc == nil || !doc.Exists() {
+			continue
+		}
+		cand, err := decodeSessionWithMeta(doc)
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, cand)
+	}
+	return candidates, nil
+}
+
+func (s *SessionStore) GetActiveByUserIDs(ctx context.Context, userIDs []string) ([]domain.ActiveSession, error) {
+	if s.db == nil || len(userIDs) == 0 {
+		return []domain.ActiveSession{}, nil
+	}
+
+	results := make([]domain.ActiveSession, 0, len(userIDs))
+	for _, chunk := range utils.Chunk(userIDs, firestoreInBatchLimit) {
+		docs, err := s.db.Collection(sessionsCollection).
+			Where("userId", "in", chunk).
+			Where("status", "==", string(domain.SessionStatusPending)).
+			Select("id", "userId", "characterId", "startedAt", "compTracking.enabled").
+			Documents(ctx).
+			GetAll()
+		if err != nil {
+			return nil, fmt.Errorf("failed to query active sessions for users: %w", err)
+		}
+		for _, doc := range docs {
+			var projected activeSessionProjectionDoc
+			if err := doc.DataTo(&projected); err != nil {
+				return nil, fmt.Errorf("failed to parse active session %s: %w", doc.Ref.ID, err)
+			}
+			sessionID := projected.ID
+			if sessionID == "" {
+				sessionID = doc.Ref.ID
+			}
+			results = append(results, domain.ActiveSession{
+				SessionID:   sessionID,
+				UserID:      projected.UserID,
+				CharacterID: projected.CharacterID,
+				StartedAt:   projected.StartedAt,
+				TrackComp:   projected.CompTracking != nil && projected.CompTracking.Enabled,
+			})
+		}
+	}
+	return results, nil
+}
+
+func (s *SessionStore) GetActiveSessionsByUserIDs(ctx context.Context, userIDs []string) ([]domain.Session, error) {
+	if s.db == nil || len(userIDs) == 0 {
+		return []domain.Session{}, nil
+	}
+
+	results := make([]domain.Session, 0, len(userIDs))
+	for _, chunk := range utils.Chunk(userIDs, firestoreInBatchLimit) {
+		docs, err := s.db.Collection(sessionsCollection).
+			Where("userId", "in", chunk).
+			Where("status", "==", string(domain.SessionStatusPending)).
+			Documents(ctx).
+			GetAll()
+		if err != nil {
+			return nil, fmt.Errorf("failed to query active session docs for users: %w", err)
+		}
+		decoded, err := decodeSessionSnapshots(docs)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, decoded...)
+	}
+	return results, nil
+}
+
+func (s *SessionStore) CreateSessionsIfInactive(
+	ctx context.Context,
+	sessions []domain.Session,
+) ([]corefireteam.CreateSessionResult, error) {
+	if len(sessions) == 0 {
+		return []corefireteam.CreateSessionResult{}, nil
+	}
+	if s.db == nil {
+		return nil, fmt.Errorf("firestore client not configured")
+	}
+
+	userIDSet := set.NewOrdered[string]()
+	for _, ses := range sessions {
+		if ses.UserID != "" {
+			userIDSet.Add(ses.UserID)
+		}
+	}
+	userIDs := userIDSet.ToSlice()
+
+	var results []corefireteam.CreateSessionResult
+	err := s.db.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		activeByPair := make(map[domain.SessionKey]domain.Session, len(sessions))
+		for _, chunk := range utils.Chunk(userIDs, firestoreInBatchLimit) {
+			q := s.db.Collection(sessionsCollection).
+				Where("userId", "in", chunk).
+				Where("status", "==", string(domain.SessionStatusPending))
+			docs, err := tx.Documents(q).GetAll()
+			if err != nil {
+				// Return raw gRPC error so Firestore's RunTransaction retries codes.Aborted.
+				return err
+			}
+			for _, doc := range docs {
+				ses, err := decodeSessionSnapshot(doc)
+				if err != nil {
+					return err
+				}
+				key := ses.Key()
+				if prev, exists := activeByPair[key]; exists && !ses.IsNewerThan(prev) {
+					continue
+				}
+				activeByPair[key] = ses
+			}
+		}
+
+		txResults := make([]corefireteam.CreateSessionResult, len(sessions))
+		createdInTx := make(map[domain.SessionKey]domain.Session, len(sessions))
+		for i, ses := range sessions {
+			key := ses.Key()
+			if existing, active := activeByPair[key]; active {
+				txResults[i] = corefireteam.CreateSessionResult{Session: existing, Created: false}
+				continue
+			}
+			if existing, dup := createdInTx[key]; dup {
+				txResults[i] = corefireteam.CreateSessionResult{Session: existing, Created: false}
+				continue
+			}
+			ref := s.db.Collection(sessionsCollection).NewDoc()
+			ses.ID = ref.ID
+			if ses.AggregateIDs == nil {
+				ses.AggregateIDs = make([]string, 0)
+			}
+			if err := tx.Set(ref, toSessionDoc(ses)); err != nil {
+				return err
+			}
+			createdInTx[key] = ses
+			txResults[i] = corefireteam.CreateSessionResult{Session: ses, Created: true}
+		}
+
+		results = txResults
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create sessions in transaction: %w", err)
+	}
+	return results, nil
+}
+
+func (s *SessionStore) UpdateMetadata(ctx context.Context, sessionID string, input coresession.UpdateInput) error {
+	if s.db == nil || sessionID == "" {
+		return domain.ErrSessionNotFound
+	}
+	updates := make([]firestore.Update, 0, 2)
+	if input.Name != "" {
+		updates = append(updates, firestore.Update{
+			Path:  "name",
+			Value: input.Name,
+		})
+	}
+	if input.HasDescription {
+		if input.Description == "" {
+			updates = append(updates, firestore.Update{
+				Path:  "description",
+				Value: firestore.Delete,
+			})
+		} else {
+			updates = append(updates, firestore.Update{
+				Path:  "description",
+				Value: input.Description,
+			})
+		}
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	if _, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, updates); err != nil {
+		return mapSessionNotFound(err)
+	}
+	return nil
+}
+
+func (s *SessionStore) Complete(ctx context.Context, sessionID string, completedAt time.Time) error {
+	if s.db == nil || sessionID == "" {
+		return domain.ErrSessionNotFound
+	}
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, []firestore.Update{
+		{
+			Path:  "completedAt",
+			Value: completedAt,
+		},
+		{
+			Path:  "status",
+			Value: string(domain.SessionStatusComplete),
+		},
+	})
+	return mapSessionNotFound(err)
+}
+
+func (s *SessionStore) EndSession(ctx context.Context, sessionID string, completedBy domain.AuditField, completedAt time.Time, summary *domain.SessionSummary) error {
+	if s.db == nil || sessionID == "" {
+		return domain.ErrSessionNotFound
+	}
+	updates := make([]firestore.Update, 0, 5)
+	updates = append(updates,
+		firestore.Update{
+			Path:  "completedBy",
+			Value: toAuditFieldDoc(&completedBy),
+		},
+		firestore.Update{
+			Path:  "status",
+			Value: string(domain.SessionStatusComplete),
+		},
+		firestore.Update{
+			Path:  "completedAt",
+			Value: completedAt,
+		},
+		firestore.Update{
+			Path:  "updatedAt",
+			Value: completedAt,
+		},
+	)
+	if summary != nil {
+		updates = append(updates, firestore.Update{
+			Path:  "sessionSummary",
+			Value: toSessionSummaryDoc(summary),
+		})
+	}
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, updates)
+	return mapSessionNotFound(err)
+}
+
+func (s *SessionStore) UpdateSummary(ctx context.Context, sessionID string, summary *domain.SessionSummary, updatedAt time.Time) error {
+	if s.db == nil || sessionID == "" {
+		return domain.ErrSessionNotFound
+	}
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, []firestore.Update{
+		{
+			Path:  "sessionSummary",
+			Value: toSessionSummaryDoc(summary),
+		},
+		{
+			Path:  "updatedAt",
+			Value: updatedAt,
+		},
+	})
+	return mapSessionNotFound(err)
+}
+
+func (s *SessionStore) UpdateCompTrackingEnd(ctx context.Context, sessionID string, end domain.CompRankSnapshot, pointDelta *int) error {
+	if s.db == nil || sessionID == "" {
+		return domain.ErrSessionNotFound
+	}
+	updates := make([]firestore.Update, 0, 2)
+	updates = append(updates, firestore.Update{
+		Path:  "compTracking.end",
+		Value: toCompRankSnapshotDoc(&end),
+	})
+	if pointDelta != nil {
+		updates = append(updates, firestore.Update{
+			Path:  "compTracking.pointDelta",
+			Value: *pointDelta,
+		})
+	}
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, updates)
+	return mapSessionNotFound(err)
+}
+
+func (s *SessionStore) SetLastActivity(ctx context.Context, sessionID, activityID string, seenAt time.Time) error {
+	if s.db == nil || sessionID == "" {
+		return domain.ErrSessionNotFound
+	}
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, []firestore.Update{
+		{
+			Path:  "lastSeenActivityId",
+			Value: activityID,
+		},
+		{
+			Path:  "lastSeenTimestamp",
+			Value: seenAt,
+		},
+		{
+			Path:  "updatedAt",
+			Value: seenAt,
+		},
+	})
+	return mapSessionNotFound(err)
+}
+
+func (s *SessionStore) TouchLastSeen(ctx context.Context, sessionID string, seenAt time.Time) error {
+	if s.db == nil || sessionID == "" {
+		return domain.ErrSessionNotFound
+	}
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, []firestore.Update{
+		{
+			Path:  "lastSeenTimestamp",
+			Value: seenAt,
+		},
+		{
+			Path:  "updatedAt",
+			Value: seenAt,
+		},
+	})
+	return mapSessionNotFound(err)
+}
+
+func (s *SessionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error {
+	if s.db == nil || sessionID == "" {
+		return domain.ErrSessionNotFound
+	}
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, []firestore.Update{
+		{
+			Path:  "lastSnapshotId",
+			Value: snapshotID,
+		},
+		{
+			Path:  "lastSnapshotHash",
+			Value: snapshotHash,
+		},
+		{
+			Path:  "lastSnapshotRecordedAt",
+			Value: recordedAt,
+		},
+	})
+	return mapSessionNotFound(err)
+}
+
+func (s *SessionStore) Delete(ctx context.Context, sessionID string) error {
+	if s.db == nil || sessionID == "" {
+		return nil
+	}
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Delete(ctx)
+	return err
+}
+
+func (s *SessionStore) AddAggregateIDs(ctx context.Context, sessionID string, aggregateIDs []string) error {
+	if s.db == nil || sessionID == "" || len(aggregateIDs) == 0 {
+		return nil
+	}
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, []firestore.Update{
+		{
+			Path:  "aggregateIds",
+			Value: firestore.ArrayUnion(toAnySlice(aggregateIDs)...),
+		},
+	})
+	return mapSessionNotFound(err)
+}
+
+func mapSessionNotFound(err error) error {
+	if err == nil {
+		return nil
+	}
+	if status.Code(err) == codes.NotFound {
+		return domain.ErrSessionNotFound
+	}
+	return err
+}
+
+func decodeSessionSnapshots(docs []*firestore.DocumentSnapshot) ([]domain.Session, error) {
+	results := make([]domain.Session, 0, len(docs))
+	for _, doc := range docs {
+		if doc == nil || !doc.Exists() {
+			continue
+		}
+		ses, err := decodeSessionSnapshot(doc)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, ses)
+	}
+	return results, nil
+}
+
+func decodeSessionSnapshot(doc *firestore.DocumentSnapshot) (domain.Session, error) {
+	var raw sessionDoc
+	if err := doc.DataTo(&raw); err != nil {
+		return domain.Session{}, fmt.Errorf("failed to parse session %s: %w", doc.Ref.ID, err)
+	}
+	if raw.ID == "" {
+		raw.ID = doc.Ref.ID
+	}
+	return fromSessionDoc(raw), nil
+}
+
+func decodeSessionWithMeta(doc *firestore.DocumentSnapshot) (domain.SessionWithMeta, error) {
+	var raw sessionDoc
+	if err := doc.DataTo(&raw); err != nil {
+		return domain.SessionWithMeta{}, fmt.Errorf("failed to parse session %s: %w", doc.Ref.ID, err)
+	}
+	if raw.ID == "" {
+		raw.ID = doc.Ref.ID
+	}
+	return fromSessionWithMetaDoc(raw), nil
+}
+
+func toSessionDoc(ses domain.Session) sessionDoc {
+	aggs := ses.AggregateIDs
+	if aggs == nil {
+		aggs = make([]string, 0)
+	}
+	doc := sessionDoc{
+		AggregateIDs:       aggs,
+		CharacterID:        ses.CharacterID,
+		CompTracking:       toCompTrackingDoc(ses.CompTracking),
+		CompletedAt:        ses.CompletedAt,
+		CompletedBy:        toAuditFieldDoc(ses.CompletedBy),
+		Description:        ptr.NonEmpty(ses.Description),
+		ID:                 ses.ID,
+		LastSeenActivityID: ptr.NonEmpty(ses.LastSeenActivityID),
+		LastSeenTimestamp:  ses.LastSeenTimestamp,
+		Name:               ptr.NonEmpty(ses.Name),
+		StartedAt:          ses.StartedAt,
+		StartedBy:          toAuditFieldDoc(ses.StartedBy),
+		Summary:            toSessionSummaryDoc(ses.Summary),
+		UserID:             ses.UserID,
+	}
+	if ses.Status != "" {
+		st := string(ses.Status)
+		doc.Status = &st
+	}
+	return doc
+}
+
+func fromSessionDoc(doc sessionDoc) domain.Session {
+	aggs := doc.AggregateIDs
+	if aggs == nil {
+		aggs = make([]string, 0)
+	}
+	var st domain.SessionStatus
+	if doc.Status != nil {
+		st = domain.SessionStatus(*doc.Status)
+	}
+	return domain.Session{
+		ID:                 doc.ID,
+		UserID:             doc.UserID,
+		CharacterID:        doc.CharacterID,
+		Name:               ptr.Deref(doc.Name),
+		Description:        ptr.Deref(doc.Description),
+		Status:             st,
+		StartedAt:          doc.StartedAt,
+		CompletedAt:        doc.CompletedAt,
+		StartedBy:          fromAuditFieldDoc(doc.StartedBy),
+		CompletedBy:        fromAuditFieldDoc(doc.CompletedBy),
+		AggregateIDs:       aggs,
+		LastSeenActivityID: ptr.Deref(doc.LastSeenActivityID),
+		LastSeenTimestamp:  doc.LastSeenTimestamp,
+		CompTracking:       fromCompTrackingDoc(doc.CompTracking),
+		Summary:            fromSessionSummaryDoc(doc.Summary),
+	}
+}
+
+func fromSessionWithMetaDoc(doc sessionDoc) domain.SessionWithMeta {
+	meta := domain.SessionWithMeta{
+		Session:          fromSessionDoc(doc),
+		UpdatedAt:        doc.UpdatedAt,
+		LastSnapshotID:   doc.LastSnapshotID,
+		LastSnapshotHash: doc.LastSnapshotHash,
+	}
+	if doc.LastSnapshotRecordedAt != nil {
+		meta.LastSnapshotRecordedAt = *doc.LastSnapshotRecordedAt
+	}
+	return meta
+}
+
+func toAuditFieldDoc(a *domain.AuditField) *auditFieldDoc {
+	if a == nil {
+		return nil
+	}
+	return &auditFieldDoc{
+		ID:       a.ID,
+		Username: a.Username,
+	}
+}
+
+func fromAuditFieldDoc(a *auditFieldDoc) *domain.AuditField {
+	if a == nil {
+		return nil
+	}
+	return &domain.AuditField{
+		ID:       a.ID,
+		Username: a.Username,
+	}
+}
+
+func toCompTrackingDoc(ct *domain.CompTracking) *compTrackingDoc {
+	if ct == nil {
+		return nil
+	}
+	return &compTrackingDoc{
+		Enabled:    ct.Enabled,
+		Start:      toCompRankSnapshotDoc(ct.Start),
+		End:        toCompRankSnapshotDoc(ct.End),
+		PointDelta: ct.PointDelta,
+	}
+}
+
+func fromCompTrackingDoc(ct *compTrackingDoc) *domain.CompTracking {
+	if ct == nil {
+		return nil
+	}
+	return &domain.CompTracking{
+		Enabled:    ct.Enabled,
+		Start:      fromCompRankSnapshotDoc(ct.Start),
+		End:        fromCompRankSnapshotDoc(ct.End),
+		PointDelta: ct.PointDelta,
+	}
+}
+
+func toCompRankSnapshotDoc(snap *domain.CompRankSnapshot) *compRankSnapshotDoc {
+	if snap == nil {
+		return nil
+	}
+	return &compRankSnapshotDoc{
+		Points:       snap.Points,
+		StepIndex:    snap.StepIndex,
+		DivisionName: ptr.NonEmpty(snap.DivisionName),
+		Icon:         ptr.NonEmpty(snap.Icon),
+		RecordedAt:   snap.RecordedAt,
+	}
+}
+
+func fromCompRankSnapshotDoc(snap *compRankSnapshotDoc) *domain.CompRankSnapshot {
+	if snap == nil {
+		return nil
+	}
+	return &domain.CompRankSnapshot{
+		Points:       snap.Points,
+		StepIndex:    snap.StepIndex,
+		DivisionName: ptr.Deref(snap.DivisionName),
+		Icon:         ptr.Deref(snap.Icon),
+		RecordedAt:   snap.RecordedAt,
+	}
+}
+
+func toSessionSummaryDoc(sum *domain.SessionSummary) *sessionSummaryDoc {
+	if sum == nil {
+		return nil
+	}
+	modes := sum.ModesPlayed
+	if modes == nil {
+		modes = make([]string, 0)
+	}
+	weapons := make([]sessionWeaponSummaryDoc, 0, len(sum.TopWeapons))
+	for _, w := range sum.TopWeapons {
+		weapons = append(weapons, sessionWeaponSummaryDoc{
+			Name:  ptr.NonEmpty(w.Name),
+			Icon:  ptr.NonEmpty(w.Icon),
+			Kills: new(w.Kills),
+		})
+	}
+	companions := make([]sessionCompanionDoc, 0, len(sum.Companions))
+	for _, c := range sum.Companions {
+		sessions := make([]companionInstanceDoc, 0, len(c.Sessions))
+		for _, cs := range c.Sessions {
+			sessions = append(sessions, companionInstanceDoc{
+				SessionID:     cs.SessionID,
+				CharacterID:   cs.CharacterID,
+				Class:         ptr.NonEmpty(cs.Class),
+				EmblemURL:     ptr.NonEmpty(cs.EmblemURL),
+				SharedMatches: cs.SharedMatches,
+			})
+		}
+		companions = append(companions, sessionCompanionDoc{
+			UserID:        c.UserID,
+			DisplayName:   c.DisplayName,
+			SharedMatches: c.SharedMatches,
+			Wins:          c.Wins,
+			Losses:        c.Losses,
+			Sessions:      sessions,
+		})
+	}
+	return &sessionSummaryDoc{
+		TotalMatches: new(sum.TotalMatches),
+		Wins:         new(sum.Wins),
+		Losses:       new(sum.Losses),
+		Kills:        new(sum.Kills),
+		Deaths:       new(sum.Deaths),
+		Assists:      new(sum.Assists),
+		WinRate:      new(sum.WinRate),
+		KDRatio:      new(sum.KDRatio),
+		KDARatio:     new(sum.KDARatio),
+		ModesPlayed:  &modes,
+		TopWeapons:   &weapons,
+		Companions:   &companions,
+	}
+}
+
+func fromSessionSummaryDoc(sum *sessionSummaryDoc) *domain.SessionSummary {
+	if sum == nil {
+		return nil
+	}
+	out := &domain.SessionSummary{
+		TotalMatches: ptr.Deref(sum.TotalMatches),
+		Wins:         ptr.Deref(sum.Wins),
+		Losses:       ptr.Deref(sum.Losses),
+		Kills:        ptr.Deref(sum.Kills),
+		Deaths:       ptr.Deref(sum.Deaths),
+		Assists:      ptr.Deref(sum.Assists),
+		WinRate:      ptr.Deref(sum.WinRate),
+		KDRatio:      ptr.Deref(sum.KDRatio),
+		KDARatio:     ptr.Deref(sum.KDARatio),
+		ModesPlayed:  make([]string, 0),
+		TopWeapons:   make([]domain.SessionWeaponSummary, 0),
+		Companions:   make([]domain.SessionCompanion, 0),
+	}
+	if sum.ModesPlayed != nil {
+		out.ModesPlayed = append(out.ModesPlayed, (*sum.ModesPlayed)...)
+	}
+	if sum.TopWeapons != nil {
+		out.TopWeapons = make([]domain.SessionWeaponSummary, 0, len(*sum.TopWeapons))
+		for _, w := range *sum.TopWeapons {
+			out.TopWeapons = append(out.TopWeapons, domain.SessionWeaponSummary{
+				Name:  ptr.Deref(w.Name),
+				Icon:  ptr.Deref(w.Icon),
+				Kills: ptr.Deref(w.Kills),
+			})
+		}
+	}
+	if sum.Companions != nil {
+		out.Companions = make([]domain.SessionCompanion, 0, len(*sum.Companions))
+		for _, c := range *sum.Companions {
+			sessions := make([]domain.CompanionInstance, 0, len(c.Sessions))
+			for _, cs := range c.Sessions {
+				sessions = append(sessions, domain.CompanionInstance{
+					SessionID:     cs.SessionID,
+					CharacterID:   cs.CharacterID,
+					Class:         ptr.Deref(cs.Class),
+					EmblemURL:     ptr.Deref(cs.EmblemURL),
+					SharedMatches: cs.SharedMatches,
+				})
+			}
+			out.Companions = append(out.Companions, domain.SessionCompanion{
+				UserID:        c.UserID,
+				DisplayName:   c.DisplayName,
+				SharedMatches: c.SharedMatches,
+				Wins:          c.Wins,
+				Losses:        c.Losses,
+				Sessions:      sessions,
+			})
+		}
+	}
+	return out
+}

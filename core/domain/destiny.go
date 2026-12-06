@@ -228,6 +228,23 @@ type StatValuePair struct {
 	Present      bool
 }
 
+func (s StatValuePair) IntValue() int {
+	if !s.Present {
+		return 0
+	}
+	return int(s.Value)
+}
+
+func (s StatValuePair) SameNonZeroFireteamID(other StatValuePair) bool {
+	if !s.Present || !other.Present || s.Value == 0 || s.Value != other.Value {
+		return false
+	}
+	if s.DisplayValue != "" && other.DisplayValue != "" && s.DisplayValue != other.DisplayValue {
+		return false
+	}
+	return true
+}
+
 type UniqueStatValue struct {
 	Name       string
 	Basic      StatValuePair
@@ -246,6 +263,31 @@ type PlayerStats struct {
 	Team       StatValuePair
 	FireteamID StatValuePair
 	TimePlayed StatValuePair
+}
+
+func (p PlayerStats) IsWin() bool {
+	return p.Standing.Present && p.Standing.Value == 0
+}
+
+func (p PlayerStats) HasInvalidTeam() bool {
+	return p.Team.Present && p.Team.Value < 0
+}
+
+func (p PlayerStats) SameTeamOrStanding(other PlayerStats) bool {
+	if p.Team.Present && other.Team.Present {
+		if p.HasInvalidTeam() || other.HasInvalidTeam() {
+			return false
+		}
+		return p.Team.Value == other.Team.Value
+	}
+	if p.HasInvalidTeam() || other.HasInvalidTeam() {
+		return false
+	}
+	return p.Standing.Present && other.Standing.Present && p.Standing.Value == other.Standing.Value
+}
+
+func (p PlayerStats) IsFireteamCompanion(other PlayerStats) bool {
+	return p.FireteamID.SameNonZeroFireteamID(other.FireteamID) && p.SameTeamOrStanding(other)
 }
 
 type WeaponDisplay struct {
