@@ -1,0 +1,331 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"oneTrick/core/domain"
+	"testing"
+	"time"
+
+	clog "github.com/Shannor/canonical-logger"
+)
+
+func TestMaintenanceWorkflow_BackfillSessionSummaries(t *testing.T) {
+	now := time.Date(2026, 4, 20, 21, 0, 0, 0, time.UTC)
+
+	seedHistoricalFireteam := func() (*fakeSessionStore, *fakeAggregateStore, *fakeUserReader) {
+		store := newFakeSessionStore()
+		store.docs["ses-A"] = domain.Session{
+			ID:           "ses-A",
+			UserID:       "user-A",
+			CharacterID:  "char-A",
+			AggregateIDs: []string{"agg-shared", "agg-solo-A"},
+			Summary: &domain.SessionSummary{
+				TotalMatches: 2,
+				Wins:         2,
+				Losses:       0,
+			},
+		}
+		store.docs["ses-B"] = domain.Session{
+			ID:           "ses-B",
+			UserID:       "user-B",
+			CharacterID:  "char-B",
+			AggregateIDs: []string{"agg-shared"},
+		}
+		store.docs["ses-solo-only"] = domain.Session{
+			ID:           "ses-solo-only",
+			UserID:       "user-S",
+			CharacterID:  "char-S",
+			AggregateIDs: []string{"agg-solo-S"},
+		}
+
+		aggStore := newFakeAggregateStore()
+		aggStore.seed(domain.Aggregate{
+			ID:         "agg-shared",
+			ActivityID: "act-shared",
+			CreatedAt:  now.Add(-20 * time.Minute),
+			ActivityDetails: domain.ActivityInfo{
+				InstanceID: "act-shared",
+				Mode:       "Control",
+			},
+			SessionIDs: []string{"ses-A", "ses-B"},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-A": {CharacterID: "char-A", SessionID: "ses-A", SnapshotID: "snap-A"},
+				"char-B": {CharacterID: "char-B", SessionID: "ses-B", SnapshotID: "snap-B"},
+			},
+			Performance: map[string]domain.Performance{
+				"char-A": makeCompanionPerf(0, 17, 777001, "777001"),
+				"char-B": makeCompanionPerf(0, 17, 777001, "777001"),
+			},
+		})
+		aggStore.seed(domain.Aggregate{
+			ID:         "agg-solo-A",
+			ActivityID: "act-solo-A",
+			CreatedAt:  now.Add(-10 * time.Minute),
+			ActivityDetails: domain.ActivityInfo{
+				InstanceID: "act-solo-A",
+				Mode:       "Control",
+			},
+			SessionIDs: []string{"ses-A"},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-A": {CharacterID: "char-A", SessionID: "ses-A", SnapshotID: "snap-A"},
+			},
+			Performance: map[string]domain.Performance{
+				"char-A": makeCompanionPerf(0, 17, 777002, "777002"),
+			},
+		})
+		aggStore.seed(domain.Aggregate{
+			ID:         "agg-solo-S",
+			ActivityID: "act-solo-S",
+			CreatedAt:  now.Add(-5 * time.Minute),
+			ActivityDetails: domain.ActivityInfo{
+				InstanceID: "act-solo-S",
+				Mode:       "Control",
+			},
+			SessionIDs: []string{"ses-solo-only"},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-S": {CharacterID: "char-S", SessionID: "ses-solo-only"},
+			},
+			Performance: map[string]domain.Performance{
+				"char-S": makeCompanionPerf(0, 17, 777003, "777003"),
+			},
+		})
+
+		users := &fakeUserReader{
+			users: map[string]domain.User{
+				"user-A": {
+					ID:           "user-A",
+					DisplayName:  "Alpha#1111",
+					CharacterIDs: []string{"char-A"},
+					Characters:   []domain.Character{{ID: "char-A", Class: "Hunter", EmblemURL: "https://www.bungie.net/a.jpg"}},
+				},
+				"user-B": {
+					ID:           "user-B",
+					DisplayName:  "Bravo#2222",
+					CharacterIDs: []string{"char-B"},
+					Characters:   []domain.Character{{ID: "char-B", Class: "Titan", EmblemURL: ""}},
+				},
+			},
+		}
+		return store, aggStore, users
+	}
+
+	t.Run("backfills SnapshotLinks and SessionSummary companions idempotently while leaving solo sessions untouched", func(t *testing.T) {
+		store, aggStore, users := seedHistoricalFireteam()
+		wf := NewMaintenanceWorkflow(store, aggStore, users, nil)
+		ctx := clog.NewContext(context.Background())
+
+		res1, err := wf.BackfillSessionSummaries(ctx, false)
+		if err != nil {
+			t.Fatalf("BackfillSessionSummaries run 1 failed: %v", err)
+		}
+		if res1.DryRun || res1.AggregatesScanned != 1 || res1.AggregatesUpdated != 1 || res1.AggregatesFailed != 0 ||
+			res1.SessionsScanned != 2 || res1.SessionsUpdated != 2 || res1.SessionsFailed != 0 {
+			t.Fatalf("unexpected run 1 result: %+v", res1)
+		}
+		if aggStore.listByIDCalls.Load() != 0 {
+			t.Fatalf("expected 0 extra ListByIDs re-reads during backfill, got %d", aggStore.listByIDCalls.Load())
+		}
+
+		shared := aggStore.byID["agg-shared"]
+		linkA := shared.SnapshotLinks["char-A"]
+		linkB := shared.SnapshotLinks["char-B"]
+		if linkA.UserID != "user-A" || linkA.DisplayName != "Alpha#1111" || linkA.CharacterClass != "Hunter" || linkA.EmblemURL != "https://www.bungie.net/a.jpg" {
+			t.Fatalf("unexpected stamped linkA: %+v", linkA)
+		}
+		if linkB.UserID != "user-B" || linkB.DisplayName != "Bravo#2222" || linkB.CharacterClass != "Titan" {
+			t.Fatalf("unexpected stamped linkB: %+v", linkB)
+		}
+
+		sesA := store.docs["ses-A"]
+		if sesA.Summary == nil || len(sesA.Summary.Companions) != 1 || sesA.Summary.Companions[0].UserID != "user-B" || sesA.Summary.TotalMatches != 2 {
+			t.Fatalf("unexpected ses-A summary: %+v", sesA.Summary)
+		}
+		sesB := store.docs["ses-B"]
+		if sesB.Summary == nil || len(sesB.Summary.Companions) != 1 || sesB.Summary.Companions[0].UserID != "user-A" {
+			t.Fatalf("unexpected ses-B summary: %+v", sesB.Summary)
+		}
+		if store.docs["ses-solo-only"].Summary != nil {
+			t.Fatal("expected solo-only session to remain untouched")
+		}
+
+		writesBefore := store.writes.Load()
+		aggWritesBefore := aggStore.writes.Load()
+		res2, err := wf.BackfillSessionSummaries(ctx, false)
+		if err != nil {
+			t.Fatalf("BackfillSessionSummaries run 2 failed: %v", err)
+		}
+		if res2.AggregatesScanned != 1 || res2.AggregatesUpdated != 0 || res2.SessionsScanned != 2 || res2.SessionsUpdated != 0 {
+			t.Fatalf("expected 0 updates on idempotent run 2, got %+v", res2)
+		}
+		if store.writes.Load() != writesBefore || aggStore.writes.Load() != aggWritesBefore {
+			t.Fatal("expected 0 writes on idempotent run 2")
+		}
+	})
+
+	t.Run("dryRun computes accurate update counts with zero writes", func(t *testing.T) {
+		store, aggStore, users := seedHistoricalFireteam()
+		wf := NewMaintenanceWorkflow(store, aggStore, users, nil)
+
+		res, err := wf.BackfillSessionSummaries(clog.NewContext(context.Background()), true)
+		if err != nil {
+			t.Fatalf("dryRun failed: %v", err)
+		}
+		if !res.DryRun || res.AggregatesScanned != 1 || res.AggregatesUpdated != 1 || res.SessionsScanned != 2 || res.SessionsUpdated != 2 {
+			t.Fatalf("unexpected dryRun counts: %+v", res)
+		}
+		if aggStore.writes.Load() != 0 || aggStore.stampCalls.Load() != 0 || store.writes.Load() != 0 {
+			t.Fatalf("expected 0 writes in dryRun mode")
+		}
+		if aggStore.byID["agg-shared"].SnapshotLinks["char-A"].UserID != "" {
+			t.Fatal("dryRun must not mutate stored aggregate SnapshotLinks")
+		}
+	})
+
+	t.Run("skips missing sessions and records aggregate write errors without aborting", func(t *testing.T) {
+		store, aggStore, users := seedHistoricalFireteam()
+		delete(store.docs, "ses-B")
+		aggStore.stampErrByAgg = map[string]error{"agg-shared": errors.New("firestore unavailable")}
+
+		wf := NewMaintenanceWorkflow(store, aggStore, users, nil)
+		res, err := wf.BackfillSessionSummaries(clog.NewContext(context.Background()), false)
+		if err != nil {
+			t.Fatalf("expected backfill to continue past per-item errors, got %v", err)
+		}
+		if res.AggregatesFailed != 1 || res.AggregatesUpdated != 0 || res.SessionsScanned != 1 || res.SessionsUpdated != 1 || res.SessionsFailed != 0 {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if users.findByCharCalls.Load() != 1 {
+			t.Fatalf("expected 1 batched FindByCharacterIDs call, got %d", users.findByCharCalls.Load())
+		}
+		if store.docs["ses-A"].Summary == nil || len(store.docs["ses-A"].Summary.Companions) != 1 {
+			t.Fatalf("expected ses-A companion resolved from pre-resolved metadata, got %+v", store.docs["ses-A"].Summary)
+		}
+	})
+
+	t.Run("does not re-query users in phase 2 when historical character is unresolvable", func(t *testing.T) {
+		store, aggStore, users := seedHistoricalFireteam()
+		shared := aggStore.byID["agg-shared"]
+		shared.SnapshotLinks["char-deleted"] = domain.SnapshotLink{CharacterID: "char-deleted", SessionID: "ses-deleted"}
+		shared.Performance["char-deleted"] = makeCompanionPerf(0, 17, 777001, "777001")
+		aggStore.byID["agg-shared"] = shared
+
+		wf := NewMaintenanceWorkflow(store, aggStore, users, nil)
+		res, err := wf.BackfillSessionSummaries(clog.NewContext(context.Background()), false)
+		if err != nil {
+			t.Fatalf("BackfillSessionSummaries failed: %v", err)
+		}
+		if res.SessionsScanned != 2 || res.SessionsUpdated != 2 || users.findByCharCalls.Load() != 1 {
+			t.Fatalf("unexpected result=%+v userCalls=%d", res, users.findByCharCalls.Load())
+		}
+	})
+
+	t.Run("handles legacy session docs missing embedded id field", func(t *testing.T) {
+		store, aggStore, users := seedHistoricalFireteam()
+		sesA := store.docs["ses-A"]
+		sesA.ID = ""
+		store.docs["ses-A"] = sesA
+		sesB := store.docs["ses-B"]
+		sesB.ID = ""
+		store.docs["ses-B"] = sesB
+
+		wf := NewMaintenanceWorkflow(store, aggStore, users, nil)
+		res, err := wf.BackfillSessionSummaries(clog.NewContext(context.Background()), false)
+		if err != nil {
+			t.Fatalf("BackfillSessionSummaries failed: %v", err)
+		}
+		if res.SessionsScanned != 2 || res.SessionsUpdated != 2 || res.SessionsFailed != 0 {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if store.docs["ses-A"].Summary == nil || len(store.docs["ses-A"].Summary.Companions) != 1 {
+			t.Fatalf("expected ses-A summary persisted under ses-A, got %+v", store.docs["ses-A"].Summary)
+		}
+		if _, leakedEmpty := store.docs[""]; leakedEmpty {
+			t.Fatal("expected no write to empty session ID")
+		}
+	})
+
+	t.Run("fails fast when user lookup errors instead of persisting partial state", func(t *testing.T) {
+		store, aggStore, users := seedHistoricalFireteam()
+		users.findByCharErr = errors.New("firestore users unavailable")
+		wf := NewMaintenanceWorkflow(store, aggStore, users, nil)
+
+		if _, err := wf.BackfillSessionSummaries(clog.NewContext(context.Background()), false); err == nil {
+			t.Fatal("expected error when FindByCharacterIDs fails")
+		}
+		if aggStore.writes.Load() != 0 || store.writes.Load() != 0 {
+			t.Fatal("expected 0 writes on user lookup failure")
+		}
+	})
+}
+
+func TestMaintenanceWorkflow_CleanupEmptyCompleted(t *testing.T) {
+	now := time.Now()
+	recentComplete := now.Add(-5 * time.Minute)
+	inWindowComplete := now.Add(-20 * time.Minute)
+	historicalComplete := now.Add(-90 * time.Minute)
+
+	t.Run("deletes only empty completed sessions inside bounded window and respects dryRun", func(t *testing.T) {
+		store := newFakeSessionStore()
+		store.docs["pending-empty"] = domain.Session{ID: "pending-empty", Status: domain.SessionStatusPending}
+		store.docs["complete-empty-recent"] = domain.Session{ID: "complete-empty-recent", Status: domain.SessionStatusComplete, CompletedAt: &recentComplete}
+		store.docs["complete-empty-in-window"] = domain.Session{ID: "complete-empty-in-window", Status: domain.SessionStatusComplete, CompletedAt: &inWindowComplete}
+		store.docs["complete-empty-historical"] = domain.Session{ID: "complete-empty-historical", Status: domain.SessionStatusComplete, CompletedAt: &historicalComplete}
+		store.docs["complete-empty-nil-ts"] = domain.Session{ID: "complete-empty-nil-ts", Status: domain.SessionStatusComplete}
+		store.docs["complete-nonempty-in-window"] = domain.Session{ID: "complete-nonempty-in-window", Status: domain.SessionStatusComplete, CompletedAt: &inWindowComplete, AggregateIDs: []string{"agg-1"}}
+		store.docs["complete-nonempty-historical"] = domain.Session{ID: "complete-nonempty-historical", Status: domain.SessionStatusComplete, CompletedAt: &historicalComplete, AggregateIDs: []string{"agg-2"}}
+
+		wf := NewMaintenanceWorkflow(store, nil, nil, nil)
+
+		cleanedDry, err := wf.CleanupEmptyCompleted(clog.NewContext(context.Background()), true)
+		if err != nil {
+			t.Fatalf("dryRun failed: %v", err)
+		}
+		if cleanedDry != 1 || store.lastCompletedWindowCount.Load() != 2 || store.writes.Load() != 0 {
+			t.Fatalf("unexpected dryRun state: cleaned=%d window=%d writes=%d", cleanedDry, store.lastCompletedWindowCount.Load(), store.writes.Load())
+		}
+
+		cleaned, err := wf.CleanupEmptyCompleted(clog.NewContext(context.Background()), false)
+		if err != nil {
+			t.Fatalf("CleanupEmptyCompleted failed: %v", err)
+		}
+		if cleaned != 1 {
+			t.Fatalf("expected 1 deleted session, got %d", cleaned)
+		}
+		if _, exists := store.docs["complete-empty-in-window"]; exists {
+			t.Fatal("expected complete-empty-in-window deleted")
+		}
+		for _, kept := range []string{"complete-empty-recent", "complete-nonempty-in-window", "complete-nonempty-historical", "complete-empty-historical", "complete-empty-nil-ts", "pending-empty"} {
+			if _, exists := store.docs[kept]; !exists {
+				t.Fatalf("expected %s preserved", kept)
+			}
+		}
+	})
+
+	t.Run("symmetric service guard protects out-of-window rows even if store returns unfiltered rows", func(t *testing.T) {
+		store := newFakeSessionStore()
+		store.unfilteredCompletedWindow = true
+		store.docs["empty-nil"] = domain.Session{ID: "empty-nil", Status: domain.SessionStatusComplete}
+		store.docs["empty-too-new"] = domain.Session{ID: "empty-too-new", Status: domain.SessionStatusComplete, CompletedAt: &recentComplete}
+		store.docs["empty-too-old"] = domain.Session{ID: "empty-too-old", Status: domain.SessionStatusComplete, CompletedAt: &historicalComplete}
+		store.docs["empty-in-window"] = domain.Session{ID: "empty-in-window", Status: domain.SessionStatusComplete, CompletedAt: &inWindowComplete}
+
+		wf := NewMaintenanceWorkflow(store, nil, nil, nil)
+
+		cleaned, err := wf.CleanupEmptyCompleted(clog.NewContext(context.Background()), false)
+		if err != nil {
+			t.Fatalf("CleanupEmptyCompleted failed: %v", err)
+		}
+		if cleaned != 1 {
+			t.Fatalf("expected 1 deleted session, got %d", cleaned)
+		}
+		if _, exists := store.docs["empty-in-window"]; exists {
+			t.Fatal("expected empty-in-window deleted")
+		}
+		for _, kept := range []string{"empty-nil", "empty-too-new", "empty-too-old"} {
+			if _, exists := store.docs[kept]; !exists {
+				t.Fatalf("expected %s preserved by symmetric guard", kept)
+			}
+		}
+	})
+}

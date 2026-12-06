@@ -36,95 +36,23 @@ func playerAuditField(p Player, fallbackID string) AuditField {
 	}
 }
 
-type ActiveSession struct {
-	SessionID   string
-	UserID      string
-	CharacterID string
-	StartedAt   time.Time
-	TrackComp   bool
-}
-
-type SessionStatus string
+type ActiveSession = domain.ActiveSession
+type SessionStatus = domain.SessionStatus
 
 const (
-	SessionStatusPending  SessionStatus = "pending"
-	SessionStatusComplete SessionStatus = "complete"
+	SessionStatusPending  = domain.SessionStatusPending
+	SessionStatusComplete = domain.SessionStatusComplete
 )
 
-type AuditField struct {
-	ID       string
-	Username string
-}
-
+type AuditField = domain.AuditField
 type CompRankSnapshot = domain.CompRankSnapshot
-
-type CompTracking struct {
-	Enabled    bool
-	Start      *CompRankSnapshot
-	End        *CompRankSnapshot
-	PointDelta *int
-}
-
-type SessionWeaponSummary struct {
-	Name  string
-	Icon  string
-	Kills int
-}
-
-type CompanionInstance struct {
-	SessionID     string
-	CharacterID   string
-	Class         string
-	EmblemURL     string
-	SharedMatches int
-}
-
-type SessionCompanion struct {
-	UserID        string
-	DisplayName   string
-	SharedMatches int
-	Wins          int
-	Losses        int
-	Sessions      []CompanionInstance
-}
-
-type SessionSummary struct {
-	TotalMatches int
-	Wins         int
-	Losses       int
-	Kills        int
-	Deaths       int
-	Assists      int
-	WinRate      float64
-	KDRatio      float64
-	KDARatio     float64
-	ModesPlayed  []string
-	TopWeapons   []SessionWeaponSummary
-	Companions   []SessionCompanion
-}
-
-type SessionKey struct {
-	UserID      string
-	CharacterID string
-}
-
-type Session struct {
-	ID                 string
-	UserID             string
-	CharacterID        string
-	Name               string
-	Description        string
-	Status             SessionStatus
-	StartedAt          time.Time
-	CompletedAt        *time.Time
-	StartedBy          *AuditField
-	CompletedBy        *AuditField
-	AggregateIDs       []string
-	LastSeenActivityID string
-	LastSeenTimestamp  *time.Time
-	CompTracking       *CompTracking
-	Summary            *SessionSummary
-}
+type CompTracking = domain.CompTracking
+type SessionWeaponSummary = domain.SessionWeaponSummary
+type CompanionInstance = domain.CompanionInstance
+type SessionCompanion = domain.SessionCompanion
+type SessionSummary = domain.SessionSummary
+type SessionKey = domain.SessionKey
+type Session = domain.Session
 
 func newPendingSession(userID, characterID string, startedBy AuditField, startedAt time.Time) Session {
 	return Session{
@@ -136,25 +64,6 @@ func newPendingSession(userID, characterID string, startedBy AuditField, started
 		StartedBy:    new(startedBy),
 		AggregateIDs: make([]string, 0),
 	}
-}
-
-func (s Session) Key() SessionKey {
-	return SessionKey{UserID: s.UserID, CharacterID: s.CharacterID}
-}
-
-func (s Session) IsNewerThan(other Session) bool {
-	if s.StartedAt.After(other.StartedAt) {
-		return true
-	}
-	return s.StartedAt.Equal(other.StartedAt) && s.ID < other.ID
-}
-
-func (s Session) WithCompTracking(start *CompRankSnapshot) Session {
-	s.CompTracking = &CompTracking{
-		Enabled: true,
-		Start:   start,
-	}
-	return s
 }
 
 type StartSessionTarget struct {

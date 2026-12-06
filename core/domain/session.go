@@ -1,0 +1,210 @@
+package domain
+
+import (
+	"cmp"
+	"slices"
+	"time"
+)
+
+type SessionStatus string
+
+const (
+	SessionStatusPending  SessionStatus = "pending"
+	SessionStatusComplete SessionStatus = "complete"
+)
+
+type AuditField struct {
+	ID       string
+	Username string
+}
+
+type CompTracking struct {
+	Enabled    bool
+	Start      *CompRankSnapshot
+	End        *CompRankSnapshot
+	PointDelta *int
+}
+
+type SessionWeaponSummary struct {
+	Name  string
+	Icon  string
+	Kills int
+}
+
+type CompanionInstance struct {
+	SessionID     string
+	CharacterID   string
+	Class         string
+	EmblemURL     string
+	SharedMatches int
+}
+
+type SessionCompanion struct {
+	UserID        string
+	DisplayName   string
+	SharedMatches int
+	Wins          int
+	Losses        int
+	Sessions      []CompanionInstance
+}
+
+type SessionSummary struct {
+	TotalMatches int
+	Wins         int
+	Losses       int
+	Kills        int
+	Deaths       int
+	Assists      int
+	WinRate      float64
+	KDRatio      float64
+	KDARatio     float64
+	ModesPlayed  []string
+	TopWeapons   []SessionWeaponSummary
+	Companions   []SessionCompanion
+}
+
+type SessionKey struct {
+	UserID      string
+	CharacterID string
+}
+
+type ActiveSession struct {
+	SessionID   string
+	UserID      string
+	CharacterID string
+	StartedAt   time.Time
+	TrackComp   bool
+}
+
+type Session struct {
+	ID                 string
+	UserID             string
+	CharacterID        string
+	Name               string
+	Description        string
+	Status             SessionStatus
+	StartedAt          time.Time
+	CompletedAt        *time.Time
+	StartedBy          *AuditField
+	CompletedBy        *AuditField
+	AggregateIDs       []string
+	LastSeenActivityID string
+	LastSeenTimestamp  *time.Time
+	CompTracking       *CompTracking
+	Summary            *SessionSummary
+}
+
+// SessionWithMeta pairs a Session with internal persistence/tick metadata that
+// is stored on the session document but not exposed on the public Session DTO.
+type SessionWithMeta struct {
+	Session                Session
+	UpdatedAt              *time.Time
+	LastSnapshotID         string
+	LastSnapshotHash       string
+	LastSnapshotRecordedAt time.Time
+}
+
+type SessionCheckInOptions struct {
+	MembershipType         int64
+	LastSnapshotID         string
+	LastSnapshotHash       string
+	LastSnapshotRecordedAt time.Time
+	HeartbeatInterval      time.Duration
+}
+
+type SessionCheckInResult struct {
+	SnapshotID      string
+	SnapshotHash    string
+	HistoryRecorded bool
+	RecordedAt      time.Time
+}
+
+func (s Session) Key() SessionKey {
+	return SessionKey{UserID: s.UserID, CharacterID: s.CharacterID}
+}
+
+func (s Session) IsNewerThan(other Session) bool {
+	if s.StartedAt.After(other.StartedAt) {
+		return true
+	}
+	return s.StartedAt.Equal(other.StartedAt) && s.ID < other.ID
+}
+
+func (s Session) WithCompTracking(start *CompRankSnapshot) Session {
+	s.CompTracking = &CompTracking{
+		Enabled: true,
+		Start:   start,
+	}
+	return s
+}
+
+func (s Session) NormalizedAggregateIDs() []string {
+	if s.AggregateIDs == nil {
+		return make([]string, 0)
+	}
+	return slices.Clone(s.AggregateIDs)
+}
+
+func (s Session) IsCompleted() bool {
+	return s.Status == SessionStatusComplete || s.CompletedAt != nil
+}
+
+// Complete transitions a pending session to complete at completedAt, returning
+// the updated session and whether it transitioned on this call.
+func (s Session) Complete(completedAt time.Time) (Session, bool) {
+	out := s
+	out.AggregateIDs = s.NormalizedAggregateIDs()
+	if s.CompletedAt != nil {
+		return out, false
+	}
+	ts := completedAt
+	out.CompletedAt = &ts
+	out.Status = SessionStatusComplete
+	return out, true
+}
+
+func (s Session) WantsCompFinalization() bool {
+	return s.CompTracking != nil && s.CompTracking.Enabled && s.CompTracking.End == nil
+}
+
+func (s Session) ShouldFinalizeComp() bool {
+	return len(s.AggregateIDs) > 0 && s.WantsCompFinalization() && s.ID != ""
+}
+
+func (s Session) ComputeCompPointDelta(end CompRankSnapshot) *int {
+	if s.CompTracking == nil || s.CompTracking.Start == nil {
+		return nil
+	}
+	return new(end.Points - s.CompTracking.Start.Points)
+}
+
+func (s Session) IsStale(updatedAt *time.Time, now time.Time, cutoff time.Duration) bool {
+	if s.LastSeenTimestamp != nil {
+		return now.Sub(*s.LastSeenTimestamp) >= cutoff
+	}
+	if updatedAt != nil {
+		return now.Sub(*updatedAt) >= cutoff
+	}
+	return false
+}
+
+func (s Session) IsInactive(now time.Time, cutoff time.Duration) bool {
+	return now.Sub(s.StartedAt) >= cutoff
+}
+
+func SortActiveSessions(sessions []ActiveSession) []ActiveSession {
+	if len(sessions) == 0 {
+		return []ActiveSession{}
+	}
+	sorted := slices.Clone(sessions)
+	slices.SortFunc(sorted, func(a, b ActiveSession) int {
+		if a.StartedAt.After(b.StartedAt) {
+			return -1
+		}
+		if a.StartedAt.Before(b.StartedAt) {
+			return 1
+		}
+		return cmp.Compare(a.SessionID, b.SessionID)
+	})
+	return sorted
+}

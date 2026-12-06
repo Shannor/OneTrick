@@ -13,12 +13,13 @@ import (
 	"oneTrick/core/aggregate"
 	"oneTrick/core/auth"
 	"oneTrick/core/fireteam"
+	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/user"
 	"oneTrick/envvars"
 	"oneTrick/logger"
-	"oneTrick/services/session"
+	legacysession "oneTrick/services/session"
 	"oneTrick/services/stats"
 	"oneTrick/validator"
 	"os"
@@ -73,24 +74,45 @@ func main() {
 	userStore := firestoredriven.NewUserStore(firestore)
 	aggregateStore := firestoredriven.NewAggregateStore(firestore)
 	snapshotStore := firestoredriven.NewSnapshotStore(firestore)
-	sessionStore := session.NewFirestoreStore(firestore)
+	sessionStore := firestoredriven.NewSessionStore(firestore)
 	userService := user.NewService(userStore, characterGateway, userSearchGateway)
 	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore, aggregateStore)
 	snapshotService := snapshot.NewService(snapshotStore, userStore, liveLoadoutGateway, aggregateStore, manifestCache)
-	sessionService := session.NewService(
+	sessionService := coresession.NewService(
+		sessionStore,
+		aggregateStore,
+		snapshotStore,
+		userStore,
+		compRankGateway,
+		manifestCache,
+		snapshotService,
+	)
+	compFinalizationWorkflow := coresession.NewCompFinalizationWorkflow(
+		sessionStore,
+		userStore,
+		compRankGateway,
+	)
+	sessionMaintenanceWorkflow := coresession.NewMaintenanceWorkflow(
+		sessionStore,
+		aggregateStore,
+		userStore,
+		manifestCache,
+	)
+	sessionTicker := legacysession.NewTicker(
 		sessionStore,
 		aggregateService,
-		userService,
-		compRankGateway,
+		userStore,
 		activityHistoryGateway,
 		carnageGateway,
 		snapshotService,
-		manifestCache,
+		sessionService,
+		compFinalizationWorkflow,
+		sessionMaintenanceWorkflow,
 	)
 	fireteamService := fireteam.NewService(
 		userStore,
 		partyGateway,
-		firestoredriven.NewFireteamSessionStore(firestore),
+		sessionStore,
 		compRankGateway,
 	)
 	statsStore := firestoredriven.NewStatsStore(firestore)
@@ -115,6 +137,9 @@ func main() {
 		snapshotService,
 		aggregateService,
 		sessionService,
+		compFinalizationWorkflow,
+		sessionMaintenanceWorkflow,
+		sessionTicker,
 		fireteamService,
 		statsService,
 		telemetryService,

@@ -1,7 +1,6 @@
 package session
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,10 +8,10 @@ import (
 	"maps"
 	"oneTrick/api"
 	"oneTrick/core/domain"
+	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/user"
 	"oneTrick/ptr"
-	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -20,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
 )
 
@@ -36,17 +34,17 @@ type memorySessionStore struct {
 	updatedAt                    map[string]time.Time
 	lastSnapshots                map[string]lastSnapshotRecord
 	candidateOrder               []string
-	seq                          int
 	getDocCalls                  atomic.Int32
-	getActiveByUserIDsCalls      atomic.Int32
-	getActiveByUserIDsErr        error
 	writes                       atomic.Int32
-	lastCompletedWindowCount     atomic.Int32
-	lastListLimit                atomic.Int32
-	lastListOffset               atomic.Int32
 	lastSnapshotWriteHasDeadline atomic.Bool
 	compEndWriteHasDeadline      atomic.Bool
 }
+
+var (
+	_ TickStore                         = (*memorySessionStore)(nil)
+	_ coresession.Store                 = (*memorySessionStore)(nil)
+	_ coresession.CompFinalizationStore = (*memorySessionStore)(nil)
+)
 
 func newMemorySessionStore() *memorySessionStore {
 	return &memorySessionStore{
@@ -72,90 +70,182 @@ func cloneSession(s *api.Session) api.Session {
 	return cp
 }
 
-func (m *memorySessionStore) HasActive(_ context.Context, userID, characterID string) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, s := range m.docs {
-		if s.UserID == userID && s.CharacterID == characterID && s.Status != nil && *s.Status == api.SessionPending {
-			return true, nil
+func apiSessionToDomain(s *api.Session) domain.Session {
+	cp := cloneSession(s)
+	out := domain.Session{
+		ID:                 cp.ID,
+		Name:               ptr.Deref(cp.Name),
+		Description:        ptr.Deref(cp.Description),
+		UserID:             cp.UserID,
+		CharacterID:        cp.CharacterID,
+		AggregateIDs:       cp.AggregateIDs,
+		StartedAt:          cp.StartedAt,
+		CompletedAt:        cp.CompletedAt,
+		LastSeenActivityID: ptr.Deref(cp.LastSeenActivityID),
+		LastSeenTimestamp:  cp.LastSeenTimestamp,
+	}
+	if cp.Status != nil {
+		out.Status = domain.SessionStatus(*cp.Status)
+	}
+	if cp.StartedBy != nil {
+		out.StartedBy = &domain.AuditField{
+			ID:       cp.StartedBy.ID,
+			Username: cp.StartedBy.Username,
 		}
 	}
-	return false, nil
+	if cp.CompletedBy != nil {
+		out.CompletedBy = &domain.AuditField{
+			ID:       cp.CompletedBy.ID,
+			Username: cp.CompletedBy.Username,
+		}
+	}
+	if cp.CompTracking != nil {
+		ct := &domain.CompTracking{
+			Enabled:    cp.CompTracking.Enabled,
+			PointDelta: cp.CompTracking.PointDelta,
+		}
+		if cp.CompTracking.Start != nil {
+			ct.Start = &domain.CompRankSnapshot{
+				Points:       cp.CompTracking.Start.Points,
+				StepIndex:    cp.CompTracking.Start.StepIndex,
+				DivisionName: ptr.Deref(cp.CompTracking.Start.DivisionName),
+				Icon:         ptr.Deref(cp.CompTracking.Start.Icon),
+				RecordedAt:   cp.CompTracking.Start.RecordedAt,
+			}
+		}
+		if cp.CompTracking.End != nil {
+			ct.End = &domain.CompRankSnapshot{
+				Points:       cp.CompTracking.End.Points,
+				StepIndex:    cp.CompTracking.End.StepIndex,
+				DivisionName: ptr.Deref(cp.CompTracking.End.DivisionName),
+				Icon:         ptr.Deref(cp.CompTracking.End.Icon),
+				RecordedAt:   cp.CompTracking.End.RecordedAt,
+			}
+		}
+		out.CompTracking = ct
+	}
+	if cp.Summary != nil {
+		sum := &domain.SessionSummary{
+			TotalMatches: ptr.Deref(cp.Summary.TotalMatches),
+			Wins:         ptr.Deref(cp.Summary.Wins),
+			Losses:       ptr.Deref(cp.Summary.Losses),
+			Kills:        ptr.Deref(cp.Summary.Kills),
+			Deaths:       ptr.Deref(cp.Summary.Deaths),
+			Assists:      ptr.Deref(cp.Summary.Assists),
+			WinRate:      ptr.Deref(cp.Summary.WinRate),
+			KDRatio:      ptr.Deref(cp.Summary.KDRatio),
+			KDARatio:     ptr.Deref(cp.Summary.KDARatio),
+			ModesPlayed:  ptr.Deref(cp.Summary.ModesPlayed),
+		}
+		if cp.Summary.TopWeapons != nil {
+			sum.TopWeapons = make([]domain.SessionWeaponSummary, 0, len(*cp.Summary.TopWeapons))
+			for _, w := range *cp.Summary.TopWeapons {
+				sum.TopWeapons = append(sum.TopWeapons, domain.SessionWeaponSummary{
+					Name:  ptr.Deref(w.Name),
+					Icon:  ptr.Deref(w.Icon),
+					Kills: ptr.Deref(w.Kills),
+				})
+			}
+		}
+		if cp.Summary.Companions != nil {
+			sum.Companions = make([]domain.SessionCompanion, 0, len(*cp.Summary.Companions))
+			for _, c := range *cp.Summary.Companions {
+				sc := domain.SessionCompanion{
+					UserID:        c.UserID,
+					DisplayName:   c.DisplayName,
+					SharedMatches: c.SharedMatches,
+					Wins:          c.Wins,
+					Losses:        c.Losses,
+					Sessions:      make([]domain.CompanionInstance, 0, len(c.Sessions)),
+				}
+				for _, cs := range c.Sessions {
+					sc.Sessions = append(sc.Sessions, domain.CompanionInstance{
+						SessionID:     cs.SessionID,
+						CharacterID:   cs.CharacterID,
+						Class:         ptr.Deref(cs.Class),
+						EmblemURL:     ptr.Deref(cs.EmblemURL),
+						SharedMatches: cs.SharedMatches,
+					})
+				}
+				sum.Companions = append(sum.Companions, sc)
+			}
+		}
+		out.Summary = sum
+	}
+	return out
 }
 
-func (m *memorySessionStore) CreateDoc(_ context.Context, ses *api.Session) (*api.Session, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.writes.Add(1)
-	m.seq++
-	ses.ID = fmt.Sprintf("ses-%d", m.seq)
-	cp := cloneSession(ses)
-	m.docs[ses.ID] = &cp
-	out := cloneSession(&cp)
-	return &out, nil
-}
-
-func (m *memorySessionStore) GetActiveDoc(_ context.Context, userID, characterID string) (*api.Session, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, s := range m.docs {
-		if s.UserID == userID && s.CharacterID == characterID && s.Status != nil && *s.Status == api.SessionPending {
-			cp := cloneSession(s)
-			return &cp, nil
-		}
+func domainSummaryToAPI(sum *domain.SessionSummary) *api.SessionSummary {
+	if sum == nil {
+		return nil
 	}
-	return nil, fmt.Errorf("no active session found")
-}
-
-func (m *memorySessionStore) GetActiveByUserIDs(_ context.Context, userIDs []string) ([]ActiveSession, error) {
-	m.getActiveByUserIDsCalls.Add(1)
-	if m.getActiveByUserIDsErr != nil {
-		return nil, m.getActiveByUserIDsErr
-	}
-	wanted := make(map[string]struct{}, len(userIDs))
-	for _, id := range userIDs {
-		wanted[id] = struct{}{}
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]ActiveSession, 0)
-	for _, s := range m.docs {
-		if _, ok := wanted[s.UserID]; !ok {
-			continue
-		}
-		if s.Status == nil || *s.Status != api.SessionPending {
-			continue
-		}
-		out = append(out, ActiveSession{
-			SessionID:   s.ID,
-			UserID:      s.UserID,
-			CharacterID: s.CharacterID,
-			StartedAt:   s.StartedAt,
-			TrackComp:   s.CompTracking != nil && s.CompTracking.Enabled,
+	topWeapons := make([]api.SessionWeaponSummary, 0, len(sum.TopWeapons))
+	for _, w := range sum.TopWeapons {
+		topWeapons = append(topWeapons, api.SessionWeaponSummary{
+			Name:  ptr.NonEmpty(w.Name),
+			Icon:  ptr.NonEmpty(w.Icon),
+			Kills: new(w.Kills),
 		})
 	}
-	return out, nil
-}
-
-func (m *memorySessionStore) GetDoc(_ context.Context, sessionID string) (*api.Session, error) {
-	m.getDocCalls.Add(1)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s, ok := m.docs[sessionID]
-	if !ok {
-		return nil, ErrNotFound
+	companions := make([]api.SessionCompanion, 0, len(sum.Companions))
+	for _, c := range sum.Companions {
+		instances := make([]api.CompanionInstance, 0, len(c.Sessions))
+		for _, cs := range c.Sessions {
+			instances = append(instances, api.CompanionInstance{
+				SessionID:     cs.SessionID,
+				CharacterID:   cs.CharacterID,
+				Class:         ptr.NonEmpty(cs.Class),
+				EmblemURL:     ptr.NonEmpty(cs.EmblemURL),
+				SharedMatches: cs.SharedMatches,
+			})
+		}
+		companions = append(companions, api.SessionCompanion{
+			UserID:        c.UserID,
+			DisplayName:   c.DisplayName,
+			SharedMatches: c.SharedMatches,
+			Wins:          c.Wins,
+			Losses:        c.Losses,
+			Sessions:      instances,
+		})
 	}
-	cp := cloneSession(s)
-	return &cp, nil
+	modes := sum.ModesPlayed
+	if modes == nil {
+		modes = []string{}
+	}
+	return &api.SessionSummary{
+		TotalMatches: new(sum.TotalMatches),
+		Wins:         new(sum.Wins),
+		Losses:       new(sum.Losses),
+		Kills:        new(sum.Kills),
+		Deaths:       new(sum.Deaths),
+		Assists:      new(sum.Assists),
+		WinRate:      new(sum.WinRate),
+		KDRatio:      new(sum.KDRatio),
+		KDARatio:     new(sum.KDARatio),
+		ModesPlayed:  &modes,
+		TopWeapons:   &topWeapons,
+		Companions:   &companions,
+	}
 }
 
-func (m *memorySessionStore) GetDocWithMeta(_ context.Context, sessionID string) (*TickCandidate, error) {
+func (m *memorySessionStore) Get(_ context.Context, sessionID string) (domain.Session, error) {
 	m.getDocCalls.Add(1)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.docs[sessionID]
 	if !ok {
-		return nil, ErrNotFound
+		return domain.Session{}, domain.ErrSessionNotFound
+	}
+	return apiSessionToDomain(s), nil
+}
+
+func (m *memorySessionStore) GetWithMeta(_ context.Context, sessionID string) (domain.SessionWithMeta, error) {
+	m.getDocCalls.Add(1)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.docs[sessionID]
+	if !ok {
+		return domain.SessionWithMeta{}, domain.ErrSessionNotFound
 	}
 	var upd *time.Time
 	if ts, exists := m.updatedAt[sessionID]; exists {
@@ -163,8 +253,8 @@ func (m *memorySessionStore) GetDocWithMeta(_ context.Context, sessionID string)
 		upd = &t
 	}
 	rec := m.lastSnapshots[sessionID]
-	return &TickCandidate{
-		Session:                cloneSession(s),
+	return domain.SessionWithMeta{
+		Session:                apiSessionToDomain(s),
 		UpdatedAt:              upd,
 		LastSnapshotID:         rec.snapshotID,
 		LastSnapshotHash:       rec.hash,
@@ -172,66 +262,17 @@ func (m *memorySessionStore) GetDocWithMeta(_ context.Context, sessionID string)
 	}, nil
 }
 
-func (m *memorySessionStore) ListDocs(_ context.Context, userID, characterID *string, st *api.SessionStatus, limit, offset int) ([]api.Session, error) {
-	m.lastListLimit.Store(int32(limit))
-	m.lastListOffset.Store(int32(offset))
-
-	m.mu.Lock()
-	out := make([]api.Session, 0, len(m.docs))
-	for _, s := range m.docs {
-		if userID != nil && *userID != "" && s.UserID != *userID {
-			continue
-		}
-		if characterID != nil && *characterID != "" && s.CharacterID != *characterID {
-			continue
-		}
-		if st != nil && *st != "" && (s.Status == nil || *s.Status != *st) {
-			continue
-		}
-		out = append(out, cloneSession(s))
-	}
-	m.mu.Unlock()
-
-	slices.SortFunc(out, func(a, b api.Session) int {
-		if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(b.ID, a.ID)
-	})
-
-	if offset > 0 {
-		if offset >= len(out) {
-			return []api.Session{}, nil
-		}
-		out = out[offset:]
-	}
-	if limit > 0 && limit < len(out) {
-		out = out[:limit]
-	}
-	return out, nil
-}
-
-func (m *memorySessionStore) ListCompletedInWindow(_ context.Context, since, until time.Time) ([]api.Session, error) {
+func (m *memorySessionStore) List(_ context.Context, _ coresession.ListFilter) ([]domain.Session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]api.Session, 0)
+	out := make([]domain.Session, 0, len(m.docs))
 	for _, s := range m.docs {
-		if s.Status == nil || *s.Status != api.SessionComplete {
-			continue
-		}
-		if s.CompletedAt == nil {
-			continue
-		}
-		if s.CompletedAt.Before(since) || s.CompletedAt.After(until) {
-			continue
-		}
-		out = append(out, cloneSession(s))
+		out = append(out, apiSessionToDomain(s))
 	}
-	m.lastCompletedWindowCount.Store(int32(len(out)))
 	return out, nil
 }
 
-func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince time.Time) ([]TickCandidate, error) {
+func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince time.Time) ([]domain.SessionWithMeta, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var ids []string
@@ -250,7 +291,7 @@ func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince
 		slices.Sort(ids)
 	}
 
-	out := make([]TickCandidate, 0, len(ids))
+	out := make([]domain.SessionWithMeta, 0, len(ids))
 	for _, id := range ids {
 		s := m.docs[id]
 		isPending := s.Status != nil && *s.Status == api.SessionPending
@@ -264,8 +305,8 @@ func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince
 			upd = &t
 		}
 		rec := m.lastSnapshots[id]
-		out = append(out, TickCandidate{
-			Session:                cloneSession(s),
+		out = append(out, domain.SessionWithMeta{
+			Session:                apiSessionToDomain(s),
 			UpdatedAt:              upd,
 			LastSnapshotID:         rec.snapshotID,
 			LastSnapshotHash:       rec.hash,
@@ -275,63 +316,72 @@ func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince
 	return out, nil
 }
 
-func (m *memorySessionStore) UpdateFields(_ context.Context, _ string, _ []firestore.Update) error {
-	m.writes.Add(1)
-	return nil
-}
-
-func (m *memorySessionStore) CompleteDoc(_ context.Context, sessionID string, completedAt time.Time) error {
+func (m *memorySessionStore) UpdateMetadata(_ context.Context, sessionID, name, description string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writes.Add(1)
 	s, ok := m.docs[sessionID]
 	if !ok {
-		return ErrNotFound
+		return domain.ErrSessionNotFound
+	}
+	if name != "" {
+		s.Name = new(name)
+	}
+	if description != "" {
+		s.Description = new(description)
+	}
+	return nil
+}
+
+func (m *memorySessionStore) Complete(_ context.Context, sessionID string, completedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.writes.Add(1)
+	s, ok := m.docs[sessionID]
+	if !ok {
+		return domain.ErrSessionNotFound
 	}
 	s.CompletedAt = &completedAt
 	s.Status = new(api.SessionComplete)
 	return nil
 }
 
-func (m *memorySessionStore) EndSessionDoc(_ context.Context, sessionID string, completedBy api.AuditField, completedAt time.Time, summary *api.SessionSummary) error {
+func (m *memorySessionStore) EndSession(_ context.Context, sessionID string, completedBy domain.AuditField, completedAt time.Time, summary *domain.SessionSummary) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writes.Add(1)
 	s, ok := m.docs[sessionID]
 	if !ok {
-		return ErrNotFound
+		return domain.ErrSessionNotFound
 	}
-	cb := completedBy
+	cb := api.AuditField{
+		ID:       completedBy.ID,
+		Username: completedBy.Username,
+	}
 	s.CompletedBy = &cb
 	s.Status = new(api.SessionComplete)
 	s.CompletedAt = &completedAt
 	if summary != nil {
-		sumCopy := *summary
-		s.Summary = &sumCopy
+		s.Summary = domainSummaryToAPI(summary)
 	}
 	m.updatedAt[sessionID] = completedAt
 	return nil
 }
 
-func (m *memorySessionStore) UpdateSummary(_ context.Context, sessionID string, summary *api.SessionSummary, updatedAt time.Time) error {
+func (m *memorySessionStore) UpdateSummary(_ context.Context, sessionID string, summary *domain.SessionSummary, updatedAt time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writes.Add(1)
 	s, ok := m.docs[sessionID]
 	if !ok {
-		return ErrNotFound
+		return domain.ErrSessionNotFound
 	}
-	if summary != nil {
-		sumCopy := *summary
-		s.Summary = &sumCopy
-	} else {
-		s.Summary = nil
-	}
+	s.Summary = domainSummaryToAPI(summary)
 	m.updatedAt[sessionID] = updatedAt
 	return nil
 }
 
-func (m *memorySessionStore) UpdateCompTrackingEnd(ctx context.Context, sessionID string, end *api.CompRankSnapshot, pointDelta *int) error {
+func (m *memorySessionStore) UpdateCompTrackingEnd(ctx context.Context, sessionID string, end domain.CompRankSnapshot, pointDelta *int) error {
 	_, hasDeadline := ctx.Deadline()
 	m.compEndWriteHasDeadline.Store(hasDeadline)
 	m.mu.Lock()
@@ -339,12 +389,18 @@ func (m *memorySessionStore) UpdateCompTrackingEnd(ctx context.Context, sessionI
 	m.writes.Add(1)
 	s, ok := m.docs[sessionID]
 	if !ok {
-		return ErrNotFound
+		return domain.ErrSessionNotFound
 	}
 	if s.CompTracking == nil {
 		s.CompTracking = &api.CompTracking{Enabled: true}
 	}
-	s.CompTracking.End = end
+	s.CompTracking.End = &api.CompRankSnapshot{
+		Points:       end.Points,
+		StepIndex:    end.StepIndex,
+		DivisionName: ptr.NonEmpty(end.DivisionName),
+		Icon:         ptr.NonEmpty(end.Icon),
+		RecordedAt:   end.RecordedAt,
+	}
 	s.CompTracking.PointDelta = pointDelta
 	return nil
 }
@@ -355,7 +411,7 @@ func (m *memorySessionStore) SetLastActivity(_ context.Context, sessionID, activ
 	m.writes.Add(1)
 	s, ok := m.docs[sessionID]
 	if !ok {
-		return ErrNotFound
+		return domain.ErrSessionNotFound
 	}
 	s.LastSeenActivityID = new(activityID)
 	s.LastSeenTimestamp = &seenAt
@@ -369,7 +425,7 @@ func (m *memorySessionStore) TouchLastSeen(_ context.Context, sessionID string, 
 	m.writes.Add(1)
 	s, ok := m.docs[sessionID]
 	if !ok {
-		return ErrNotFound
+		return domain.ErrSessionNotFound
 	}
 	s.LastSeenTimestamp = &seenAt
 	m.updatedAt[sessionID] = seenAt
@@ -383,7 +439,7 @@ func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID, sna
 	defer m.mu.Unlock()
 	m.writes.Add(1)
 	if _, ok := m.docs[sessionID]; !ok {
-		return ErrNotFound
+		return domain.ErrSessionNotFound
 	}
 	m.lastSnapshots[sessionID] = lastSnapshotRecord{
 		snapshotID: snapshotID,
@@ -393,7 +449,7 @@ func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID, sna
 	return nil
 }
 
-func (m *memorySessionStore) DeleteDoc(_ context.Context, sessionID string) error {
+func (m *memorySessionStore) Delete(_ context.Context, sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writes.Add(1)
@@ -409,7 +465,7 @@ func (m *memorySessionStore) AddAggregateIDs(_ context.Context, sessionID string
 	m.writes.Add(1)
 	s, ok := m.docs[sessionID]
 	if !ok {
-		return ErrNotFound
+		return domain.ErrSessionNotFound
 	}
 	existing := make(map[string]struct{}, len(s.AggregateIDs))
 	for _, id := range s.AggregateIDs {
@@ -422,6 +478,25 @@ func (m *memorySessionStore) AddAggregateIDs(_ context.Context, sessionID string
 		}
 	}
 	return nil
+}
+
+func (m *memorySessionStore) ListCompletedInWindow(_ context.Context, since, until time.Time) ([]domain.Session, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]domain.Session, 0)
+	for _, s := range m.docs {
+		if s.Status == nil || *s.Status != api.SessionComplete {
+			continue
+		}
+		if s.CompletedAt == nil {
+			continue
+		}
+		if s.CompletedAt.Before(since) || s.CompletedAt.After(until) {
+			continue
+		}
+		out = append(out, apiSessionToDomain(s))
+	}
+	return out, nil
 }
 
 type fakeSessionUserService struct {
@@ -817,7 +892,10 @@ type fakeSessionAggregateService struct {
 	nowFn         func() time.Time
 }
 
-var _ AggregateService = (*fakeSessionAggregateService)(nil)
+var (
+	_ sessionAggregateService    = (*fakeSessionAggregateService)(nil)
+	_ coresession.AggregateStore = (*fakeSessionAggregateService)(nil)
+)
 
 func newFakeSessionAggregateService() *fakeSessionAggregateService {
 	return &fakeSessionAggregateService{
@@ -842,6 +920,10 @@ func (f *fakeSessionAggregateService) seed(agg api.Aggregate) {
 	cp := cloneAggregate(&agg)
 	f.byID[agg.ID] = &cp
 	f.byActivity[agg.ActivityID] = &cp
+}
+
+func (f *fakeSessionAggregateService) ListByIDs(ctx context.Context, IDs []string) ([]domain.Aggregate, error) {
+	return f.GetByIDs(ctx, IDs)
 }
 
 func (f *fakeSessionAggregateService) GetByIDs(_ context.Context, IDs []string) ([]domain.Aggregate, error) {
@@ -976,6 +1058,10 @@ func (f *fakeSessionAggregateService) UpsertSessionActivity(_ context.Context, c
 	return fromAPIAggregate(cloneAggregate(agg)), nil
 }
 
+func (f *fakeSessionAggregateService) RemoveSessionLinks(ctx context.Context, sessionID string) ([]string, error) {
+	return f.RemoveSession(ctx, sessionID)
+}
+
 func (f *fakeSessionAggregateService) RemoveSession(_ context.Context, sessionID string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1063,6 +1149,108 @@ func (f *fakeSessionManifestService) GetActivityModesByIDs(_ context.Context, ID
 		}
 	}
 	return out, nil
+}
+
+type testEmptyCleaner struct {
+	store *memorySessionStore
+	nowFn func() time.Time
+}
+
+func (c *testEmptyCleaner) CleanupEmptyCompleted(ctx context.Context, dryRun bool) (int, error) {
+	now := time.Now()
+	if c.nowFn != nil {
+		now = c.nowFn()
+	}
+	windowEnd := now.Add(-completedGracePeriod)
+	windowStart := now.Add(-coresession.EmptyCleanupLookback)
+	sessions, err := c.store.ListCompletedInWindow(ctx, windowStart, windowEnd)
+	if err != nil {
+		return 0, err
+	}
+	deleted := 0
+	for _, ses := range sessions {
+		if len(ses.AggregateIDs) != 0 {
+			continue
+		}
+		if ses.CompletedAt == nil || ses.CompletedAt.Before(windowStart) || ses.CompletedAt.After(windowEnd) {
+			continue
+		}
+		if !dryRun {
+			if err := c.store.Delete(ctx, ses.ID); err != nil {
+				return deleted, err
+			}
+		}
+		deleted++
+	}
+	return deleted, nil
+}
+
+type service struct {
+	store            *memorySessionStore
+	aggregateService *fakeSessionAggregateService
+	userService      *fakeSessionUserService
+	compRanks        coresession.CompRankReader
+	activityHistory  ActivityHistoryReader
+	performances     ActivityPerformanceReader
+	snapshotService  *fakeSessionSnapshotService
+	manifestService  coresession.ManifestReader
+	nowFn            func() time.Time
+}
+
+func (s *service) RunTick(ctx context.Context, opts TickOptions) (*api.SessionTickResponse, error) {
+	var (
+		tickStore TickStore
+		coreStore coresession.Store
+		compStore coresession.CompFinalizationStore
+		aggSvc    sessionAggregateService
+		aggStore  coresession.AggregateStore
+		snapSvc   sessionSnapshotService
+		snapRead  coresession.SnapshotReader
+		tickUser  TickUserReader
+		coreUser  coresession.UserReader
+		compUser  coresession.CompUserReader
+		cleaner   EmptySessionCleaner
+	)
+	if s.store != nil {
+		tickStore = s.store
+		coreStore = s.store
+		compStore = s.store
+		cleaner = &testEmptyCleaner{store: s.store, nowFn: s.nowFn}
+	}
+	if s.aggregateService != nil {
+		aggSvc = s.aggregateService
+		aggStore = s.aggregateService
+	}
+	if s.snapshotService != nil {
+		snapSvc = s.snapshotService
+		snapRead = s.snapshotService
+	}
+	if s.userService != nil {
+		tickUser = s.userService
+		coreUser = s.userService
+		compUser = s.userService
+	}
+	var summaries SummaryUpdater
+	if coreStore != nil {
+		summaries = coresession.NewService(coreStore, aggStore, snapRead, coreUser, s.compRanks, s.manifestService, nil)
+	}
+	var compFinalizer CompFinalizer
+	if compStore != nil && compUser != nil && s.compRanks != nil {
+		compFinalizer = coresession.NewCompFinalizationWorkflow(compStore, compUser, s.compRanks)
+	}
+	t := &ticker{
+		store:            tickStore,
+		aggregateService: aggSvc,
+		userService:      tickUser,
+		activityHistory:  s.activityHistory,
+		performances:     s.performances,
+		snapshotService:  snapSvc,
+		summaries:        summaries,
+		compFinalizer:    compFinalizer,
+		cleaner:          cleaner,
+		nowFn:            s.nowFn,
+	}
+	return t.RunTick(ctx, opts)
 }
 
 func statVal(v float64) *api.StatsValuePair {
@@ -1159,242 +1347,6 @@ func findBoolAttr(attrs []slog.Attr, key string) (bool, bool) {
 	}
 	return walk(attrs)
 }
-
-func TestSessionSorting(t *testing.T) {
-	now := time.Now()
-	sessions := []api.Session{
-		{
-			ID:        "1",
-			StartedAt: now.Add(-2 * time.Hour),
-			Status:    new(api.SessionComplete),
-		},
-		{
-			ID:        "2",
-			StartedAt: now,
-			Status:    new(api.SessionPending),
-		},
-		{
-			ID:        "3",
-			StartedAt: now.Add(-1 * time.Hour),
-			Status:    new(api.SessionComplete),
-		},
-	}
-
-	slices.SortFunc(sessions, func(a, b api.Session) int {
-		return b.StartedAt.Compare(a.StartedAt)
-	})
-
-	if sessions[0].ID != "2" {
-		t.Errorf("expected newest session first ('2'), got %s", sessions[0].ID)
-	}
-	if sessions[1].ID != "3" {
-		t.Errorf("expected second session '3', got %s", sessions[1].ID)
-	}
-	if sessions[2].ID != "1" {
-		t.Errorf("expected oldest session last ('1'), got %s", sessions[2].ID)
-	}
-}
-
-func TestSessionWithSummary(t *testing.T) {
-	summary := api.SessionSummary{
-		TotalMatches: new(5),
-		Wins:         new(3),
-		Losses:       new(2),
-		WinRate:      new(0.60),
-		Kills:        new(45),
-		Deaths:       new(25),
-		Assists:      new(15),
-		KDRatio:      new(1.80),
-		KDARatio:     new(2.10),
-		ModesPlayed:  new([]string{"Control", "Trials of Osiris"}),
-		TopWeapons: new([]api.SessionWeaponSummary{
-			{
-				Name:  new("Igneous Hammer"),
-				Icon:  new("/img/igneous.png"),
-				Kills: new(20),
-			},
-		}),
-	}
-
-	session := api.Session{
-		ID:           "test-session-1",
-		StartedAt:    time.Now(),
-		UserID:       "user-1",
-		CharacterID:  "char-1",
-		AggregateIDs: []string{"agg-1", "agg-2"},
-		Summary:      &summary,
-	}
-
-	if session.ID != "test-session-1" || session.UserID != "user-1" || session.CharacterID != "char-1" || len(session.AggregateIDs) != 2 {
-		t.Errorf("session fields mismatch: %+v", session)
-	}
-	if session.Summary == nil {
-		t.Fatalf("expected session summary to be present")
-	}
-	if *session.Summary.TotalMatches != 5 {
-		t.Errorf("expected total matches 5, got %d", *session.Summary.TotalMatches)
-	}
-	if *session.Summary.WinRate != 0.60 {
-		t.Errorf("expected win rate 0.60, got %f", *session.Summary.WinRate)
-	}
-	if len(*session.Summary.TopWeapons) != 1 || *(*session.Summary.TopWeapons)[0].Name != "Igneous Hammer" {
-		t.Errorf("expected top weapon 'Igneous Hammer'")
-	}
-}
-
-func TestSessionService_CompTrackingStartCompleteAndIdempotentFinalize(t *testing.T) {
-	store := newMemorySessionStore()
-	uSvc := &fakeSessionUserService{
-		u: &domain.User{
-			ID:                  "user-1",
-			PrimaryMembershipID: "4611686018467484863",
-			Memberships:         []domain.Membership{{ID: "4611686018467484863", Type: 3}},
-		},
-	}
-	d2Svc := &fakeSessionD2Service{
-		snapshots: []*api.CompRankSnapshot{
-			{
-				Points:       5820,
-				StepIndex:    new(21),
-				DivisionName: new("Platinum III"),
-				Icon:         new("/icons/plat.png"),
-				RecordedAt:   new(time.Now().UTC()),
-			},
-			{
-				Points:       6045,
-				StepIndex:    new(22),
-				DivisionName: new("Platinum II"),
-				Icon:         new("/icons/plat.png"),
-				RecordedAt:   new(time.Now().UTC()),
-			},
-		},
-	}
-
-	finalizeDone := make(chan context.Context, 1)
-	svc := &service{
-		store:           store,
-		userService:     uSvc,
-		compRanks:       d2Svc,
-		activityHistory: d2Svc,
-		performances:    d2Svc,
-		onFinalizeDone: func(bgCtx context.Context, _ error) {
-			finalizeDone <- bgCtx
-		},
-	}
-
-	ctx := clog.NewContext(context.Background())
-	audit := api.AuditField{ID: "user-1", Username: "Zone 6 Weegee"}
-
-	started, err := svc.Start(ctx, "user-1", "char-1", audit, true)
-	if err != nil {
-		t.Fatalf("Start failed: %v", err)
-	}
-	if started.CompTracking == nil || !started.CompTracking.Enabled || started.CompTracking.Start == nil {
-		t.Fatalf("expected CompTracking.Start populated, got %+v", started.CompTracking)
-	}
-	if started.CompTracking.Start.Points != 5820 || *started.CompTracking.Start.DivisionName != "Platinum III" {
-		t.Fatalf("unexpected CompTracking.Start: %+v", started.CompTracking.Start)
-	}
-
-	if err := svc.FinalizeCompTracking(ctx, started.ID); err == nil {
-		t.Fatal("expected FinalizeCompTracking to fail while session is still pending")
-	}
-	if d2Svc.calls.Load() != 1 {
-		t.Fatalf("expected no additional GetCompetitiveRank calls when session is pending, got %d", d2Svc.calls.Load())
-	}
-
-	store.getDocCalls.Store(0)
-	returned, err := svc.Complete(ctx, started.ID)
-	if err != nil {
-		t.Fatalf("Complete failed: %v", err)
-	}
-	if returned == nil || returned.CompletedAt == nil || returned.Status == nil || *returned.Status != api.SessionComplete {
-		t.Fatalf("expected Complete to return completed session immediately, got %+v", returned)
-	}
-	if store.getDocCalls.Load() != 1 {
-		t.Fatalf("expected Complete to read session doc once, got %d getDoc calls", store.getDocCalls.Load())
-	}
-
-	select {
-	case bgCtx := <-finalizeDone:
-		if status, ok := findStringAttr(clog.BagFromContext(bgCtx).Attrs(), "compFinalizeStatus"); !ok || status != "succeeded" {
-			t.Fatalf("expected compFinalizeStatus=succeeded on background log, got %q (found=%v)", status, ok)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for background comp finalization")
-	}
-
-	completed, err := svc.Get(ctx, started.ID)
-	if err != nil {
-		t.Fatalf("Get failed: %v", err)
-	}
-	if completed.CompTracking == nil || completed.CompTracking.End == nil || completed.CompTracking.PointDelta == nil {
-		t.Fatalf("expected CompTracking.End and PointDelta populated, got %+v", completed.CompTracking)
-	}
-	if completed.CompTracking.End.Points != 6045 {
-		t.Fatalf("expected End.Points=6045, got %d", completed.CompTracking.End.Points)
-	}
-	if *completed.CompTracking.PointDelta != 225 {
-		t.Fatalf("expected PointDelta=225, got %d", *completed.CompTracking.PointDelta)
-	}
-	if d2Svc.calls.Load() != 2 {
-		t.Fatalf("expected 2 GetCompetitiveRank calls (start + end), got %d", d2Svc.calls.Load())
-	}
-
-	if err := svc.FinalizeCompTracking(context.Background(), started.ID); err != nil {
-		t.Fatalf("FinalizeCompTracking failed: %v", err)
-	}
-	if d2Svc.calls.Load() != 2 {
-		t.Fatalf("expected no additional GetCompetitiveRank calls on idempotent finalize, got %d", d2Svc.calls.Load())
-	}
-}
-
-func TestSessionService_StartWithoutCompTrackingSkipsBungieCall(t *testing.T) {
-	store := newMemorySessionStore()
-	d2Svc := &fakeSessionD2Service{}
-	svc := &service{
-		store:           store,
-		compRanks:       d2Svc,
-		activityHistory: d2Svc,
-		performances:    d2Svc,
-	}
-
-	started, err := svc.Start(context.Background(), "user-1", "char-1", api.AuditField{ID: "user-1", Username: "Guardian"}, false)
-	if err != nil {
-		t.Fatalf("Start failed: %v", err)
-	}
-	if started.CompTracking != nil {
-		t.Fatalf("expected nil CompTracking when trackComp is omitted/false, got %+v", started.CompTracking)
-	}
-	if d2Svc.calls.Load() != 0 {
-		t.Fatalf("expected 0 GetCompetitiveRank calls when trackComp is false, got %d", d2Svc.calls.Load())
-	}
-
-	if err := svc.FinalizeCompTracking(context.Background(), started.ID); err != nil {
-		t.Fatalf("FinalizeCompTracking failed: %v", err)
-	}
-	if d2Svc.calls.Load() != 0 {
-		t.Fatalf("expected 0 GetCompetitiveRank calls when finalizing session without compTracking, got %d", d2Svc.calls.Load())
-	}
-}
-
-func TestSessionService_StartWarnsWhenCompServicesMissing(t *testing.T) {
-	svc := &service{
-		store: newMemorySessionStore(),
-	}
-	ctx := clog.NewContext(context.Background())
-	started, err := svc.Start(ctx, "user-1", "char-1", api.AuditField{ID: "user-1", Username: "Guardian"}, true)
-	if err != nil {
-		t.Fatalf("Start failed: %v", err)
-	}
-	if started.CompTracking == nil || !started.CompTracking.Enabled || started.CompTracking.Start != nil {
-		t.Fatalf("expected CompTracking enabled with nil Start, got %+v", started.CompTracking)
-	}
-	if !clog.BagFromContext(ctx).HasWarning() {
-		t.Fatal("expected canonical FieldBag warning when competitive rank services are not configured")
-	}
-}
-
 func TestSessionService_RunTickScaffolding(t *testing.T) {
 	svc := &service{
 		store: newMemorySessionStore(),
@@ -1415,330 +1367,6 @@ func TestSessionService_RunTickScaffolding(t *testing.T) {
 		t.Fatalf("expected non-negative DurationMs, got %d", res.DurationMs)
 	}
 }
-
-func TestSessionLifecycleHelpers(t *testing.T) {
-	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
-
-	t.Run("ShouldFinalizeComp", func(t *testing.T) {
-		valid := api.Session{
-			ID:           "ses-1",
-			AggregateIDs: []string{"agg-1"},
-			CompTracking: &api.CompTracking{Enabled: true},
-		}
-		if !ShouldFinalizeComp(valid) {
-			t.Fatal("expected valid comp session to require finalization")
-		}
-
-		noAggs := valid
-		noAggs.AggregateIDs = nil
-		if ShouldFinalizeComp(noAggs) {
-			t.Fatal("expected session with no aggregates to skip finalization")
-		}
-
-		alreadyEnded := valid
-		alreadyEnded.CompTracking = &api.CompTracking{Enabled: true, End: &api.CompRankSnapshot{Points: 5000}}
-		if ShouldFinalizeComp(alreadyEnded) {
-			t.Fatal("expected already-finalized session to skip finalization")
-		}
-
-		disabled := valid
-		disabled.CompTracking = &api.CompTracking{Enabled: false}
-		if ShouldFinalizeComp(disabled) {
-			t.Fatal("expected disabled comp session to skip finalization")
-		}
-
-		emptyID := valid
-		emptyID.ID = ""
-		if ShouldFinalizeComp(emptyID) {
-			t.Fatal("expected session without ID to skip finalization")
-		}
-	})
-
-	t.Run("IsStaleSession", func(t *testing.T) {
-		fresh := now.Add(-1*time.Hour - 59*time.Minute)
-		stale := now.Add(-2 * time.Hour)
-
-		if IsStaleSession(api.Session{LastSeenTimestamp: &fresh}, &stale, now) {
-			t.Fatal("expected fresh LastSeenTimestamp to take precedence over stale updatedAt")
-		}
-		if !IsStaleSession(api.Session{LastSeenTimestamp: &stale}, &fresh, now) {
-			t.Fatal("expected stale LastSeenTimestamp to be stale")
-		}
-		if !IsStaleSession(api.Session{}, &stale, now) {
-			t.Fatal("expected fallback to stale updatedAt when LastSeenTimestamp is nil")
-		}
-		if IsStaleSession(api.Session{}, &fresh, now) {
-			t.Fatal("expected fresh updatedAt not to be stale")
-		}
-		if IsStaleSession(api.Session{}, nil, now) {
-			t.Fatal("expected session with neither LastSeenTimestamp nor updatedAt not to be stale")
-		}
-	})
-
-	t.Run("IsInactiveSession", func(t *testing.T) {
-		if IsInactiveSession(api.Session{StartedAt: now.Add(-90 * time.Minute)}, now) {
-			t.Fatal("expected 90m-old session not to be inactive")
-		}
-		if !IsInactiveSession(api.Session{StartedAt: now.Add(-2 * time.Hour)}, now) {
-			t.Fatal("expected 2h-old session to be inactive")
-		}
-	})
-
-	t.Run("filterTickActivities", func(t *testing.T) {
-		activities := []api.ActivityHistory{
-			{InstanceID: "pub-1", Activity: "Control", Location: "Javelin-4", IsPrivate: new(false)},
-			{InstanceID: "priv-drop", Activity: "Private Rumble", Location: "Endless Vale", IsPrivate: new(true)},
-			{InstanceID: "priv-ib", Activity: "Iron Banner: Control", Location: "Burnout", IsPrivate: new(true)},
-			{InstanceID: "priv-tribute", Activity: "Crucible", Location: "Tribute Arena", IsPrivate: new(true)},
-			{InstanceID: "pub-nil", Activity: "Trials of Osiris", Location: "Altar of Flame"},
-		}
-
-		filtered := filterTickActivities(activities)
-		got := make([]string, 0, len(filtered))
-		for _, a := range filtered {
-			got = append(got, a.InstanceID)
-		}
-		want := []string{"pub-1", "priv-ib", "priv-tribute", "pub-nil"}
-		if !slices.Equal(got, want) {
-			t.Fatalf("filtered IDs mismatch: got %v, want %v", got, want)
-		}
-	})
-}
-
-func TestComputeSessionSummary(t *testing.T) {
-	aggSvc := newFakeSessionAggregateService()
-	manifestSvc := &fakeSessionManifestService{
-		items: map[int64]domain.ItemManifest{
-			1001: {Hash: 1001, Name: "Rose", IconURL: "/img/rose.png"},
-			1002: {Hash: 1002, Name: "Matador 64", IconURL: "/img/matador.png"},
-			1003: {Hash: 1003, Name: "Igneous Hammer", IconURL: "https://cdn.example.com/igneous.png"},
-			1004: {Hash: 1004, Name: "Cataphract GL3", IconURL: "/img/cataphract.png"},
-			1005: {Hash: 1005, Name: "Conditional Finality", IconURL: "/img/cf.png"},
-		},
-		activities: map[int64]domain.ActivityManifest{
-			9001: {Hash: 9001, DirectActivityModeHash: 5001},
-		},
-		modes: map[int64]domain.ActivityModeManifest{
-			5001: {Hash: 5001, Name: "Trials of Osiris"},
-		},
-	}
-
-	svc := &service{
-		aggregateService: aggSvc,
-		manifestService:  manifestSvc,
-	}
-
-	t.Run("empty session returns zeroed summary", func(t *testing.T) {
-		sum, err := svc.ComputeSessionSummary(context.Background(), api.Session{ID: "ses-empty"})
-		if err != nil {
-			t.Fatalf("ComputeSessionSummary failed: %v", err)
-		}
-		if *sum.TotalMatches != 0 || *sum.WinRate != 0 || *sum.KDRatio != 0 || *sum.KDARatio != 0 {
-			t.Fatalf("unexpected zeroed stats: %+v", sum)
-		}
-		if sum.ModesPlayed == nil || len(*sum.ModesPlayed) != 0 {
-			t.Fatalf("expected non-nil empty ModesPlayed, got %v", sum.ModesPlayed)
-		}
-		if sum.TopWeapons == nil || len(*sum.TopWeapons) != 0 {
-			t.Fatalf("expected non-nil empty TopWeapons, got %v", sum.TopWeapons)
-		}
-	})
-
-	t.Run("multi-match aggregation with mode fallback and top-5 weapons", func(t *testing.T) {
-		aggSvc.seed(api.Aggregate{
-			ID:         "agg-1",
-			ActivityID: "act-1",
-			ActivityDetails: api.ActivityHistory{
-				InstanceID: "act-1",
-				Mode:       new("Control"),
-			},
-			Performance: map[string]api.InstancePerformance{
-				"char-1": {
-					PlayerStats: api.PlayerStats{
-						Standing: statVal(0), // win
-						Kills:    statVal(10),
-						Deaths:   statVal(4),
-						Assists:  statVal(6),
-					},
-					Weapons: map[string]api.WeaponInstanceMetrics{
-						"1001": weaponMetrics(1001, 8, "Fallback Rose", "/fallback.png"),
-						"1002": weaponMetrics(1002, 5, "", ""),
-						"1006": weaponMetrics(1006, 12, "Fallback Hand Cannon", "/img/fb.png"),
-						"1007": weaponMetrics(1007, 1, "", ""),
-					},
-				},
-			},
-		})
-		aggSvc.seed(api.Aggregate{
-			ID:         "agg-2",
-			ActivityID: "act-2",
-			ActivityDetails: api.ActivityHistory{
-				InstanceID:   "act-2",
-				ActivityHash: 9001, // triggers manifest mode fallback -> Trials of Osiris
-			},
-			Performance: map[string]api.InstancePerformance{
-				"char-1": {
-					PlayerStats: api.PlayerStats{
-						Standing: statVal(1), // loss
-						Kills:    statVal(5),
-						Deaths:   statVal(6),
-						Assists:  statVal(4),
-					},
-					Weapons: map[string]api.WeaponInstanceMetrics{
-						"1001": weaponMetrics(1001, 4, "", ""),
-						"1003": weaponMetrics(1003, 9, "", ""),
-						"1004": weaponMetrics(1004, 6, "", ""),
-						"1005": weaponMetrics(1005, 3, "", ""),
-					},
-				},
-			},
-		})
-
-		sum, err := svc.ComputeSessionSummary(context.Background(), api.Session{
-			ID:           "ses-1",
-			CharacterID:  "char-1",
-			AggregateIDs: []string{"agg-1", "agg-2"},
-		})
-		if err != nil {
-			t.Fatalf("ComputeSessionSummary failed: %v", err)
-		}
-
-		if *sum.TotalMatches != 2 || *sum.Wins != 1 || *sum.Losses != 1 || *sum.WinRate != 0.5 {
-			t.Fatalf("unexpected match record: total=%d wins=%d losses=%d wr=%f", *sum.TotalMatches, *sum.Wins, *sum.Losses, *sum.WinRate)
-		}
-		// kills=15, deaths=10, assists=10 -> KD=1.5, KDA=(15+5)/10=2.0
-		if *sum.Kills != 15 || *sum.Deaths != 10 || *sum.Assists != 10 || *sum.KDRatio != 1.5 || *sum.KDARatio != 2.0 {
-			t.Fatalf("unexpected combat stats: K=%d D=%d A=%d KD=%f KDA=%f", *sum.Kills, *sum.Deaths, *sum.Assists, *sum.KDRatio, *sum.KDARatio)
-		}
-		if !slices.Equal(*sum.ModesPlayed, []string{"Control", "Trials of Osiris"}) {
-			t.Fatalf("unexpected modesPlayed: %v", *sum.ModesPlayed)
-		}
-
-		top := *sum.TopWeapons
-		if len(top) != 5 {
-			t.Fatalf("expected topWeapons capped at 5, got %d: %+v", len(top), top)
-		}
-		// 1001 (Rose): 12 kills, 1006 (Fallback Hand Cannon): 12 kills -> alphabetical tie-break puts Fallback Hand Cannon before Rose
-		if *top[0].Name != "Fallback Hand Cannon" || *top[0].Kills != 12 || *top[0].Icon != "https://www.bungie.net/img/fb.png" {
-			t.Fatalf("unexpected top[0]: %+v", top[0])
-		}
-		if *top[1].Name != "Rose" || *top[1].Kills != 12 || *top[1].Icon != "https://www.bungie.net/img/rose.png" {
-			t.Fatalf("unexpected top[1]: %+v", top[1])
-		}
-		if *top[2].Name != "Igneous Hammer" || *top[2].Kills != 9 || *top[2].Icon != "https://cdn.example.com/igneous.png" {
-			t.Fatalf("unexpected top[2]: %+v", top[2])
-		}
-		if *top[3].Name != "Cataphract GL3" || *top[3].Kills != 6 {
-			t.Fatalf("unexpected top[3]: %+v", top[3])
-		}
-		if *top[4].Name != "Matador 64" || *top[4].Kills != 5 {
-			t.Fatalf("unexpected top[4]: %+v", top[4])
-		}
-	})
-
-	t.Run("zero deaths guards division by zero and unknown weapon fallback", func(t *testing.T) {
-		aggSvc.seed(api.Aggregate{
-			ID:         "agg-zero-d",
-			ActivityID: "act-zero-d",
-			ActivityDetails: api.ActivityHistory{
-				InstanceID: "act-zero-d",
-				Mode:       new("Rumble"),
-			},
-			Performance: map[string]api.InstancePerformance{
-				"char-1": {
-					PlayerStats: api.PlayerStats{
-						Standing: statVal(0),
-						Kills:    statVal(7),
-						Deaths:   statVal(0),
-						Assists:  statVal(2),
-					},
-					Weapons: map[string]api.WeaponInstanceMetrics{
-						"9999": weaponMetrics(9999, 7, "", ""),
-					},
-				},
-			},
-		})
-		sum, err := svc.ComputeSessionSummary(context.Background(), api.Session{
-			ID:           "ses-zero-d",
-			CharacterID:  "char-1",
-			AggregateIDs: []string{"agg-zero-d"},
-		})
-		if err != nil {
-			t.Fatalf("ComputeSessionSummary failed: %v", err)
-		}
-		if *sum.KDRatio != 7.0 || *sum.KDARatio != 8.0 {
-			t.Fatalf("expected KD=7.0 KDA=8.0 with 0 deaths, got KD=%f KDA=%f", *sum.KDRatio, *sum.KDARatio)
-		}
-		if len(*sum.TopWeapons) != 1 || *(*sum.TopWeapons)[0].Name != "Unknown Weapon" {
-			t.Fatalf("expected Unknown Weapon fallback, got %+v", sum.TopWeapons)
-		}
-	})
-}
-
-func TestCleanupEmptyCompleted(t *testing.T) {
-	now := time.Date(2026, 5, 1, 14, 0, 0, 0, time.UTC)
-	recentComplete := now.Add(-5 * time.Minute)
-	inWindowComplete := now.Add(-20 * time.Minute)
-	historicalComplete := now.Add(-90 * time.Minute)
-
-	store := newMemorySessionStore()
-	store.docs["pending-empty"] = &api.Session{ID: "pending-empty", Status: new(api.SessionPending)}
-	store.docs["complete-empty-recent"] = &api.Session{ID: "complete-empty-recent", Status: new(api.SessionComplete), CompletedAt: &recentComplete}
-	store.docs["complete-empty-in-window"] = &api.Session{ID: "complete-empty-in-window", Status: new(api.SessionComplete), CompletedAt: &inWindowComplete}
-	store.docs["complete-empty-historical"] = &api.Session{ID: "complete-empty-historical", Status: new(api.SessionComplete), CompletedAt: &historicalComplete}
-	store.docs["complete-empty-nil-ts"] = &api.Session{ID: "complete-empty-nil-ts", Status: new(api.SessionComplete)}
-	store.docs["complete-nonempty-in-window"] = &api.Session{ID: "complete-nonempty-in-window", Status: new(api.SessionComplete), CompletedAt: &inWindowComplete, AggregateIDs: []string{"agg-1"}}
-	store.docs["complete-nonempty-historical"] = &api.Session{ID: "complete-nonempty-historical", Status: new(api.SessionComplete), CompletedAt: &historicalComplete, AggregateIDs: []string{"agg-2"}}
-
-	svc := &service{
-		store: store,
-		nowFn: func() time.Time { return now },
-	}
-
-	cleanedDry, err := svc.CleanupEmptyCompleted(clog.NewContext(context.Background()), true)
-	if err != nil {
-		t.Fatalf("CleanupEmptyCompleted dryRun failed: %v", err)
-	}
-	if cleanedDry != 1 {
-		t.Fatalf("expected 1 empty completed session in cleanup window in dryRun, got %d", cleanedDry)
-	}
-	if store.lastCompletedWindowCount.Load() != 2 {
-		t.Fatalf("expected bounded query to read only 2 in-window sessions, got %d", store.lastCompletedWindowCount.Load())
-	}
-	if store.writes.Load() != 0 {
-		t.Fatalf("expected 0 writes in dryRun, got %d", store.writes.Load())
-	}
-
-	cleaned, err := svc.CleanupEmptyCompleted(clog.NewContext(context.Background()), false)
-	if err != nil {
-		t.Fatalf("CleanupEmptyCompleted failed: %v", err)
-	}
-	if cleaned != 1 {
-		t.Fatalf("expected 1 deleted session, got %d", cleaned)
-	}
-	if _, exists := store.docs["complete-empty-in-window"]; exists {
-		t.Fatal("expected complete-empty-in-window to be deleted")
-	}
-	if _, exists := store.docs["complete-empty-recent"]; !exists {
-		t.Fatal("expected complete-empty-recent inside 15m grace window to be preserved")
-	}
-	if _, exists := store.docs["complete-nonempty-in-window"]; !exists {
-		t.Fatal("expected complete-nonempty-in-window to be preserved")
-	}
-	if _, exists := store.docs["complete-nonempty-historical"]; !exists {
-		t.Fatal("expected complete-nonempty-historical outside lookback window to be untouched")
-	}
-	if _, exists := store.docs["complete-empty-historical"]; !exists {
-		t.Fatal("expected complete-empty-historical outside 60m lookback window not to be scanned")
-	}
-	if _, exists := store.docs["complete-empty-nil-ts"]; !exists {
-		t.Fatal("expected complete-empty-nil-ts without completedAt not to be scanned")
-	}
-	if _, exists := store.docs["pending-empty"]; !exists {
-		t.Fatal("expected pending-empty to be preserved")
-	}
-}
-
 func TestRunTick_ActiveSessionHappyPathAndSkipSave(t *testing.T) {
 	now := time.Date(2026, 5, 1, 14, 0, 0, 0, time.UTC)
 	startedAt := now.Add(-30 * time.Minute)
@@ -2420,342 +2048,6 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 		t.Fatalf("Tick 4 expected updated recordedAt=%v, got %+v", now, rec)
 	}
 }
-
-type unfilteredWindowSessionStore struct {
-	*memorySessionStore
-}
-
-func (u *unfilteredWindowSessionStore) ListCompletedInWindow(ctx context.Context, _, _ time.Time) ([]api.Session, error) {
-	completed := api.SessionComplete
-	return u.memorySessionStore.ListDocs(ctx, nil, nil, &completed, 0, 0)
-}
-
-func TestCleanupEmptyCompleted_SymmetricGuard(t *testing.T) {
-	now := time.Date(2026, 5, 1, 14, 0, 0, 0, time.UTC)
-	tooNew := now.Add(-5 * time.Minute)
-	inWindow := now.Add(-20 * time.Minute)
-	tooOld := now.Add(-90 * time.Minute)
-
-	base := newMemorySessionStore()
-	base.docs["empty-nil"] = &api.Session{ID: "empty-nil", Status: new(api.SessionComplete)}
-	base.docs["empty-too-new"] = &api.Session{ID: "empty-too-new", Status: new(api.SessionComplete), CompletedAt: &tooNew}
-	base.docs["empty-too-old"] = &api.Session{ID: "empty-too-old", Status: new(api.SessionComplete), CompletedAt: &tooOld}
-	base.docs["empty-in-window"] = &api.Session{ID: "empty-in-window", Status: new(api.SessionComplete), CompletedAt: &inWindow}
-
-	svc := &service{
-		store: &unfilteredWindowSessionStore{memorySessionStore: base},
-		nowFn: func() time.Time { return now },
-	}
-
-	cleaned, err := svc.CleanupEmptyCompleted(clog.NewContext(context.Background()), false)
-	if err != nil {
-		t.Fatalf("CleanupEmptyCompleted failed: %v", err)
-	}
-	if cleaned != 1 {
-		t.Fatalf("expected only 1 in-window session deleted, got %d", cleaned)
-	}
-	if _, exists := base.docs["empty-in-window"]; exists {
-		t.Fatal("expected empty-in-window to be deleted")
-	}
-	for _, preserved := range []string{"empty-nil", "empty-too-new", "empty-too-old"} {
-		if _, exists := base.docs[preserved]; !exists {
-			t.Fatalf("expected %s to be preserved by symmetric service guard", preserved)
-		}
-	}
-}
-
-func TestGetActiveByUserIDs(t *testing.T) {
-	t1 := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
-	t2 := time.Date(2026, 5, 1, 13, 0, 0, 0, time.UTC)
-	t3 := time.Date(2026, 5, 1, 14, 0, 0, 0, time.UTC)
-
-	findIntAttr := func(attrs []slog.Attr, key string) (int64, bool) {
-		var walk func([]slog.Attr) (int64, bool)
-		walk = func(list []slog.Attr) (int64, bool) {
-			for _, a := range list {
-				if a.Key == key && a.Value.Kind() == slog.KindInt64 {
-					return a.Value.Int64(), true
-				}
-				if a.Value.Kind() == slog.KindGroup {
-					if v, ok := walk(a.Value.Group()); ok {
-						return v, true
-					}
-				}
-			}
-			return 0, false
-		}
-		return walk(attrs)
-	}
-
-	t.Run("returns empty slice without querying store when input has no valid user IDs", func(t *testing.T) {
-		store := newMemorySessionStore()
-		svc := &service{store: store}
-
-		ctx := clog.NewContext(context.Background())
-		got, err := svc.GetActiveByUserIDs(ctx, []string{"", "   "})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(got) != 0 {
-			t.Fatalf("expected 0 sessions, got %d", len(got))
-		}
-		if store.getActiveByUserIDsCalls.Load() != 0 {
-			t.Fatalf("expected 0 store calls for empty input, got %d", store.getActiveByUserIDsCalls.Load())
-		}
-		attrs := clog.BagFromContext(ctx).Attrs()
-		if v, ok := findIntAttr(attrs, "requestedUserCount"); !ok || v != 0 {
-			t.Fatalf("expected requestedUserCount=0 in clog, got ok=%v v=%d", ok, v)
-		}
-		if v, ok := findIntAttr(attrs, "returnedCount"); !ok || v != 0 {
-			t.Fatalf("expected returnedCount=0 in clog, got ok=%v v=%d", ok, v)
-		}
-	})
-
-	t.Run("returns empty slice safely when store is nil", func(t *testing.T) {
-		svc := &service{}
-		ctx := clog.NewContext(context.Background())
-		got, err := svc.GetActiveByUserIDs(ctx, []string{"u-1"})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if got == nil || len(got) != 0 {
-			t.Fatalf("expected non-nil empty slice, got %#v", got)
-		}
-	})
-
-	t.Run("batches pending sessions for requested users, maps trackComp, excludes completed and other users, and sorts newest first with SessionID tie-breaker", func(t *testing.T) {
-		store := newMemorySessionStore()
-		store.docs["ses-old"] = &api.Session{
-			ID:           "ses-old",
-			UserID:       "u-1",
-			CharacterID:  "char-1a",
-			StartedAt:    t1,
-			Status:       new(api.SessionPending),
-			CompTracking: &api.CompTracking{Enabled: false},
-		}
-		store.docs["ses-new"] = &api.Session{
-			ID:           "ses-new",
-			UserID:       "u-1",
-			CharacterID:  "char-1b",
-			StartedAt:    t3,
-			Status:       new(api.SessionPending),
-			CompTracking: &api.CompTracking{Enabled: true},
-		}
-		store.docs["ses-tie-b"] = &api.Session{
-			ID:          "ses-tie-b",
-			UserID:      "u-2",
-			CharacterID: "char-2b-tie",
-			StartedAt:   t2,
-			Status:      new(api.SessionPending),
-		}
-		store.docs["ses-tie-a"] = &api.Session{
-			ID:          "ses-tie-a",
-			UserID:      "u-2",
-			CharacterID: "char-2a-tie",
-			StartedAt:   t2,
-			Status:      new(api.SessionPending),
-		}
-		store.docs["ses-complete"] = &api.Session{
-			ID:          "ses-complete",
-			UserID:      "u-2",
-			CharacterID: "char-2b",
-			StartedAt:   t3,
-			Status:      new(api.SessionComplete),
-		}
-		store.docs["ses-other"] = &api.Session{
-			ID:          "ses-other",
-			UserID:      "u-99",
-			CharacterID: "char-99",
-			StartedAt:   t3,
-			Status:      new(api.SessionPending),
-		}
-
-		svc := &service{store: store}
-		ctx := clog.NewContext(context.Background())
-		got, err := svc.GetActiveByUserIDs(ctx, []string{" u-1 ", "u-2", "u-1", "u-3", ""})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if store.getActiveByUserIDsCalls.Load() != 1 {
-			t.Fatalf("expected 1 batched store call, got %d", store.getActiveByUserIDsCalls.Load())
-		}
-		if len(got) != 4 {
-			t.Fatalf("expected 4 pending sessions, got %d: %+v", len(got), got)
-		}
-		if got[0].SessionID != "ses-new" || !got[0].TrackComp || got[0].CharacterID != "char-1b" {
-			t.Fatalf("unexpected first session: %+v", got[0])
-		}
-		if got[1].SessionID != "ses-tie-a" || got[1].TrackComp || got[1].UserID != "u-2" {
-			t.Fatalf("expected ses-tie-a before ses-tie-b on identical StartedAt, got %+v", got[1])
-		}
-		if got[2].SessionID != "ses-tie-b" || got[2].TrackComp || got[2].UserID != "u-2" {
-			t.Fatalf("unexpected third session: %+v", got[2])
-		}
-		if got[3].SessionID != "ses-old" || got[3].TrackComp || got[3].CharacterID != "char-1a" {
-			t.Fatalf("unexpected fourth session: %+v", got[3])
-		}
-		attrs := clog.BagFromContext(ctx).Attrs()
-		if v, ok := findIntAttr(attrs, "requestedUserCount"); !ok || v != 3 {
-			t.Fatalf("expected requestedUserCount=3 in clog, got ok=%v v=%d", ok, v)
-		}
-		if v, ok := findIntAttr(attrs, "returnedCount"); !ok || v != 4 {
-			t.Fatalf("expected returnedCount=4 in clog, got ok=%v v=%d", ok, v)
-		}
-	})
-
-	t.Run("propagates store error", func(t *testing.T) {
-		store := newMemorySessionStore()
-		store.getActiveByUserIDsErr = errors.New("firestore unavailable")
-		svc := &service{store: store}
-
-		_, err := svc.GetActiveByUserIDs(clog.NewContext(context.Background()), []string{"u-1"})
-		if err == nil {
-			t.Fatal("expected error from store")
-		}
-	})
-}
-
-func TestFirestoreEmulatorGetActiveByUserIDs(t *testing.T) {
-	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
-		t.Skip("skipping Firestore emulator integration test; set FIRESTORE_EMULATOR_HOST to run")
-	}
-
-	ctx := context.Background()
-	db, err := firestore.NewClient(ctx, "gruntt-destiny-test")
-	if err != nil {
-		t.Fatalf("failed to create Firestore emulator client: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	store := NewFirestoreStore(db)
-	svc := &service{store: store}
-
-	runID := fmt.Sprintf("%d", time.Now().UnixNano())
-	user1 := "emu-fireteam-u1-" + runID
-	user2 := "emu-fireteam-u2-" + runID
-	userChunk2 := "emu-fireteam-chunk2-" + runID
-	userOther := "emu-fireteam-other-" + runID
-
-	t1 := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
-	t2 := time.Date(2026, 5, 1, 13, 0, 0, 0, time.UTC)
-	t3 := time.Date(2026, 5, 1, 14, 0, 0, 0, time.UTC)
-	t4 := time.Date(2026, 5, 1, 15, 0, 0, 0, time.UTC)
-
-	seedDocs := []struct {
-		id  string
-		doc map[string]any
-	}{
-		{
-			id: "emu-ses-comp-enabled-" + runID,
-			doc: map[string]any{
-				"id":          "emu-ses-comp-enabled-" + runID,
-				"userId":      user1,
-				"characterId": "char-1b",
-				"startedAt":   t3,
-				"status":      api.SessionPending,
-				"compTracking": map[string]any{
-					"enabled": true,
-				},
-			},
-		},
-		{
-			id: "emu-ses-comp-disabled-" + runID,
-			doc: map[string]any{
-				"id":          "emu-ses-comp-disabled-" + runID,
-				"userId":      user1,
-				"characterId": "char-1a",
-				"startedAt":   t1,
-				"status":      api.SessionPending,
-				"compTracking": map[string]any{
-					"enabled": false,
-				},
-			},
-		},
-		{
-			// Deliberately omit inner "id" and "compTracking" to verify doc.Ref.ID fallback under .Select(...).
-			id: "emu-ses-no-id-no-comp-" + runID,
-			doc: map[string]any{
-				"userId":      user2,
-				"characterId": "char-2a",
-				"startedAt":   t2,
-				"status":      api.SessionPending,
-			},
-		},
-		{
-			// Lives in the second >30 userId chunk and has the newest StartedAt to verify cross-chunk sorting.
-			id: "emu-ses-chunk2-newest-" + runID,
-			doc: map[string]any{
-				"id":          "emu-ses-chunk2-newest-" + runID,
-				"userId":      userChunk2,
-				"characterId": "char-chunk2",
-				"startedAt":   t4,
-				"status":      api.SessionPending,
-				"compTracking": map[string]any{
-					"enabled": true,
-				},
-			},
-		},
-		{
-			id: "emu-ses-complete-" + runID,
-			doc: map[string]any{
-				"id":          "emu-ses-complete-" + runID,
-				"userId":      user2,
-				"characterId": "char-2b",
-				"startedAt":   t3,
-				"status":      api.SessionComplete,
-			},
-		},
-		{
-			id: "emu-ses-other-" + runID,
-			doc: map[string]any{
-				"id":          "emu-ses-other-" + runID,
-				"userId":      userOther,
-				"characterId": "char-99",
-				"startedAt":   t3,
-				"status":      api.SessionPending,
-			},
-		},
-	}
-
-	for _, s := range seedDocs {
-		if _, err := db.Collection(collection).Doc(s.id).Set(ctx, s.doc); err != nil {
-			t.Fatalf("failed to seed session doc %s: %v", s.id, err)
-		}
-	}
-	t.Cleanup(func() {
-		for _, s := range seedDocs {
-			_, _ = db.Collection(collection).Doc(s.id).Delete(ctx)
-		}
-	})
-
-	queryUserIDs := make([]string, 0, 35)
-	queryUserIDs = append(queryUserIDs, user1, user2, user1)
-	for i := 0; i < 30; i++ {
-		queryUserIDs = append(queryUserIDs, fmt.Sprintf("emu-fireteam-pad-%s-%d", runID, i))
-	}
-	queryUserIDs = append(queryUserIDs, userChunk2)
-
-	got, err := svc.GetActiveByUserIDs(clog.NewContext(ctx), queryUserIDs)
-	if err != nil {
-		t.Fatalf("GetActiveByUserIDs failed: %v", err)
-	}
-	if len(got) != 4 {
-		t.Fatalf("expected 4 active sessions across chunks, got %d: %+v", len(got), got)
-	}
-	if got[0].SessionID != "emu-ses-chunk2-newest-"+runID || !got[0].TrackComp || got[0].UserID != userChunk2 || !got[0].StartedAt.Equal(t4) {
-		t.Fatalf("expected chunk-2 session sorted newest first, got %+v", got[0])
-	}
-	if got[1].SessionID != "emu-ses-comp-enabled-"+runID || !got[1].TrackComp || got[1].CharacterID != "char-1b" || !got[1].StartedAt.Equal(t3) {
-		t.Fatalf("unexpected second active session: %+v", got[1])
-	}
-	if got[2].SessionID != "emu-ses-no-id-no-comp-"+runID || got[2].TrackComp || got[2].UserID != user2 || !got[2].StartedAt.Equal(t2) {
-		t.Fatalf("expected doc.Ref.ID fallback and omitted compTracking on third session, got %+v", got[2])
-	}
-	if got[3].SessionID != "emu-ses-comp-disabled-"+runID || got[3].TrackComp || got[3].CharacterID != "char-1a" || !got[3].StartedAt.Equal(t1) {
-		t.Fatalf("unexpected fourth active session: %+v", got[3])
-	}
-}
-
 func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 	t0 := time.Date(2026, 11, 23, 4, 0, 5, 0, time.UTC)
 	now := t0
@@ -3414,760 +2706,6 @@ func TestRunTick_DryRunIncompletePGCRParity(t *testing.T) {
 		t.Fatalf("dry-run Tick 2 must perform zero writes, got store=%d agg=%d snap=%d", store.writes.Load(), aggSvc.writes.Load(), snapSvc.writes.Load())
 	}
 }
-
-func waitFinalizeDone(t *testing.T, ch <-chan context.Context) context.Context {
-	t.Helper()
-	select {
-	case bgCtx := <-ch:
-		return bgCtx
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for complete-session-finalize-bg")
-		return nil
-	}
-}
-
-func TestSessionService_CompleteFinalLoadoutCheckIn(t *testing.T) {
-	t0 := time.Date(2026, 11, 23, 7, 0, 0, 0, time.UTC)
-
-	t.Run("completes immediately, runs check-in and comp concurrently with one membership read, and skips check-in on idempotent retry", func(t *testing.T) {
-		store := newMemorySessionStore()
-		store.docs["ses-1"] = &api.Session{
-			ID:          "ses-1",
-			UserID:      "user-1",
-			CharacterID: "char-1",
-			StartedAt:   t0.Add(-10 * time.Minute),
-			Status:      new(api.SessionPending),
-			CompTracking: &api.CompTracking{
-				Enabled: true,
-				Start:   &api.CompRankSnapshot{Points: 5000},
-			},
-		}
-		store.lastSnapshots["ses-1"] = lastSnapshotRecord{
-			snapshotID: "snap-old",
-			hash:       "hash-old",
-			recordedAt: t0.Add(-6 * time.Minute),
-		}
-
-		releaseBungie := make(chan struct{})
-		checkInEntered := make(chan struct{}, 1)
-		compEntered := make(chan struct{}, 1)
-		finalizeDone := make(chan context.Context, 2)
-
-		var (
-			mu         sync.Mutex
-			gotOpts    snapshot.SessionCheckInOptions
-			sawCompSet bool
-		)
-		snapSvc := &fakeSessionSnapshotService{
-			checkInCtxFn: func(ctx context.Context, _, _, _ string, opts snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error) {
-				mu.Lock()
-				gotOpts = opts
-				mu.Unlock()
-				store.mu.Lock()
-				sawComp := store.docs["ses-1"].CompletedAt != nil
-				store.mu.Unlock()
-				mu.Lock()
-				sawCompSet = sawComp
-				mu.Unlock()
-
-				checkInEntered <- struct{}{}
-				select {
-				case <-releaseBungie:
-				case <-ctx.Done():
-					return snapshot.SessionCheckInResult{}, ctx.Err()
-				}
-				return snapshot.SessionCheckInResult{
-					SnapshotID:      "snap-final",
-					SnapshotHash:    "hash-final",
-					HistoryRecorded: true,
-					RecordedAt:      t0,
-				}, nil
-			},
-		}
-		d2Svc := &fakeSessionD2Service{
-			getCompRankFn: func(ctx context.Context, _, _ int64, _ string) (*api.CompRankSnapshot, error) {
-				compEntered <- struct{}{}
-				select {
-				case <-releaseBungie:
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-				return &api.CompRankSnapshot{Points: 5150}, nil
-			},
-		}
-		uSvc := &fakeSessionUserService{
-			u: &domain.User{
-				ID:                  "user-1",
-				PrimaryMembershipID: "12345",
-				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
-			},
-		}
-
-		svc := &service{
-			store:           store,
-			userService:     uSvc,
-			snapshotService: snapSvc,
-			compRanks:       d2Svc,
-			activityHistory: d2Svc,
-			performances:    d2Svc,
-			nowFn:           func() time.Time { return t0 },
-			onFinalizeDone: func(bgCtx context.Context, _ error) {
-				finalizeDone <- bgCtx
-			},
-		}
-
-		parentCtx, cancelParent := context.WithCancel(clog.NewContext(context.Background()))
-		completed, err := svc.Complete(parentCtx, "ses-1")
-		if err != nil {
-			t.Fatalf("Complete failed: %v", err)
-		}
-		// Cancel parent HTTP request context immediately to verify detached clog.Go keeps running.
-		cancelParent()
-
-		if completed == nil || completed.CompletedAt == nil || !completed.CompletedAt.Equal(t0) {
-			t.Fatalf("expected Complete to return completedAt=%v immediately, got %+v", t0, completed)
-		}
-		if completed.Status == nil || *completed.Status != api.SessionComplete {
-			t.Fatalf("expected status=complete immediately, got %+v", completed.Status)
-		}
-		if completed.AggregateIDs == nil {
-			t.Fatal("expected non-nil AggregateIDs slice on returned session")
-		}
-		if store.getDocCalls.Load() != 1 {
-			t.Fatalf("expected 1 session doc read in Complete, got %d", store.getDocCalls.Load())
-		}
-		if async, ok := findBoolAttr(clog.BagFromContext(parentCtx).Attrs(), "finalizationAsync"); !ok || !async {
-			t.Fatalf("expected finalizationAsync=true on request log, got %v (found=%v)", async, ok)
-		}
-
-		// Wait until BOTH Bungie calls are concurrently in flight before releasing.
-		for _, ch := range []chan struct{}{checkInEntered, compEntered} {
-			select {
-			case <-ch:
-			case <-time.After(2 * time.Second):
-				t.Fatal("expected check-in and comp finalization to execute concurrently")
-			}
-		}
-		close(releaseBungie)
-
-		bgCtx := waitFinalizeDone(t, finalizeDone)
-
-		if uSvc.membershipCalls.Load() != 1 {
-			t.Fatalf("expected 1 GetPrimaryMembership call shared across check-in and comp, got %d", uSvc.membershipCalls.Load())
-		}
-		if snapSvc.saveCalls.Load() != 1 {
-			t.Fatalf("expected 1 SaveSessionCheckIn call, got %d", snapSvc.saveCalls.Load())
-		}
-		if d2Svc.calls.Load() != 1 {
-			t.Fatalf("expected 1 GetCompetitiveRank call, got %d", d2Svc.calls.Load())
-		}
-		mu.Lock()
-		optsCopy := gotOpts
-		completedBeforeCheckIn := sawCompSet
-		mu.Unlock()
-		if !completedBeforeCheckIn {
-			t.Fatal("expected session to be marked completed before detached check-in runs")
-		}
-		if optsCopy.LastSnapshotID != "snap-old" || optsCopy.LastSnapshotHash != "hash-old" || optsCopy.HeartbeatInterval != snapshotHeartbeatPeriod || optsCopy.MembershipType != 3 {
-			t.Fatalf("unexpected check-in opts passed from Complete: %+v", optsCopy)
-		}
-		if !store.lastSnapshotWriteHasDeadline.Load() {
-			t.Fatal("expected SetLastSnapshot write context to have a bounded deadline")
-		}
-		if !store.compEndWriteHasDeadline.Load() {
-			t.Fatal("expected UpdateCompTrackingEnd write context to have a bounded deadline")
-		}
-
-		store.mu.Lock()
-		rec := store.lastSnapshots["ses-1"]
-		persisted := cloneSession(store.docs["ses-1"])
-		store.mu.Unlock()
-		if rec.snapshotID != "snap-final" || rec.hash != "hash-final" {
-			t.Fatalf("expected lastSnapshot metadata updated on session, got %+v", rec)
-		}
-		if persisted.CompTracking == nil || persisted.CompTracking.End == nil || persisted.CompTracking.End.Points != 5150 {
-			t.Fatalf("expected CompTracking.End=5150 persisted, got %+v", persisted.CompTracking)
-		}
-		if persisted.CompTracking.PointDelta == nil || *persisted.CompTracking.PointDelta != 150 {
-			t.Fatalf("expected PointDelta=150 persisted, got %+v", persisted.CompTracking)
-		}
-
-		bgAttrs := clog.BagFromContext(bgCtx).Attrs()
-		if status, ok := findStringAttr(bgAttrs, "finalLoadoutStatus"); !ok || status != "saved" {
-			t.Fatalf("expected finalLoadoutStatus=saved, got %q (found=%v)", status, ok)
-		}
-		if status, ok := findStringAttr(bgAttrs, "compFinalizeStatus"); !ok || status != "succeeded" {
-			t.Fatalf("expected compFinalizeStatus=succeeded, got %q (found=%v)", status, ok)
-		}
-
-		// Idempotent second call must not re-run SaveSessionCheckIn or GetCompetitiveRank.
-		secondCtx := clog.NewContext(context.Background())
-		secondSes, err := svc.Complete(secondCtx, "ses-1")
-		if err != nil {
-			t.Fatalf("second Complete failed: %v", err)
-		}
-		if secondSes.Status == nil || *secondSes.Status != api.SessionComplete {
-			t.Fatalf("expected completed session on idempotent second Complete, got %+v", secondSes)
-		}
-		if async, ok := findBoolAttr(clog.BagFromContext(secondCtx).Attrs(), "finalizationAsync"); !ok || async {
-			t.Fatalf("expected finalizationAsync=false on already-finalized session, got %v (found=%v)", async, ok)
-		}
-		if snapSvc.saveCalls.Load() != 1 || d2Svc.calls.Load() != 1 || uSvc.membershipCalls.Load() != 1 {
-			t.Fatalf("expected no additional external calls on idempotent Complete, got save=%d comp=%d membership=%d",
-				snapSvc.saveCalls.Load(), d2Svc.calls.Load(), uSvc.membershipCalls.Load())
-		}
-	})
-
-	t.Run("throttled final check-in avoids unnecessary metadata write and logs throttled status", func(t *testing.T) {
-		store := newMemorySessionStore()
-		store.docs["ses-2"] = &api.Session{
-			ID:          "ses-2",
-			UserID:      "user-1",
-			CharacterID: "char-1",
-			StartedAt:   t0.Add(-10 * time.Minute),
-			Status:      new(api.SessionPending),
-		}
-		snapSvc := &fakeSessionSnapshotService{
-			checkInFn: func(_, _, _ string, opts snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error) {
-				return snapshot.SessionCheckInResult{
-					SnapshotID:      "snap-same",
-					SnapshotHash:    "hash-same",
-					HistoryRecorded: false,
-				}, nil
-			},
-		}
-		uSvc := &fakeSessionUserService{
-			u: &domain.User{
-				ID:                  "user-1",
-				PrimaryMembershipID: "12345",
-				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
-			},
-		}
-		finalizeDone := make(chan context.Context, 1)
-		svc := &service{
-			store:           store,
-			userService:     uSvc,
-			snapshotService: snapSvc,
-			nowFn:           func() time.Time { return t0 },
-			onFinalizeDone: func(bgCtx context.Context, _ error) {
-				finalizeDone <- bgCtx
-			},
-		}
-
-		if _, err := svc.Complete(clog.NewContext(context.Background()), "ses-2"); err != nil {
-			t.Fatalf("Complete failed: %v", err)
-		}
-		bgCtx := waitFinalizeDone(t, finalizeDone)
-
-		if store.writes.Load() != 1 {
-			t.Fatalf("expected only completeDoc write when check-in is throttled, got %d writes", store.writes.Load())
-		}
-		bgAttrs := clog.BagFromContext(bgCtx).Attrs()
-		if status, ok := findStringAttr(bgAttrs, "finalLoadoutStatus"); !ok || status != "throttled" {
-			t.Fatalf("expected finalLoadoutStatus=throttled, got %q (found=%v)", status, ok)
-		}
-		if throttled, ok := findBoolAttr(bgAttrs, "finalLoadoutThrottled"); !ok || !throttled {
-			t.Fatalf("expected finalLoadoutThrottled=true, got %v (found=%v)", throttled, ok)
-		}
-	})
-
-	t.Run("best-effort resilience when check-in and comp rank error", func(t *testing.T) {
-		store := newMemorySessionStore()
-		store.docs["ses-3"] = &api.Session{
-			ID:          "ses-3",
-			UserID:      "user-1",
-			CharacterID: "char-1",
-			StartedAt:   t0.Add(-10 * time.Minute),
-			Status:      new(api.SessionPending),
-			CompTracking: &api.CompTracking{
-				Enabled: true,
-				Start:   &api.CompRankSnapshot{Points: 4000},
-			},
-		}
-		snapSvc := &fakeSessionSnapshotService{
-			saveErrByChar: map[string]error{"char-1": errors.New("bungie 503")},
-		}
-		d2Svc := &fakeSessionD2Service{
-			getCompRankFn: func(_ context.Context, _, _ int64, _ string) (*api.CompRankSnapshot, error) {
-				return nil, errors.New("bungie comp 503")
-			},
-		}
-		uSvc := &fakeSessionUserService{
-			u: &domain.User{
-				ID:                  "user-1",
-				PrimaryMembershipID: "12345",
-				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
-			},
-		}
-		finalizeDone := make(chan context.Context, 1)
-		svc := &service{
-			store:           store,
-			userService:     uSvc,
-			snapshotService: snapSvc,
-			compRanks:       d2Svc,
-			activityHistory: d2Svc,
-			performances:    d2Svc,
-			nowFn:           func() time.Time { return t0 },
-			onFinalizeDone: func(bgCtx context.Context, _ error) {
-				finalizeDone <- bgCtx
-			},
-		}
-
-		ctx := clog.NewContext(context.Background())
-		ses, err := svc.Complete(ctx, "ses-3")
-		if err != nil {
-			t.Fatalf("Complete should still succeed on Bungie failures, got: %v", err)
-		}
-		if ses.CompletedAt == nil || *ses.Status != api.SessionComplete {
-			t.Fatalf("expected session marked complete, got %+v", ses)
-		}
-
-		bgCtx := waitFinalizeDone(t, finalizeDone)
-		bgBag := clog.BagFromContext(bgCtx)
-		if !bgBag.HasWarning() {
-			t.Fatal("expected warning recorded on background log when check-in and comp finalize fail")
-		}
-		assertAllWarningsAreStrings(t, bgBag.Attrs())
-		if status, ok := findStringAttr(bgBag.Attrs(), "finalLoadoutStatus"); !ok || status != "failed" {
-			t.Fatalf("expected finalLoadoutStatus=failed, got %q (found=%v)", status, ok)
-		}
-		if status, ok := findStringAttr(bgBag.Attrs(), "compFinalizeStatus"); !ok || status != "fallback_run_tick" {
-			t.Fatalf("expected compFinalizeStatus=fallback_run_tick, got %q (found=%v)", status, ok)
-		}
-	})
-
-	t.Run("bounded check-in timeout does not block Complete or comp finalization", func(t *testing.T) {
-		store := newMemorySessionStore()
-		store.docs["ses-4"] = &api.Session{
-			ID:          "ses-4",
-			UserID:      "user-1",
-			CharacterID: "char-1",
-			StartedAt:   t0.Add(-10 * time.Minute),
-			Status:      new(api.SessionPending),
-			CompTracking: &api.CompTracking{
-				Enabled: true,
-				Start:   &api.CompRankSnapshot{Points: 4500},
-			},
-		}
-
-		var (
-			mu          sync.Mutex
-			hasDeadline bool
-			checkInErr  error
-		)
-		snapSvc := &fakeSessionSnapshotService{
-			checkInCtxFn: func(ctx context.Context, _, _, _ string, _ snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error) {
-				_, dl := ctx.Deadline()
-				<-ctx.Done()
-				mu.Lock()
-				hasDeadline = dl
-				checkInErr = ctx.Err()
-				mu.Unlock()
-				return snapshot.SessionCheckInResult{}, ctx.Err()
-			},
-		}
-		d2Svc := &fakeSessionD2Service{
-			snapshots: []*api.CompRankSnapshot{{Points: 4625}},
-		}
-		uSvc := &fakeSessionUserService{
-			u: &domain.User{
-				ID:                  "user-1",
-				PrimaryMembershipID: "12345",
-				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
-			},
-		}
-		finalizeDone := make(chan context.Context, 1)
-		svc := &service{
-			store:               store,
-			userService:         uSvc,
-			snapshotService:     snapSvc,
-			compRanks:           d2Svc,
-			activityHistory:     d2Svc,
-			performances:        d2Svc,
-			nowFn:               func() time.Time { return t0 },
-			finalCheckInTimeout: 25 * time.Millisecond,
-			onFinalizeDone: func(bgCtx context.Context, _ error) {
-				finalizeDone <- bgCtx
-			},
-		}
-
-		parentCtx := clog.NewContext(context.Background())
-		if _, err := svc.Complete(parentCtx, "ses-4"); err != nil {
-			t.Fatalf("Complete should still succeed when final check-in times out, got: %v", err)
-		}
-		bgCtx := waitFinalizeDone(t, finalizeDone)
-
-		mu.Lock()
-		gotDeadline := hasDeadline
-		gotErr := checkInErr
-		mu.Unlock()
-		if !gotDeadline {
-			t.Fatal("expected final check-in to receive a bounded context deadline")
-		}
-		if !errors.Is(gotErr, context.DeadlineExceeded) {
-			t.Fatalf("expected check-in to terminate with DeadlineExceeded, got %v", gotErr)
-		}
-		if parentCtx.Err() != nil {
-			t.Fatalf("expected parent context to remain uncanceled, got %v", parentCtx.Err())
-		}
-
-		store.mu.Lock()
-		persisted := cloneSession(store.docs["ses-4"])
-		store.mu.Unlock()
-		if persisted.CompTracking == nil || persisted.CompTracking.End == nil || persisted.CompTracking.End.Points != 4625 {
-			t.Fatalf("expected comp finalization to still persist End=4625 despite check-in timeout, got %+v", persisted.CompTracking)
-		}
-		bgBag := clog.BagFromContext(bgCtx)
-		if !bgBag.HasWarning() {
-			t.Fatal("expected warning recorded when final check-in times out")
-		}
-		assertAllWarningsAreStrings(t, bgBag.Attrs())
-		if status, ok := findStringAttr(bgBag.Attrs(), "finalLoadoutStatus"); !ok || status != "failed" {
-			t.Fatalf("expected finalLoadoutStatus=failed, got %q (found=%v)", status, ok)
-		}
-		if status, ok := findStringAttr(bgBag.Attrs(), "compFinalizeStatus"); !ok || status != "succeeded" {
-			t.Fatalf("expected compFinalizeStatus=succeeded, got %q (found=%v)", status, ok)
-		}
-	})
-
-	t.Run("bounded comp timeout falls back to RunTick without blocking loadout check-in", func(t *testing.T) {
-		store := newMemorySessionStore()
-		store.docs["ses-5"] = &api.Session{
-			ID:           "ses-5",
-			UserID:       "user-1",
-			CharacterID:  "char-1",
-			StartedAt:    t0.Add(-10 * time.Minute),
-			AggregateIDs: []string{"agg-1"},
-			Status:       new(api.SessionPending),
-			CompTracking: &api.CompTracking{
-				Enabled: true,
-				Start:   &api.CompRankSnapshot{Points: 4500},
-			},
-		}
-
-		var (
-			mu          sync.Mutex
-			hasDeadline bool
-			compErr     error
-		)
-		snapSvc := &fakeSessionSnapshotService{
-			checkInFn: func(_, _, _ string, _ snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error) {
-				return snapshot.SessionCheckInResult{
-					SnapshotID:      "snap-5",
-					SnapshotHash:    "hash-5",
-					HistoryRecorded: true,
-					RecordedAt:      t0,
-				}, nil
-			},
-		}
-		d2Svc := &fakeSessionD2Service{
-			getCompRankFn: func(ctx context.Context, _, _ int64, _ string) (*api.CompRankSnapshot, error) {
-				_, dl := ctx.Deadline()
-				<-ctx.Done()
-				mu.Lock()
-				hasDeadline = dl
-				compErr = ctx.Err()
-				mu.Unlock()
-				return nil, ctx.Err()
-			},
-		}
-		uSvc := &fakeSessionUserService{
-			u: &domain.User{
-				ID:                  "user-1",
-				PrimaryMembershipID: "12345",
-				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
-			},
-		}
-		finalizeDone := make(chan context.Context, 1)
-		svc := &service{
-			store:           store,
-			userService:     uSvc,
-			snapshotService: snapSvc,
-			compRanks:       d2Svc, activityHistory: d2Svc, performances: d2Svc,
-			nowFn:            func() time.Time { return t0 },
-			finalCompTimeout: 25 * time.Millisecond,
-			onFinalizeDone: func(bgCtx context.Context, _ error) {
-				finalizeDone <- bgCtx
-			},
-		}
-
-		if _, err := svc.Complete(clog.NewContext(context.Background()), "ses-5"); err != nil {
-			t.Fatalf("Complete failed: %v", err)
-		}
-		bgCtx := waitFinalizeDone(t, finalizeDone)
-
-		mu.Lock()
-		gotDeadline := hasDeadline
-		gotErr := compErr
-		mu.Unlock()
-		if !gotDeadline {
-			t.Fatal("expected comp finalization to receive a bounded context deadline")
-		}
-		if !errors.Is(gotErr, context.DeadlineExceeded) {
-			t.Fatalf("expected comp finalization to terminate with DeadlineExceeded, got %v", gotErr)
-		}
-
-		store.mu.Lock()
-		rec := store.lastSnapshots["ses-5"]
-		persisted := cloneSession(store.docs["ses-5"])
-		store.mu.Unlock()
-		if rec.snapshotID != "snap-5" {
-			t.Fatalf("expected final loadout check-in to persist despite comp timeout, got %+v", rec)
-		}
-		if persisted.CompTracking.End != nil {
-			t.Fatalf("expected CompTracking.End to remain nil for RunTick retry, got %+v", persisted.CompTracking.End)
-		}
-		if !ShouldFinalizeComp(persisted) {
-			t.Fatal("expected timed-out session to remain eligible for RunTick comp finalization")
-		}
-
-		bgBag := clog.BagFromContext(bgCtx)
-		if !bgBag.HasWarning() {
-			t.Fatal("expected warning recorded when comp finalization times out")
-		}
-		assertAllWarningsAreStrings(t, bgBag.Attrs())
-		if status, ok := findStringAttr(bgBag.Attrs(), "finalLoadoutStatus"); !ok || status != "saved" {
-			t.Fatalf("expected finalLoadoutStatus=saved, got %q (found=%v)", status, ok)
-		}
-		if status, ok := findStringAttr(bgBag.Attrs(), "compFinalizeStatus"); !ok || status != "fallback_run_tick" {
-			t.Fatalf("expected compFinalizeStatus=fallback_run_tick, got %q (found=%v)", status, ok)
-		}
-	})
-
-	t.Run("membership resolution failure skips Bungie calls and records fallback statuses", func(t *testing.T) {
-		store := newMemorySessionStore()
-		store.docs["ses-6"] = &api.Session{
-			ID:          "ses-6",
-			UserID:      "user-1",
-			CharacterID: "char-1",
-			StartedAt:   t0.Add(-10 * time.Minute),
-			Status:      new(api.SessionPending),
-			CompTracking: &api.CompTracking{
-				Enabled: true,
-				Start:   &api.CompRankSnapshot{Points: 4500},
-			},
-		}
-		snapSvc := &fakeSessionSnapshotService{}
-		d2Svc := &fakeSessionD2Service{}
-		uSvc := &fakeSessionUserService{
-			getPrimaryMembershipErr: errors.New("firestore users unavailable"),
-		}
-		finalizeDone := make(chan context.Context, 1)
-		svc := &service{
-			store:           store,
-			userService:     uSvc,
-			snapshotService: snapSvc,
-			compRanks:       d2Svc,
-			activityHistory: d2Svc,
-			performances:    d2Svc,
-			nowFn:           func() time.Time { return t0 },
-			onFinalizeDone: func(bgCtx context.Context, _ error) {
-				finalizeDone <- bgCtx
-			},
-		}
-
-		if _, err := svc.Complete(clog.NewContext(context.Background()), "ses-6"); err != nil {
-			t.Fatalf("Complete failed: %v", err)
-		}
-		bgCtx := waitFinalizeDone(t, finalizeDone)
-
-		if uSvc.membershipCalls.Load() != 1 {
-			t.Fatalf("expected 1 GetPrimaryMembership call, got %d", uSvc.membershipCalls.Load())
-		}
-		if snapSvc.saveCalls.Load() != 0 || d2Svc.calls.Load() != 0 {
-			t.Fatalf("expected 0 Bungie calls on membership lookup failure, got save=%d comp=%d", snapSvc.saveCalls.Load(), d2Svc.calls.Load())
-		}
-		bgBag := clog.BagFromContext(bgCtx)
-		if !bgBag.HasWarning() {
-			t.Fatal("expected warning recorded on membership lookup failure")
-		}
-		assertAllWarningsAreStrings(t, bgBag.Attrs())
-		if status, ok := findStringAttr(bgBag.Attrs(), "finalLoadoutStatus"); !ok || status != "failed" {
-			t.Fatalf("expected finalLoadoutStatus=failed, got %q (found=%v)", status, ok)
-		}
-		if status, ok := findStringAttr(bgBag.Attrs(), "compFinalizeStatus"); !ok || status != "fallback_run_tick" {
-			t.Fatalf("expected compFinalizeStatus=fallback_run_tick, got %q (found=%v)", status, ok)
-		}
-	})
-
-	t.Run("deduplicates overlapping background finalizations and allows retry after completion", func(t *testing.T) {
-		store := newMemorySessionStore()
-		store.docs["ses-7"] = &api.Session{
-			ID:          "ses-7",
-			UserID:      "user-1",
-			CharacterID: "char-1",
-			StartedAt:   t0.Add(-10 * time.Minute),
-			Status:      new(api.SessionPending),
-			CompTracking: &api.CompTracking{
-				Enabled: true,
-				Start:   &api.CompRankSnapshot{Points: 5000},
-			},
-		}
-
-		firstEntered := make(chan struct{})
-		releaseFirst := make(chan struct{})
-		var attempt atomic.Int32
-		d2Svc := &fakeSessionD2Service{
-			getCompRankFn: func(_ context.Context, _, _ int64, _ string) (*api.CompRankSnapshot, error) {
-				if attempt.Add(1) == 1 {
-					close(firstEntered)
-					<-releaseFirst
-					return nil, errors.New("temporary bungie failure")
-				}
-				return &api.CompRankSnapshot{Points: 5200}, nil
-			},
-		}
-		snapSvc := &fakeSessionSnapshotService{
-			checkInFn: func(_, _, _ string, _ snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error) {
-				return snapshot.SessionCheckInResult{
-					SnapshotID:      "snap-7",
-					SnapshotHash:    "hash-7",
-					HistoryRecorded: true,
-					RecordedAt:      t0,
-				}, nil
-			},
-		}
-		uSvc := &fakeSessionUserService{
-			u: &domain.User{
-				ID:                  "user-1",
-				PrimaryMembershipID: "12345",
-				Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
-			},
-		}
-		finalizeDone := make(chan context.Context, 2)
-		svc := &service{
-			store:                 store,
-			userService:           uSvc,
-			snapshotService:       snapSvc,
-			compRanks:             d2Svc,
-			activityHistory:       d2Svc,
-			performances:          d2Svc,
-			nowFn:                 func() time.Time { return t0 },
-			inFlightFinalizations: &sync.Map{},
-			onFinalizeDone: func(bgCtx context.Context, _ error) {
-				finalizeDone <- bgCtx
-			},
-		}
-
-		if _, err := svc.Complete(clog.NewContext(context.Background()), "ses-7"); err != nil {
-			t.Fatalf("first Complete failed: %v", err)
-		}
-		select {
-		case <-firstEntered:
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out waiting for first background finalization to start")
-		}
-
-		// Rapid second Complete while first finalization is still in flight must be deduplicated.
-		dupCtx := clog.NewContext(context.Background())
-		if _, err := svc.Complete(dupCtx, "ses-7"); err != nil {
-			t.Fatalf("second Complete failed: %v", err)
-		}
-		dupAttrs := clog.BagFromContext(dupCtx).Attrs()
-		if dedup, ok := findBoolAttr(dupAttrs, "finalizationDeduplicated"); !ok || !dedup {
-			t.Fatalf("expected finalizationDeduplicated=true on overlapping Complete, got %v (found=%v)", dedup, ok)
-		}
-		if async, ok := findBoolAttr(dupAttrs, "finalizationAsync"); !ok || async {
-			t.Fatalf("expected finalizationAsync=false on overlapping Complete, got %v (found=%v)", async, ok)
-		}
-		if d2Svc.calls.Load() != 1 {
-			t.Fatalf("expected overlapping Complete not to start a second comp rank call, got %d", d2Svc.calls.Load())
-		}
-
-		// Let the first attempt fail so CompTracking.End stays nil and lock is released.
-		close(releaseFirst)
-		waitFinalizeDone(t, finalizeDone)
-
-		// A subsequent Complete should now acquire the slot and finish comp finalization.
-		retryCtx := clog.NewContext(context.Background())
-		if _, err := svc.Complete(retryCtx, "ses-7"); err != nil {
-			t.Fatalf("retry Complete failed: %v", err)
-		}
-		if async, ok := findBoolAttr(clog.BagFromContext(retryCtx).Attrs(), "finalizationAsync"); !ok || !async {
-			t.Fatalf("expected finalizationAsync=true on retry after in-flight release, got %v (found=%v)", async, ok)
-		}
-		waitFinalizeDone(t, finalizeDone)
-
-		if d2Svc.calls.Load() != 2 {
-			t.Fatalf("expected 2 total comp rank calls across initial + retry, got %d", d2Svc.calls.Load())
-		}
-		store.mu.Lock()
-		persisted := cloneSession(store.docs["ses-7"])
-		store.mu.Unlock()
-		if persisted.CompTracking == nil || persisted.CompTracking.End == nil || persisted.CompTracking.End.Points != 5200 {
-			t.Fatalf("expected CompTracking.End=5200 after retry, got %+v", persisted.CompTracking)
-		}
-	})
-
-	t.Run("comp-only finalization uses comp timeout for membership lookup", func(t *testing.T) {
-		store := newMemorySessionStore()
-		completedAt := t0.Add(-1 * time.Minute)
-		store.docs["ses-8"] = &api.Session{
-			ID:          "ses-8",
-			UserID:      "user-1",
-			CharacterID: "char-1",
-			StartedAt:   t0.Add(-10 * time.Minute),
-			CompletedAt: &completedAt,
-			Status:      new(api.SessionComplete),
-			CompTracking: &api.CompTracking{
-				Enabled: true,
-				Start:   &api.CompRankSnapshot{Points: 5000},
-			},
-		}
-
-		var (
-			mu          sync.Mutex
-			hasDeadline bool
-			remaining   time.Duration
-		)
-		uSvc := &fakeSessionUserService{
-			getPrimaryMembershipFn: func(ctx context.Context, _ string) (int64, int64, error) {
-				dl, ok := ctx.Deadline()
-				mu.Lock()
-				hasDeadline = ok
-				if ok {
-					remaining = time.Until(dl)
-				}
-				mu.Unlock()
-				return 12345, 3, nil
-			},
-		}
-		d2Svc := &fakeSessionD2Service{
-			snapshots: []*api.CompRankSnapshot{{Points: 5100}},
-		}
-		finalizeDone := make(chan context.Context, 1)
-		svc := &service{
-			store:               store,
-			userService:         uSvc,
-			compRanks:           d2Svc,
-			activityHistory:     d2Svc,
-			performances:        d2Svc,
-			nowFn:               func() time.Time { return t0 },
-			finalCheckInTimeout: 10 * time.Millisecond,
-			finalCompTimeout:    250 * time.Millisecond,
-			onFinalizeDone: func(bgCtx context.Context, _ error) {
-				finalizeDone <- bgCtx
-			},
-		}
-
-		if _, err := svc.Complete(clog.NewContext(context.Background()), "ses-8"); err != nil {
-			t.Fatalf("Complete failed: %v", err)
-		}
-		waitFinalizeDone(t, finalizeDone)
-
-		mu.Lock()
-		gotDeadline := hasDeadline
-		gotRemaining := remaining
-		mu.Unlock()
-		if !gotDeadline {
-			t.Fatal("expected membership lookup context to have a deadline")
-		}
-		if gotRemaining <= 50*time.Millisecond {
-			t.Fatalf("expected comp-only membership lookup to use finalCompTimeout (~250ms), got remaining=%v", gotRemaining)
-		}
-	})
-}
-
 func TestRunTick_FireteamSharedActivityDeduplicatesPGCRAndStampsParticipantMetadata(t *testing.T) {
 	now := time.Date(2026, 6, 1, 18, 0, 0, 0, time.UTC)
 	matchTime := now.Add(-5 * time.Minute)
@@ -4653,7 +3191,7 @@ func TestRunTick_CandidateCharacterIDsExcludesExpiredAndGetUserGuardsAndAliases(
 				"doc-user-1":       canonicalUser,
 			},
 		}
-		runner := newTickRunner(service{userService: uSvc, nowFn: func() time.Time { return now }}, TickOptions{})
+		runner := newTickRunner(&ticker{userService: uSvc, nowFn: func() time.Time { return now }}, TickOptions{})
 
 		if _, err := runner.getUser(context.Background(), ""); !errors.Is(err, user.ErrNotFound) {
 			t.Fatalf("expected user.ErrNotFound for empty userID, got %v", err)
@@ -4993,8 +3531,8 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 			t.Fatalf("expected all 3 fireteam members persisted without overwrite, got links=%d sessions=%v", len(ftAggs[0].SnapshotLinks), ftAggs[0].SessionIDs)
 		}
 
-		if gotUsers := uSvc.userCalls.Load(); gotUsers != 21 {
-			t.Fatalf("expected 21 coalesced GetUser calls across 22 active sessions, got %d", gotUsers)
+		if gotUsers := uSvc.userCalls.Load(); gotUsers != 23 {
+			t.Fatalf("expected 23 GetUser calls (21 coalesced across 22 active sessions + 2 comp finalizations), got %d", gotUsers)
 		}
 
 		bag := clog.BagFromContext(ctx)
@@ -5069,119 +3607,6 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 		}
 		if gotPeak := peakInFlight.Load(); gotPeak < 2 || gotPeak > 3 {
 			t.Fatalf("expected peak concurrent workers in [2, 3], got %d", gotPeak)
-		}
-	})
-}
-
-func TestGetAllPaginationAndSorting(t *testing.T) {
-	base := time.Date(2026, 6, 1, 18, 0, 0, 0, time.UTC)
-	store := newMemorySessionStore()
-	for i := 1; i <= 15; i++ {
-		id := fmt.Sprintf("ses-%02d", i)
-		st := api.SessionComplete
-		if i == 15 {
-			st = api.SessionPending
-		}
-		var aggIDs []string
-		if i%2 == 0 {
-			aggIDs = []string{fmt.Sprintf("agg-%02d", i)}
-		}
-		store.docs[id] = &api.Session{
-			ID:           id,
-			UserID:       "user-1",
-			CharacterID:  "char-1",
-			StartedAt:    base.Add(time.Duration(i) * time.Minute),
-			Status:       &st,
-			AggregateIDs: aggIDs,
-		}
-	}
-	store.docs["ses-other-user"] = &api.Session{
-		ID:          "ses-other-user",
-		UserID:      "user-2",
-		CharacterID: "char-2",
-		StartedAt:   base.Add(20 * time.Minute),
-		Status:      new(api.SessionComplete),
-	}
-
-	svc := &service{store: store}
-
-	t.Run("pushes default limit=10 and clamped offset=0 when count<=0 and offset<0", func(t *testing.T) {
-		userID := "user-1"
-		status := api.SessionComplete
-		got, err := svc.GetAll(clog.NewContext(context.Background()), &userID, nil, &status, 0, -5)
-		if err != nil {
-			t.Fatalf("GetAll failed: %v", err)
-		}
-		if store.lastListLimit.Load() != 10 {
-			t.Fatalf("expected pushed limit=10, got %d", store.lastListLimit.Load())
-		}
-		if store.lastListOffset.Load() != 0 {
-			t.Fatalf("expected clamped offset=0, got %d", store.lastListOffset.Load())
-		}
-		if len(got) != 10 {
-			t.Fatalf("expected 10 sessions, got %d", len(got))
-		}
-		if got[0].ID != "ses-14" || got[9].ID != "ses-05" {
-			t.Fatalf("expected newest-first ses-14..ses-05, got first=%s last=%s", got[0].ID, got[9].ID)
-		}
-		for _, ses := range got {
-			if ses.AggregateIDs == nil {
-				t.Fatalf("expected non-nil AggregateIDs on %s", ses.ID)
-			}
-		}
-	})
-
-	t.Run("pushes explicit count and offset across pages", func(t *testing.T) {
-		userID := "user-1"
-		charID := "char-1"
-		status := api.SessionComplete
-		got, err := svc.GetAll(clog.NewContext(context.Background()), &userID, &charID, &status, 4, 12)
-		if err != nil {
-			t.Fatalf("GetAll failed: %v", err)
-		}
-		if store.lastListLimit.Load() != 4 || store.lastListOffset.Load() != 12 {
-			t.Fatalf("expected limit=4 offset=12, got limit=%d offset=%d", store.lastListLimit.Load(), store.lastListOffset.Load())
-		}
-		if len(got) != 2 || got[0].ID != "ses-02" || got[1].ID != "ses-01" {
-			t.Fatalf("expected [ses-02, ses-01], got %+v", got)
-		}
-	})
-
-	t.Run("returns empty non-nil slice when offset exceeds total", func(t *testing.T) {
-		ctx := clog.NewContext(context.Background())
-		userID := "user-1"
-		got, err := svc.GetAll(ctx, &userID, nil, nil, 5, 100)
-		if err != nil {
-			t.Fatalf("GetAll failed: %v", err)
-		}
-		if got == nil || len(got) != 0 {
-			t.Fatalf("expected empty non-nil slice, got %#v", got)
-		}
-		if v, ok := findIntAttr(clog.BagFromContext(ctx).Attrs(), "returnedCount"); !ok || v != 0 {
-			t.Fatalf("expected returnedCount=0, got %d (ok=%v)", v, ok)
-		}
-	})
-
-	t.Run("clamps excessive count and short-circuits offset beyond maxSessionListOffset", func(t *testing.T) {
-		userID := "user-1"
-		if _, err := svc.GetAll(clog.NewContext(context.Background()), &userID, nil, nil, 500, 0); err != nil {
-			t.Fatalf("GetAll failed: %v", err)
-		}
-		if store.lastListLimit.Load() != maxSessionListLimit {
-			t.Fatalf("expected limit clamped to %d, got %d", maxSessionListLimit, store.lastListLimit.Load())
-		}
-
-		store.lastListOffset.Store(-1)
-		ctx := clog.NewContext(context.Background())
-		got, err := svc.GetAll(ctx, &userID, nil, nil, 20, maxSessionListOffset+1)
-		if err != nil {
-			t.Fatalf("GetAll failed: %v", err)
-		}
-		if got == nil || len(got) != 0 {
-			t.Fatalf("expected empty non-nil slice, got %#v", got)
-		}
-		if store.lastListOffset.Load() != -1 {
-			t.Fatalf("expected ListDocs not called when offset exceeds maxSessionListOffset, got offset=%d", store.lastListOffset.Load())
 		}
 	})
 }

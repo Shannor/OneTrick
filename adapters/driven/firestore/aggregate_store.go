@@ -8,8 +8,10 @@ import (
 	coreaggregate "oneTrick/core/aggregate"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
+	coresession "oneTrick/core/session"
 	coresnapshot "oneTrick/core/snapshot"
 	"oneTrick/ptr"
+	"oneTrick/set"
 	"oneTrick/utils"
 	"slices"
 
@@ -28,12 +30,14 @@ type AggregateStore struct {
 }
 
 var (
-	_ coreaggregate.Reader              = (*AggregateStore)(nil)
-	_ coreaggregate.ActivityWriter      = (*AggregateStore)(nil)
-	_ coreaggregate.LinkMutator         = (*AggregateStore)(nil)
-	_ coreaggregate.BackfillStore       = (*AggregateStore)(nil)
-	_ coreactivity.AggregateReader      = (*AggregateStore)(nil)
-	_ coresnapshot.AggregateLinkUpdater = (*AggregateStore)(nil)
+	_ coreaggregate.Reader                  = (*AggregateStore)(nil)
+	_ coreaggregate.ActivityWriter          = (*AggregateStore)(nil)
+	_ coreaggregate.LinkMutator             = (*AggregateStore)(nil)
+	_ coreaggregate.BackfillStore           = (*AggregateStore)(nil)
+	_ coreactivity.AggregateReader          = (*AggregateStore)(nil)
+	_ coresnapshot.AggregateLinkUpdater     = (*AggregateStore)(nil)
+	_ coresession.AggregateStore            = (*AggregateStore)(nil)
+	_ coresession.MaintenanceAggregateStore = (*AggregateStore)(nil)
 )
 
 func NewAggregateStore(db *firestore.Client) *AggregateStore {
@@ -85,9 +89,9 @@ type snapshotLinkDoc struct {
 }
 
 type instancePerformanceDoc struct {
-	PlayerStats playerStatsDoc                    `firestore:"playerStats"`
+	PlayerStats playerStatsDoc                      `firestore:"playerStats"`
 	Weapons     map[string]weaponInstanceMetricsDoc `firestore:"weapons"`
-	Extra       *map[string]uniqueStatValueDoc    `firestore:"extra,omitempty"`
+	Extra       *map[string]uniqueStatValueDoc      `firestore:"extra,omitempty"`
 }
 
 type playerStatsDoc struct {
@@ -470,15 +474,7 @@ func (s *AggregateStore) DetachSnapshot(
 	return nil
 }
 
-func (s *AggregateStore) DetachSession(
-	ctx context.Context,
-	aggregateID string,
-	sessionID string,
-	clearSessionCharIDs, removeCharIDs []string,
-) error {
-	if s.db == nil || aggregateID == "" {
-		return nil
-	}
+func buildDetachSessionUpdates(sessionID string, clearSessionCharIDs, removeCharIDs []string) []firestore.Update {
 	nonEmptyRemove := make([]string, 0, len(removeCharIDs))
 	for _, charID := range removeCharIDs {
 		if charID != "" {
@@ -518,6 +514,19 @@ func (s *AggregateStore) DetachSession(
 			)
 		}
 	}
+	return updates
+}
+
+func (s *AggregateStore) DetachSession(
+	ctx context.Context,
+	aggregateID string,
+	sessionID string,
+	clearSessionCharIDs, removeCharIDs []string,
+) error {
+	if s.db == nil || aggregateID == "" {
+		return nil
+	}
+	updates := buildDetachSessionUpdates(sessionID, clearSessionCharIDs, removeCharIDs)
 	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
 		if status.Code(err) == codes.NotFound {
 			return domain.ErrAggregateNotFound
@@ -727,6 +736,82 @@ func (s *AggregateStore) RemoveSnapshotLinks(ctx context.Context, snapshotID str
 		"updatedAggregates":  updatedCount,
 	})
 	return nil
+}
+
+func (s *AggregateStore) RemoveSessionLinks(ctx context.Context, sessionID string) ([]string, error) {
+	if s.db == nil || sessionID == "" {
+		return nil, nil
+	}
+	aggs, err := s.ListBySessionID(ctx, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query aggregates for session %s: %w", sessionID, err)
+	}
+
+	deletedOrphans := 0
+	updatedCount := 0
+	survivingSiblings := set.NewOrdered[string]()
+	for _, agg := range aggs {
+		docRef := s.db.Collection(aggregatesCollection).Doc(agg.ID)
+		var txDeletedOrphan, txUpdated bool
+		var txSurviving []string
+		err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+			txDeletedOrphan = false
+			txUpdated = false
+			txSurviving = nil
+			doc, err := tx.Get(docRef)
+			if err != nil {
+				if status.Code(err) == codes.NotFound {
+					return nil
+				}
+				return err
+			}
+			freshAgg, err := decodeAggregateDoc(doc)
+			if err != nil {
+				return err
+			}
+			plan := freshAgg.DetachSession(sessionID)
+			if !slices.Contains(freshAgg.SessionIDs, sessionID) &&
+				len(plan.ClearSessionCharIDs) == 0 &&
+				len(plan.RemoveCharIDs) == 0 {
+				return nil
+			}
+			if plan.Cleaned.IsOrphaned() {
+				if err := tx.Delete(docRef); err != nil {
+					return err
+				}
+				txDeletedOrphan = true
+				return nil
+			}
+			updates := buildDetachSessionUpdates(sessionID, plan.ClearSessionCharIDs, plan.RemoveCharIDs)
+			if err := tx.Update(docRef, updates); err != nil {
+				return err
+			}
+			txUpdated = true
+			txSurviving = plan.SurvivingSessionIDs
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to remove session %s from aggregate %s: %w", sessionID, agg.ID, err)
+		}
+		if txDeletedOrphan {
+			deletedOrphans++
+		} else if txUpdated {
+			updatedCount++
+			for _, siblingID := range txSurviving {
+				survivingSiblings.Add(siblingID)
+			}
+		}
+	}
+
+	siblings := survivingSiblings.ToSlice()
+	clog.WithGroupFields(ctx, "aggregateStore.removeSessionLinks", clog.Fields{
+		"sessionId":                sessionID,
+		"affectedAggregates":       len(aggs),
+		"deletedOrphans":           deletedOrphans,
+		"updatedAggregates":        updatedCount,
+		"survivingSiblingSessions": len(siblings),
+	})
+	return siblings, nil
 }
 
 func decodeAggregateDocs(docs []*firestore.DocumentSnapshot) ([]domain.Aggregate, error) {

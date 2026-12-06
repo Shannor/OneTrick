@@ -12,20 +12,8 @@ var (
 	ErrInvalidMerge = domain.ErrInvalidSnapshotMerge
 )
 
-type SessionCheckInOptions struct {
-	MembershipType         int64
-	LastSnapshotID         string
-	LastSnapshotHash       string
-	LastSnapshotRecordedAt time.Time
-	HeartbeatInterval      time.Duration
-}
-
-type SessionCheckInResult struct {
-	SnapshotID      string
-	SnapshotHash    string
-	HistoryRecorded bool
-	RecordedAt      time.Time
-}
+type SessionCheckInOptions = domain.SessionCheckInOptions
+type SessionCheckInResult = domain.SessionCheckInResult
 
 type UpdateInput struct {
 	Name           string

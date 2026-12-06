@@ -1,0 +1,301 @@
+package domain
+
+import (
+	"testing"
+	"time"
+)
+
+func TestSessionStateTransitionsAndPredicates(t *testing.T) {
+	base := time.Date(2026, 12, 1, 18, 0, 0, 0, time.UTC)
+	ses := Session{
+		ID:          "ses-1",
+		UserID:      "u-1",
+		CharacterID: "char-1",
+		Status:      SessionStatusPending,
+		StartedAt:   base,
+	}
+
+	if ses.IsCompleted() {
+		t.Fatal("expected pending session not to be completed")
+	}
+	if ses.Key() != (SessionKey{UserID: "u-1", CharacterID: "char-1"}) {
+		t.Fatalf("unexpected key: %+v", ses.Key())
+	}
+
+	withComp := ses.WithCompTracking(&CompRankSnapshot{Points: 5000})
+	if ses.CompTracking != nil {
+		t.Fatal("expected WithCompTracking not to mutate original session")
+	}
+	if !withComp.WantsCompFinalization() {
+		t.Fatal("expected comp-enabled session without End to want comp finalization")
+	}
+	if withComp.ShouldFinalizeComp() {
+		t.Fatal("expected session without aggregates not to trigger ShouldFinalizeComp")
+	}
+	withComp.AggregateIDs = []string{"agg-1"}
+	if !withComp.ShouldFinalizeComp() {
+		t.Fatal("expected session with aggregates to trigger ShouldFinalizeComp")
+	}
+	delta := withComp.ComputeCompPointDelta(CompRankSnapshot{Points: 5140})
+	if delta == nil || *delta != 140 {
+		t.Fatalf("expected delta 140, got %v", delta)
+	}
+
+	completedAt := base.Add(30 * time.Minute)
+	completed, transitioned := withComp.Complete(completedAt)
+	if !transitioned {
+		t.Fatal("expected first Complete call to transition")
+	}
+	if !completed.IsCompleted() || completed.Status != SessionStatusComplete || completed.CompletedAt == nil || !completed.CompletedAt.Equal(completedAt) {
+		t.Fatalf("unexpected completed session: %+v", completed)
+	}
+	if withComp.CompletedAt != nil {
+		t.Fatal("expected Complete not to mutate receiver")
+	}
+
+	_, transitionedAgain := completed.Complete(completedAt.Add(time.Minute))
+	if transitionedAgain {
+		t.Fatal("expected second Complete call to be idempotent")
+	}
+
+	cutoff := 2 * time.Hour
+	if !ses.IsInactive(base.Add(cutoff), cutoff) {
+		t.Fatal("expected session at cutoff to be inactive")
+	}
+	if ses.IsInactive(base.Add(cutoff-time.Second), cutoff) {
+		t.Fatal("expected session before cutoff not to be inactive")
+	}
+	seen := base.Add(10 * time.Minute)
+	ses.LastSeenTimestamp = &seen
+	if !ses.IsStale(nil, seen.Add(cutoff), cutoff) {
+		t.Fatal("expected session at cutoff from lastSeen to be stale")
+	}
+	if ses.IsStale(nil, seen.Add(cutoff-time.Second), cutoff) {
+		t.Fatal("expected session before cutoff from lastSeen not to be stale")
+	}
+	ses.LastSeenTimestamp = nil
+	updated := base.Add(20 * time.Minute)
+	if !ses.IsStale(&updated, updated.Add(cutoff), cutoff) {
+		t.Fatal("expected session at cutoff from updatedAt to be stale")
+	}
+}
+
+func TestPrepareAndBuildSessionSummary(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 18, 0, 0, 0, time.UTC)
+	ses := Session{
+		ID:          "ses-a",
+		UserID:      "user-a",
+		CharacterID: "char-a",
+	}
+
+	aggs := []Aggregate{
+		{
+			ID:        "agg-1",
+			CreatedAt: t0,
+			ActivityDetails: ActivityInfo{
+				Mode: "Control",
+			},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-a": {CharacterID: "char-a", SessionID: "ses-a", UserID: "user-a"},
+				"char-b": {CharacterID: "char-b", SessionID: "ses-b", UserID: "user-b", DisplayName: "Bravo", CharacterClass: "Hunter", EmblemURL: "/emblem-b.png"},
+				"char-c": {CharacterID: "char-c", SessionID: "ses-c"},
+			},
+			Performance: map[string]Performance{
+				"char-a": {
+					PlayerStats: PlayerStats{
+						Kills:      StatValuePair{Value: 20, Present: true},
+						Deaths:     StatValuePair{Value: 10, Present: true},
+						Assists:    StatValuePair{Value: 4, Present: true},
+						Standing:   StatValuePair{Value: 0, Present: true},
+						Team:       StatValuePair{Value: 16, Present: true},
+						FireteamID: StatValuePair{Value: 777, DisplayValue: "777", Present: true},
+					},
+					Weapons: map[string]WeaponMetrics{
+						"1001": {
+							ReferenceID: 1001,
+							Display:     WeaponDisplay{Name: "Fallback Rose", Icon: "/fallback.png"},
+							HasDisplay:  true,
+							Stats: map[string]UniqueStatValue{
+								"uniqueWeaponKills": {Basic: StatValuePair{Value: 12, Present: true}},
+							},
+						},
+					},
+				},
+				"char-b": {
+					PlayerStats: PlayerStats{
+						Standing:   StatValuePair{Value: 0, Present: true},
+						Team:       StatValuePair{Value: 16, Present: true},
+						FireteamID: StatValuePair{Value: 777, DisplayValue: "777", Present: true},
+					},
+				},
+				"char-c": {
+					PlayerStats: PlayerStats{
+						Standing:   StatValuePair{Value: 0, Present: true},
+						Team:       StatValuePair{Value: 16, Present: true},
+						FireteamID: StatValuePair{Value: 777, DisplayValue: "777", Present: true},
+					},
+				},
+			},
+		},
+		{
+			ID:        "agg-2",
+			CreatedAt: t0.Add(10 * time.Minute),
+			ActivityDetails: ActivityInfo{
+				ActivityHash: 999,
+			},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-a": {CharacterID: "char-a", SessionID: "ses-a", UserID: "user-a"},
+			},
+			Performance: map[string]Performance{
+				"char-a": {
+					PlayerStats: PlayerStats{
+						Kills:    StatValuePair{Value: 10, Present: true},
+						Deaths:   StatValuePair{Value: 10, Present: true},
+						Assists:  StatValuePair{Value: 2, Present: true},
+						Standing: StatValuePair{Value: 1, Present: true},
+					},
+				},
+			},
+		},
+	}
+
+	draft := PrepareSessionSummary(ses, aggs)
+	if len(draft.MissingModeHashes()) != 1 || draft.MissingModeHashes()[0] != 999 {
+		t.Fatalf("expected missing mode hash 999, got %v", draft.MissingModeHashes())
+	}
+	missingChars := draft.MissingCompanionCharIDs(nil)
+	if len(missingChars) != 1 || missingChars[0] != "char-c" {
+		t.Fatalf("expected missing companion char-c, got %v", missingChars)
+	}
+
+	resolvedMeta := IndexUserCharacterMeta([]User{
+		{
+			ID:          "user-c",
+			DisplayName: "Charlie",
+			Characters:  []Character{{ID: "char-c", Class: "Warlock", EmblemURL: "/emblem-c.png"}},
+		},
+	})
+	summary := draft.Build(SessionSummaryLookups{
+		ExtraModes: []string{"Trials of Osiris"},
+		ItemDefs: map[int64]ItemManifest{
+			1001: {Name: "Rose", IconURL: "/img/rose.png"},
+		},
+		ParticipantMeta: resolvedMeta,
+	})
+
+	if summary.TotalMatches != 2 || summary.Wins != 1 || summary.Losses != 1 || summary.WinRate != 0.5 {
+		t.Fatalf("unexpected match totals: %+v", summary)
+	}
+	if summary.Kills != 30 || summary.Deaths != 20 || summary.Assists != 6 || summary.KDRatio != 1.5 || summary.KDARatio != 1.65 {
+		t.Fatalf("unexpected combat totals: %+v", summary)
+	}
+	if len(summary.ModesPlayed) != 2 || summary.ModesPlayed[0] != "Control" || summary.ModesPlayed[1] != "Trials of Osiris" {
+		t.Fatalf("unexpected modes: %+v", summary.ModesPlayed)
+	}
+	if len(summary.TopWeapons) != 1 || summary.TopWeapons[0].Name != "Rose" || summary.TopWeapons[0].Icon != "https://www.bungie.net/img/rose.png" || summary.TopWeapons[0].Kills != 12 {
+		t.Fatalf("unexpected top weapons: %+v", summary.TopWeapons)
+	}
+	if len(summary.Companions) != 2 || summary.Companions[0].UserID != "user-b" || summary.Companions[1].UserID != "user-c" {
+		t.Fatalf("unexpected companions: %+v", summary.Companions)
+	}
+
+	copySum := summary
+	if !SessionSummariesEqual(&summary, &copySum) {
+		t.Fatal("expected identical summaries to be equal")
+	}
+	copySum.Kills++
+	if SessionSummariesEqual(&summary, &copySum) {
+		t.Fatal("expected modified summary not to be equal")
+	}
+}
+
+func TestAreFireteamCompanions(t *testing.T) {
+	statVal := func(v float64) StatValuePair {
+		return StatValuePair{Value: v, Present: true}
+	}
+	statPair := func(v float64, display string) StatValuePair {
+		return StatValuePair{Value: v, DisplayValue: display, Present: true}
+	}
+
+	tests := []struct {
+		name string
+		a    PlayerStats
+		b    PlayerStats
+		want bool
+	}{
+		{
+			name: "matching non-zero fireteam and matching team",
+			a:    PlayerStats{FireteamID: statPair(99001, "99001"), Team: statVal(17), Standing: statVal(0)},
+			b:    PlayerStats{FireteamID: statPair(99001, "99001"), Team: statVal(17), Standing: statVal(0)},
+			want: true,
+		},
+		{
+			name: "opposing team with same fireteam id is not a companion",
+			a:    PlayerStats{FireteamID: statPair(99001, "99001"), Team: statVal(17), Standing: statVal(0)},
+			b:    PlayerStats{FireteamID: statPair(99001, "99001"), Team: statVal(18), Standing: statVal(1)},
+			want: false,
+		},
+		{
+			name: "different fireteam id on same team is random matchmade teammate",
+			a:    PlayerStats{FireteamID: statPair(99001, "99001"), Team: statVal(17), Standing: statVal(0)},
+			b:    PlayerStats{FireteamID: statPair(99002, "99002"), Team: statVal(17), Standing: statVal(0)},
+			want: false,
+		},
+		{
+			name: "zero fireteam id is never a companion",
+			a:    PlayerStats{FireteamID: statPair(0, "0"), Team: statVal(17), Standing: statVal(0)},
+			b:    PlayerStats{FireteamID: statPair(0, "0"), Team: statVal(17), Standing: statVal(0)},
+			want: false,
+		},
+		{
+			name: "missing fireteam id is never a companion",
+			a:    PlayerStats{Team: statVal(17), Standing: statVal(0)},
+			b:    PlayerStats{FireteamID: statPair(99001, "99001"), Team: statVal(17), Standing: statVal(0)},
+			want: false,
+		},
+		{
+			name: "differing 64-bit fireteam display values do not falsely collide",
+			a:    PlayerStats{FireteamID: statPair(9007199254740992, "9007199254740992"), Team: statVal(17)},
+			b:    PlayerStats{FireteamID: statPair(9007199254740992, "9007199254740993"), Team: statVal(17)},
+			want: false,
+		},
+		{
+			name: "legacy aggregate without team falls back to matching standing",
+			a:    PlayerStats{FireteamID: statVal(777), Standing: statVal(0)},
+			b:    PlayerStats{FireteamID: statVal(777), Standing: statVal(0)},
+			want: true,
+		},
+		{
+			name: "legacy aggregate without team rejects opposing standing",
+			a:    PlayerStats{FireteamID: statVal(777), Standing: statVal(0)},
+			b:    PlayerStats{FireteamID: statVal(777), Standing: statVal(1)},
+			want: false,
+		},
+		{
+			name: "missing both team and standing rejects match",
+			a:    PlayerStats{FireteamID: statVal(777)},
+			b:    PlayerStats{FireteamID: statVal(777)},
+			want: false,
+		},
+		{
+			name: "FFA negative team sentinel (-1) is never a companion",
+			a:    PlayerStats{FireteamID: statPair(99001, "99001"), Team: statVal(-1), Standing: statVal(0)},
+			b:    PlayerStats{FireteamID: statPair(99001, "99001"), Team: statVal(-1), Standing: statVal(0)},
+			want: false,
+		},
+		{
+			name: "single negative team sentinel (-1) does not fall back to standing",
+			a:    PlayerStats{FireteamID: statPair(99001, "99001"), Team: statVal(-1), Standing: statVal(0)},
+			b:    PlayerStats{FireteamID: statPair(99001, "99001"), Standing: statVal(0)},
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AreFireteamCompanions(tc.a, tc.b); got != tc.want {
+				t.Fatalf("AreFireteamCompanions() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

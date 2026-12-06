@@ -656,3 +656,108 @@ func TestFirestoreEmulator_AggregateStore_SnapshotLinkLifecycle(t *testing.T) {
 		t.Fatalf("expected char-2 snapshotId preserved, got %+v", survivingAfter.SnapshotLinks["char-2"])
 	}
 }
+
+func TestAggregateStoreRemoveSessionLinksEmptyInput(t *testing.T) {
+	store := NewAggregateStore(nil)
+	siblings, err := store.RemoveSessionLinks(context.Background(), "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(siblings) != 0 {
+		t.Fatalf("expected no siblings, got %v", siblings)
+	}
+}
+
+func TestFirestoreEmulatorAggregateStoreRemoveSessionLinks(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST not set; skipping Firestore emulator integration test")
+	}
+
+	ctx := context.Background()
+	db, err := firestore.NewClient(ctx, "gruntt-destiny-test")
+	if err != nil {
+		t.Fatalf("failed to create emulator firestore client: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	store := NewAggregateStore(db)
+	runID := fmt.Sprintf("aggsess-%d", time.Now().UnixNano())
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	sessDel := "sess-del-" + runID
+	sessSibling := "sess-sib-" + runID
+	snapKeep := "snap-keep-" + runID
+
+	orphanSeed := sampleDomainAggregate("", "act-sess-orphan-"+runID, now)
+	orphanSeed.SessionIDs = []string{sessDel}
+	orphanSeed.SnapshotIDs = nil
+	orphanSeed.CharacterIDs = []string{"char-1"}
+	orphanSeed.SnapshotLinks = map[string]domain.SnapshotLink{
+		"char-1": {
+			CharacterID: "char-1",
+			SessionID:   sessDel,
+		},
+	}
+
+	sharedSeed := sampleDomainAggregate("", "act-sess-shared-"+runID, now)
+	sharedSeed.SessionIDs = []string{sessDel, sessSibling}
+	sharedSeed.SnapshotIDs = []string{snapKeep}
+	sharedSeed.CharacterIDs = []string{"char-1", "char-2"}
+	sharedSeed.SnapshotLinks = map[string]domain.SnapshotLink{
+		"char-1": {
+			CharacterID: "char-1",
+			SessionID:   sessDel,
+		},
+		"char-2": {
+			CharacterID: "char-2",
+			SessionID:   sessSibling,
+			SnapshotID:  snapKeep,
+		},
+	}
+	sharedSeed.Performance["char-2"] = sharedSeed.Performance["char-1"]
+
+	orphanCreated, err := store.Create(ctx, orphanSeed)
+	if err != nil {
+		t.Fatalf("Create(orphan) failed: %v", err)
+	}
+	sharedCreated, err := store.Create(ctx, sharedSeed)
+	if err != nil {
+		t.Fatalf("Create(shared) failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Collection(aggregatesCollection).Doc(orphanCreated.ID).Delete(context.Background())
+		_, _ = db.Collection(aggregatesCollection).Doc(sharedCreated.ID).Delete(context.Background())
+	})
+
+	siblings, err := store.RemoveSessionLinks(ctx, sessDel)
+	if err != nil {
+		t.Fatalf("RemoveSessionLinks failed: %v", err)
+	}
+	if !slices.Equal(siblings, []string{sessSibling}) {
+		t.Fatalf("expected surviving sibling [%s], got %v", sessSibling, siblings)
+	}
+
+	_, orphanFound, err := store.GetByActivityID(ctx, orphanSeed.ActivityID)
+	if err != nil {
+		t.Fatalf("GetByActivityID(orphan) failed: %v", err)
+	}
+	if orphanFound {
+		t.Fatalf("expected orphaned aggregate to be deleted")
+	}
+
+	sharedAfter, sharedFound, err := store.GetByActivityID(ctx, sharedSeed.ActivityID)
+	if err != nil || !sharedFound {
+		t.Fatalf("GetByActivityID(shared) failed: found=%v err=%v", sharedFound, err)
+	}
+	if !slices.Equal(sharedAfter.SessionIDs, []string{sessSibling}) {
+		t.Fatalf("expected sessionIds [%s], got %v", sessSibling, sharedAfter.SessionIDs)
+	}
+	if _, exists := sharedAfter.SnapshotLinks["char-1"]; exists {
+		t.Fatalf("expected char-1 snapshotLink removed when snapshotId was empty")
+	}
+	if _, exists := sharedAfter.Performance["char-1"]; exists {
+		t.Fatalf("expected char-1 performance removed")
+	}
+	if sharedAfter.SnapshotLinks["char-2"].SessionID != sessSibling {
+		t.Fatalf("expected char-2 sibling link preserved, got %+v", sharedAfter.SnapshotLinks["char-2"])
+	}
+}
