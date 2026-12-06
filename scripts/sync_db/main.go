@@ -17,8 +17,11 @@ import (
 )
 
 const (
-	protectedProdProjectID = "gruntt-destiny"
-	maxLoggedWriteErrors   = 10
+	protectedProdProjectID  = "gruntt-destiny"
+	maxLoggedWriteErrors    = 10
+	defaultConcurrency      = 50
+	channelBufferMultiplier = 10
+	minJobChannelBuffer     = 4096
 )
 
 var defaultCollections = []string{
@@ -146,7 +149,7 @@ func main() {
 	limitFlag := flag.Int("limit", 0, "Max documents to copy per collection (0 for unlimited)")
 	collectionsFlag := flag.String("collections", "", "Comma-separated list of collections to copy (leave empty for all defaults)")
 	skipManifestFlag := flag.Bool("skip-manifest", false, "Skip d2* manifest collections for super-fast sync of app data only")
-	concurrencyFlag := flag.Int("concurrency", 50, "Number of concurrent workers for high-speed batching")
+	concurrencyFlag := flag.Int("concurrency", defaultConcurrency, "Number of concurrent workers for high-speed batching")
 	flag.Parse()
 
 	var emulatorExplicit, targetDBExplicit bool
@@ -264,17 +267,13 @@ func main() {
 	var succeededDocs int64
 	var failedDocs int64
 	var readErrors int64
-	taskChan := make(chan docTask, workers*10)
-	jobBufSize := workers * 10
-	if jobBufSize < 4096 {
-		jobBufSize = 4096
-	}
+	taskBufSize := workers * channelBufferMultiplier
+	taskChan := make(chan docTask, taskBufSize)
+	jobBufSize := max(taskBufSize, minJobChannelBuffer)
 	jobChan := make(chan writeJob, jobBufSize)
 
 	var resultWg sync.WaitGroup
-	resultWg.Add(1)
-	go func() {
-		defer resultWg.Done()
+	resultWg.Go(func() {
 		var loggedErrors int
 		for item := range jobChan {
 			if _, err := item.job.Results(); err != nil {
@@ -287,13 +286,11 @@ func main() {
 				atomic.AddInt64(&succeededDocs, 1)
 			}
 		}
-	}()
+	})
 
 	// Single writer goroutine submitting jobs to BulkWriter (BulkWriter buffers & streams in parallel internally)
 	var writerWg sync.WaitGroup
-	writerWg.Add(1)
-	go func() {
-		defer writerWg.Done()
+	writerWg.Go(func() {
 		for task := range taskChan {
 			job, err := bw.Set(task.dstRef, task.data)
 			if err != nil {
@@ -303,14 +300,12 @@ func main() {
 			}
 			jobChan <- writeJob{path: task.dstRef.Path, job: job}
 		}
-	}()
+	})
 
 	var colWg sync.WaitGroup
 	for _, colName := range targetCollections {
-		colWg.Add(1)
-		c := colName
-		go func(collectionName string) {
-			defer colWg.Done()
+		collectionName := colName
+		colWg.Go(func() {
 			colStart := time.Now()
 			count, err := copyCollection(ctx, prodClient.Collection(collectionName), dstClient.Collection(collectionName), *limitFlag, taskChan)
 			if err != nil {
@@ -319,7 +314,7 @@ func main() {
 				return
 			}
 			fmt.Printf("  - Synced '%s': %d document(s) [%s]\n", collectionName, count, time.Since(colStart).Round(time.Millisecond))
-		}(c)
+		})
 	}
 
 	colWg.Wait()
