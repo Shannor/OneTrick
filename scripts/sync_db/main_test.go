@@ -228,16 +228,20 @@ func TestCopyCollection_PropagatesReadError(t *testing.T) {
 	}
 	defer client.Close()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	for _, colName := range []string{"sessions", "snapshots"} {
+		t.Run(colName, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
 
-	tasks := make(chan docTask, 1)
-	count, err := copyCollection(ctx, client.Collection("sessions"), client.Collection("sessions"), 10, tasks)
-	if err == nil {
-		t.Fatalf("copyCollection() returned nil error on canceled context, want error")
-	}
-	if count != 0 {
-		t.Errorf("copyCollection() count = %d, want 0", count)
+			tasks := make(chan docTask, 1)
+			count, err := copyCollection(ctx, client.Collection(colName), client.Collection(colName), 10, 4, tasks)
+			if err == nil {
+				t.Fatalf("copyCollection(%s) returned nil error on canceled context, want error", colName)
+			}
+			if count != 0 {
+				t.Errorf("copyCollection(%s) count = %d, want 0", colName, count)
+			}
+		})
 	}
 }
 

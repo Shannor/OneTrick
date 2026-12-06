@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"oneTrick/utils"
 	"os"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 
 	"cloud.google.com/go/firestore"
 	"github.com/joho/godotenv"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/api/iterator"
 )
 
@@ -225,11 +228,7 @@ func main() {
 
 	var targetCollections []string
 	if *collectionsFlag != "" {
-		for _, c := range strings.Split(*collectionsFlag, ",") {
-			if trimmed := strings.TrimSpace(c); trimmed != "" {
-				targetCollections = append(targetCollections, trimmed)
-			}
-		}
+		targetCollections = utils.UniqueTrimmedStrings(strings.Split(*collectionsFlag, ","))
 	} else {
 		fmt.Println("Discovering root collections from source Firestore...")
 		colIter := prodClient.Collections(ctx)
@@ -307,7 +306,7 @@ func main() {
 		collectionName := colName
 		colWg.Go(func() {
 			colStart := time.Now()
-			count, err := copyCollection(ctx, prodClient.Collection(collectionName), dstClient.Collection(collectionName), *limitFlag, taskChan)
+			count, err := copyCollection(ctx, prodClient.Collection(collectionName), dstClient.Collection(collectionName), *limitFlag, workers, taskChan)
 			if err != nil {
 				atomic.AddInt64(&readErrors, 1)
 				log.Printf("Error syncing '%s' after %d document(s): %v", collectionName, count, err)
@@ -358,44 +357,73 @@ func withEmulatorHost(host string, fn func() error) error {
 	return fn()
 }
 
-func copyCollection(ctx context.Context, srcCol *firestore.CollectionRef, dstCol *firestore.CollectionRef, limit int, taskChan chan<- docTask) (int, error) {
+func copyCollection(ctx context.Context, srcCol, dstCol *firestore.CollectionRef, limit, workers int, taskChan chan<- docTask) (int, error) {
 	var query firestore.Query = srcCol.Query
 	if limit > 0 {
 		query = query.Limit(limit)
 	}
 
-	iter := query.Documents(ctx)
+	readCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var subGroup *errgroup.Group
+	var subCount atomic.Int64
+	if srcCol.ID == "snapshots" {
+		subGroup, readCtx = errgroup.WithContext(readCtx)
+		subGroup.SetLimit(max(workers, 1))
+	}
+
+	iter := query.Documents(readCtx)
 	defer iter.Stop()
 
 	count := 0
+	var readErr error
 	for {
 		docSnap, err := iter.Next()
 		if err == iterator.Done {
 			break
 		}
 		if err != nil {
-			return count, fmt.Errorf("fetch doc from %s: %w", srcCol.Path, err)
+			readErr = fmt.Errorf("fetch doc from %s: %w", srcCol.Path, err)
+			cancel()
+			break
 		}
 
 		data := docSnap.Data()
 		dstRef := dstCol.Doc(docSnap.Ref.ID)
 
-		taskChan <- docTask{
-			dstRef: dstRef,
-			data:   data,
+		select {
+		case taskChan <- docTask{dstRef: dstRef, data: data}:
+			count++
+		case <-readCtx.Done():
+			readErr = fmt.Errorf("queue doc from %s: %w", srcCol.Path, readCtx.Err())
 		}
-		count++
+		if readErr != nil {
+			break
+		}
 
 		// Directly sync known subcollections (e.g. "histories" under "snapshots")
 		// instead of calling docSnap.Ref.Collections(ctx).GetAll() which makes thousands of network RPC calls to GCP
-		if srcCol.ID == "snapshots" {
-			histCol := srcCol.Doc(docSnap.Ref.ID).Collection("histories")
-			subCount, subErr := copyCollection(ctx, histCol, dstRef.Collection("histories"), limit, taskChan)
-			count += subCount
-			if subErr != nil {
-				return count, subErr
-			}
+		if subGroup != nil {
+			histSrc := srcCol.Doc(docSnap.Ref.ID).Collection("histories")
+			histDst := dstRef.Collection("histories")
+			subGroup.Go(func() error {
+				n, subErr := copyCollection(readCtx, histSrc, histDst, limit, 1, taskChan)
+				subCount.Add(int64(n))
+				return subErr
+			})
 		}
+	}
+
+	if subGroup != nil {
+		subErr := subGroup.Wait()
+		count += int(subCount.Load())
+		if subErr != nil && (readErr == nil || errors.Is(readErr, context.Canceled)) {
+			return count, subErr
+		}
+	}
+	if readErr != nil {
+		return count, readErr
 	}
 
 	return count, nil
