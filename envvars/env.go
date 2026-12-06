@@ -4,24 +4,34 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"strings"
 )
 
 const (
-	D2ApiKey       = "D2_API_KEY"
-	D2ClientID     = "D2_CLIENT_ID"
-	D2ClientSecret = "D2_CLIENT_SECRET"
-	D2RedirectURI  = "D2_REDIRECT_URI"
-	Environment    = "ENVIRONMENT"
-	InternalAPIKey = "INTERNAL_API_KEY"
+	D2ApiKey            = "D2_API_KEY"
+	D2ClientID          = "D2_CLIENT_ID"
+	D2ClientSecret      = "D2_CLIENT_SECRET"
+	D2RedirectURI       = "D2_REDIRECT_URI"
+	Environment         = "ENVIRONMENT"
+	InternalAPIKey      = "INTERNAL_API_KEY"
+	GCPProjectID        = "GCP_PROJECT_ID"
+	FirestoreDatabaseID = "FIRESTORE_DATABASE_ID"
+	ManifestDatabaseID  = "MANIFEST_DATABASE_ID"
+
+	DefaultGCPProjectID        = "gruntt-destiny"
+	DefaultFirestoreDatabaseID = "(default)"
 )
 
 type Env struct {
-	ApiKey         string
-	Environment    EnvironmentKey
-	D2ClientID     string
-	D2ClientSecret string
-	RedirectURI    string
-	InternalAPIKey string
+	ApiKey              string
+	Environment         EnvironmentKey
+	D2ClientID          string
+	D2ClientSecret      string
+	RedirectURI         string
+	InternalAPIKey      string
+	GCPProjectID        string
+	FirestoreDatabaseID string
+	ManifestDatabaseID  string
 }
 
 type EnvironmentKey string
@@ -38,7 +48,7 @@ func GetEvn() Env {
 	}
 	clientID, ok := os.LookupEnv(D2ClientID)
 	if !ok {
-		log.Fatalf("%s required", D2ApiKey)
+		log.Fatalf("%s required", D2ClientID)
 	}
 	clientSecret, ok := os.LookupEnv(D2ClientSecret)
 	if !ok {
@@ -55,12 +65,30 @@ func GetEvn() Env {
 		slog.Debug("Missing Internal API key, internal endpoints disabled")
 	}
 
+	projectID := strings.TrimSpace(os.Getenv(GCPProjectID))
+	if projectID == "" {
+		projectID = DefaultGCPProjectID
+	}
+
+	firestoreDatabaseID := strings.TrimSpace(os.Getenv(FirestoreDatabaseID))
+	if firestoreDatabaseID == "" {
+		firestoreDatabaseID = DefaultFirestoreDatabaseID
+	}
+
+	manifestDatabaseID := strings.TrimSpace(os.Getenv(ManifestDatabaseID))
+	if manifestDatabaseID == "" {
+		manifestDatabaseID = DefaultFirestoreDatabaseID
+	}
+
 	return Env{
-		ApiKey:         apiKey,
-		Environment:    EnvironmentKey(environment),
-		D2ClientID:     clientID,
-		D2ClientSecret: clientSecret,
-		InternalAPIKey: internalAPIKey,
+		ApiKey:              apiKey,
+		Environment:         EnvironmentKey(environment),
+		D2ClientID:          clientID,
+		D2ClientSecret:      clientSecret,
+		InternalAPIKey:      internalAPIKey,
+		GCPProjectID:        projectID,
+		FirestoreDatabaseID: firestoreDatabaseID,
+		ManifestDatabaseID:  manifestDatabaseID,
 	}
 }
 
