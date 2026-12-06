@@ -15,6 +15,11 @@ const (
 	sessionUniqueWeaponKillsKey = "uniqueWeaponKills"
 	sessionUnknownWeaponLabel   = "Unknown Weapon"
 	sessionBungieAssetBaseURL   = "https://www.bungie.net"
+	httpSchemePrefix            = "http"
+	estimatedCharsPerUser       = 3
+	minRatioDenominator         = 1.0
+	kdaAssistWeight             = 0.5
+	twoDecimalPrecisionScale    = 100.0
 )
 
 type ParticipantMeta struct {
@@ -41,7 +46,7 @@ func (m ParticipantMeta) Merge(incoming ParticipantMeta) ParticipantMeta {
 }
 
 func IndexUserCharacterMeta(users []User) map[string]ParticipantMeta {
-	byChar := make(map[string]ParticipantMeta, len(users)*3)
+	byChar := make(map[string]ParticipantMeta, len(users)*estimatedCharsPerUser)
 	for _, u := range users {
 		if u.ID == "" {
 			continue
@@ -97,7 +102,7 @@ func VerifiedCompanionLinks(agg Aggregate, ses Session, ownerStats PlayerStats) 
 		if !ok {
 			continue
 		}
-		if !AreFireteamCompanions(ownerStats, otherPerf.PlayerStats) {
+		if !ownerStats.IsFireteamCompanion(otherPerf.PlayerStats) {
 			continue
 		}
 		if ses.UserID != "" && link.UserID != "" && link.UserID == ses.UserID {
@@ -119,17 +124,6 @@ func VerifiedCompanionLinks(agg Aggregate, ses Session, ownerStats PlayerStats) 
 		return strings.Compare(a.CharacterID, b.CharacterID)
 	})
 	return links
-}
-
-func AreFireteamCompanions(a, b PlayerStats) bool {
-	if !sameNonZeroFireteamID(a.FireteamID, b.FireteamID) {
-		return false
-	}
-	return sameTeamOrStanding(a, b)
-}
-
-func IsWin(stats PlayerStats) bool {
-	return stats.Standing.Present && stats.Standing.Value == 0
 }
 
 type companionObservation struct {
@@ -189,66 +183,95 @@ func PrepareSessionSummary(ses Session, aggregates []Aggregate) SessionSummaryDr
 
 	modes := set.NewOrdered[string]()
 	for i, agg := range aggregates {
-		switch {
-		case agg.ActivityDetails.Mode != "":
-			modes.Add(agg.ActivityDetails.Mode)
-		case agg.ActivityDetails.ActivityHash != 0:
-			draft.missingModeHashes = append(draft.missingModeHashes, agg.ActivityDetails.ActivityHash)
-		case agg.ActivityDetails.ReferenceID != 0:
-			draft.missingModeHashes = append(draft.missingModeHashes, agg.ActivityDetails.ReferenceID)
-		}
-
-		perf, ok := agg.Performance[ses.CharacterID]
-		if !ok {
-			continue
-		}
-		if IsWin(perf.PlayerStats) {
-			draft.wins++
-		}
-		draft.kills += statPairInt(perf.PlayerStats.Kills)
-		draft.deaths += statPairInt(perf.PlayerStats.Deaths)
-		draft.assists += statPairInt(perf.PlayerStats.Assists)
-
-		for mapKey, metrics := range perf.Weapons {
-			refID := resolveWeaponRefID(mapKey, metrics)
-			if refID == 0 {
-				continue
-			}
-			tally, exists := draft.weapons[refID]
-			if !exists {
-				tally = weaponTally{hash: refID}
-			}
-			tally.kills += weaponKillCount(metrics)
-			if metrics.HasDisplay || metrics.Display.Name != "" || metrics.Display.Icon != "" {
-				if tally.fallbackName == "" && metrics.Display.Name != "" {
-					tally.fallbackName = metrics.Display.Name
-				}
-				if tally.fallbackIcon == "" && metrics.Display.Icon != "" {
-					tally.fallbackIcon = metrics.Display.Icon
-				}
-			}
-			draft.weapons[refID] = tally
-		}
-
-		links := VerifiedCompanionLinks(agg, ses, perf.PlayerStats)
-		if len(links) > 0 {
-			ownerWon := IsWin(perf.PlayerStats)
-			for _, cl := range links {
-				draft.companionObs = append(draft.companionObs, companionObservation{
-					matchIndex:     i,
-					characterID:    cl.CharacterID,
-					sessionID:      cl.SessionID,
-					userID:         cl.Meta.UserID,
-					displayName:    cl.Meta.DisplayName,
-					characterClass: cl.Meta.CharacterClass,
-					emblemURL:      cl.Meta.EmblemURL,
-					won:            ownerWon,
-				})
-			}
+		var mode string
+		draft, mode = draft.recordMatch(i, agg)
+		if mode != "" {
+			modes.Add(mode)
 		}
 	}
 	draft.modes = modes.ToSlice()
 	return draft
+}
+
+func (d SessionSummaryDraft) recordMatch(matchIndex int, agg Aggregate) (SessionSummaryDraft, string) {
+	var mode string
+	d, mode = d.recordMode(agg.ActivityDetails)
+
+	perf, ok := agg.Performance[d.session.CharacterID]
+	if !ok {
+		return d, mode
+	}
+	d = d.recordCombatStats(perf.PlayerStats)
+	d = d.recordWeapons(perf.Weapons)
+	d = d.recordCompanions(matchIndex, agg, perf.PlayerStats)
+	return d, mode
+}
+
+func (d SessionSummaryDraft) recordMode(info ActivityInfo) (SessionSummaryDraft, string) {
+	switch {
+	case info.Mode != "":
+		return d, info.Mode
+	case info.ActivityHash != 0:
+		d.missingModeHashes = append(d.missingModeHashes, info.ActivityHash)
+	case info.ReferenceID != 0:
+		d.missingModeHashes = append(d.missingModeHashes, info.ReferenceID)
+	}
+	return d, ""
+}
+
+func (d SessionSummaryDraft) recordCombatStats(stats PlayerStats) SessionSummaryDraft {
+	if stats.IsWin() {
+		d.wins++
+	}
+	d.kills += stats.Kills.IntValue()
+	d.deaths += stats.Deaths.IntValue()
+	d.assists += stats.Assists.IntValue()
+	return d
+}
+
+func (d SessionSummaryDraft) recordWeapons(weapons map[string]WeaponMetrics) SessionSummaryDraft {
+	for mapKey, metrics := range weapons {
+		refID := resolveWeaponRefID(mapKey, metrics)
+		if refID == 0 {
+			continue
+		}
+		tally, exists := d.weapons[refID]
+		if !exists {
+			tally = weaponTally{hash: refID}
+		}
+		tally.kills += weaponKillCount(metrics)
+		if metrics.HasDisplay || metrics.Display.Name != "" || metrics.Display.Icon != "" {
+			if tally.fallbackName == "" && metrics.Display.Name != "" {
+				tally.fallbackName = metrics.Display.Name
+			}
+			if tally.fallbackIcon == "" && metrics.Display.Icon != "" {
+				tally.fallbackIcon = metrics.Display.Icon
+			}
+		}
+		d.weapons[refID] = tally
+	}
+	return d
+}
+
+func (d SessionSummaryDraft) recordCompanions(matchIndex int, agg Aggregate, ownerStats PlayerStats) SessionSummaryDraft {
+	links := VerifiedCompanionLinks(agg, d.session, ownerStats)
+	if len(links) == 0 {
+		return d
+	}
+	ownerWon := ownerStats.IsWin()
+	for _, cl := range links {
+		d.companionObs = append(d.companionObs, companionObservation{
+			matchIndex:     matchIndex,
+			characterID:    cl.CharacterID,
+			sessionID:      cl.SessionID,
+			userID:         cl.Meta.UserID,
+			displayName:    cl.Meta.DisplayName,
+			characterClass: cl.Meta.CharacterClass,
+			emblemURL:      cl.Meta.EmblemURL,
+			won:            ownerWon,
+		})
+	}
+	return d
 }
 
 func (d SessionSummaryDraft) MissingModeHashes() []int64 {
@@ -327,63 +350,22 @@ func (d SessionSummaryDraft) Build(lookups SessionSummaryLookups) SessionSummary
 	companions := buildCompanions(d.session, d.companionObs, d.StampedParticipantMeta(), lookups.ParticipantMeta)
 
 	losses := d.totalMatches - d.wins
-	denom := max(float64(d.deaths), 1.0)
+	denom := max(float64(d.deaths), minRatioDenominator)
 
 	return SessionSummary{
 		TotalMatches: d.totalMatches,
 		Wins:         d.wins,
 		Losses:       losses,
-		WinRate:      round2(float64(d.wins) / float64(d.totalMatches)),
+		WinRate:      roundToTwoDecimals(float64(d.wins) / float64(d.totalMatches)),
 		Kills:        d.kills,
 		Deaths:       d.deaths,
 		Assists:      d.assists,
-		KDRatio:      round2(float64(d.kills) / denom),
-		KDARatio:     round2((float64(d.kills) + float64(d.assists)*0.5) / denom),
+		KDRatio:      roundToTwoDecimals(float64(d.kills) / denom),
+		KDARatio:     roundToTwoDecimals((float64(d.kills) + float64(d.assists)*kdaAssistWeight) / denom),
 		ModesPlayed:  modesSet.ToSlice(),
 		TopWeapons:   topWeapons,
 		Companions:   companions,
 	}
-}
-
-func SessionSummariesEqual(a, b *SessionSummary) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	if a.TotalMatches != b.TotalMatches ||
-		a.Wins != b.Wins ||
-		a.Losses != b.Losses ||
-		a.WinRate != b.WinRate ||
-		a.Kills != b.Kills ||
-		a.Deaths != b.Deaths ||
-		a.Assists != b.Assists ||
-		a.KDRatio != b.KDRatio ||
-		a.KDARatio != b.KDARatio {
-		return false
-	}
-	if !slices.Equal(a.ModesPlayed, b.ModesPlayed) {
-		return false
-	}
-	if !slices.Equal(a.TopWeapons, b.TopWeapons) {
-		return false
-	}
-	if len(a.Companions) != len(b.Companions) {
-		return false
-	}
-	for i := range a.Companions {
-		ca, cb := a.Companions[i], b.Companions[i]
-		if ca.UserID != cb.UserID ||
-			ca.DisplayName != cb.DisplayName ||
-			ca.SharedMatches != cb.SharedMatches ||
-			ca.Wins != cb.Wins ||
-			ca.Losses != cb.Losses ||
-			!slices.Equal(ca.Sessions, cb.Sessions) {
-			return false
-		}
-	}
-	return true
 }
 
 func LinkNeedsParticipantBackfill(link SnapshotLink) bool {
@@ -400,7 +382,7 @@ func BuildAggregateParticipantPatches(
 	var patches map[string]SnapshotLinkParticipant
 	for mapCharID, link := range agg.SnapshotLinks {
 		key := mapCharID
-		lookupCharID := firstNonEmptyString(mapCharID, link.CharacterID)
+		lookupCharID := cmp.Or(mapCharID, link.CharacterID)
 		if key == "" || lookupCharID == "" {
 			continue
 		}
@@ -552,13 +534,13 @@ func buildCompanions(
 
 	for _, o := range obs {
 		meta := metaByChar[o.characterID]
-		userID := firstNonEmptyString(o.userID, meta.UserID)
+		userID := cmp.Or(o.userID, meta.UserID)
 		if userID == "" || (ses.UserID != "" && userID == ses.UserID) {
 			continue
 		}
-		displayName := firstNonEmptyString(o.displayName, meta.DisplayName)
-		charClass := firstNonEmptyString(o.characterClass, meta.CharacterClass)
-		emblemURL := firstNonEmptyString(o.emblemURL, meta.EmblemURL)
+		displayName := cmp.Or(o.displayName, meta.DisplayName)
+		charClass := cmp.Or(o.characterClass, meta.CharacterClass)
+		emblemURL := cmp.Or(o.emblemURL, meta.EmblemURL)
 
 		tally, exists := byUser[userID]
 		if !exists {
@@ -647,36 +629,6 @@ func buildCompanions(
 	return companions
 }
 
-func sameNonZeroFireteamID(a, b StatValuePair) bool {
-	if !a.Present || !b.Present || a.Value == 0 || a.Value != b.Value {
-		return false
-	}
-	if a.DisplayValue != "" && b.DisplayValue != "" && a.DisplayValue != b.DisplayValue {
-		return false
-	}
-	return true
-}
-
-func sameTeamOrStanding(a, b PlayerStats) bool {
-	if a.Team.Present && b.Team.Present {
-		if a.Team.Value < 0 || b.Team.Value < 0 {
-			return false
-		}
-		return a.Team.Value == b.Team.Value
-	}
-	if (a.Team.Present && a.Team.Value < 0) || (b.Team.Present && b.Team.Value < 0) {
-		return false
-	}
-	return a.Standing.Present && b.Standing.Present && a.Standing.Value == b.Standing.Value
-}
-
-func statPairInt(pair StatValuePair) int {
-	if !pair.Present {
-		return 0
-	}
-	return int(pair.Value)
-}
-
 func resolveWeaponRefID(mapKey string, metrics WeaponMetrics) int64 {
 	if metrics.ReferenceID != 0 {
 		return metrics.ReferenceID
@@ -703,19 +655,12 @@ func weaponKillCount(metrics WeaponMetrics) int {
 }
 
 func formatBungieIconURL(icon string) string {
-	if icon != "" && !strings.HasPrefix(icon, "http") {
+	if icon != "" && !strings.HasPrefix(icon, httpSchemePrefix) {
 		return sessionBungieAssetBaseURL + icon
 	}
 	return icon
 }
 
-func firstNonEmptyString(primary, fallback string) string {
-	if primary != "" {
-		return primary
-	}
-	return fallback
-}
-
-func round2(v float64) float64 {
-	return math.Round(v*100) / 100
+func roundToTwoDecimals(v float64) float64 {
+	return math.Round(v*twoDecimalPrecisionScale) / twoDecimalPrecisionScale
 }

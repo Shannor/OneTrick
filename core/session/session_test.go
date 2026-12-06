@@ -679,7 +679,7 @@ func TestService_ComputeSessionSummary(t *testing.T) {
 		backfillSum := domain.PrepareSessionSummary(ses, collected).Build(domain.SessionSummaryLookups{
 			ItemDefs: manifests.items,
 		})
-		if !domain.SessionSummariesEqual(&liveSum, &backfillSum) {
+		if !liveSum.Equal(&backfillSum) {
 			t.Fatalf("expected live summary to match backfill summary:\nlive=%+v\nbackfill=%+v", liveSum, backfillSum)
 		}
 	})

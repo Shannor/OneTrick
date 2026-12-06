@@ -229,15 +229,12 @@ func (w *completionWorkflow) runCompleteFinalization(ctx context.Context, task c
 	)
 	if task.runLoadoutCheckIn && task.runCompFinalize {
 		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			loadoutOutcome = w.recordFinalLoadoutCheckIn(ctx, task, pmID, membershipType)
-		}()
-		go func() {
-			defer wg.Done()
+		})
+		wg.Go(func() {
 			compOutcome = w.finalizeCompForTask(ctx, task, pmID, membershipType)
-		}()
+		})
 		wg.Wait()
 	} else if task.runLoadoutCheckIn {
 		loadoutOutcome = w.recordFinalLoadoutCheckIn(ctx, task, pmID, membershipType)

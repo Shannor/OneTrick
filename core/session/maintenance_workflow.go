@@ -144,7 +144,7 @@ func (w *maintenanceWorkflow) BackfillSessionSummaries(ctx context.Context, dryR
 				preResolvedMeta: metaByChar,
 				skipUserLookup:  true,
 			})
-			if domain.SessionSummariesEqual(ses.Summary, &summary) {
+			if ses.Summary.Equal(&summary) {
 				return nil
 			}
 			if !dryRun {

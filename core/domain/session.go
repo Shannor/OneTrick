@@ -48,6 +48,15 @@ type SessionCompanion struct {
 	Sessions      []CompanionInstance
 }
 
+func (c SessionCompanion) Equal(other SessionCompanion) bool {
+	return c.UserID == other.UserID &&
+		c.DisplayName == other.DisplayName &&
+		c.SharedMatches == other.SharedMatches &&
+		c.Wins == other.Wins &&
+		c.Losses == other.Losses &&
+		slices.Equal(c.Sessions, other.Sessions)
+}
+
 type SessionSummary struct {
 	TotalMatches int
 	Wins         int
@@ -61,6 +70,31 @@ type SessionSummary struct {
 	ModesPlayed  []string
 	TopWeapons   []SessionWeaponSummary
 	Companions   []SessionCompanion
+}
+
+func (s SessionSummary) statsEqual(other SessionSummary) bool {
+	return s.TotalMatches == other.TotalMatches &&
+		s.Wins == other.Wins &&
+		s.Losses == other.Losses &&
+		s.WinRate == other.WinRate &&
+		s.Kills == other.Kills &&
+		s.Deaths == other.Deaths &&
+		s.Assists == other.Assists &&
+		s.KDRatio == other.KDRatio &&
+		s.KDARatio == other.KDARatio
+}
+
+func (s *SessionSummary) Equal(other *SessionSummary) bool {
+	if s == nil && other == nil {
+		return true
+	}
+	if s == nil || other == nil {
+		return false
+	}
+	return s.statsEqual(*other) &&
+		slices.Equal(s.ModesPlayed, other.ModesPlayed) &&
+		slices.Equal(s.TopWeapons, other.TopWeapons) &&
+		slices.EqualFunc(s.Companions, other.Companions, SessionCompanion.Equal)
 }
 
 type SessionKey struct {

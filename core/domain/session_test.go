@@ -223,16 +223,29 @@ func TestPrepareAndBuildSessionSummary(t *testing.T) {
 	}
 
 	copySum := summary
-	if !SessionSummariesEqual(&summary, &copySum) {
+	if !summary.Equal(&copySum) {
 		t.Fatal("expected identical summaries to be equal")
 	}
+	var nilSum *SessionSummary
+	if !nilSum.Equal(nil) || nilSum.Equal(&summary) || summary.Equal(nil) {
+		t.Fatal("expected nil-safe SessionSummary.Equal semantics")
+	}
 	copySum.Kills++
-	if SessionSummariesEqual(&summary, &copySum) {
+	if summary.Equal(&copySum) {
 		t.Fatal("expected modified summary not to be equal")
+	}
+	copySum = summary
+	copySum.Companions = []SessionCompanion{summary.Companions[0], summary.Companions[1]}
+	copySum.Companions[0].Wins++
+	if summary.Companions[0].Equal(copySum.Companions[0]) {
+		t.Fatal("expected modified companion not to be equal")
+	}
+	if summary.Equal(&copySum) {
+		t.Fatal("expected summary with modified companion not to be equal")
 	}
 }
 
-func TestAreFireteamCompanions(t *testing.T) {
+func TestPlayerStats_IsFireteamCompanion(t *testing.T) {
 	statVal := func(v float64) StatValuePair {
 		return StatValuePair{Value: v, Present: true}
 	}
@@ -316,8 +329,8 @@ func TestAreFireteamCompanions(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := AreFireteamCompanions(tc.a, tc.b); got != tc.want {
-				t.Fatalf("AreFireteamCompanions() = %v, want %v", got, tc.want)
+			if got := tc.a.IsFireteamCompanion(tc.b); got != tc.want {
+				t.Fatalf("IsFireteamCompanion() = %v, want %v", got, tc.want)
 			}
 		})
 	}
