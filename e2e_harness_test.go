@@ -10,6 +10,7 @@ import (
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
 	"os"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -123,6 +124,49 @@ func withInternalKey(key string) api.RequestEditorFn {
 		req.Header.Set("X-Internal-API-Key", key)
 		return nil
 	}
+}
+
+func requireStatus[T any, PT interface {
+	*T
+	StatusCode() int
+}](t *testing.T, op string, wantStatus int, resp PT, err error) PT {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s request failed: %v", op, err)
+	}
+	if resp == nil {
+		t.Fatalf("%s returned nil response", op)
+	}
+	if resp.StatusCode() != wantStatus {
+		t.Fatalf("%s: expected status %d, got %d (body=%s)", op, wantStatus, resp.StatusCode(), responseBody(resp))
+	}
+	return resp
+}
+
+func requirePayload[T any](t *testing.T, op string, body []byte, payload *T) *T {
+	t.Helper()
+	if payload == nil {
+		t.Fatalf("%s returned nil JSON payload (body=%s)", op, string(body))
+	}
+	return payload
+}
+
+func responseBody(resp any) string {
+	v := reflect.ValueOf(resp)
+	if !v.IsValid() || (v.Kind() == reflect.Ptr && v.IsNil()) {
+		return ""
+	}
+	if v.Kind() == reflect.Ptr {
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return ""
+	}
+	bodyField := v.FieldByName("Body")
+	if !bodyField.IsValid() || bodyField.Kind() != reflect.Slice || bodyField.Type().Elem().Kind() != reflect.Uint8 {
+		return ""
+	}
+	return string(bodyField.Bytes())
 }
 
 type e2eSeedUser struct {

@@ -1,5 +1,5 @@
 ### OAuth Login (exchange one-time Bungie authorization code)
-POST {{baseUrl}}/auth/login
+POST {{baseUrl}}/login
 Content-Type: application/json
 
 {
@@ -7,7 +7,7 @@ Content-Type: application/json
 }
 
 ### OAuth Refresh Token
-POST {{baseUrl}}/auth/refresh
+POST {{baseUrl}}/refresh
 Content-Type: application/json
 
 {

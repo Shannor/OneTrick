@@ -121,6 +121,24 @@ func (fb *fakeBungieServer) TokenURL() string {
 	return fb.server.URL + "/App/OAuth/Token"
 }
 
+func (fb *fakeBungieServer) setActivities(activities []fakeBungieActivity) {
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	fb.activities = append([]fakeBungieActivity(nil), activities...)
+}
+
+func (fb *fakeBungieServer) setPartyMembers(members []string) {
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	fb.partyMembers = append([]string(nil), members...)
+}
+
+func (fb *fakeBungieServer) setSearchResults(results []map[string]any) {
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	fb.searchResults = append([]map[string]any(nil), results...)
+}
+
 func (fb *fakeBungieServer) handle(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {

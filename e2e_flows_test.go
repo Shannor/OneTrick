@@ -24,7 +24,7 @@ func TestE2E_HealthAndDiscovery(t *testing.T) {
 			{ID: "2305843009900000002", Class: "Warlock", Race: "Awoken", Light: 2015},
 		},
 	})
-	env.bungie.searchResults = []map[string]any{
+	env.bungie.setSearchResults([]map[string]any{
 		{
 			"bungieGlobalDisplayName":     "E2EBungieOnly",
 			"bungieGlobalDisplayNameCode": 7777,
@@ -33,15 +33,14 @@ func TestE2E_HealthAndDiscovery(t *testing.T) {
 				{"membershipId": "4611686018499000099", "membershipType": 3, "displayName": "E2EBungieOnly"},
 			},
 		},
-	}
+	})
 
 	t.Run("ping and openapi schema", func(t *testing.T) {
-		pingResp, err := env.client.GetPingWithResponse(env.ctx)
-		if err != nil {
-			t.Fatalf("GetPing failed: %v", err)
-		}
-		if pingResp.StatusCode() != http.StatusOK || pingResp.JSON200 == nil || pingResp.JSON200.Ping != "pong" {
-			t.Fatalf("expected 200 pong, got status=%d body=%s", pingResp.StatusCode(), string(pingResp.Body))
+		rawPing, err := env.client.GetPingWithResponse(env.ctx)
+		pingResp := requireStatus(t, "GetPing", http.StatusOK, rawPing, err)
+		pingBody := requirePayload(t, "GetPing", pingResp.Body, pingResp.JSON200)
+		if pingBody.Ping != "pong" {
+			t.Fatalf("expected pong, got %q", pingBody.Ping)
 		}
 
 		specResp, err := env.server.Client().Get(env.server.URL + "/openapi")
@@ -56,43 +55,30 @@ func TestE2E_HealthAndDiscovery(t *testing.T) {
 
 	t.Run("get user by internal ID, memberId, primaryMembershipId, and 404", func(t *testing.T) {
 		for _, lookupID := range []string{"user_primary", "90000001", "4611686018499000001"} {
-			resp, err := env.client.GetUserWithResponse(env.ctx, lookupID)
-			if err != nil {
-				t.Fatalf("GetUser(%s) failed: %v", lookupID, err)
+			rawResp, err := env.client.GetUserWithResponse(env.ctx, lookupID)
+			resp := requireStatus(t, "GetUser("+lookupID+")", http.StatusOK, rawResp, err)
+			user := requirePayload(t, "GetUser("+lookupID+")", resp.Body, resp.JSON200)
+			if user.Id != "user_primary" || user.DisplayName != "E2EGuardian" {
+				t.Fatalf("GetUser(%s): unexpected user %+v", lookupID, user)
 			}
-			if resp.StatusCode() != http.StatusOK || resp.JSON200 == nil {
-				t.Fatalf("GetUser(%s): expected 200, got %d (%s)", lookupID, resp.StatusCode(), string(resp.Body))
-			}
-			if resp.JSON200.Id != "user_primary" || resp.JSON200.DisplayName != "E2EGuardian" {
-				t.Fatalf("GetUser(%s): unexpected user %+v", lookupID, resp.JSON200)
-			}
-			if len(resp.JSON200.Characters) != 2 {
-				t.Fatalf("GetUser(%s): expected 2 characters, got %d", lookupID, len(resp.JSON200.Characters))
+			if len(user.Characters) != 2 {
+				t.Fatalf("GetUser(%s): expected 2 characters, got %d", lookupID, len(user.Characters))
 			}
 		}
 
 		missingResp, err := env.client.GetUserWithResponse(env.ctx, "does_not_exist")
-		if err != nil {
-			t.Fatalf("GetUser(missing) failed: %v", err)
-		}
-		if missingResp.StatusCode() != http.StatusNotFound {
-			t.Fatalf("expected 404 for unknown user, got %d", missingResp.StatusCode())
-		}
+		requireStatus(t, "GetUser(missing)", http.StatusNotFound, missingResp, err)
 	})
 
 	t.Run("search merges recorded Firestore users and Bungie results and rejects blank prefix", func(t *testing.T) {
-		resp, err := env.client.SearchWithResponse(env.ctx, api.SearchJSONRequestBody{
+		rawResp, err := env.client.SearchWithResponse(env.ctx, api.SearchJSONRequestBody{
 			Prefix: "E2EGuardian",
 			Page:   0,
 		})
-		if err != nil {
-			t.Fatalf("Search failed: %v", err)
-		}
-		if resp.StatusCode() != http.StatusOK || resp.JSON200 == nil {
-			t.Fatalf("expected 200, got %d (%s)", resp.StatusCode(), string(resp.Body))
-		}
+		resp := requireStatus(t, "Search", http.StatusOK, rawResp, err)
+		body := requirePayload(t, "Search", resp.Body, resp.JSON200)
 		var foundRecorded, foundBungie bool
-		for _, item := range resp.JSON200.Results {
+		for _, item := range body.Results {
 			if item.UserID != nil && *item.UserID == "user_primary" && item.IsRecorded {
 				foundRecorded = true
 			}
@@ -101,19 +87,14 @@ func TestE2E_HealthAndDiscovery(t *testing.T) {
 			}
 		}
 		if !foundRecorded || !foundBungie {
-			t.Fatalf("expected both recorded and Bungie search matches, got %+v", resp.JSON200.Results)
+			t.Fatalf("expected both recorded and Bungie search matches, got %+v", body.Results)
 		}
 
 		badResp, err := env.client.SearchWithResponse(env.ctx, api.SearchJSONRequestBody{
 			Prefix: "   ",
 			Page:   0,
 		})
-		if err != nil {
-			t.Fatalf("Search(blank) failed: %v", err)
-		}
-		if badResp.StatusCode() != http.StatusBadRequest {
-			t.Fatalf("expected 400 for blank prefix, got %d", badResp.StatusCode())
-		}
+		requireStatus(t, "Search(blank)", http.StatusBadRequest, badResp, err)
 	})
 }
 
@@ -150,7 +131,7 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 	})
 
 	// 1. Start session
-	startResp, err := env.client.StartSessionWithResponse(env.ctx, &api.StartSessionParams{
+	rawStart, err := env.client.StartSessionWithResponse(env.ctx, &api.StartSessionParams{
 		XUserID:       userID,
 		XMembershipID: primaryMemID,
 	}, api.StartSessionJSONRequestBody{
@@ -158,15 +139,11 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 		CharacterID: charID,
 		TrackComp:   new(false),
 	})
-	if err != nil {
-		t.Fatalf("StartSession failed: %v", err)
-	}
-	if startResp.StatusCode() != http.StatusCreated || startResp.JSON201 == nil {
-		t.Fatalf("StartSession: expected 201, got %d (%s)", startResp.StatusCode(), string(startResp.Body))
-	}
-	sessionID := startResp.JSON201.ID
-	if sessionID == "" || startResp.JSON201.Status == nil || *startResp.JSON201.Status != api.SessionPending {
-		t.Fatalf("unexpected created session: %+v", startResp.JSON201)
+	startResp := requireStatus(t, "StartSession", http.StatusCreated, rawStart, err)
+	created := requirePayload(t, "StartSession", startResp.Body, startResp.JSON201)
+	sessionID := created.ID
+	if sessionID == "" || created.Status == nil || *created.Status != api.SessionPending {
+		t.Fatalf("unexpected created session: %+v", created)
 	}
 
 	// 2. Duplicate active session on same character -> 400
@@ -178,63 +155,57 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 		CharacterID: charID,
 		TrackComp:   new(false),
 	})
-	if err != nil {
-		t.Fatalf("duplicate StartSession failed: %v", err)
-	}
-	if dupResp.StatusCode() != http.StatusBadRequest {
-		t.Fatalf("expected 400 for duplicate active session, got %d", dupResp.StatusCode())
-	}
+	requireStatus(t, "StartSession(duplicate)", http.StatusBadRequest, dupResp, err)
 
 	// 3. Get & List filters (both /sessions and /users/{userId}/sessions)
-	getResp, err := env.client.GetSessionWithResponse(env.ctx, sessionID)
-	if err != nil || getResp.StatusCode() != http.StatusOK || getResp.JSON200 == nil || getResp.JSON200.ID != sessionID {
-		t.Fatalf("GetSession failed: err=%v status=%d", err, getResp.StatusCode())
+	rawGet, err := env.client.GetSessionWithResponse(env.ctx, sessionID)
+	getResp := requireStatus(t, "GetSession", http.StatusOK, rawGet, err)
+	gotSes := requirePayload(t, "GetSession", getResp.Body, getResp.JSON200)
+	if gotSes.ID != sessionID {
+		t.Fatalf("expected session ID %s, got %s", sessionID, gotSes.ID)
 	}
 
-	listResp, err := env.client.GetSessionsWithResponse(env.ctx, &api.GetSessionsParams{
+	rawList, err := env.client.GetSessionsWithResponse(env.ctx, &api.GetSessionsParams{
 		UserID:      new(userID),
 		CharacterID: new(charID),
 		Status:      new(api.GetSessionsParamsStatusSessionRequestPending),
 		Count:       10,
 		Page:        0,
 	})
-	if err != nil || listResp.StatusCode() != http.StatusOK || listResp.JSON200 == nil {
-		t.Fatalf("GetSessions failed: err=%v status=%d", err, listResp.StatusCode())
-	}
-	if len(*listResp.JSON200) != 1 || (*listResp.JSON200)[0].ID != sessionID {
-		t.Fatalf("expected 1 matching pending session, got %+v", *listResp.JSON200)
+	listResp := requireStatus(t, "GetSessions", http.StatusOK, rawList, err)
+	listBody := requirePayload(t, "GetSessions", listResp.Body, listResp.JSON200)
+	if len(*listBody) != 1 || (*listBody)[0].ID != sessionID {
+		t.Fatalf("expected 1 matching pending session, got %+v", *listBody)
 	}
 
-	userListResp, err := env.client.GetUserSessionsWithResponse(env.ctx, userID, &api.GetUserSessionsParams{
+	rawUserList, err := env.client.GetUserSessionsWithResponse(env.ctx, userID, &api.GetUserSessionsParams{
 		CharacterID: charID,
 		Status:      new(api.GetUserSessionsParamsStatusSessionRequestPending),
 		Count:       10,
 		Page:        0,
 	})
-	if err != nil || userListResp.StatusCode() != http.StatusOK || userListResp.JSON200 == nil {
-		t.Fatalf("GetUserSessions failed: err=%v status=%d", err, userListResp.StatusCode())
-	}
-	if len(*userListResp.JSON200) != 1 || (*userListResp.JSON200)[0].ID != sessionID {
-		t.Fatalf("expected 1 user session, got %+v", *userListResp.JSON200)
+	userListResp := requireStatus(t, "GetUserSessions", http.StatusOK, rawUserList, err)
+	userListBody := requirePayload(t, "GetUserSessions", userListResp.Body, userListResp.JSON200)
+	if len(*userListBody) != 1 || (*userListBody)[0].ID != sessionID {
+		t.Fatalf("expected 1 user session, got %+v", *userListBody)
 	}
 
 	// 4. Rename session via PUT
-	updateResp, err := env.client.UpdateSessionWithResponse(env.ctx, sessionID, &api.UpdateSessionParams{
+	rawUpdate, err := env.client.UpdateSessionWithResponse(env.ctx, sessionID, &api.UpdateSessionParams{
 		XUserID:       userID,
 		XMembershipID: primaryMemID,
 	}, api.UpdateSessionJSONRequestBody{
 		Name:        "Renamed Control Run",
 		Description: new("Updated description"),
 	})
-	if err != nil || updateResp.StatusCode() != http.StatusOK || updateResp.JSON200 == nil {
-		t.Fatalf("UpdateSession failed: err=%v status=%d", err, updateResp.StatusCode())
-	}
-	if updateResp.JSON200.Name == nil || *updateResp.JSON200.Name != "Renamed Control Run" {
-		t.Fatalf("expected renamed session, got %+v", updateResp.JSON200.Name)
+	updateResp := requireStatus(t, "UpdateSession", http.StatusOK, rawUpdate, err)
+	updatedSes := requirePayload(t, "UpdateSession", updateResp.Body, updateResp.JSON200)
+	if updatedSes.Name == nil || *updatedSes.Name != "Renamed Control Run" {
+		t.Fatalf("expected renamed session, got %+v", updatedSes.Name)
 	}
 
 	// 5. Complete session
-	completeResp, err := env.client.CompleteSessionWithResponse(env.ctx, sessionID, &api.CompleteSessionParams{
+	rawComplete, err := env.client.CompleteSessionWithResponse(env.ctx, sessionID, &api.CompleteSessionParams{
 		XUserID:       userID,
 		XMembershipID: primaryMemID,
 	}, api.CompleteSessionJSONRequestBody{
@@ -242,11 +213,10 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 		Name:        new("Completed Control Run"),
 		CompletedAt: new(time.Now().UTC().Format(time.RFC3339)),
 	})
-	if err != nil || completeResp.StatusCode() != http.StatusOK || completeResp.JSON200 == nil {
-		t.Fatalf("CompleteSession failed: err=%v status=%d", err, completeResp.StatusCode())
-	}
-	if completeResp.JSON200.Status == nil || *completeResp.JSON200.Status != api.SessionComplete || completeResp.JSON200.CompletedAt == nil {
-		t.Fatalf("expected complete status and completedAt, got %+v", completeResp.JSON200)
+	completeResp := requireStatus(t, "CompleteSession", http.StatusOK, rawComplete, err)
+	completedSes := requirePayload(t, "CompleteSession", completeResp.Body, completeResp.JSON200)
+	if completedSes.Status == nil || *completedSes.Status != api.SessionComplete || completedSes.CompletedAt == nil {
+		t.Fatalf("expected complete status and completedAt, got %+v", completedSes)
 	}
 	// Wait for the detached complete-session-finalize-bg goroutine to persist the final
 	// check-in snapshot before deleting the session or opening another transaction.
@@ -268,21 +238,15 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 	unauthDel, err := env.client.DeleteSessionWithResponse(env.ctx, sessionID, &api.DeleteSessionParams{
 		XUserID: otherUserID,
 	})
-	if err != nil || unauthDel.StatusCode() != http.StatusUnauthorized {
-		t.Fatalf("expected 401 on non-owner delete, got err=%v status=%d", err, unauthDel.StatusCode())
-	}
+	requireStatus(t, "DeleteSession(non-owner)", http.StatusUnauthorized, unauthDel, err)
 
 	delResp, err := env.client.DeleteSessionWithResponse(env.ctx, sessionID, &api.DeleteSessionParams{
 		XUserID: userID,
 	})
-	if err != nil || delResp.StatusCode() != http.StatusNoContent {
-		t.Fatalf("expected 204 on owner delete, got err=%v status=%d", err, delResp.StatusCode())
-	}
+	requireStatus(t, "DeleteSession(owner)", http.StatusNoContent, delResp, err)
 
 	afterDel, err := env.client.GetSessionWithResponse(env.ctx, sessionID)
-	if err != nil || afterDel.StatusCode() != http.StatusNotFound {
-		t.Fatalf("expected 404 after delete, got err=%v status=%d", err, afterDel.StatusCode())
-	}
+	requireStatus(t, "GetSession(after delete)", http.StatusNotFound, afterDel, err)
 
 	// 7. POST /users/{userId}/sessions validation + happy path
 	mismatchResp, err := env.client.StartUserSessionWithResponse(env.ctx, userID, &api.StartUserSessionParams{
@@ -293,11 +257,9 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 		CharacterID: altCharID,
 		TrackComp:   new(false),
 	})
-	if err != nil || mismatchResp.StatusCode() != http.StatusBadRequest {
-		t.Fatalf("expected 400 for mismatched path/body userId, got err=%v status=%d", err, mismatchResp.StatusCode())
-	}
+	requireStatus(t, "StartUserSession(mismatched userId)", http.StatusBadRequest, mismatchResp, err)
 
-	userRouteResp, err := env.client.StartUserSessionWithResponse(env.ctx, userID, &api.StartUserSessionParams{
+	rawUserRoute, err := env.client.StartUserSessionWithResponse(env.ctx, userID, &api.StartUserSessionParams{
 		XUserID:       userID,
 		XMembershipID: primaryMemID,
 	}, api.StartUserSessionJSONRequestBody{
@@ -305,10 +267,11 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 		CharacterID: altCharID,
 		TrackComp:   new(false),
 	})
-	if err != nil || userRouteResp.StatusCode() != http.StatusCreated || userRouteResp.JSON201 == nil {
-		t.Fatalf("StartUserSession failed: err=%v status=%d", err, userRouteResp.StatusCode())
-	}
-	_, _ = env.client.DeleteSessionWithResponse(env.ctx, userRouteResp.JSON201.ID, &api.DeleteSessionParams{XUserID: userID})
+	userRouteResp := requireStatus(t, "StartUserSession", http.StatusCreated, rawUserRoute, err)
+	userRouteSes := requirePayload(t, "StartUserSession", userRouteResp.Body, userRouteResp.JSON201)
+
+	delAlt, err := env.client.DeleteSessionWithResponse(env.ctx, userRouteSes.ID, &api.DeleteSessionParams{XUserID: userID})
+	requireStatus(t, "DeleteSession(alt)", http.StatusNoContent, delAlt, err)
 
 	// 8. POST /fireteam/sessions idempotency (started -> skipped_active)
 	ftReq := api.StartFireteamSessionsJSONRequestBody{
@@ -317,30 +280,28 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 			{UserID: userID, CharacterID: altCharID},
 		},
 	}
-	ft1, err := env.client.StartFireteamSessionsWithResponse(
+	rawFT1, err := env.client.StartFireteamSessionsWithResponse(
 		env.ctx,
 		&api.StartFireteamSessionsParams{XUserID: userID, XMembershipID: primaryMemID},
 		ftReq,
 		withBearer("e2e-bearer"),
 	)
-	if err != nil || ft1.StatusCode() != http.StatusOK || ft1.JSON200 == nil {
-		t.Fatalf("StartFireteamSessions #1 failed: err=%v status=%d body=%s", err, ft1.StatusCode(), string(ft1.Body))
-	}
-	if len(ft1.JSON200.Results) != 1 || ft1.JSON200.Results[0].Outcome != api.FireteamSessionOutcomeStarted {
-		t.Fatalf("expected started outcome, got %+v", ft1.JSON200.Results)
+	ft1 := requireStatus(t, "StartFireteamSessions #1", http.StatusOK, rawFT1, err)
+	ft1Body := requirePayload(t, "StartFireteamSessions #1", ft1.Body, ft1.JSON200)
+	if len(ft1Body.Results) != 1 || ft1Body.Results[0].Outcome != api.FireteamSessionOutcomeStarted {
+		t.Fatalf("expected started outcome, got %+v", ft1Body.Results)
 	}
 
-	ft2, err := env.client.StartFireteamSessionsWithResponse(
+	rawFT2, err := env.client.StartFireteamSessionsWithResponse(
 		env.ctx,
 		&api.StartFireteamSessionsParams{XUserID: userID, XMembershipID: primaryMemID},
 		ftReq,
 		withBearer("e2e-bearer"),
 	)
-	if err != nil || ft2.StatusCode() != http.StatusOK || ft2.JSON200 == nil {
-		t.Fatalf("StartFireteamSessions #2 failed: err=%v status=%d", err, ft2.StatusCode())
-	}
-	if len(ft2.JSON200.Results) != 1 || ft2.JSON200.Results[0].Outcome != api.FireteamSessionOutcomeSkippedActive {
-		t.Fatalf("expected skipped_active on repeat call, got %+v", ft2.JSON200.Results)
+	ft2 := requireStatus(t, "StartFireteamSessions #2", http.StatusOK, rawFT2, err)
+	ft2Body := requirePayload(t, "StartFireteamSessions #2", ft2.Body, ft2.JSON200)
+	if len(ft2Body.Results) != 1 || ft2Body.Results[0].Outcome != api.FireteamSessionOutcomeSkippedActive {
+		t.Fatalf("expected skipped_active on repeat call, got %+v", ft2Body.Results)
 	}
 }
 
@@ -475,79 +436,69 @@ func TestE2E_SessionAggregatesAndTelemetry(t *testing.T) {
 	})
 
 	// Session aggregates hydration + companion participants (owner excluded, verified teammate included)
-	aggResp, err := env.client.GetSessionAggregatesWithResponse(env.ctx, sessionID)
-	if err != nil || aggResp.StatusCode() != http.StatusOK || aggResp.JSON200 == nil {
-		t.Fatalf("GetSessionAggregates failed: err=%v status=%d", err, aggResp.StatusCode())
+	rawAgg, err := env.client.GetSessionAggregatesWithResponse(env.ctx, sessionID)
+	aggResp := requireStatus(t, "GetSessionAggregates", http.StatusOK, rawAgg, err)
+	aggBody := requirePayload(t, "GetSessionAggregates", aggResp.Body, aggResp.JSON200)
+	if len(aggBody.Aggregates) != 5 {
+		t.Fatalf("expected 5 aggregates, got %d", len(aggBody.Aggregates))
 	}
-	if len(aggResp.JSON200.Aggregates) != 5 {
-		t.Fatalf("expected 5 aggregates, got %d", len(aggResp.JSON200.Aggregates))
-	}
-	if _, ok := aggResp.JSON200.Snapshots[snapID]; !ok {
+	if _, ok := aggBody.Snapshots[snapID]; !ok {
 		t.Fatalf("expected snapshot %s hydrated in response", snapID)
 	}
-	if _, ownerPresent := aggResp.JSON200.Participants[ownerCharID]; ownerPresent {
+	if _, ownerPresent := aggBody.Participants[ownerCharID]; ownerPresent {
 		t.Fatalf("expected session owner to be excluded from companion participants")
 	}
-	mate, matePresent := aggResp.JSON200.Participants[teammateCharID]
+	mate, matePresent := aggBody.Participants[teammateCharID]
 	if !matePresent || mate.UserID != teammateID {
-		t.Fatalf("expected verified teammate %s in participants, got %+v", teammateCharID, aggResp.JSON200.Participants)
+		t.Fatalf("expected verified teammate %s in participants, got %+v", teammateCharID, aggBody.Participants)
 	}
 
 	missingSesAgg, err := env.client.GetSessionAggregatesWithResponse(env.ctx, "unknown_session")
-	if err != nil || missingSesAgg.StatusCode() != http.StatusNotFound {
-		t.Fatalf("expected 404 for unknown session aggregates, got err=%v status=%d", err, missingSesAgg.StatusCode())
-	}
+	requireStatus(t, "GetSessionAggregates(unknown)", http.StatusNotFound, missingSesAgg, err)
 
 	// Telemetry unfiltered
-	telAll, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, ownerCharID, nil)
-	if err != nil || telAll.StatusCode() != http.StatusOK || telAll.JSON200 == nil {
-		t.Fatalf("GetCharacterTelemetry(all) failed: err=%v status=%d", err, telAll.StatusCode())
+	rawTelAll, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, ownerCharID, nil)
+	telAll := requireStatus(t, "GetCharacterTelemetry(all)", http.StatusOK, rawTelAll, err)
+	telAllBody := requirePayload(t, "GetCharacterTelemetry(all)", telAll.Body, telAll.JSON200)
+	if len(telAllBody.Matches) != 5 || telAllBody.TotalCount != 5 || telAllBody.Truncated {
+		t.Fatalf("unexpected telemetry all result: count=%d total=%d truncated=%v", len(telAllBody.Matches), telAllBody.TotalCount, telAllBody.Truncated)
 	}
-	if len(telAll.JSON200.Matches) != 5 || telAll.JSON200.TotalCount != 5 || telAll.JSON200.Truncated {
-		t.Fatalf("unexpected telemetry all result: count=%d total=%d truncated=%v", len(telAll.JSON200.Matches), telAll.JSON200.TotalCount, telAll.JSON200.Truncated)
-	}
-	if _, ok := telAll.JSON200.Snapshots[snapID]; !ok {
+	if _, ok := telAllBody.Snapshots[snapID]; !ok {
 		t.Fatalf("expected snapshot summary in telemetry response")
 	}
 
 	// Telemetry filtered by competitive gameMode
-	telComp, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, ownerCharID, &api.GetCharacterTelemetryParams{
+	rawTelComp, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, ownerCharID, &api.GetCharacterTelemetryParams{
 		GameMode: new(api.GameMode(gamemode.Competitive)),
 	})
-	if err != nil || telComp.StatusCode() != http.StatusOK || telComp.JSON200 == nil {
-		t.Fatalf("GetCharacterTelemetry(comp) failed: err=%v status=%d", err, telComp.StatusCode())
+	telComp := requireStatus(t, "GetCharacterTelemetry(comp)", http.StatusOK, rawTelComp, err)
+	telCompBody := requirePayload(t, "GetCharacterTelemetry(comp)", telComp.Body, telComp.JSON200)
+	if len(telCompBody.Matches) != 2 {
+		t.Fatalf("expected 2 competitive matches, got %d", len(telCompBody.Matches))
 	}
-	if len(telComp.JSON200.Matches) != 2 {
-		t.Fatalf("expected 2 competitive matches, got %d", len(telComp.JSON200.Matches))
-	}
-	for _, m := range telComp.JSON200.Matches {
+	for _, m := range telCompBody.Matches {
 		if m.EstimatedGameMode == nil || string(*m.EstimatedGameMode) != gamemode.Competitive {
 			t.Fatalf("expected estimatedGameMode=competitive, got %+v", m.EstimatedGameMode)
 		}
 	}
 
 	// Telemetry pagination truncation + validation 400 + unknown user 404
-	telLim, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, ownerCharID, &api.GetCharacterTelemetryParams{
+	rawTelLim, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, ownerCharID, &api.GetCharacterTelemetryParams{
 		Limit: new(2),
 	})
-	if err != nil || telLim.StatusCode() != http.StatusOK || telLim.JSON200 == nil {
-		t.Fatalf("GetCharacterTelemetry(limit=2) failed: err=%v status=%d", err, telLim.StatusCode())
-	}
-	if len(telLim.JSON200.Matches) != 2 || !telLim.JSON200.Truncated {
-		t.Fatalf("expected 2 matches with truncated=true, got len=%d truncated=%v", len(telLim.JSON200.Matches), telLim.JSON200.Truncated)
+	telLim := requireStatus(t, "GetCharacterTelemetry(limit=2)", http.StatusOK, rawTelLim, err)
+	telLimBody := requirePayload(t, "GetCharacterTelemetry(limit=2)", telLim.Body, telLim.JSON200)
+	if len(telLimBody.Matches) != 2 || !telLimBody.Truncated {
+		t.Fatalf("expected 2 matches with truncated=true, got len=%d truncated=%v", len(telLimBody.Matches), telLimBody.Truncated)
 	}
 
 	telBadLim, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, ownerCharID, &api.GetCharacterTelemetryParams{
 		Limit: new(5000),
 	})
-	if err != nil || telBadLim.StatusCode() != http.StatusBadRequest {
-		t.Fatalf("expected 400 for limit=5000, got err=%v status=%d", err, telBadLim.StatusCode())
-	}
+	requireStatus(t, "GetCharacterTelemetry(limit=5000)", http.StatusBadRequest, telBadLim, err)
 
 	telMissingUser, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, "unknown_user", ownerCharID, nil)
-	if err != nil || telMissingUser.StatusCode() != http.StatusNotFound {
-		t.Fatalf("expected 404 for unknown telemetry user, got err=%v status=%d", err, telMissingUser.StatusCode())
-	}
+	requireStatus(t, "GetCharacterTelemetry(unknown user)", http.StatusNotFound, telMissingUser, err)
 }
 
 func TestE2E_SnapshotsMergeAndDelete(t *testing.T) {
@@ -666,7 +617,7 @@ func TestE2E_SnapshotsMergeAndDelete(t *testing.T) {
 	seedSnapAgg("agg_s5_orphan", "9900003005", disposable, gamemode.QuickPlay, 100)
 
 	// 1. List snapshots with stats & similarCounts
-	listResp, err := env.client.GetSnapshotsWithResponse(env.ctx, &api.GetSnapshotsParams{
+	rawList, err := env.client.GetSnapshotsWithResponse(env.ctx, &api.GetSnapshotsParams{
 		UserID:       ownerID,
 		CharacterID:  charID,
 		IncludeStats: new(true),
@@ -674,123 +625,109 @@ func TestE2E_SnapshotsMergeAndDelete(t *testing.T) {
 		Count:        new(10),
 		Page:         new(0),
 	})
-	if err != nil || listResp.StatusCode() != http.StatusOK || listResp.JSON200 == nil {
-		t.Fatalf("GetSnapshots failed: err=%v status=%d", err, listResp.StatusCode())
+	listResp := requireStatus(t, "GetSnapshots", http.StatusOK, rawList, err)
+	listBody := requirePayload(t, "GetSnapshots", listResp.Body, listResp.JSON200)
+	if len(listBody.Items) != 3 {
+		t.Fatalf("expected 3 snapshots, got %d", len(listBody.Items))
 	}
-	if len(listResp.JSON200.Items) != 3 {
-		t.Fatalf("expected 3 snapshots, got %d", len(listResp.JSON200.Items))
-	}
-	if listResp.JSON200.SimilarCounts == nil || (*listResp.JSON200.SimilarCounts)[targetID] < 1 {
-		t.Fatalf("expected similarCounts[%s] >= 1, got %+v", targetID, listResp.JSON200.SimilarCounts)
+	if listBody.SimilarCounts == nil || (*listBody.SimilarCounts)[targetID] < 1 {
+		t.Fatalf("expected similarCounts[%s] >= 1, got %+v", targetID, listBody.SimilarCounts)
 	}
 
 	// 2. Metadata update (non-owner 401 -> owner 200)
 	unauthUpd, err := env.client.UpdateSnapshotWithResponse(env.ctx, targetID, &api.UpdateSnapshotParams{
 		XUserID: otherID,
 	}, api.UpdateSnapshotJSONRequestBody{Name: "Hacked"})
-	if err != nil || unauthUpd.StatusCode() != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for non-owner snapshot update, got err=%v status=%d", err, unauthUpd.StatusCode())
-	}
+	requireStatus(t, "UpdateSnapshot(non-owner)", http.StatusUnauthorized, unauthUpd, err)
 
-	updResp, err := env.client.UpdateSnapshotWithResponse(env.ctx, targetID, &api.UpdateSnapshotParams{
+	rawUpd, err := env.client.UpdateSnapshotWithResponse(env.ctx, targetID, &api.UpdateSnapshotParams{
 		XUserID: ownerID,
 	}, api.UpdateSnapshotJSONRequestBody{
 		Name:        "Updated Rose + Matador",
 		Description: new("Verified via Go E2E"),
 	})
-	if err != nil || updResp.StatusCode() != http.StatusOK || updResp.JSON200 == nil {
-		t.Fatalf("UpdateSnapshot failed: err=%v status=%d", err, updResp.StatusCode())
-	}
-	if updResp.JSON200.Name != "Updated Rose + Matador" {
-		t.Fatalf("expected updated snapshot name, got %q", updResp.JSON200.Name)
+	updResp := requireStatus(t, "UpdateSnapshot(owner)", http.StatusOK, rawUpd, err)
+	updBody := requirePayload(t, "UpdateSnapshot(owner)", updResp.Body, updResp.JSON200)
+	if updBody.Name != "Updated Rose + Matador" {
+		t.Fatalf("expected updated snapshot name, got %q", updBody.Name)
 	}
 
 	// 3. Snapshot aggregates filtered by quickplay
-	snapAggs, err := env.client.GetSnapshotAggregatesWithResponse(env.ctx, targetID, &api.GetSnapshotAggregatesParams{
+	rawSnapAggs, err := env.client.GetSnapshotAggregatesWithResponse(env.ctx, targetID, &api.GetSnapshotAggregatesParams{
 		GameMode: new(api.GameMode(gamemode.QuickPlay)),
 	})
-	if err != nil || snapAggs.StatusCode() != http.StatusOK || snapAggs.JSON200 == nil {
-		t.Fatalf("GetSnapshotAggregates failed: err=%v status=%d", err, snapAggs.StatusCode())
-	}
-	if len(*snapAggs.JSON200) != 2 {
-		t.Fatalf("expected 2 quickplay aggregates on target before merge, got %d", len(*snapAggs.JSON200))
+	snapAggs := requireStatus(t, "GetSnapshotAggregates(quickplay)", http.StatusOK, rawSnapAggs, err)
+	snapAggsBody := requirePayload(t, "GetSnapshotAggregates(quickplay)", snapAggs.Body, snapAggs.JSON200)
+	if len(*snapAggsBody) != 2 {
+		t.Fatalf("expected 2 quickplay aggregates on target before merge, got %d", len(*snapAggsBody))
 	}
 
 	// 4. Similar snapshots (tier=high finds merge source)
-	simResp, err := env.client.GetSimilarSnapshotsWithResponse(env.ctx, targetID, &api.GetSimilarSnapshotsParams{
+	rawSim, err := env.client.GetSimilarSnapshotsWithResponse(env.ctx, targetID, &api.GetSimilarSnapshotsParams{
 		IncludeStats: new(true),
 		Tier:         new(api.SimilarTierFilterHigh),
 	})
-	if err != nil || simResp.StatusCode() != http.StatusOK || simResp.JSON200 == nil {
-		t.Fatalf("GetSimilarSnapshots failed: err=%v status=%d", err, simResp.StatusCode())
-	}
-	if len(simResp.JSON200.Items) != 1 || simResp.JSON200.Items[0].Snapshot.ID != sourceID {
-		t.Fatalf("expected merge source %s in similar results, got %+v", sourceID, simResp.JSON200.Items)
+	simResp := requireStatus(t, "GetSimilarSnapshots", http.StatusOK, rawSim, err)
+	simBody := requirePayload(t, "GetSimilarSnapshots", simResp.Body, simResp.JSON200)
+	if len(simBody.Items) != 1 || simBody.Items[0].Snapshot.ID != sourceID {
+		t.Fatalf("expected merge source %s in similar results, got %+v", sourceID, simBody.Items)
 	}
 
 	// 5. Merge validation guards (self 400, incompatible 400, non-owner 401)
-	selfMerge, _ := env.client.MergeSnapshotsWithResponse(env.ctx, targetID, &api.MergeSnapshotsParams{
+	selfMerge, err := env.client.MergeSnapshotsWithResponse(env.ctx, targetID, &api.MergeSnapshotsParams{
 		XUserID: ownerID,
 	}, api.MergeSnapshotsJSONRequestBody{SourceSnapshotIDs: new([]string{targetID})})
-	if selfMerge.StatusCode() != http.StatusBadRequest {
-		t.Fatalf("expected 400 on self-merge, got %d", selfMerge.StatusCode())
-	}
+	requireStatus(t, "MergeSnapshots(self)", http.StatusBadRequest, selfMerge, err)
 
-	incompatMerge, _ := env.client.MergeSnapshotsWithResponse(env.ctx, targetID, &api.MergeSnapshotsParams{
+	incompatMerge, err := env.client.MergeSnapshotsWithResponse(env.ctx, targetID, &api.MergeSnapshotsParams{
 		XUserID: ownerID,
 	}, api.MergeSnapshotsJSONRequestBody{SourceSnapshotIDs: new([]string{disposable})})
-	if incompatMerge.StatusCode() != http.StatusBadRequest {
-		t.Fatalf("expected 400 on incompatible merge, got %d", incompatMerge.StatusCode())
-	}
+	requireStatus(t, "MergeSnapshots(incompatible)", http.StatusBadRequest, incompatMerge, err)
 
-	unauthMerge, _ := env.client.MergeSnapshotsWithResponse(env.ctx, targetID, &api.MergeSnapshotsParams{
+	unauthMerge, err := env.client.MergeSnapshotsWithResponse(env.ctx, targetID, &api.MergeSnapshotsParams{
 		XUserID: otherID,
 	}, api.MergeSnapshotsJSONRequestBody{SourceSnapshotIDs: new([]string{sourceID})})
-	if unauthMerge.StatusCode() != http.StatusUnauthorized {
-		t.Fatalf("expected 401 on non-owner merge, got %d", unauthMerge.StatusCode())
-	}
+	requireStatus(t, "MergeSnapshots(non-owner)", http.StatusUnauthorized, unauthMerge, err)
 
 	// 6. Execute compatible merge -> verify aggregate rebinding + telemetry auto-forwarding
-	mergeResp, err := env.client.MergeSnapshotsWithResponse(env.ctx, targetID, &api.MergeSnapshotsParams{
+	rawMerge, err := env.client.MergeSnapshotsWithResponse(env.ctx, targetID, &api.MergeSnapshotsParams{
 		XUserID: ownerID,
 	}, api.MergeSnapshotsJSONRequestBody{SourceSnapshotIDs: new([]string{sourceID})})
-	if err != nil || mergeResp.StatusCode() != http.StatusOK || mergeResp.JSON200 == nil || !*mergeResp.JSON200 {
-		t.Fatalf("MergeSnapshots failed: err=%v status=%d body=%s", err, mergeResp.StatusCode(), string(mergeResp.Body))
+	mergeResp := requireStatus(t, "MergeSnapshots", http.StatusOK, rawMerge, err)
+	mergeOK := requirePayload(t, "MergeSnapshots", mergeResp.Body, mergeResp.JSON200)
+	if !*mergeOK {
+		t.Fatalf("expected MergeSnapshots to return true, got false")
 	}
 
-	mergedAggs, err := env.client.GetSnapshotAggregatesWithResponse(env.ctx, targetID, nil)
-	if err != nil || mergedAggs.StatusCode() != http.StatusOK || mergedAggs.JSON200 == nil || len(*mergedAggs.JSON200) != 4 {
-		t.Fatalf("expected 4 aggregates on merged target, got err=%v status=%d", err, mergedAggs.StatusCode())
+	rawMergedAggs, err := env.client.GetSnapshotAggregatesWithResponse(env.ctx, targetID, nil)
+	mergedAggs := requireStatus(t, "GetSnapshotAggregates(merged)", http.StatusOK, rawMergedAggs, err)
+	mergedAggsBody := requirePayload(t, "GetSnapshotAggregates(merged)", mergedAggs.Body, mergedAggs.JSON200)
+	if len(*mergedAggsBody) != 4 {
+		t.Fatalf("expected 4 aggregates on merged target, got %d", len(*mergedAggsBody))
 	}
 
 	// Querying telemetry with archived source snapshot ID auto-forwards to surviving target.
-	fwdTel, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, charID, &api.GetCharacterTelemetryParams{
+	rawFwdTel, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, charID, &api.GetCharacterTelemetryParams{
 		SnapshotID: new(sourceID),
 	})
-	if err != nil || fwdTel.StatusCode() != http.StatusOK || fwdTel.JSON200 == nil || len(fwdTel.JSON200.Matches) != 4 {
-		t.Fatalf("expected telemetry auto-forward to return 4 matches, got err=%v status=%d", err, fwdTel.StatusCode())
+	fwdTel := requireStatus(t, "GetCharacterTelemetry(merged source)", http.StatusOK, rawFwdTel, err)
+	fwdTelBody := requirePayload(t, "GetCharacterTelemetry(merged source)", fwdTel.Body, fwdTel.JSON200)
+	if len(fwdTelBody.Matches) != 4 {
+		t.Fatalf("expected telemetry auto-forward to return 4 matches, got %d", len(fwdTelBody.Matches))
 	}
 
 	// 7. Delete disposable snapshot (non-owner 401 -> owner 204 -> repeat 404 -> similar 404 -> orphan aggregate deleted)
-	unauthDel, _ := env.client.DeleteSnapshotWithResponse(env.ctx, disposable, &api.DeleteSnapshotParams{XUserID: otherID})
-	if unauthDel.StatusCode() != http.StatusUnauthorized {
-		t.Fatalf("expected 401 on non-owner delete, got %d", unauthDel.StatusCode())
-	}
+	unauthDel, err := env.client.DeleteSnapshotWithResponse(env.ctx, disposable, &api.DeleteSnapshotParams{XUserID: otherID})
+	requireStatus(t, "DeleteSnapshot(non-owner)", http.StatusUnauthorized, unauthDel, err)
 
 	delResp, err := env.client.DeleteSnapshotWithResponse(env.ctx, disposable, &api.DeleteSnapshotParams{XUserID: ownerID})
-	if err != nil || delResp.StatusCode() != http.StatusNoContent {
-		t.Fatalf("expected 204 on owner snapshot delete, got err=%v status=%d", err, delResp.StatusCode())
-	}
+	requireStatus(t, "DeleteSnapshot(owner)", http.StatusNoContent, delResp, err)
 
-	delAgain, _ := env.client.DeleteSnapshotWithResponse(env.ctx, disposable, &api.DeleteSnapshotParams{XUserID: ownerID})
-	if delAgain.StatusCode() != http.StatusNotFound {
-		t.Fatalf("expected 404 on repeat snapshot delete, got %d", delAgain.StatusCode())
-	}
+	delAgain, err := env.client.DeleteSnapshotWithResponse(env.ctx, disposable, &api.DeleteSnapshotParams{XUserID: ownerID})
+	requireStatus(t, "DeleteSnapshot(repeat)", http.StatusNotFound, delAgain, err)
 
-	simDeleted, _ := env.client.GetSimilarSnapshotsWithResponse(env.ctx, disposable, nil)
-	if simDeleted.StatusCode() != http.StatusNotFound {
-		t.Fatalf("expected 404 on similar lookup for deleted snapshot, got %d", simDeleted.StatusCode())
-	}
+	simDeleted, err := env.client.GetSimilarSnapshotsWithResponse(env.ctx, disposable, nil)
+	requireStatus(t, "GetSimilarSnapshots(deleted)", http.StatusNotFound, simDeleted, err)
 
 	// Confirm orphaned aggregate was cleaned up in Firestore
 	if _, err := env.db.Collection("aggregates").Doc("agg_s5_orphan").Get(env.ctx); err == nil {
@@ -798,12 +735,14 @@ func TestE2E_SnapshotsMergeAndDelete(t *testing.T) {
 	}
 
 	// Confirm only target remains active
-	finalList, err := env.client.GetSnapshotsWithResponse(env.ctx, &api.GetSnapshotsParams{
+	rawFinalList, err := env.client.GetSnapshotsWithResponse(env.ctx, &api.GetSnapshotsParams{
 		UserID:      ownerID,
 		CharacterID: charID,
 	})
-	if err != nil || finalList.StatusCode() != http.StatusOK || len(finalList.JSON200.Items) != 1 || finalList.JSON200.Items[0].ID != targetID {
-		t.Fatalf("expected only target snapshot active, got %+v", finalList.JSON200)
+	finalList := requireStatus(t, "GetSnapshots(final)", http.StatusOK, rawFinalList, err)
+	finalBody := requirePayload(t, "GetSnapshots(final)", finalList.Body, finalList.JSON200)
+	if len(finalBody.Items) != 1 || finalBody.Items[0].ID != targetID {
+		t.Fatalf("expected only target snapshot active, got %+v", finalBody)
 	}
 }
 
@@ -881,46 +820,51 @@ func TestE2E_MetricsAndLeaderboards(t *testing.T) {
 		})
 	}
 
-	bestAll, err := env.client.GetBestPerformingLoadoutsWithResponse(env.ctx, &api.GetBestPerformingLoadoutsParams{
+	rawBestAll, err := env.client.GetBestPerformingLoadoutsWithResponse(env.ctx, &api.GetBestPerformingLoadoutsParams{
 		UserID:       userID,
 		CharacterID:  charID,
 		Count:        new(5),
 		MinimumGames: new(5),
 	})
-	if err != nil || bestAll.StatusCode() != http.StatusOK || bestAll.JSON200 == nil {
-		t.Fatalf("GetBestPerformingLoadouts(all) failed: err=%v status=%d", err, bestAll.StatusCode())
-	}
-	if len(bestAll.JSON200.Items) != 1 || bestAll.JSON200.Items[0].ID != snapID || bestAll.JSON200.Count[snapID] != 5 {
-		t.Fatalf("unexpected best-performing loadouts: %+v", bestAll.JSON200)
+	bestAll := requireStatus(t, "GetBestPerformingLoadouts(all)", http.StatusOK, rawBestAll, err)
+	bestAllBody := requirePayload(t, "GetBestPerformingLoadouts(all)", bestAll.Body, bestAll.JSON200)
+	if len(bestAllBody.Items) != 1 || bestAllBody.Items[0].ID != snapID || bestAllBody.Count[snapID] != 5 {
+		t.Fatalf("unexpected best-performing loadouts: %+v", bestAllBody)
 	}
 
-	bestQP, err := env.client.GetBestPerformingLoadoutsWithResponse(env.ctx, &api.GetBestPerformingLoadoutsParams{
+	rawBestQP, err := env.client.GetBestPerformingLoadoutsWithResponse(env.ctx, &api.GetBestPerformingLoadoutsParams{
 		UserID:       userID,
 		CharacterID:  charID,
 		GameMode:     new(api.GameMode(gamemode.QuickPlay)),
 		MinimumGames: new(3),
 	})
-	if err != nil || bestQP.StatusCode() != http.StatusOK || bestQP.JSON200 == nil || len(bestQP.JSON200.Items) != 1 || bestQP.JSON200.Count[snapID] != 3 {
-		t.Fatalf("unexpected quickplay best-performing loadouts: err=%v status=%d body=%s", err, bestQP.StatusCode(), string(bestQP.Body))
+	bestQP := requireStatus(t, "GetBestPerformingLoadouts(quickplay)", http.StatusOK, rawBestQP, err)
+	bestQPBody := requirePayload(t, "GetBestPerformingLoadouts(quickplay)", bestQP.Body, bestQP.JSON200)
+	if len(bestQPBody.Items) != 1 || bestQPBody.Count[snapID] != 3 {
+		t.Fatalf("unexpected quickplay best-performing loadouts: %+v", bestQPBody)
 	}
 
-	bestCutoff, err := env.client.GetBestPerformingLoadoutsWithResponse(env.ctx, &api.GetBestPerformingLoadoutsParams{
+	rawBestCutoff, err := env.client.GetBestPerformingLoadoutsWithResponse(env.ctx, &api.GetBestPerformingLoadoutsParams{
 		UserID:       userID,
 		CharacterID:  charID,
 		MinimumGames: new(50),
 	})
-	if err != nil || bestCutoff.StatusCode() != http.StatusOK || len(bestCutoff.JSON200.Items) != 0 {
-		t.Fatalf("expected empty items above minimumGames cutoff, got %+v", bestCutoff.JSON200)
+	bestCutoff := requireStatus(t, "GetBestPerformingLoadouts(cutoff)", http.StatusOK, rawBestCutoff, err)
+	bestCutoffBody := requirePayload(t, "GetBestPerformingLoadouts(cutoff)", bestCutoff.Body, bestCutoff.JSON200)
+	if len(bestCutoffBody.Items) != 0 {
+		t.Fatalf("expected empty items above minimumGames cutoff, got %+v", bestCutoffBody)
 	}
 
-	featured, err := env.client.GetFeaturedLoadoutsWithResponse(env.ctx, &api.GetFeaturedLoadoutsParams{
+	rawFeatured, err := env.client.GetFeaturedLoadoutsWithResponse(env.ctx, &api.GetFeaturedLoadoutsParams{
 		Count: new(5),
 	})
-	if err != nil || featured.StatusCode() != http.StatusOK || featured.JSON200 == nil || len(featured.JSON200.Items) != 1 {
-		t.Fatalf("expected 1 featured loadout in isolated DB, got err=%v status=%d body=%s", err, featured.StatusCode(), string(featured.Body))
+	featured := requireStatus(t, "GetFeaturedLoadouts", http.StatusOK, rawFeatured, err)
+	featuredBody := requirePayload(t, "GetFeaturedLoadouts", featured.Body, featured.JSON200)
+	if len(featuredBody.Items) != 1 {
+		t.Fatalf("expected 1 featured loadout in isolated DB, got %+v", featuredBody)
 	}
-	if featured.JSON200.Items[0].Snapshot.ID != snapID || featured.JSON200.Items[0].User == nil || featured.JSON200.Items[0].User.ID != userID {
-		t.Fatalf("unexpected featured loadout: %+v", featured.JSON200.Items[0])
+	if featuredBody.Items[0].Snapshot.ID != snapID || featuredBody.Items[0].User == nil || featuredBody.Items[0].User.ID != userID {
+		t.Fatalf("unexpected featured loadout: %+v", featuredBody.Items[0])
 	}
 }
 
@@ -945,51 +889,44 @@ func TestE2E_InternalAndAdminEndpoints(t *testing.T) {
 	})
 
 	// 1. Missing/invalid X-Internal-API-Key guards -> 401
-	tickNoKey, _ := env.client.RunSessionTickWithResponse(env.ctx, nil, api.RunSessionTickJSONRequestBody{
+	tickNoKey, err := env.client.RunSessionTickWithResponse(env.ctx, nil, api.RunSessionTickJSONRequestBody{
 		DryRun:   new(true),
 		SkipSave: new(true),
 	})
-	if tickNoKey.StatusCode() != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for tick without key, got %d", tickNoKey.StatusCode())
-	}
+	requireStatus(t, "RunSessionTick(no key)", http.StatusUnauthorized, tickNoKey, err)
 
-	finBadKey, _ := env.client.FinalizeSessionsCompWithResponse(env.ctx, nil, api.FinalizeSessionsCompJSONRequestBody{
+	finBadKey, err := env.client.FinalizeSessionsCompWithResponse(env.ctx, nil, api.FinalizeSessionsCompJSONRequestBody{
 		SessionIDs: []string{sessionID},
 	}, withInternalKey("wrong-key"))
-	if finBadKey.StatusCode() != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for finalize-comp with wrong key, got %d", finBadKey.StatusCode())
-	}
+	requireStatus(t, "FinalizeSessionsComp(wrong key)", http.StatusUnauthorized, finBadKey, err)
 
-	backfillNoKey, _ := env.client.BackfillSessionSummariesWithResponse(env.ctx, &api.BackfillSessionSummariesParams{
+	backfillNoKey, err := env.client.BackfillSessionSummariesWithResponse(env.ctx, &api.BackfillSessionSummariesParams{
 		DryRun: new(true),
 	})
-	if backfillNoKey.StatusCode() != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for backfill without key, got %d", backfillNoKey.StatusCode())
-	}
+	requireStatus(t, "BackfillSessionSummaries(no key)", http.StatusUnauthorized, backfillNoKey, err)
 
 	// 2. Authorized calls succeed
 	finOK, err := env.client.FinalizeSessionsCompWithResponse(env.ctx, nil, api.FinalizeSessionsCompJSONRequestBody{
 		SessionIDs: []string{sessionID},
 	}, withInternalKey(e2eInternalAPIKey))
-	if err != nil || finOK.StatusCode() != http.StatusNoContent {
-		t.Fatalf("expected 204 for finalize-comp, got err=%v status=%d", err, finOK.StatusCode())
-	}
+	requireStatus(t, "FinalizeSessionsComp", http.StatusNoContent, finOK, err)
 
-	backfillOK, err := env.client.BackfillSessionSummariesWithResponse(env.ctx, &api.BackfillSessionSummariesParams{
+	rawBackfill, err := env.client.BackfillSessionSummariesWithResponse(env.ctx, &api.BackfillSessionSummariesParams{
 		DryRun: new(true),
 	}, withInternalKey(e2eInternalAPIKey))
-	if err != nil || backfillOK.StatusCode() != http.StatusOK || backfillOK.JSON200 == nil || !backfillOK.JSON200.DryRun {
-		t.Fatalf("expected 200 dryRun=true on backfill, got err=%v status=%d body=%s", err, backfillOK.StatusCode(), string(backfillOK.Body))
+	backfillOK := requireStatus(t, "BackfillSessionSummaries(dryRun)", http.StatusOK, rawBackfill, err)
+	backfillBody := requirePayload(t, "BackfillSessionSummaries(dryRun)", backfillOK.Body, backfillOK.JSON200)
+	if !backfillBody.DryRun {
+		t.Fatalf("expected dryRun=true on backfill, got %+v", backfillBody)
 	}
 
-	tickOK, err := env.client.RunSessionTickWithResponse(env.ctx, nil, api.RunSessionTickJSONRequestBody{
+	rawTick, err := env.client.RunSessionTickWithResponse(env.ctx, nil, api.RunSessionTickJSONRequestBody{
 		DryRun:   new(true),
 		SkipSave: new(true),
 	}, withInternalKey(e2eInternalAPIKey))
-	if err != nil || tickOK.StatusCode() != http.StatusOK || tickOK.JSON200 == nil {
-		t.Fatalf("expected 200 on dry-run tick, got err=%v status=%d body=%s", err, tickOK.StatusCode(), string(tickOK.Body))
-	}
-	if !tickOK.JSON200.DryRun || tickOK.JSON200.ErrorsTotal != 0 {
-		t.Fatalf("unexpected dry-run tick result: %+v", tickOK.JSON200)
+	tickOK := requireStatus(t, "RunSessionTick(dryRun)", http.StatusOK, rawTick, err)
+	tickBody := requirePayload(t, "RunSessionTick(dryRun)", tickOK.Body, tickOK.JSON200)
+	if !tickBody.DryRun || tickBody.ErrorsTotal != 0 {
+		t.Fatalf("unexpected dry-run tick result: %+v", tickBody)
 	}
 }

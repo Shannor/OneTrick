@@ -14,52 +14,43 @@ func TestE2E_AuthLoginAndRefreshFlow(t *testing.T) {
 	env := newE2EEnv(t)
 	seedE2EManifest(t, env.ctx, env.db)
 
-	// 1. Invalid OAuth code -> 401
 	badLogin, err := env.client.LoginWithResponse(env.ctx, api.LoginJSONRequestBody{
 		Code: "bad-oauth-code",
 	})
-	if err != nil || badLogin.StatusCode() != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for bad OAuth code, got err=%v status=%d body=%s", err, badLogin.StatusCode(), string(badLogin.Body))
-	}
+	requireStatus(t, "Login(bad code)", http.StatusUnauthorized, badLogin, err)
 
-	// 2. Valid OAuth login -> exchanges code, fetches memberships + characters, provisions Firestore user
-	loginResp, err := env.client.LoginWithResponse(env.ctx, api.LoginJSONRequestBody{
+	rawLogin, err := env.client.LoginWithResponse(env.ctx, api.LoginJSONRequestBody{
 		Code: env.bungie.validAuthCode,
 	})
-	if err != nil || loginResp.StatusCode() != http.StatusOK || loginResp.JSON200 == nil {
-		t.Fatalf("Login failed: err=%v status=%d body=%s", err, loginResp.StatusCode(), string(loginResp.Body))
+	loginResp := requireStatus(t, "Login", http.StatusOK, rawLogin, err)
+	loginBody := requirePayload(t, "Login", loginResp.Body, loginResp.JSON200)
+	if loginBody.AccessToken != env.bungie.accessToken {
+		t.Fatalf("unexpected access token: %+v", loginBody)
 	}
-	if loginResp.JSON200.AccessToken != env.bungie.accessToken {
-		t.Fatalf("unexpected access token: %+v", loginResp.JSON200)
-	}
-	userID := loginResp.JSON200.Id
-	if userID == "" || loginResp.JSON200.PrimaryMembershipId != env.bungie.destinyMemberID {
-		t.Fatalf("unexpected login response: %+v", loginResp.JSON200)
-	}
-
-	// 3. Provisioned user is persisted in Firestore with manifest-hydrated characters
-	getUserResp, err := env.client.GetUserWithResponse(env.ctx, userID)
-	if err != nil || getUserResp.StatusCode() != http.StatusOK || getUserResp.JSON200 == nil {
-		t.Fatalf("GetUser after login failed: err=%v status=%d", err, getUserResp.StatusCode())
-	}
-	if getUserResp.JSON200.DisplayName != env.bungie.displayName ||
-		getUserResp.JSON200.UniqueName != env.bungie.uniqueName ||
-		getUserResp.JSON200.MembershipId != env.bungie.destinyMemberID {
-		t.Fatalf("unexpected persisted profile: %+v", getUserResp.JSON200)
-	}
-	if len(getUserResp.JSON200.Characters) != 1 || getUserResp.JSON200.Characters[0].Class != "Hunter" || getUserResp.JSON200.Characters[0].CurrentTitle != "Flawless" {
-		t.Fatalf("expected hydrated Hunter/Flawless character from manifest, got %+v", getUserResp.JSON200.Characters)
+	userID := loginBody.Id
+	if userID == "" || loginBody.PrimaryMembershipId != env.bungie.destinyMemberID {
+		t.Fatalf("unexpected login response: %+v", loginBody)
 	}
 
-	// 4. Refresh token rotates access & refresh tokens
-	refreshResp, err := env.client.RefreshTokenWithResponse(env.ctx, api.RefreshTokenJSONRequestBody{
-		Code: loginResp.JSON200.RefreshToken,
+	rawGetUser, err := env.client.GetUserWithResponse(env.ctx, userID)
+	getUserResp := requireStatus(t, "GetUser after login", http.StatusOK, rawGetUser, err)
+	profile := requirePayload(t, "GetUser after login", getUserResp.Body, getUserResp.JSON200)
+	if profile.DisplayName != env.bungie.displayName ||
+		profile.UniqueName != env.bungie.uniqueName ||
+		profile.MembershipId != env.bungie.destinyMemberID {
+		t.Fatalf("unexpected persisted profile: %+v", profile)
+	}
+	if len(profile.Characters) != 1 || profile.Characters[0].Class != "Hunter" || profile.Characters[0].CurrentTitle != "Flawless" {
+		t.Fatalf("expected hydrated Hunter/Flawless character from manifest, got %+v", profile.Characters)
+	}
+
+	rawRefresh, err := env.client.RefreshTokenWithResponse(env.ctx, api.RefreshTokenJSONRequestBody{
+		Code: loginBody.RefreshToken,
 	})
-	if err != nil || refreshResp.StatusCode() != http.StatusOK || refreshResp.JSON200 == nil {
-		t.Fatalf("RefreshToken failed: err=%v status=%d body=%s", err, refreshResp.StatusCode(), string(refreshResp.Body))
-	}
-	if refreshResp.JSON200.AccessToken != env.bungie.accessToken+"-refreshed" {
-		t.Fatalf("unexpected refreshed access token: %+v", refreshResp.JSON200)
+	refreshResp := requireStatus(t, "RefreshToken", http.StatusOK, rawRefresh, err)
+	refreshBody := requirePayload(t, "RefreshToken", refreshResp.Body, refreshResp.JSON200)
+	if refreshBody.AccessToken != env.bungie.accessToken+"-refreshed" {
+		t.Fatalf("unexpected refreshed access token: %+v", refreshBody)
 	}
 }
 
@@ -83,7 +74,7 @@ func TestE2E_LiveSnapshotAndActivityFlows(t *testing.T) {
 		UniqueName:          env.bungie.uniqueName,
 		Characters:          []domain.Character{{ID: charID, Class: "Hunter", Light: 2020}},
 	})
-	env.bungie.activities = []fakeBungieActivity{
+	env.bungie.setActivities([]fakeBungieActivity{
 		{
 			ActivityID:     activityID,
 			ReferenceHash:  e2eJavelin4RefHash,
@@ -104,19 +95,16 @@ func TestE2E_LiveSnapshotAndActivityFlows(t *testing.T) {
 			DisplayName:    env.bungie.displayName,
 			DisplayCode:    4242,
 		},
-	}
+	})
 
-	// 1. Create live snapshot from fake Bungie equipment + Firestore manifest hydration
-	createResp, err := env.client.CreateSnapshotWithResponse(env.ctx, &api.CreateSnapshotParams{
+	rawCreate, err := env.client.CreateSnapshotWithResponse(env.ctx, &api.CreateSnapshotParams{
 		XUserID:       userID,
 		XMembershipID: env.bungie.destinyMemberID,
 	}, api.CreateSnapshotJSONRequestBody{
 		CharacterID: charID,
 	})
-	if err != nil || createResp.StatusCode() != http.StatusCreated || createResp.JSON201 == nil {
-		t.Fatalf("CreateSnapshot failed: err=%v status=%d body=%s", err, createResp.StatusCode(), string(createResp.Body))
-	}
-	snap := createResp.JSON201
+	createResp := requireStatus(t, "CreateSnapshot", http.StatusCreated, rawCreate, err)
+	snap := requirePayload(t, "CreateSnapshot", createResp.Body, createResp.JSON201)
 	if snap.ID == "" || snap.Hash == "" {
 		t.Fatalf("expected persisted snapshot ID and hash, got %+v", snap)
 	}
@@ -125,47 +113,41 @@ func TestE2E_LiveSnapshotAndActivityFlows(t *testing.T) {
 		t.Fatalf("expected hydrated Kinetic weapon 'Rose' under bucket %s, got %+v", inventory.KineticKey, snap.Loadout)
 	}
 
-	// 2. Repeating CreateSnapshot with identical equipped loadout deduplicates to the same snapshot ID
-	dupResp, err := env.client.CreateSnapshotWithResponse(env.ctx, &api.CreateSnapshotParams{
+	rawDup, err := env.client.CreateSnapshotWithResponse(env.ctx, &api.CreateSnapshotParams{
 		XUserID:       userID,
 		XMembershipID: env.bungie.destinyMemberID,
 	}, api.CreateSnapshotJSONRequestBody{
 		CharacterID: charID,
 	})
-	if err != nil || dupResp.StatusCode() != http.StatusCreated || dupResp.JSON201 == nil {
-		t.Fatalf("duplicate CreateSnapshot failed: err=%v status=%d", err, dupResp.StatusCode())
-	}
-	if dupResp.JSON201.ID != snap.ID {
-		t.Fatalf("expected identical loadout to deduplicate to %s, got %s", snap.ID, dupResp.JSON201.ID)
+	dupResp := requireStatus(t, "CreateSnapshot(duplicate)", http.StatusCreated, rawDup, err)
+	dupSnap := requirePayload(t, "CreateSnapshot(duplicate)", dupResp.Body, dupResp.JSON201)
+	if dupSnap.ID != snap.ID {
+		t.Fatalf("expected identical loadout to deduplicate to %s, got %s", snap.ID, dupSnap.ID)
 	}
 
-	// 3. GET /activities reads live history from fake Bungie & hydrates map/mode from manifest
-	actsResp, err := env.client.GetActivitiesWithResponse(env.ctx, &api.GetActivitiesParams{
+	rawActs, err := env.client.GetActivitiesWithResponse(env.ctx, &api.GetActivitiesParams{
 		XUserID:       userID,
 		XMembershipID: env.bungie.destinyMemberID,
 		CharacterID:   charID,
 		Count:         10,
 		Page:          0,
 	})
-	if err != nil || actsResp.StatusCode() != http.StatusOK || actsResp.JSON200 == nil {
-		t.Fatalf("GetActivities failed: err=%v status=%d body=%s", err, actsResp.StatusCode(), string(actsResp.Body))
+	actsResp := requireStatus(t, "GetActivities", http.StatusOK, rawActs, err)
+	acts := requirePayload(t, "GetActivities", actsResp.Body, actsResp.JSON200)
+	if len(*acts) != 1 || (*acts)[0].Activity.InstanceID != activityID {
+		t.Fatalf("unexpected activity history: %+v", *acts)
 	}
-	if len(*actsResp.JSON200) != 1 || (*actsResp.JSON200)[0].Activity.InstanceID != activityID {
-		t.Fatalf("unexpected activity history: %+v", *actsResp.JSON200)
-	}
-	if (*actsResp.JSON200)[0].Activity.Location != "Javelin-4" {
-		t.Fatalf("expected manifest-hydrated location 'Javelin-4', got %q", (*actsResp.JSON200)[0].Activity.Location)
+	if (*acts)[0].Activity.Location != "Javelin-4" {
+		t.Fatalf("expected manifest-hydrated location 'Javelin-4', got %q", (*acts)[0].Activity.Location)
 	}
 
-	// 4. GET /activities/{activityId} fetches PGCR & hydrates map/participants from manifest
-	pgcrResp, err := env.client.GetActivityWithResponse(env.ctx, activityID, &api.GetActivityParams{
+	rawPGCR, err := env.client.GetActivityWithResponse(env.ctx, activityID, &api.GetActivityParams{
 		CharacterID: new(charID),
 	})
-	if err != nil || pgcrResp.StatusCode() != http.StatusOK || pgcrResp.JSON200 == nil {
-		t.Fatalf("GetActivity(PGCR) failed: err=%v status=%d body=%s", err, pgcrResp.StatusCode(), string(pgcrResp.Body))
-	}
-	if pgcrResp.JSON200.Activity.Location != "Javelin-4" || len(pgcrResp.JSON200.Participants) != 1 {
-		t.Fatalf("unexpected PGCR response: location=%q participants=%d", pgcrResp.JSON200.Activity.Location, len(pgcrResp.JSON200.Participants))
+	pgcrResp := requireStatus(t, "GetActivity(PGCR)", http.StatusOK, rawPGCR, err)
+	pgcr := requirePayload(t, "GetActivity(PGCR)", pgcrResp.Body, pgcrResp.JSON200)
+	if pgcr.Activity.Location != "Javelin-4" || len(pgcr.Participants) != 1 {
+		t.Fatalf("unexpected PGCR response: location=%q participants=%d", pgcr.Activity.Location, len(pgcr.Participants))
 	}
 }
 
@@ -200,10 +182,9 @@ func TestE2E_LiveFireteamAndCompSessionTickFlow(t *testing.T) {
 		UniqueName:          "FireteamPal#9999",
 		Characters:          []domain.Character{{ID: teammateCharID, Class: "Titan", Light: 2019}},
 	})
-	env.bungie.partyMembers = []string{env.bungie.destinyMemberID, teammateMemID}
+	env.bungie.setPartyMembers([]string{env.bungie.destinyMemberID, teammateMemID})
 
-	// 1. GET /fireteam reads live party from fake Bungie & enriches registered teammate from Firestore
-	ftResp, err := env.client.GetFireteamWithResponse(
+	rawFT, err := env.client.GetFireteamWithResponse(
 		env.ctx,
 		&api.GetFireteamParams{
 			XUserID:       actorID,
@@ -211,19 +192,17 @@ func TestE2E_LiveFireteamAndCompSessionTickFlow(t *testing.T) {
 		},
 		withBearer("e2e-bearer"),
 	)
-	if err != nil || ftResp.StatusCode() != http.StatusOK || ftResp.JSON200 == nil {
-		t.Fatalf("GetFireteam failed: err=%v status=%d body=%s", err, ftResp.StatusCode(), string(ftResp.Body))
-	}
-	ftByID := make(map[string]string, len(*ftResp.JSON200))
-	for _, member := range *ftResp.JSON200 {
+	ftResp := requireStatus(t, "GetFireteam", http.StatusOK, rawFT, err)
+	ftMembers := requirePayload(t, "GetFireteam", ftResp.Body, ftResp.JSON200)
+	ftByID := make(map[string]string, len(*ftMembers))
+	for _, member := range *ftMembers {
 		ftByID[member.ID] = member.MembershipID
 	}
 	if len(ftByID) != 2 || ftByID[actorID] != env.bungie.destinyMemberID || ftByID[teammateID] != teammateMemID {
-		t.Fatalf("expected actor %s and registered teammate %s in fireteam response, got %+v", actorID, teammateID, *ftResp.JSON200)
+		t.Fatalf("expected actor %s and registered teammate %s in fireteam response, got %+v", actorID, teammateID, *ftMembers)
 	}
 
-	// 2. Start Comp-tracked session -> snapshots starting Competitive rank via fake Bungie + manifest
-	startResp, err := env.client.StartSessionWithResponse(env.ctx, &api.StartSessionParams{
+	rawStart, err := env.client.StartSessionWithResponse(env.ctx, &api.StartSessionParams{
 		XUserID:       actorID,
 		XMembershipID: env.bungie.destinyMemberID,
 	}, api.StartSessionJSONRequestBody{
@@ -231,16 +210,14 @@ func TestE2E_LiveFireteamAndCompSessionTickFlow(t *testing.T) {
 		CharacterID: actorCharID,
 		TrackComp:   new(true),
 	})
-	if err != nil || startResp.StatusCode() != http.StatusCreated || startResp.JSON201 == nil {
-		t.Fatalf("StartSession(trackComp=true) failed: err=%v status=%d body=%s", err, startResp.StatusCode(), string(startResp.Body))
-	}
-	ses := startResp.JSON201
+	startResp := requireStatus(t, "StartSession(trackComp=true)", http.StatusCreated, rawStart, err)
+	ses := requirePayload(t, "StartSession(trackComp=true)", startResp.Body, startResp.JSON201)
 	if ses.CompTracking == nil || !ses.CompTracking.Enabled || ses.CompTracking.Start == nil || ses.CompTracking.Start.Points != 5800 || ses.CompTracking.Start.DivisionName == nil || *ses.CompTracking.Start.DivisionName != "Platinum III" {
 		t.Fatalf("expected starting comp rank Platinum III (5800), got %+v", ses.CompTracking)
 	}
 
-	// 3. Simulate a match finishing after the session started and run a REAL (non-dry-run) session tick!
-	env.bungie.activities = []fakeBungieActivity{
+	// Simulate a match finishing after the session started and run a real (non-dry-run) session tick.
+	env.bungie.setActivities([]fakeBungieActivity{
 		{
 			ActivityID:     tickActivityID,
 			ReferenceHash:  e2eJavelin4RefHash,
@@ -261,28 +238,25 @@ func TestE2E_LiveFireteamAndCompSessionTickFlow(t *testing.T) {
 			DisplayName:    env.bungie.displayName,
 			DisplayCode:    4242,
 		},
-	}
+	})
 
-	tickResp, err := env.client.RunSessionTickWithResponse(env.ctx, nil, api.RunSessionTickJSONRequestBody{
+	rawTick, err := env.client.RunSessionTickWithResponse(env.ctx, nil, api.RunSessionTickJSONRequestBody{
 		DryRun:   new(false),
 		SkipSave: new(false),
 	}, withInternalKey(e2eInternalAPIKey))
-	if err != nil || tickResp.StatusCode() != http.StatusOK || tickResp.JSON200 == nil {
-		t.Fatalf("RunSessionTick failed: err=%v status=%d body=%s", err, tickResp.StatusCode(), string(tickResp.Body))
-	}
-	if tickResp.JSON200.AggregatesAddedTotal != 1 {
-		t.Fatalf("expected 1 aggregate added during tick, got %+v", tickResp.JSON200)
+	tickResp := requireStatus(t, "RunSessionTick", http.StatusOK, rawTick, err)
+	tickBody := requirePayload(t, "RunSessionTick", tickResp.Body, tickResp.JSON200)
+	if tickBody.AggregatesAddedTotal != 1 {
+		t.Fatalf("expected 1 aggregate added during tick, got %+v", tickBody)
 	}
 
-	// 4. Verify the tick ingested the match, created a live snapshot, and linked the aggregate to the session!
-	sesAggs, err := env.client.GetSessionAggregatesWithResponse(env.ctx, ses.ID)
-	if err != nil || sesAggs.StatusCode() != http.StatusOK || sesAggs.JSON200 == nil {
-		t.Fatalf("GetSessionAggregates after tick failed: err=%v status=%d", err, sesAggs.StatusCode())
+	rawSesAggs, err := env.client.GetSessionAggregatesWithResponse(env.ctx, ses.ID)
+	sesAggsResp := requireStatus(t, "GetSessionAggregates after tick", http.StatusOK, rawSesAggs, err)
+	sesAggs := requirePayload(t, "GetSessionAggregates after tick", sesAggsResp.Body, sesAggsResp.JSON200)
+	if len(sesAggs.Aggregates) != 1 || sesAggs.Aggregates[0].ActivityID != tickActivityID {
+		t.Fatalf("expected 1 ingested aggregate %s after tick, got %+v", tickActivityID, sesAggs.Aggregates)
 	}
-	if len(sesAggs.JSON200.Aggregates) != 1 || sesAggs.JSON200.Aggregates[0].ActivityID != tickActivityID {
-		t.Fatalf("expected 1 ingested aggregate %s after tick, got %+v", tickActivityID, sesAggs.JSON200.Aggregates)
-	}
-	if len(sesAggs.JSON200.Snapshots) != 1 {
-		t.Fatalf("expected live snapshot created & hydrated during tick, got %d", len(sesAggs.JSON200.Snapshots))
+	if len(sesAggs.Snapshots) != 1 {
+		t.Fatalf("expected live snapshot created & hydrated during tick, got %d", len(sesAggs.Snapshots))
 	}
 }

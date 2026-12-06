@@ -2,7 +2,7 @@
 GET {{baseUrl}}/ping
 
 ### OpenAPI Spec
-GET {{baseUrl}}/openapi.yaml
+GET {{baseUrl}}/openapi
 
 ### Get User (accepts internal userId, memberId, or primaryMembershipId)
 GET {{baseUrl}}/users/{{userId}}
@@ -42,6 +42,7 @@ X-Membership-Id: {{membershipId}}
 PUT {{baseUrl}}/sessions/{{sessionId}}
 Content-Type: application/json
 X-User-Id: {{userId}}
+X-Membership-Id: {{membershipId}}
 
 {
   "name": "Renamed Scratchpad Session",
@@ -75,11 +76,11 @@ GET {{baseUrl}}/snapshots/{{snapshotId}}/similar?includeStats=true&tier=all
 ### Get Character Telemetry
 GET {{baseUrl}}/users/{{userId}}/characters/{{characterId}}/telemetry?limit=500
 
-### Global Metrics Overview
-GET {{baseUrl}}/metrics/overview?window=7d
+### Best-Performing Loadouts
+GET {{baseUrl}}/metrics/best-performing-loadouts?userId={{userId}}&characterId={{characterId}}&count=5&minimumGames=5
 
-### Weapon Leaderboard
-GET {{baseUrl}}/metrics/weapons/leaderboard?window=7d&limit=10
+### Featured Loadouts
+GET {{baseUrl}}/metrics/featured-loadouts?count=5
 
 ### Internal Session Tick (dry run)
 POST {{baseUrl}}/internal/sessions/tick
@@ -88,5 +89,5 @@ X-Internal-Api-Key: {{internalApiKey}}
 
 {
   "dryRun": true,
-  "maxSessions": 5
+  "skipSave": true
 }
