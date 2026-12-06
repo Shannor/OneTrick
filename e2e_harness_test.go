@@ -1,0 +1,308 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	firestoredriven "oneTrick/adapters/driven/firestore"
+	"oneTrick/api"
+	"oneTrick/core/domain"
+	"oneTrick/core/inventory"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/firestore"
+	"github.com/gin-gonic/gin"
+)
+
+const e2eInternalAPIKey = "e2e-test-internal-key"
+
+var e2eProjectSeq atomic.Int64
+
+func init() {
+	gin.SetMode(gin.TestMode)
+}
+
+type e2eEnv struct {
+	t         *testing.T
+	ctx       context.Context
+	projectID string
+	db        *firestore.Client
+	bungie    *fakeBungieServer
+	server    *httptest.Server
+	client    *api.ClientWithResponses
+}
+
+func newE2EEnv(t *testing.T) *e2eEnv {
+	t.Helper()
+
+	emulatorHost := os.Getenv("FIRESTORE_EMULATOR_HOST")
+	if emulatorHost == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST not set; skipping E2E test (start emulator and run `make test-e2e`)")
+	}
+
+	ctx := context.Background()
+	projectID := fmt.Sprintf("onetrick-e2e-%d-%d", time.Now().UnixNano(), e2eProjectSeq.Add(1))
+	db, err := firestore.NewClient(ctx, projectID)
+	if err != nil {
+		t.Fatalf("create emulator firestore client: %v", err)
+	}
+
+	bungieStub := newFakeBungieServer()
+
+	router, err := buildRouter(appConfig{
+		firestore:          db,
+		httpClient:         bungieStub.server.Client(),
+		bungieAPIKey:       "e2e-test-bungie-api-key",
+		bungieClientID:     "e2e-test-client-id",
+		bungieClientSecret: "e2e-test-client-secret",
+		bungieBaseURL:      bungieStub.URL(),
+		bungieTokenURL:     bungieStub.TokenURL(),
+		disableBungieRetry: true,
+		internalAPIKey:     e2eInternalAPIKey,
+		openAPIFilePath:    "./openapi.yaml",
+	})
+	if err != nil {
+		bungieStub.Close()
+		_ = db.Close()
+		t.Fatalf("buildRouter failed: %v", err)
+	}
+
+	ts := httptest.NewServer(router)
+	cli, err := api.NewClientWithResponses(ts.URL, api.WithHTTPClient(ts.Client()))
+	if err != nil {
+		ts.Close()
+		bungieStub.Close()
+		_ = db.Close()
+		t.Fatalf("create typed API client: %v", err)
+	}
+
+	t.Cleanup(func() {
+		ts.Close()
+		bungieStub.Close()
+		clearEmulatorProject(t, emulatorHost, projectID)
+		_ = db.Close()
+	})
+
+	return &e2eEnv{
+		t:         t,
+		ctx:       ctx,
+		projectID: projectID,
+		db:        db,
+		bungie:    bungieStub,
+		server:    ts,
+		client:    cli,
+	}
+}
+
+func clearEmulatorProject(t *testing.T, emulatorHost, projectID string) {
+	t.Helper()
+	clearURL := fmt.Sprintf("http://%s/emulator/v1/projects/%s/databases/(default)/documents", emulatorHost, projectID)
+	req, err := http.NewRequest(http.MethodDelete, clearURL, nil)
+	if err != nil {
+		return
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+}
+
+func withBearer(token string) api.RequestEditorFn {
+	return func(_ context.Context, req *http.Request) error {
+		req.Header.Set("Authorization", "Bearer "+token)
+		return nil
+	}
+}
+
+func withInternalKey(key string) api.RequestEditorFn {
+	return func(_ context.Context, req *http.Request) error {
+		req.Header.Set("X-Internal-API-Key", key)
+		return nil
+	}
+}
+
+type e2eSeedUser struct {
+	ID                  string
+	MemberID            string
+	PrimaryMembershipID string
+	DisplayName         string
+	UniqueName          string
+	Characters          []domain.Character
+}
+
+func (e *e2eEnv) seedUser(u e2eSeedUser) {
+	e.t.Helper()
+	now := time.Now().UTC()
+
+	charIDs := make([]string, 0, len(u.Characters))
+	chars := make([]map[string]any, 0, len(u.Characters))
+	for _, ch := range u.Characters {
+		charIDs = append(charIDs, ch.ID)
+		chars = append(chars, map[string]any{
+			"id":                  ch.ID,
+			"class":               ch.Class,
+			"race":                ch.Race,
+			"currentTitle":        ch.CurrentTitle,
+			"light":               ch.Light,
+			"emblemUrl":           ch.EmblemURL,
+			"emblemBackgroundUrl": ch.EmblemBackgroundURL,
+			"color": map[string]any{
+				"red": ch.EmblemColor.Red, "green": ch.EmblemColor.Green, "blue": ch.EmblemColor.Blue, "alpha": ch.EmblemColor.Alpha,
+			},
+		})
+	}
+
+	doc := map[string]any{
+		"id":                    u.ID,
+		"memberId":              u.MemberID,
+		"primaryMembershipId":   u.PrimaryMembershipID,
+		"displayName":           u.DisplayName,
+		"uniqueName":            u.UniqueName,
+		"displayNameLower":      lowercaseASCII(u.DisplayName),
+		"uniqueNameLower":       lowercaseASCII(u.UniqueName),
+		"createdAt":             now.Add(-48 * time.Hour),
+		"lastUpdatedCharacters": now,
+		"memberships": []map[string]any{
+			{"id": u.PrimaryMembershipID, "type": 3, "displayName": u.DisplayName},
+		},
+		"characterIds": charIDs,
+		"characters":   chars,
+	}
+
+	if _, err := e.db.Collection("users").Doc(u.ID).Set(e.ctx, doc); err != nil {
+		e.t.Fatalf("seed user %s: %v", u.ID, err)
+	}
+}
+
+func lowercaseASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+func (e *e2eEnv) seedSnapshot(snap domain.CharacterSnapshot) {
+	e.t.Helper()
+	store := firestoredriven.NewSnapshotStore(e.db)
+	if snap.Hash == "" {
+		h, err := snap.Loadout.Hash()
+		if err != nil {
+			e.t.Fatalf("hash loadout for %s: %v", snap.ID, err)
+		}
+		snap.Hash = h
+	}
+	if _, err := store.Create(e.ctx, snap); err != nil {
+		e.t.Fatalf("seed snapshot %s: %v", snap.ID, err)
+	}
+	hist := domain.HistoryEntry{
+		ParentID:    snap.ID,
+		UserID:      snap.UserID,
+		CharacterID: snap.CharacterID,
+		Timestamp:   snap.CreatedAt.Add(5 * time.Minute),
+		Meta:        snap.Loadout.HistoryMeta(),
+	}
+	if _, err := store.CreateHistory(e.ctx, hist, snap.UpdatedAt); err != nil {
+		e.t.Fatalf("seed snapshot history %s: %v", snap.ID, err)
+	}
+}
+
+func (e *e2eEnv) seedAggregate(agg domain.Aggregate) {
+	e.t.Helper()
+	store := firestoredriven.NewAggregateStore(e.db)
+	if _, err := store.Create(e.ctx, agg); err != nil {
+		e.t.Fatalf("seed aggregate %s: %v", agg.ID, err)
+	}
+}
+
+func (e *e2eEnv) seedSession(ses api.Session) {
+	e.t.Helper()
+	if _, err := e.db.Collection("sessions").Doc(ses.ID).Set(e.ctx, ses); err != nil {
+		e.t.Fatalf("seed session %s: %v", ses.ID, err)
+	}
+}
+
+func buildE2ELoadout(
+	charID string,
+	kinInst, kinName string, kinHash int64,
+	enInst, enName string, enHash int64,
+	powInst, powName string, powHash int64,
+	subInst, subName string, subHash int64,
+	exoticInst, exoticName string, exoticHash int64,
+) domain.Loadout {
+	makeItem := func(inst, name string, hash, bucket int64, typeName, tierName string, tierType int32) domain.ItemSnapshot {
+		b := bucket
+		return domain.ItemSnapshot{
+			InstanceID: inst,
+			Name:       name,
+			ItemHash:   hash,
+			BucketHash: &b,
+			Details: domain.ItemProperties{
+				CharacterID: charID,
+				BaseInfo: domain.BaseItemInfo{
+					Name:                       name,
+					ItemHash:                   hash,
+					InstanceID:                 inst,
+					BucketHash:                 bucket,
+					ItemTypeDisplayName:        typeName,
+					TierTypeName:               tierName,
+					TierType:                   tierType,
+					ItemTypeAndTierDisplayName: fmt.Sprintf("%s %s", tierName, typeName),
+				},
+			},
+		}
+	}
+	return domain.Loadout{
+		inventory.KineticKey:  makeItem(kinInst, kinName, kinHash, inventory.Kinetic, "Hand Cannon", "Legendary", 5),
+		inventory.EnergyKey:   makeItem(enInst, enName, enHash, inventory.Energy, "Shotgun", "Legendary", 5),
+		inventory.PowerKey:    makeItem(powInst, powName, powHash, inventory.Power, "Grenade Launcher", "Legendary", 5),
+		inventory.SubClassKey: makeItem(subInst, subName, subHash, inventory.SubClass, "Void Subclass", "Common", 2),
+		inventory.LegArmorKey: makeItem(exoticInst, exoticName, exoticHash, inventory.LegArmor, "Leg Armor", "Exotic", 6),
+	}
+}
+
+func buildE2EPerformance(kills, deaths, assists, standing float64) domain.Performance {
+	kd := kills
+	kda := kills + assists/2.0
+	if deaths > 0 {
+		kd = kills / deaths
+		kda = (kills + assists/2.0) / deaths
+	}
+	pair := func(v float64, disp string) domain.StatValuePair {
+		return domain.StatValuePair{Value: v, DisplayValue: disp, Present: true}
+	}
+	return domain.Performance{
+		PlayerStats: domain.PlayerStats{
+			Kills:      pair(kills, fmt.Sprintf("%.0f", kills)),
+			Deaths:     pair(deaths, fmt.Sprintf("%.0f", deaths)),
+			Assists:    pair(assists, fmt.Sprintf("%.0f", assists)),
+			KD:         pair(kd, fmt.Sprintf("%.2f", kd)),
+			KDA:        pair(kda, fmt.Sprintf("%.2f", kda)),
+			Standing:   pair(standing, standingText(standing)),
+			Team:       pair(16, "Alpha"),
+			FireteamID: pair(1, "1"),
+			TimePlayed: pair(480, "8m 0s"),
+		},
+		Weapons: map[string]domain.WeaponMetrics{
+			fmt.Sprintf("%d", e2eRoseItemHash): {
+				ReferenceID:         e2eRoseItemHash,
+				BucketHash:          inventory.Kinetic,
+				ItemTypeDisplayName: "Hand Cannon",
+				HasDisplay:          true,
+				Display:             domain.WeaponDisplay{Name: "Rose"},
+				Stats: map[string]domain.UniqueStatValue{
+					"uniqueWeaponKills": {
+						Name:  "uniqueWeaponKills",
+						Basic: pair(kills*0.6, fmt.Sprintf("%.0f", kills*0.6)),
+					},
+				},
+			},
+		},
+	}
+}

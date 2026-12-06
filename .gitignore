@@ -46,3 +46,8 @@ reports/
 /skills/system/run-workflow/SKILL.md
 /.cloudflare/cache/cloudflare-account.json
 /.wrangler/cache/wrangler-account.json
+
+# JetBrains HTTP Client private environment secrets
+**/http-client.private.env.json
+http-client.private.env.json
+

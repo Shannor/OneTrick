@@ -204,7 +204,8 @@ func (s *FireteamSessionStore) CreateSessionsIfInactive(
 				Where("status", "==", string(corefireteam.SessionStatusPending))
 			docs, err := tx.Documents(q).GetAll()
 			if err != nil {
-				return fmt.Errorf("failed to query active sessions in transaction: %w", err)
+				// Return raw gRPC error so Firestore's RunTransaction retries codes.Aborted.
+				return err
 			}
 			for _, doc := range docs {
 				ses, err := decodeSessionSnapshot(doc)
@@ -247,7 +248,7 @@ func (s *FireteamSessionStore) CreateSessionsIfInactive(
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create sessions in transaction: %w", err)
 	}
 	return results, nil
 }
