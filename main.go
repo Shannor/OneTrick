@@ -42,7 +42,13 @@ func main() {
 		slog.SetDefault(slog.New(logger.NewGCPHandler(clog.LevelInfo)))
 	}
 
-	slog.Info("Starting Up", "env", string(env.Environment))
+	slog.Info(
+		"Starting Up",
+		"env", string(env.Environment),
+		"gcpProjectId", env.GCPProjectID,
+		"firestoreDatabaseId", env.FirestoreDatabaseID,
+		"manifestDatabaseId", env.ManifestDatabaseID,
+	)
 
 	hc := http.Client{Timeout: bungiedriven.DefaultHTTPTimeout}
 	tokenRefresher := bungiedriven.NewTokenRefresher(&hc, env.D2ClientID, env.D2ClientSecret)
@@ -56,10 +62,24 @@ func main() {
 		os.Exit(1)
 	}
 
-	firestore := gcp.CreateFirestore(context.Background())
-	defer firestore.Close()
+	appDB, err := gcp.NewFirestoreClient(context.Background(), env.GCPProjectID, env.FirestoreDatabaseID)
+	if err != nil {
+		slog.Error("failed to initialize app firestore client", "projectId", env.GCPProjectID, "databaseId", env.FirestoreDatabaseID, "error", err)
+		os.Exit(1)
+	}
+	defer appDB.Close()
 
-	manifestCache := cachedriven.NewManifestCache(firestoredriven.NewManifestStore(firestore))
+	manifestDB := appDB
+	if env.ManifestDatabaseID != env.FirestoreDatabaseID {
+		manifestDB, err = gcp.NewFirestoreClient(context.Background(), env.GCPProjectID, env.ManifestDatabaseID)
+		if err != nil {
+			slog.Error("failed to initialize manifest firestore client", "projectId", env.GCPProjectID, "databaseId", env.ManifestDatabaseID, "error", err)
+			os.Exit(1)
+		}
+		defer manifestDB.Close()
+	}
+
+	manifestCache := cachedriven.NewManifestCache(firestoredriven.NewManifestStore(manifestDB))
 
 	oauthGateway := bungiedriven.NewOAuthGateway(&hc, bungieClient, env.D2ClientID, env.D2ClientSecret)
 	partyGateway := bungiedriven.NewPartyGateway(bungieClient)
@@ -70,10 +90,10 @@ func main() {
 	userSearchGateway := bungiedriven.NewUserSearchGateway(bungieClient)
 	activityHistoryGateway := bungiedriven.NewActivityHistoryGateway(bungieClient, manifestCache)
 
-	userStore := firestoredriven.NewUserStore(firestore)
-	aggregateStore := firestoredriven.NewAggregateStore(firestore)
-	snapshotStore := firestoredriven.NewSnapshotStore(firestore)
-	sessionStore := session.NewFirestoreStore(firestore)
+	userStore := firestoredriven.NewUserStore(appDB)
+	aggregateStore := firestoredriven.NewAggregateStore(appDB)
+	snapshotStore := firestoredriven.NewSnapshotStore(appDB)
+	sessionStore := session.NewFirestoreStore(appDB)
 	userService := user.NewService(userStore, characterGateway, userSearchGateway)
 	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore, aggregateStore)
 	snapshotService := snapshot.NewService(snapshotStore, userStore, liveLoadoutGateway, aggregateStore, manifestCache)
@@ -90,15 +110,15 @@ func main() {
 	fireteamService := fireteam.NewService(
 		userStore,
 		partyGateway,
-		firestoredriven.NewFireteamSessionStore(firestore),
+		firestoredriven.NewFireteamSessionStore(appDB),
 		compRankGateway,
 	)
-	statsStore := firestoredriven.NewStatsStore(firestore)
+	statsStore := firestoredriven.NewStatsStore(appDB)
 	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userService, manifestCache)
 	telemetryService := telemetry.NewService(
 		userStore,
 		snapshotStore,
-		firestoredriven.NewTelemetryMatchStore(firestore),
+		firestoredriven.NewTelemetryMatchStore(appDB),
 	)
 	activityService := activity.NewService(
 		carnageGateway,
