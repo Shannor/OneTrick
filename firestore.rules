@@ -3,7 +3,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     match /sessions/{sessionId} {
-      allow read: if true;
+      allow get: if true;
       allow write: if false;
     }
 

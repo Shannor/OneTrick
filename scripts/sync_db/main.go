@@ -14,9 +14,6 @@ import (
 	"cloud.google.com/go/firestore"
 	"github.com/joho/godotenv"
 	"google.golang.org/api/iterator"
-	"google.golang.org/api/option"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 const (
@@ -30,7 +27,7 @@ var defaultCollections = []string{
 	"aggregates",
 	"sessions",
 	"configurations",
-	"fireteamSessions",
+	"crucibleMaps",
 	"d2Places",
 	"d2Activities",
 	"d2Classes",
@@ -181,51 +178,54 @@ func main() {
 		workers = 1
 	}
 
-	// Ensure FIRESTORE_EMULATOR_HOST is unset while initializing Cloud Firestore clients
-	// so ADC connects to GCP even if .env defines FIRESTORE_EMULATOR_HOST.
-	origEmulatorHost := os.Getenv("FIRESTORE_EMULATOR_HOST")
-	os.Unsetenv("FIRESTORE_EMULATOR_HOST")
+	var prodClient *firestore.Client
+	var dstClient *firestore.Client
 
-	fmt.Printf("Connecting to source GCP Firestore (%s/%s)...\n", cfg.sourceProject, cfg.sourceDB)
-	prodClient, err := firestore.NewClientWithDatabase(ctx, cfg.sourceProject, cfg.sourceDB)
-	if err != nil {
-		log.Fatalf("Failed to connect to source Firestore: %v", err)
+	// Unset FIRESTORE_EMULATOR_HOST while initializing Cloud Firestore clients
+	// so ADC connects to GCP even if .env defines FIRESTORE_EMULATOR_HOST.
+	if err := withEmulatorHost("", func() error {
+		fmt.Printf("Connecting to source GCP Firestore (%s/%s)...\n", cfg.sourceProject, cfg.sourceDB)
+		var dialErr error
+		prodClient, dialErr = firestore.NewClientWithDatabase(ctx, cfg.sourceProject, cfg.sourceDB)
+		if dialErr != nil {
+			return fmt.Errorf("connect to source Firestore: %w", dialErr)
+		}
+
+		if cfg.useCloudTarget {
+			fmt.Printf("Connecting to target %s...\n", cfg.targetDescription())
+			dstClient, dialErr = firestore.NewClientWithDatabase(ctx, cfg.targetProject, cfg.targetDB)
+			if dialErr != nil {
+				prodClient.Close()
+				return fmt.Errorf("connect to target Cloud Firestore database %s/%s: %w", cfg.targetProject, cfg.targetDB, dialErr)
+			}
+		}
+		return nil
+	}); err != nil {
+		log.Fatalf("Failed to initialize Cloud Firestore client(s): %v", err)
 	}
 	defer prodClient.Close()
 
-	var dstClient *firestore.Client
-	if cfg.useCloudTarget {
-		fmt.Printf("Connecting to target %s...\n", cfg.targetDescription())
-		dstClient, err = firestore.NewClientWithDatabase(ctx, cfg.targetProject, cfg.targetDB)
-		if err != nil {
-			log.Fatalf("Failed to connect to target Cloud Firestore database %s/%s: %v", cfg.targetProject, cfg.targetDB, err)
-		}
-	}
-
-	if origEmulatorHost != "" {
-		os.Setenv("FIRESTORE_EMULATOR_HOST", origEmulatorHost)
-	}
-
 	if !cfg.useCloudTarget {
-		fmt.Printf("Connecting to %s...\n", cfg.targetDescription())
-		dstClient, err = firestore.NewClient(
-			ctx,
-			cfg.targetProject,
-			option.WithEndpoint(cfg.emulatorHost),
-			option.WithoutAuthentication(),
-			option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
-		)
-		if err != nil {
-			log.Fatalf("Failed to connect to Firestore emulator: %v", err)
+		if err := withEmulatorHost(cfg.emulatorHost, func() error {
+			fmt.Printf("Connecting to %s...\n", cfg.targetDescription())
+			var dialErr error
+			dstClient, dialErr = firestore.NewClient(ctx, cfg.targetProject)
+			if dialErr != nil {
+				return fmt.Errorf("connect to Firestore emulator (%s): %w", cfg.emulatorHost, dialErr)
+			}
+			return nil
+		}); err != nil {
+			log.Fatalf("Failed to initialize emulator client: %v", err)
 		}
 	}
 	defer dstClient.Close()
 
 	var targetCollections []string
 	if *collectionsFlag != "" {
-		targetCollections = strings.Split(*collectionsFlag, ",")
-		for i, c := range targetCollections {
-			targetCollections[i] = strings.TrimSpace(c)
+		for _, c := range strings.Split(*collectionsFlag, ",") {
+			if trimmed := strings.TrimSpace(c); trimmed != "" {
+				targetCollections = append(targetCollections, trimmed)
+			}
 		}
 	} else {
 		fmt.Println("Discovering root collections from source Firestore...")
@@ -236,9 +236,7 @@ func main() {
 				break
 			}
 			if err != nil {
-				fmt.Printf("Warning: failed discovering root collections: %v. Falling back to defaults.\n", err)
-				targetCollections = defaultCollections
-				break
+				log.Fatalf("Failed discovering root collections from %s/%s: %v", cfg.sourceProject, cfg.sourceDB, err)
 			}
 			targetCollections = append(targetCollections, colRef.ID)
 		}
@@ -265,6 +263,7 @@ func main() {
 
 	var succeededDocs int64
 	var failedDocs int64
+	var readErrors int64
 	taskChan := make(chan docTask, workers*10)
 	jobBufSize := workers * 10
 	if jobBufSize < 4096 {
@@ -313,7 +312,12 @@ func main() {
 		go func(collectionName string) {
 			defer colWg.Done()
 			colStart := time.Now()
-			count := copyCollection(ctx, prodClient.Collection(collectionName), dstClient.Collection(collectionName), *limitFlag, taskChan)
+			count, err := copyCollection(ctx, prodClient.Collection(collectionName), dstClient.Collection(collectionName), *limitFlag, taskChan)
+			if err != nil {
+				atomic.AddInt64(&readErrors, 1)
+				log.Printf("Error syncing '%s' after %d document(s): %v", collectionName, count, err)
+				return
+			}
 			fmt.Printf("  - Synced '%s': %d document(s) [%s]\n", collectionName, count, time.Since(colStart).Round(time.Millisecond))
 		}(c)
 	}
@@ -327,16 +331,39 @@ func main() {
 	close(jobChan)
 	resultWg.Wait()
 
-	failed := atomic.LoadInt64(&failedDocs)
+	readsFailed := atomic.LoadInt64(&readErrors)
+	writesFailed := atomic.LoadInt64(&failedDocs)
 	succeeded := atomic.LoadInt64(&succeededDocs)
-	if failed > 0 {
-		log.Fatalf("\nSync failed: %d document write(s) failed (%d succeeded) in %s.", failed, succeeded, time.Since(start).Round(time.Millisecond))
+	if readsFailed > 0 || writesFailed > 0 {
+		log.Fatalf("\nSync failed: %d source read error(s), %d document write failure(s) (%d succeeded) in %s.", readsFailed, writesFailed, succeeded, time.Since(start).Round(time.Millisecond))
 	}
 
 	fmt.Printf("\nDone! Copied %d total document(s) to %s in %s.\n", succeeded, cfg.targetDescription(), time.Since(start).Round(time.Millisecond))
 }
 
-func copyCollection(ctx context.Context, srcCol *firestore.CollectionRef, dstCol *firestore.CollectionRef, limit int, taskChan chan<- docTask) int {
+func withEmulatorHost(host string, fn func() error) error {
+	orig, hadOrig := os.LookupEnv("FIRESTORE_EMULATOR_HOST")
+	defer func() {
+		if hadOrig {
+			_ = os.Setenv("FIRESTORE_EMULATOR_HOST", orig)
+		} else {
+			_ = os.Unsetenv("FIRESTORE_EMULATOR_HOST")
+		}
+	}()
+
+	if host == "" {
+		if err := os.Unsetenv("FIRESTORE_EMULATOR_HOST"); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Setenv("FIRESTORE_EMULATOR_HOST", host); err != nil {
+			return err
+		}
+	}
+	return fn()
+}
+
+func copyCollection(ctx context.Context, srcCol *firestore.CollectionRef, dstCol *firestore.CollectionRef, limit int, taskChan chan<- docTask) (int, error) {
 	var query firestore.Query = srcCol.Query
 	if limit > 0 {
 		query = query.Limit(limit)
@@ -352,8 +379,7 @@ func copyCollection(ctx context.Context, srcCol *firestore.CollectionRef, dstCol
 			break
 		}
 		if err != nil {
-			log.Printf("Error fetching doc from %s: %v", srcCol.ID, err)
-			break
+			return count, fmt.Errorf("fetch doc from %s: %w", srcCol.Path, err)
 		}
 
 		data := docSnap.Data()
@@ -369,10 +395,13 @@ func copyCollection(ctx context.Context, srcCol *firestore.CollectionRef, dstCol
 		// instead of calling docSnap.Ref.Collections(ctx).GetAll() which makes thousands of network RPC calls to GCP
 		if srcCol.ID == "snapshots" {
 			histCol := srcCol.Doc(docSnap.Ref.ID).Collection("histories")
-			subCount := copyCollection(ctx, histCol, dstRef.Collection("histories"), limit, taskChan)
+			subCount, subErr := copyCollection(ctx, histCol, dstRef.Collection("histories"), limit, taskChan)
 			count += subCount
+			if subErr != nil {
+				return count, subErr
+			}
 		}
 	}
 
-	return count
+	return count, nil
 }
