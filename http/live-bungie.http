@@ -1,0 +1,52 @@
+### OAuth Login (exchange one-time Bungie authorization code)
+POST {{baseUrl}}/login
+Content-Type: application/json
+
+{
+  "code": "{{oauthCode}}"
+}
+
+### OAuth Refresh Token
+POST {{baseUrl}}/refresh
+Content-Type: application/json
+
+{
+  "code": "{{refreshToken}}"
+}
+
+### Create Live Loadout Snapshot (reads live Bungie equipment)
+POST {{baseUrl}}/snapshots
+Content-Type: application/json
+X-User-Id: {{userId}}
+X-Membership-Id: {{membershipId}}
+
+{
+  "characterId": "{{characterId}}"
+}
+
+### Get Recent Activities (live Bungie history)
+GET {{baseUrl}}/activities?characterId={{characterId}}&count=10&page=0
+X-User-Id: {{userId}}
+X-Membership-Id: {{membershipId}}
+
+### Get Activity PGCR Details
+GET {{baseUrl}}/activities/{{activityId}}?characterId={{characterId}}
+
+### Get Live Fireteam
+GET {{baseUrl}}/fireteam
+Authorization: Bearer {{bearerToken}}
+X-User-Id: {{userId}}
+X-Membership-Id: {{membershipId}}
+
+### Start Comp-Tracked Session (snapshots starting Competitive rank from Bungie)
+POST {{baseUrl}}/sessions
+Content-Type: application/json
+X-User-Id: {{userId}}
+X-Membership-Id: {{membershipId}}
+
+{
+  "userId": "{{userId}}",
+  "characterId": "{{characterId}}",
+  "name": "Comp Session",
+  "trackComp": true
+}

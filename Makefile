@@ -33,6 +33,10 @@ monitor-logs:
 list-servers:
 	@go run ./scripts/list_servers/main.go $(ARGS)
 
+test-e2e:
+	FIRESTORE_EMULATOR_HOST=$${FIRESTORE_EMULATOR_HOST:-localhost:8081} go test -v -race -count=1 -run '^TestE2E' .
+
+
 BUNGIE_SPEC_REF ?= master
 
 sync-bungie-spec:

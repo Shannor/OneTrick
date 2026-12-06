@@ -23,12 +23,18 @@ func TestGetEvn(t *testing.T) {
 		os.Setenv(D2ClientID, "test_client_id")
 		os.Setenv(D2ClientSecret, "test_client_secret")
 		os.Setenv(Environment, "production")
+		os.Setenv(GCPProjectID, "custom-project")
+		os.Setenv(FirestoreDatabaseID, "sbx-ot-75")
+		os.Setenv(ManifestDatabaseID, "(default)")
 
 		expected := Env{
-			ApiKey:         "test_api_key",
-			Environment:    ProductionEnv,
-			D2ClientID:     "test_client_id",
-			D2ClientSecret: "test_client_secret",
+			ApiKey:              "test_api_key",
+			Environment:         ProductionEnv,
+			D2ClientID:          "test_client_id",
+			D2ClientSecret:      "test_client_secret",
+			GCPProjectID:        "custom-project",
+			FirestoreDatabaseID: "sbx-ot-75",
+			ManifestDatabaseID:  "(default)",
 		}
 
 		if got := GetEvn(); !reflect.DeepEqual(got, expected) {
@@ -36,7 +42,7 @@ func TestGetEvn(t *testing.T) {
 		}
 	})
 
-	t.Run("environment defaults to dev", func(t *testing.T) {
+	t.Run("environment and firestore databases default cleanly", func(t *testing.T) {
 		os.Clearenv()
 		os.Setenv(D2ApiKey, "test_api_key")
 		os.Setenv(D2ClientID, "test_client_id")
@@ -45,6 +51,36 @@ func TestGetEvn(t *testing.T) {
 		got := GetEvn()
 		if got.Environment != DevEnv {
 			t.Errorf("Expected environment to default to dev, got %s", got.Environment)
+		}
+		if got.GCPProjectID != DefaultGCPProjectID {
+			t.Errorf("Expected GCPProjectID to default to %s, got %s", DefaultGCPProjectID, got.GCPProjectID)
+		}
+		if got.FirestoreDatabaseID != DefaultFirestoreDatabaseID {
+			t.Errorf("Expected FirestoreDatabaseID to default to %s, got %s", DefaultFirestoreDatabaseID, got.FirestoreDatabaseID)
+		}
+		if got.ManifestDatabaseID != DefaultFirestoreDatabaseID {
+			t.Errorf("Expected ManifestDatabaseID to default to %s, got %s", DefaultFirestoreDatabaseID, got.ManifestDatabaseID)
+		}
+	})
+
+	t.Run("whitespace database env vars fall back to default", func(t *testing.T) {
+		os.Clearenv()
+		os.Setenv(D2ApiKey, "test_api_key")
+		os.Setenv(D2ClientID, "test_client_id")
+		os.Setenv(D2ClientSecret, "test_client_secret")
+		os.Setenv(GCPProjectID, "   ")
+		os.Setenv(FirestoreDatabaseID, "  ")
+		os.Setenv(ManifestDatabaseID, "\t")
+
+		got := GetEvn()
+		if got.GCPProjectID != DefaultGCPProjectID {
+			t.Errorf("Expected GCPProjectID to fall back to %s, got %q", DefaultGCPProjectID, got.GCPProjectID)
+		}
+		if got.FirestoreDatabaseID != DefaultFirestoreDatabaseID {
+			t.Errorf("Expected FirestoreDatabaseID to fall back to %s, got %q", DefaultFirestoreDatabaseID, got.FirestoreDatabaseID)
+		}
+		if got.ManifestDatabaseID != DefaultFirestoreDatabaseID {
+			t.Errorf("Expected ManifestDatabaseID to fall back to %s, got %q", DefaultFirestoreDatabaseID, got.ManifestDatabaseID)
 		}
 	})
 }
