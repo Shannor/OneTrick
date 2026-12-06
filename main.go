@@ -23,6 +23,7 @@ import (
 	"oneTrick/validator"
 	"os"
 
+	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/gin-contrib/cors"
@@ -31,57 +32,55 @@ import (
 	"github.com/oapi-codegen/gin-middleware"
 )
 
-func main() {
-	_ = godotenv.Load()
-	env := envvars.GetEvn()
-	if envvars.IsDev(env) {
-		slog.SetDefault(slog.New(clog.NewTreeHandler(os.Stdout, &clog.ConsoleHandlerOptions{
-			Level: clog.LevelDebug,
-		})))
-	} else {
-		slog.SetDefault(slog.New(logger.NewGCPHandler(clog.LevelInfo)))
+type appConfig struct {
+	appDB              *firestore.Client
+	manifestDB         *firestore.Client
+	httpClient         *http.Client
+	bungieAPIKey       string
+	bungieClientID     string
+	bungieClientSecret string
+	bungieBaseURL      string
+	bungieTokenURL     string
+	disableBungieRetry bool
+	internalAPIKey     string
+	openAPIFilePath    string
+}
+
+func buildRouter(cfg appConfig) (*gin.Engine, error) {
+	hc := cfg.httpClient
+	if hc == nil {
+		hc = &http.Client{Timeout: bungiedriven.DefaultHTTPTimeout}
 	}
 
-	slog.Info(
-		"Starting Up",
-		"env", string(env.Environment),
-		"gcpProjectId", env.GCPProjectID,
-		"firestoreDatabaseId", env.FirestoreDatabaseID,
-		"manifestDatabaseId", env.ManifestDatabaseID,
-	)
+	var oauthOpts []bungiedriven.OAuthOption
+	if cfg.bungieTokenURL != "" {
+		oauthOpts = append(oauthOpts, bungiedriven.WithTokenEndpoint(cfg.bungieTokenURL))
+	}
+	tokenRefresher := bungiedriven.NewTokenRefresher(hc, cfg.bungieClientID, cfg.bungieClientSecret, oauthOpts...)
 
-	hc := http.Client{Timeout: bungiedriven.DefaultHTTPTimeout}
-	tokenRefresher := bungiedriven.NewTokenRefresher(&hc, env.D2ClientID, env.D2ClientSecret)
-	bungieClient, err := bungiedriven.NewClient(
-		env.ApiKey,
-		&hc,
+	clientOpts := []bungiedriven.ClientOption{
 		bungiedriven.WithOAuthRefresher(tokenRefresher),
-	)
+	}
+	if cfg.bungieBaseURL != "" {
+		clientOpts = append(clientOpts, bungiedriven.WithBaseURL(cfg.bungieBaseURL))
+	}
+	if cfg.disableBungieRetry {
+		clientOpts = append(clientOpts, bungiedriven.WithThrottleRetry(0, 0))
+	}
+	bungieClient, err := bungiedriven.NewClient(cfg.bungieAPIKey, hc, clientOpts...)
 	if err != nil {
-		slog.Error("failed to initialize bungie client", "error", err)
-		os.Exit(1)
+		return nil, err
 	}
 
-	appDB, err := gcp.NewFirestoreClient(context.Background(), env.GCPProjectID, env.FirestoreDatabaseID)
-	if err != nil {
-		slog.Error("failed to initialize app firestore client", "projectId", env.GCPProjectID, "databaseId", env.FirestoreDatabaseID, "error", err)
-		os.Exit(1)
-	}
-	defer appDB.Close()
-
-	manifestDB := appDB
-	if env.ManifestDatabaseID != env.FirestoreDatabaseID {
-		manifestDB, err = gcp.NewFirestoreClient(context.Background(), env.GCPProjectID, env.ManifestDatabaseID)
-		if err != nil {
-			slog.Error("failed to initialize manifest firestore client", "projectId", env.GCPProjectID, "databaseId", env.ManifestDatabaseID, "error", err)
-			os.Exit(1)
-		}
-		defer manifestDB.Close()
+	appDB := cfg.appDB
+	manifestDB := cfg.manifestDB
+	if manifestDB == nil {
+		manifestDB = appDB
 	}
 
 	manifestCache := cachedriven.NewManifestCache(firestoredriven.NewManifestStore(manifestDB))
 
-	oauthGateway := bungiedriven.NewOAuthGateway(&hc, bungieClient, env.D2ClientID, env.D2ClientSecret)
+	oauthGateway := bungiedriven.NewOAuthGateway(hc, bungieClient, cfg.bungieClientID, cfg.bungieClientSecret, oauthOpts...)
 	partyGateway := bungiedriven.NewPartyGateway(bungieClient)
 	compRankGateway := bungiedriven.NewCompRankGateway(bungieClient, manifestCache)
 	carnageGateway := bungiedriven.NewCarnageGateway(bungieClient, manifestCache)
@@ -139,12 +138,8 @@ func main() {
 		statsService,
 		telemetryService,
 		activityService,
-		env.InternalAPIKey,
+		cfg.internalAPIKey,
 	)
-
-	if envvars.IsProd(env) {
-		gin.SetMode(gin.ReleaseMode)
-	}
 
 	r := gin.New()
 	r.ContextWithFallback = true
@@ -152,19 +147,20 @@ func main() {
 	r.Use(logger.SlogRecovery())
 	r.Use(cors.Default())
 
+	openAPIPath := cfg.openAPIFilePath
+	if openAPIPath == "" {
+		openAPIPath = "./openapi.yaml"
+	}
 	r.GET("/openapi", func(c *gin.Context) {
 		c.Header("Content-Type", "application/json")
-		c.File("./openapi.yaml")
+		c.File(openAPIPath)
 	})
 
-	// Load OpenAPI spec file
 	swagger, err := api.GetSwagger()
 	if err != nil {
-		slog.Error("failed to load swagger spec file", "error", err)
-		return
+		return nil, err
 	}
-	// Clear out the servers array in the swagger spec, that skips validating
-	// that server names match. We don't know how this thing will be run.
+	// Clear out the servers array in the swagger spec so host validation matches any bind address.
 	swagger.Servers = nil
 	r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
 		ErrorHandler: logger.GinValidationErrorHandler,
@@ -179,12 +175,72 @@ func main() {
 	api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
 		ErrorHandler: logger.GinParamErrorHandler,
 	})
-	s := &http.Server{
-		Handler: r,
-		Addr:    "0.0.0.0:8080",
+	return r, nil
+}
+
+func main() {
+	_ = godotenv.Load()
+	env := envvars.GetEvn()
+	if envvars.IsDev(env) {
+		slog.SetDefault(slog.New(clog.NewTreeHandler(os.Stdout, &clog.ConsoleHandlerOptions{
+			Level: clog.LevelDebug,
+		})))
+	} else {
+		slog.SetDefault(slog.New(logger.NewGCPHandler(clog.LevelInfo)))
 	}
 
-	slog.Info("Starting HTTP server on port 8080")
+	slog.Info(
+		"Starting Up",
+		"env", string(env.Environment),
+		"gcpProjectId", env.GCPProjectID,
+		"firestoreDatabaseId", env.FirestoreDatabaseID,
+		"manifestDatabaseId", env.ManifestDatabaseID,
+	)
+
+	if envvars.IsProd(env) {
+		gin.SetMode(gin.ReleaseMode)
+	}
+
+	appDB, err := gcp.NewFirestoreClient(context.Background(), env.GCPProjectID, env.FirestoreDatabaseID)
+	if err != nil {
+		slog.Error("failed to initialize app firestore client", "projectId", env.GCPProjectID, "databaseId", env.FirestoreDatabaseID, "error", err)
+		os.Exit(1)
+	}
+	defer appDB.Close()
+
+	manifestDB := appDB
+	if env.ManifestDatabaseID != env.FirestoreDatabaseID {
+		manifestDB, err = gcp.NewFirestoreClient(context.Background(), env.GCPProjectID, env.ManifestDatabaseID)
+		if err != nil {
+			slog.Error("failed to initialize manifest firestore client", "projectId", env.GCPProjectID, "databaseId", env.ManifestDatabaseID, "error", err)
+			os.Exit(1)
+		}
+		defer manifestDB.Close()
+	}
+
+	r, err := buildRouter(appConfig{
+		appDB:              appDB,
+		manifestDB:         manifestDB,
+		bungieAPIKey:       env.ApiKey,
+		bungieClientID:     env.D2ClientID,
+		bungieClientSecret: env.D2ClientSecret,
+		internalAPIKey:     env.InternalAPIKey,
+	})
+	if err != nil {
+		slog.Error("failed to initialize HTTP router", "error", err)
+		os.Exit(1)
+	}
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	s := &http.Server{
+		Handler: r,
+		Addr:    "0.0.0.0:" + port,
+	}
+
+	slog.Info("Starting HTTP server", "port", port)
 	err = s.ListenAndServe()
 	if err != nil {
 		slog.Error("Server crashed", "error", err)
