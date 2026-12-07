@@ -1,6 +1,7 @@
 package httpadapter
 
 import (
+	"context"
 	"errors"
 	"oneTrick/api"
 	"oneTrick/core/domain"
@@ -199,14 +200,14 @@ func ToUpdateSnapshotInput(body api.UpdateSnapshotJSONRequestBody) snapshot.Upda
 	return input
 }
 
-func ToAPIGetSnapshotError(err error) api.GetSnapshotResponseObject {
+func ToAPIGetSnapshotError(ctx context.Context, err error) api.GetSnapshotResponseObject {
 	if errors.Is(err, snapshot.ErrNotFound) {
 		return api.GetSnapshot404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
 	}
-	return api.GetSnapshot500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
+	return api.GetSnapshot500JSONResponse(ToAPIInternalError(ctx, err))
 }
 
-func ToAPICreateSnapshotError(err error) api.CreateSnapshotResponseObject {
+func ToAPICreateSnapshotError(ctx context.Context, err error) api.CreateSnapshotResponseObject {
 	switch {
 	case errors.Is(err, snapshot.ErrInvalidMembershipID):
 		return api.CreateSnapshot400JSONResponse{Message: "invalid membership id", Status: api.ErrUnknownError}
@@ -217,7 +218,7 @@ func ToAPICreateSnapshotError(err error) api.CreateSnapshotResponseObject {
 	case errors.Is(err, domain.ErrDestinyUnavailable), errors.Is(err, domain.ErrBungieThrottled):
 		return api.CreateSnapshot503JSONResponse{Message: "Destiny 2 API is temporarily unavailable", Status: api.ErrDestinyServerDown}
 	default:
-		return api.CreateSnapshot500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
+		return api.CreateSnapshot500JSONResponse(ToAPIInternalError(ctx, err))
 	}
 }
 

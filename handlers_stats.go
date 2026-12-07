@@ -35,7 +35,7 @@ func (s Server) GetBestPerformingLoadouts(ctx context.Context, request api.GetBe
 	}
 	result, performanceStats, counts, err := s.StatsService.GetBestPerformingLoadouts(ctx, characterID, httpadapter.ToStatsGameMode(request.Params.GameMode), count, minimumGames)
 	if err != nil {
-		return httpadapter.ToAPIBestPerformingLoadoutsError(err), nil
+		return httpadapter.ToAPIBestPerformingLoadoutsError(ctx, err), nil
 	}
 	return httpadapter.ToAPIBestPerformingLoadoutsResponse(result, performanceStats, counts), nil
 }
@@ -87,7 +87,7 @@ func (s Server) GetSnapshotAggregates(ctx context.Context, request api.GetSnapsh
 	clog.WithGroupField(ctx, "request", "snapshotId", request.SnapshotID)
 	aggs, err := s.StatsService.GetAggregatesForSnapshot(ctx, request.SnapshotID, httpadapter.ToStatsGameMode(request.Params.GameMode))
 	if err != nil {
-		return httpadapter.ToAPIGetSnapshotAggregatesError(err), nil
+		return httpadapter.ToAPIGetSnapshotAggregatesError(ctx, err), nil
 	}
 
 	return api.GetSnapshotAggregates200JSONResponse(httpadapter.ToAPIAggregates(aggs)), nil

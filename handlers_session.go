@@ -40,7 +40,7 @@ func (s Server) GetSessions(ctx context.Context, request api.GetSessionsRequestO
 
 	result, err := s.SessionService.GetAll(ctx, filter)
 	if err != nil {
-		return api.GetSessions500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}, nil
+		return api.GetSessions500JSONResponse(httpadapter.ToAPIInternalError(ctx, err)), nil
 	}
 	return api.GetSessions200JSONResponse(httpadapter.ToAPISessions(result)), nil
 }
@@ -68,7 +68,7 @@ func (s Server) GetUserSessions(ctx context.Context, request api.GetUserSessions
 	}
 	result, err := s.SessionService.GetAll(ctx, filter)
 	if err != nil {
-		return api.GetUserSessions500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}, nil
+		return api.GetUserSessions500JSONResponse(httpadapter.ToAPIInternalError(ctx, err)), nil
 	}
 	return api.GetUserSessions200JSONResponse(httpadapter.ToAPISessions(result)), nil
 }
@@ -155,7 +155,7 @@ func (s Server) CompleteSession(ctx context.Context, request api.CompleteSession
 		ses, err = s.SessionService.Get(ctx, request.SessionId)
 	}
 	if err != nil {
-		return httpadapter.ToAPICompleteSessionError(err), nil
+		return httpadapter.ToAPICompleteSessionError(ctx, err), nil
 	}
 	return api.CompleteSession200JSONResponse(httpadapter.ToAPISession(ses)), nil
 }
@@ -168,7 +168,7 @@ func (s Server) UpdateSession(ctx context.Context, request api.UpdateSessionRequ
 
 	ses, err := s.SessionService.Update(ctx, request.SessionID, httpadapter.ToUpdateSessionInput(*request.Body))
 	if err != nil {
-		return httpadapter.ToAPIUpdateSessionError(err), nil
+		return httpadapter.ToAPIUpdateSessionError(ctx, err), nil
 	}
 	return api.UpdateSession200JSONResponse(httpadapter.ToAPISession(ses)), nil
 }

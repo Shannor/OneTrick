@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"oneTrick/logger"
 	"oneTrick/validator"
 
+	clog "github.com/Shannor/canonical-logger"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/gin-gonic/gin"
 	ginmiddleware "github.com/oapi-codegen/gin-middleware"
@@ -25,10 +28,14 @@ import (
 
 type snapshotReadWriteStub struct {
 	*mockSnapshotHandlerService
+	getErr  error
 	saveErr error
 }
 
 func (s snapshotReadWriteStub) Get(_ context.Context, id string) (domain.CharacterSnapshot, error) {
+	if s.getErr != nil {
+		return domain.CharacterSnapshot{}, s.getErr
+	}
 	if id == "missing" {
 		return domain.CharacterSnapshot{}, fmt.Errorf("load snapshot: %w", snapshot.ErrNotFound)
 	}
@@ -68,11 +75,6 @@ func TestRouterReturnsTypedHandlerErrors(t *testing.T) {
 		},
 		InternalAPIKey: "test-key",
 	}
-	swagger, err := api.GetSwagger()
-	if err != nil {
-		t.Fatal(err)
-	}
-	swagger.Servers = nil
 
 	tests := []struct {
 		name, method, path, body string
@@ -97,13 +99,7 @@ func TestRouterReturnsTypedHandlerErrors(t *testing.T) {
 		{"snapshot backfill store unavailable", "POST", "/admin/backfill-snapshot-base-info", "", 500},
 	}
 
-	router := gin.New()
-	router.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-		ErrorHandler: logger.GinValidationErrorHandler,
-		Options:      openapi3filter.Options{AuthenticationFunc: validator.Authenticate},
-	}))
-	h := api.NewStrictHandler(server, []api.StrictMiddlewareFunc{logger.GinStrictMiddleware[api.StrictHandlerFunc]})
-	api.RegisterHandlersWithOptions(router, h, api.GinServerOptions{ErrorHandler: logger.GinParamErrorHandler})
+	router := newHandlerTestRouter(t, server)
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -131,6 +127,107 @@ func TestRouterReturnsTypedHandlerErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newHandlerTestRouter(t *testing.T, server Server) *gin.Engine {
+	t.Helper()
+	swagger, err := api.GetSwagger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	swagger.Servers = nil
+	router := gin.New()
+	router.ContextWithFallback = true
+	router.Use(logger.CanonicalLogger())
+	router.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
+		ErrorHandler: logger.GinValidationErrorHandler,
+		Options:      openapi3filter.Options{AuthenticationFunc: validator.Authenticate},
+	}))
+	h := api.NewStrictHandler(server, []api.StrictMiddlewareFunc{logger.GinStrictMiddleware[api.StrictHandlerFunc]})
+	api.RegisterHandlersWithOptions(router, h, api.GinServerOptions{ErrorHandler: logger.GinParamErrorHandler})
+	return router
+}
+
+func TestRouterRedactsInternalErrorsAndReportsActivityThrottle(t *testing.T) {
+	cause := errors.New("rpc failure in internal backend projects/private/databases/default")
+	sessions := &mockSessionCompleteService{
+		mockSessionService: mockSessionService{listErr: cause},
+		completeErr:        cause,
+		updateErr:          cause,
+	}
+	router := newHandlerTestRouter(t, Server{
+		SessionService:            sessions,
+		SessionCompletionWorkflow: sessions,
+		SnapshotService: snapshotReadWriteStub{
+			mockSnapshotHandlerService: &mockSnapshotHandlerService{backfillErr: cause},
+			getErr:                     cause,
+			saveErr:                    cause,
+		},
+		AggregateService: &mockAggregateService{backfillErr: cause},
+		StatsService:     &mockStatsService{aggregatesErr: cause, snapshotsErr: cause, bestErr: cause},
+		FireteamService:  &mockFireteamService{err: cause},
+		ActivityService:  &mockActivityService{err: fmt.Errorf("fetch carnage report: %w", domain.ErrBungieThrottled)},
+	})
+	tests := []struct {
+		method, path, body string
+	}{
+		{"GET", "/snapshots/example", ""},
+		{"POST", "/snapshots", `{"characterId":"char-1"}`},
+		{"GET", "/snapshots/example/aggregates", ""},
+		{"GET", "/snapshots?userId=user-1&characterId=char-1", ""},
+		{"GET", "/metrics/best-performing-loadouts?userId=user-1&characterId=char-1", ""},
+		{"GET", "/sessions?count=1&page=0", ""},
+		{"GET", "/users/user-1/sessions?characterId=char-1&count=1&page=0", ""},
+		{"PUT", "/sessions/example", `{"name":"New name"}`},
+		{"PUT", "/sessions/example/complete", `{"characterId":"char-1","completedAt":"2026-11-24T12:00:00Z"}`},
+		{"GET", "/fireteam", ""},
+		{"POST", "/admin/backfill-aggregate-data", ""},
+		{"POST", "/admin/backfill-snapshot-base-info", ""},
+	}
+
+	serve := func(t *testing.T, method, path, body string, logs *bytes.Buffer) *httptest.ResponseRecorder {
+		t.Helper()
+		ctx := clog.NewContextWithLogger(t.Context(), slog.New(slog.NewJSONHandler(logs, nil)))
+		req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer token")
+		req.Header.Set("X-User-ID", "user-1")
+		req.Header.Set("X-Membership-ID", "123")
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		return res
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
+			var logs bytes.Buffer
+			res := serve(t, tt.method, tt.path, tt.body, &logs)
+			var failure api.OneTrickError
+			err := json.Unmarshal(res.Body.Bytes(), &failure)
+			if res.Code != http.StatusInternalServerError || err != nil ||
+				failure.Status != api.ErrInternalSystemDown || failure.Message != "Internal server error" {
+				t.Fatalf("expected public 500, got %d %s (decode error: %v)", res.Code, res.Body, err)
+			}
+			var event struct {
+				Response struct {
+					Cause string `json:"cause"`
+				} `json:"response"`
+			}
+			if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event.Response.Cause != cause.Error() {
+				t.Fatalf("expected internal cause in canonical log, got %s (decode error: %v)", &logs, err)
+			}
+		})
+	}
+
+	t.Run("Bungie throttles activity detail", func(t *testing.T) {
+		var logs bytes.Buffer
+		res := serve(t, http.MethodGet, "/activities/123456", "", &logs)
+		var failure api.OneTrickError
+		err := json.Unmarshal(res.Body.Bytes(), &failure)
+		if res.Code != http.StatusServiceUnavailable || err != nil || failure.Status != api.ErrDestinyServerDown {
+			t.Fatalf("expected typed 503 for throttle, got %d %s (decode error: %v)", res.Code, res.Body, err)
+		}
+	})
 }
 
 func TestHandlerRequestGuards(t *testing.T) {

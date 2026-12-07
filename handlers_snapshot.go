@@ -62,7 +62,7 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 		offset,
 	)
 	if err != nil {
-		return httpadapter.ToAPIGetSnapshotsError(err), nil
+		return httpadapter.ToAPIGetSnapshotsError(ctx, err), nil
 	}
 
 	return httpadapter.ToAPISnapshotsResponse(items, stats, counts, similarCounts), nil
@@ -72,7 +72,7 @@ func (s Server) GetSnapshot(ctx context.Context, request api.GetSnapshotRequestO
 	clog.WithGroupField(ctx, "request", "snapshotId", request.SnapshotID)
 	result, err := s.SnapshotService.Get(ctx, request.SnapshotID)
 	if err != nil {
-		return httpadapter.ToAPIGetSnapshotError(err), nil
+		return httpadapter.ToAPIGetSnapshotError(ctx, err), nil
 	}
 
 	return api.GetSnapshot200JSONResponse(httpadapter.ToAPICharacterSnapshot(result)), nil
@@ -94,7 +94,7 @@ func (s Server) CreateSnapshot(ctx context.Context, request api.CreateSnapshotRe
 
 	data, err := s.SnapshotService.Save(ctx, userID, membershipID, characterID)
 	if err != nil {
-		return httpadapter.ToAPICreateSnapshotError(err), nil
+		return httpadapter.ToAPICreateSnapshotError(ctx, err), nil
 	}
 	return api.CreateSnapshot201JSONResponse(httpadapter.ToAPICharacterSnapshot(data)), nil
 }

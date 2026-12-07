@@ -73,7 +73,7 @@ func (s Server) validInternalAPIKey(key *string) bool {
 func (s Server) BackfillSnapshotInfo(ctx context.Context, request api.BackfillSnapshotInfoRequestObject) (api.BackfillSnapshotInfoResponseObject, error) {
 	res, err := s.SnapshotService.BackfillSnapshotInfo(ctx)
 	if err != nil {
-		return api.BackfillSnapshotInfo500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}, nil
+		return api.BackfillSnapshotInfo500JSONResponse(httpadapter.ToAPIInternalError(ctx, err)), nil
 	}
 	return httpadapter.ToAPIBackfillSnapshotInfoResponse(res), nil
 }
@@ -81,7 +81,7 @@ func (s Server) BackfillSnapshotInfo(ctx context.Context, request api.BackfillSn
 func (s Server) BackfillAggregateData(ctx context.Context, request api.BackfillAggregateDataRequestObject) (api.BackfillAggregateDataResponseObject, error) {
 	res, err := s.AggregateService.BackfillAggregateData(ctx)
 	if err != nil {
-		return api.BackfillAggregateData500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}, nil
+		return api.BackfillAggregateData500JSONResponse(httpadapter.ToAPIInternalError(ctx, err)), nil
 	}
 
 	return httpadapter.ToAPIBackfillAggregateDataResponse(res), nil

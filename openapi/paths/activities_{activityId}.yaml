@@ -69,3 +69,9 @@ get:
         application/json:
           schema:
             $ref: ../components/schemas/OneTrickError.yaml
+    '503':
+      description: Destiny 2 API is throttling activity requests
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

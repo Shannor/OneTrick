@@ -1301,6 +1301,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
+        '503':
+          description: Destiny 2 API is throttling activity requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /sessions:
     post:
       parameters:

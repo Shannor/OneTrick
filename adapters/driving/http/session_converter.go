@@ -1,6 +1,7 @@
 package httpadapter
 
 import (
+	"context"
 	"errors"
 	"oneTrick/api"
 	"oneTrick/core/domain"
@@ -179,21 +180,21 @@ func ToAPIGetSessionError(err error) api.GetSessionResponseObject {
 	}
 }
 
-func ToAPICompleteSessionError(err error) api.CompleteSessionResponseObject {
+func ToAPICompleteSessionError(ctx context.Context, err error) api.CompleteSessionResponseObject {
 	if errors.Is(err, coresession.ErrNotFound) {
 		return api.CompleteSession404JSONResponse{Message: "session not found", Status: api.ErrUnknownError}
 	}
-	return api.CompleteSession500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
+	return api.CompleteSession500JSONResponse(ToAPIInternalError(ctx, err))
 }
 
-func ToAPIUpdateSessionError(err error) api.UpdateSessionResponseObject {
+func ToAPIUpdateSessionError(ctx context.Context, err error) api.UpdateSessionResponseObject {
 	switch {
 	case errors.Is(err, coresession.ErrInvalidRequest):
 		return api.UpdateSession400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
 	case errors.Is(err, coresession.ErrNotFound):
 		return api.UpdateSession404JSONResponse{Message: "session not found", Status: api.ErrUnknownError}
 	default:
-		return api.UpdateSession500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
+		return api.UpdateSession500JSONResponse(ToAPIInternalError(ctx, err))
 	}
 }
 

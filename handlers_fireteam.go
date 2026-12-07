@@ -13,7 +13,7 @@ func (s Server) GetFireteam(ctx context.Context, request api.GetFireteamRequestO
 	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
 	members, err := s.FireteamService.GetFireteam(ctx, request.Params.XUserID)
 	if err != nil {
-		return httpadapter.ToAPIGetFireteamError(err), nil
+		return httpadapter.ToAPIGetFireteamError(ctx, err), nil
 	}
 	return api.GetFireteam200JSONResponse(httpadapter.ToAPIFireteamMembers(members)), nil
 }

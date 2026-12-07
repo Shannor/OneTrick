@@ -3481,7 +3481,7 @@ func TestServerBackfillAggregateData(t *testing.T) {
 
 		resp, err := server.BackfillAggregateData(t.Context(), api.BackfillAggregateDataRequestObject{})
 		failure, ok := resp.(api.BackfillAggregateData500JSONResponse)
-		if !ok || err != nil || failure.Message != wantErr.Error() {
+		if !ok || err != nil || failure.Message != "Internal server error" {
 			t.Fatalf("expected typed 500 for %v, got %+v (error: %v)", wantErr, resp, err)
 		}
 	})

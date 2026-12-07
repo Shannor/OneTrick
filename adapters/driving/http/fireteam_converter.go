@@ -1,6 +1,7 @@
 package httpadapter
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"oneTrick/api"
@@ -8,7 +9,7 @@ import (
 	"oneTrick/core/fireteam"
 )
 
-func ToAPIGetFireteamError(err error) api.GetFireteamResponseObject {
+func ToAPIGetFireteamError(ctx context.Context, err error) api.GetFireteamResponseObject {
 	switch {
 	case errors.Is(err, fireteam.ErrUserNotFound):
 		return api.GetFireteam404JSONResponse{Message: "user not found", Status: api.ErrUnknownError}
@@ -17,7 +18,7 @@ func ToAPIGetFireteamError(err error) api.GetFireteamResponseObject {
 	case errors.Is(err, fireteam.ErrDestinyUnavailable), errors.Is(err, domain.ErrBungieThrottled):
 		return api.GetFireteam503JSONResponse{Message: "Destiny 2 servers are currently unavailable", Status: api.ErrDestinyServerDown}
 	default:
-		return api.GetFireteam500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
+		return api.GetFireteam500JSONResponse(ToAPIInternalError(ctx, err))
 	}
 }
 
