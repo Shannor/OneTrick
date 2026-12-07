@@ -16,10 +16,10 @@ import (
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
+	"oneTrick/core/ticker"
 	"oneTrick/core/user"
 	"oneTrick/envvars"
 	"oneTrick/logger"
-	legacysession "oneTrick/services/session"
 	"oneTrick/services/stats"
 	"oneTrick/validator"
 	"os"
@@ -121,8 +121,10 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		userStore,
 		manifestCache,
 	)
-	sessionTicker := legacysession.NewTicker(
+	sessionTicker := ticker.NewTickWorkflow(
 		sessionStore,
+		sessionStore,
+		aggregateStore,
 		aggregateService,
 		userStore,
 		activityHistoryGateway,

@@ -1,14 +1,12 @@
-package session
+package ticker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"oneTrick/api"
 	"oneTrick/core/domain"
-	"oneTrick/core/snapshot"
-	"oneTrick/core/user"
 	"oneTrick/set"
 	"oneTrick/utils"
 	"slices"
@@ -22,15 +20,18 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-const defaultTickConcurrency = 8
+const (
+	defaultTickConcurrency = 8
+	tickActivityPageSize   = 5
+)
 
-type TickOptions struct {
+type Options struct {
 	DryRun         bool
 	SkipSave       bool
 	MaxConcurrency int
 }
 
-func (o TickOptions) concurrency() int {
+func (o Options) concurrency() int {
 	if o.MaxConcurrency > 0 {
 		return o.MaxConcurrency
 	}
@@ -38,11 +39,11 @@ func (o TickOptions) concurrency() int {
 }
 
 func isCandidateStale(c domain.SessionWithMeta, now time.Time) bool {
-	return !c.Session.IsCompleted() && c.Session.IsStale(c.UpdatedAt, now, CutOffDuration)
+	return !c.Session.IsCompleted() && c.Session.IsStale(c.UpdatedAt, now, cutOffDuration)
 }
 
 func isCandidateInactive(c domain.SessionWithMeta, now time.Time) bool {
-	return !c.Session.IsCompleted() && c.Session.LastSeenTimestamp == nil && c.Session.IsInactive(now, CutOffDuration)
+	return !c.Session.IsCompleted() && c.Session.LastSeenTimestamp == nil && c.Session.IsInactive(now, cutOffDuration)
 }
 
 func hasSeenActivity(ses domain.Session, activityID string) bool {
@@ -53,17 +54,10 @@ func activityGraceCutoff(ses domain.Session) time.Time {
 	return ses.StartedAt.Add(-activityStartGracePeriod)
 }
 
-type tickParticipant struct {
-	userID         string
-	displayName    string
-	characterClass string
-	emblemURL      string
-}
-
 type tickMembership struct {
 	id             string
 	membershipType int64
-	participant    tickParticipant
+	participant    domain.SnapshotLinkParticipant
 }
 
 type sessionTickOutcome struct {
@@ -88,10 +82,10 @@ type sessionTickOutcome struct {
 }
 
 type tickRunner struct {
-	ticker                *ticker
-	opts                  TickOptions
+	workflow              *TickWorkflow
+	opts                  Options
 	now                   time.Time
-	resp                  *api.SessionTickResponse
+	resp                  Result
 	compQueue             *set.OrderedSet[string]
 	dirtySessionIDs       *set.OrderedSet[string]
 	deletedSessionIDs     *set.Set[string]
@@ -101,7 +95,7 @@ type tickRunner struct {
 	usersByID             map[string]domain.User
 	pgcrMu                sync.RWMutex
 	pgcrFlight            singleflight.Group
-	pgcrCache             map[string]map[string]api.InstancePerformance
+	pgcrCache             map[string]map[string]domain.Performance
 	charLocks             [64]sync.Mutex
 	candidateCharacterIDs []string
 	loadoutsThrottled     int
@@ -110,18 +104,18 @@ type tickRunner struct {
 	summariesUpdated      int
 }
 
-func newTickRunner(t *ticker, opts TickOptions) *tickRunner {
+func newTickRunner(t *TickWorkflow, opts Options) *tickRunner {
 	return &tickRunner{
-		ticker:            t,
+		workflow:          t,
 		opts:              opts,
 		now:               t.now(),
-		resp:              &api.SessionTickResponse{DryRun: opts.DryRun},
+		resp:              Result{DryRun: opts.DryRun},
 		compQueue:         set.NewOrdered[string](),
 		dirtySessionIDs:   set.NewOrdered[string](),
 		deletedSessionIDs: set.New[string](),
 		sessionsByID:      make(map[string]domain.Session),
 		usersByID:         make(map[string]domain.User),
-		pgcrCache:         make(map[string]map[string]api.InstancePerformance),
+		pgcrCache:         make(map[string]map[string]domain.Performance),
 	}
 }
 
@@ -133,7 +127,7 @@ func lockStripe(locks *[64]sync.Mutex, key string) *sync.Mutex {
 	return mu
 }
 
-func (t *ticker) RunTick(ctx context.Context, opts TickOptions) (*api.SessionTickResponse, error) {
+func (t *TickWorkflow) Run(ctx context.Context, opts Options) (Result, error) {
 	tickStart := time.Now()
 	runner := newTickRunner(t, opts)
 
@@ -142,9 +136,9 @@ func (t *ticker) RunTick(ctx context.Context, opts TickOptions) (*api.SessionTic
 		"skipSave":    opts.SkipSave,
 		"concurrency": opts.concurrency(),
 	})
-	defer runner.recordSummary(ctx, tickStart)
-
-	return runner.run(ctx)
+	err := runner.run(ctx)
+	runner.recordSummary(ctx, tickStart)
+	return runner.resp, err
 }
 
 func (r *tickRunner) recordSummary(ctx context.Context, tickStart time.Time) {
@@ -171,11 +165,11 @@ func (r *tickRunner) recordSummary(ctx context.Context, tickStart time.Time) {
 	})
 }
 
-func (r *tickRunner) run(ctx context.Context) (*api.SessionTickResponse, error) {
-	candidates, err := r.ticker.store.GetTickCandidates(ctx, r.now.Add(-completedGracePeriod))
+func (r *tickRunner) run(ctx context.Context) error {
+	candidates, err := r.workflow.store.GetTickCandidates(ctx, r.now.Add(-completedGracePeriod))
 	if err != nil {
 		r.resp.ErrorsTotal++
-		return nil, fmt.Errorf("failed to get sessions: %w", err)
+		return fmt.Errorf("failed to get sessions: %w", err)
 	}
 	r.resp.TotalSessions = len(candidates)
 	r.candidateCharacterIDs = collectCandidateCharacterIDs(candidates, r.now)
@@ -192,7 +186,7 @@ func (r *tickRunner) run(ctx context.Context) (*api.SessionTickResponse, error) 
 	r.finalizeCompSessions(ctx)
 	r.cleanupEmptyCompleted(ctx)
 
-	return r.resp, nil
+	return nil
 }
 
 func (r *tickRunner) processCandidates(tickCtx context.Context, candidates []domain.SessionWithMeta) {
@@ -314,7 +308,7 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 	}
 	if len(linkRes.aggregateIDs) == 0 {
 		if !linkRes.hasPendingRetry && !updatedCand.Session.IsCompleted() && !r.opts.DryRun && latestID != "" && !hasSeenActivity(updatedCand.Session, latestID) {
-			if err := r.ticker.store.SetLastActivity(iterCtx, updatedCand.Session.ID, latestID, r.ticker.now()); err != nil {
+			if err := r.workflow.store.SetLastActivity(iterCtx, updatedCand.Session.ID, latestID, r.workflow.now()); err != nil {
 				out.errorsTotal++
 				return out, fmt.Errorf("failed to save last activity for session %s: %w", updatedCand.Session.ID, err)
 			}
@@ -351,7 +345,7 @@ func (r *tickRunner) expireIfNeeded(ctx context.Context, cand domain.SessionWith
 	}
 
 	if !r.opts.DryRun {
-		if err := r.ticker.endOrDeleteSession(ctx, cand.Session); err != nil {
+		if err := r.workflow.endOrDeleteSession(ctx, cand.Session); err != nil {
 			return true, sessionTickOutcome{
 				sessionsErrored: 1,
 				errorsTotal:     1,
@@ -380,7 +374,7 @@ func (r *tickRunner) expireIfNeeded(ctx context.Context, cand domain.SessionWith
 
 func (r *tickRunner) getUser(tickCtx context.Context, userID string) (domain.User, error) {
 	if userID == "" {
-		return domain.User{}, user.ErrNotFound
+		return domain.User{}, domain.ErrUserNotFound
 	}
 	r.userMu.RLock()
 	cached, ok := r.usersByID[userID]
@@ -397,7 +391,7 @@ func (r *tickRunner) getUser(tickCtx context.Context, userID string) (domain.Use
 			return cached, nil
 		}
 
-		u, err := r.ticker.userService.GetUser(clog.NewContext(tickCtx), userID)
+		u, err := r.workflow.users.GetUser(clog.NewContext(tickCtx), userID)
 		if err != nil {
 			return domain.User{}, err
 		}
@@ -417,7 +411,7 @@ func (r *tickRunner) getUser(tickCtx context.Context, userID string) (domain.Use
 }
 
 func (r *tickRunner) resolveMembership(tickCtx context.Context, ses domain.Session) (tickMembership, error) {
-	if r.ticker.userService == nil || r.ticker.activityHistory == nil || r.ticker.performances == nil {
+	if r.workflow.users == nil || r.workflow.activityHistory == nil || r.workflow.performances == nil {
 		return tickMembership{}, fmt.Errorf("session tick dependencies not configured")
 	}
 
@@ -440,13 +434,13 @@ func (r *tickRunner) saveLoadoutIfNeeded(ctx context.Context, cand domain.Sessio
 	if cand.Session.IsCompleted() || r.opts.SkipSave || r.opts.DryRun {
 		return cand, sessionTickOutcome{}, nil
 	}
-	if r.ticker.snapshotService == nil {
+	if r.workflow.snapshots == nil {
 		return cand, sessionTickOutcome{
 			loadoutsFailed: 1,
 			errorsTotal:    1,
 		}, fmt.Errorf("snapshot service not configured for session %s", cand.Session.ID)
 	}
-	res, err := r.ticker.snapshotService.SaveSessionCheckIn(ctx, cand.Session.UserID, membership.id, cand.Session.CharacterID, snapshot.SessionCheckInOptions{
+	res, err := r.workflow.snapshots.SaveSessionCheckIn(ctx, cand.Session.UserID, membership.id, cand.Session.CharacterID, domain.SessionCheckInOptions{
 		MembershipType:         membership.membershipType,
 		LastSnapshotID:         cand.LastSnapshotID,
 		LastSnapshotHash:       cand.LastSnapshotHash,
@@ -462,7 +456,7 @@ func (r *tickRunner) saveLoadoutIfNeeded(ctx context.Context, cand domain.Sessio
 	if !res.HistoryRecorded {
 		return cand, sessionTickOutcome{loadoutsThrottled: 1}, nil
 	}
-	if err := r.ticker.store.SetLastSnapshot(ctx, cand.Session.ID, res.SnapshotID, res.SnapshotHash, res.RecordedAt); err != nil {
+	if err := r.workflow.store.SetLastSnapshot(ctx, cand.Session.ID, res.SnapshotID, res.SnapshotHash, res.RecordedAt); err != nil {
 		clog.WithGroupFields(ctx, "sessionService.saveLoadout", clog.Fields{
 			"warning":           "failed to persist last snapshot metadata on session",
 			"sessionId":         cand.Session.ID,
@@ -476,12 +470,11 @@ func (r *tickRunner) saveLoadoutIfNeeded(ctx context.Context, cand domain.Sessio
 	return cand, sessionTickOutcome{loadoutsSaved: 1}, nil
 }
 
-func (r *tickRunner) fetchNewActivities(ctx context.Context, cand domain.SessionWithMeta, membership tickMembership) (string, []api.ActivityHistory, error) {
-	rawInfos, err := r.ticker.activityHistory.GetActivityHistory(ctx, membership.id, membership.membershipType, cand.Session.CharacterID, domain.ActivityQueryAllPvP, 5, 0)
+func (r *tickRunner) fetchNewActivities(ctx context.Context, cand domain.SessionWithMeta, membership tickMembership) (string, []domain.ActivityInfo, error) {
+	rawActivities, err := r.workflow.activityHistory.GetActivityHistory(ctx, membership.id, membership.membershipType, cand.Session.CharacterID, domain.ActivityQueryAllPvP, tickActivityPageSize, 0)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to get activities for session %s: %w", cand.Session.ID, err)
 	}
-	rawActivities := toAPIActivityHistories(rawInfos)
 
 	activityHistories := filterTickActivities(rawActivities)
 	if len(activityHistories) == 0 {
@@ -494,7 +487,7 @@ func (r *tickRunner) fetchNewActivities(ctx context.Context, cand domain.Session
 	}
 
 	graceCutoff := activityGraceCutoff(cand.Session)
-	histories := make([]api.ActivityHistory, 0, len(activityHistories))
+	histories := make([]domain.ActivityInfo, 0, len(activityHistories))
 	for _, activity := range activityHistories {
 		if activity.Period.After(graceCutoff) {
 			histories = append(histories, activity)
@@ -519,8 +512,8 @@ type activityLinkOutcome struct {
 	pendingRetry    bool
 }
 
-func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain.Session, participant tickParticipant, histories []api.ActivityHistory) (linkActivitiesResult, bool, error) {
-	if r.ticker.aggregateService == nil {
+func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain.Session, participant domain.SnapshotLinkParticipant, histories []domain.ActivityInfo) (linkActivitiesResult, bool, error) {
+	if r.workflow.aggregates == nil || r.workflow.activityLinker == nil {
 		return linkActivitiesResult{}, true, fmt.Errorf("aggregate service not configured for session %s", ses.ID)
 	}
 
@@ -529,22 +522,21 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain
 		ids[i] = h.InstanceID
 	}
 
-	domainAggs, err := r.ticker.aggregateService.GetByActivityIDs(iterCtx, ids)
+	existingAggs, err := r.workflow.aggregates.GetByActivityIDs(iterCtx, ids)
 	if err != nil {
 		return linkActivitiesResult{}, true, fmt.Errorf("failed to fetch aggregates for session %s: %w", ses.ID, err)
 	}
-	existingAggs := toAPIAggregates(domainAggs)
 
-	existingByActivity := make(map[string]*api.Aggregate, len(existingAggs))
-	for i := range existingAggs {
-		existingByActivity[existingAggs[i].ActivityID] = &existingAggs[i]
+	existingByActivity := make(map[string]domain.Aggregate, len(existingAggs))
+	for _, agg := range existingAggs {
+		existingByActivity[agg.ActivityID] = agg
 	}
 
 	res := linkActivitiesResult{
 		aggregateIDs: make([]string, 0, len(histories)),
 	}
 	dirty := set.NewOrdered[string]()
-	_ = clog.LoopRollup(iterCtx, "aggregateService.processActivity", histories, func(actCtx context.Context, _ int, history api.ActivityHistory) error {
+	_ = clog.LoopRollup(iterCtx, "aggregateService.processActivity", histories, func(actCtx context.Context, _ int, history domain.ActivityInfo) error {
 		outcome, err := r.linkSingleActivity(tickCtx, actCtx, ses, participant, history, existingByActivity[history.InstanceID])
 		if err != nil {
 			res.activityErrors++
@@ -570,7 +562,7 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain
 	return res, false, nil
 }
 
-func (r *tickRunner) getPerformances(tickCtx context.Context, activityID string) (map[string]api.InstancePerformance, error) {
+func (r *tickRunner) getPerformances(tickCtx context.Context, activityID string) (map[string]domain.Performance, error) {
 	r.pgcrMu.RLock()
 	cached, ok := r.pgcrCache[activityID]
 	r.pgcrMu.RUnlock()
@@ -587,11 +579,10 @@ func (r *tickRunner) getPerformances(tickCtx context.Context, activityID string)
 			return cached, nil
 		}
 
-		domainPerfs, err := r.ticker.performances.GetPerformances(clog.NewContext(tickCtx), activityID, r.candidateCharacterIDs)
+		performances, err := r.workflow.performances.GetPerformances(clog.NewContext(tickCtx), activityID, r.candidateCharacterIDs)
 		if err != nil {
 			return nil, err
 		}
-		performances := toAPIInstancePerformances(domainPerfs)
 		fetchedByCaller = true
 
 		r.pgcrMu.Lock()
@@ -605,10 +596,10 @@ func (r *tickRunner) getPerformances(tickCtx context.Context, activityID string)
 	if !fetchedByCaller {
 		r.pgcrCacheHits.Add(1)
 	}
-	return val.(map[string]api.InstancePerformance), nil
+	return val.(map[string]domain.Performance), nil
 }
 
-func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses domain.Session, participant tickParticipant, history api.ActivityHistory, existing *api.Aggregate) (activityLinkOutcome, error) {
+func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses domain.Session, participant domain.SnapshotLinkParticipant, history domain.ActivityInfo, existing domain.Aggregate) (activityLinkOutcome, error) {
 	clog.WithGroupField(actCtx, "activity", "activityId", history.InstanceID)
 
 	refreshing := false
@@ -659,27 +650,27 @@ func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses dom
 		return activityLinkOutcome{aggregateID: history.InstanceID, linked: true, pendingRetry: incomplete}, nil
 	}
 
-	if r.ticker.snapshotService == nil {
+	if r.workflow.snapshots == nil {
 		return activityLinkOutcome{}, fmt.Errorf("snapshot service not configured for activity %s", history.InstanceID)
 	}
 
-	domainPerf := fromAPIInstancePerformance(performance)
-	snap, link, err := r.ticker.snapshotService.FindBestFit(actCtx, ses.UserID, ses.CharacterID, history.Period, domainPerf.Weapons)
+	snap, link, err := r.workflow.snapshots.FindBestFit(actCtx, ses.UserID, ses.CharacterID, history.Period, performance.Weapons)
 	if err != nil {
 		return activityLinkOutcome{}, fmt.Errorf("failed to find best-fit snapshot for activity %s: %w", history.InstanceID, err)
 	}
 	if snap != nil {
-		domainPerf = snap.EnrichPerformance(domainPerf)
+		performance = snap.EnrichPerformance(performance)
 	}
 
-	stampedLink := stampParticipantMetadata(link, ses.ID, participant)
+	link.SessionID = cmp.Or(ses.ID, link.SessionID)
+	stampedLink := link.WithParticipant(participant)
 
-	domainAgg, err := r.ticker.aggregateService.UpsertSessionActivity(
+	domainAgg, err := r.workflow.activityLinker.UpsertSessionActivity(
 		actCtx,
 		ses.CharacterID,
-		fromAPIActivityHistory(history),
+		history,
 		stampedLink,
-		domainPerf,
+		performance,
 	)
 	if err != nil {
 		return activityLinkOutcome{}, fmt.Errorf("failed to add data to aggregate for activity %s: %w", history.InstanceID, err)
@@ -735,41 +726,19 @@ func collectCandidateCharacterIDs(candidates []domain.SessionWithMeta, now time.
 	return charIDs.ToSlice()
 }
 
-func buildTickParticipant(sessionUserID, characterID string, u domain.User) tickParticipant {
-	p := tickParticipant{
-		userID: sessionUserID,
+func buildTickParticipant(sessionUserID, characterID string, u domain.User) domain.SnapshotLinkParticipant {
+	p := domain.SnapshotLinkParticipant{
+		UserID:      cmp.Or(u.ID, sessionUserID),
+		DisplayName: u.DisplayName,
 	}
-	if u.ID != "" {
-		p.userID = u.ID
-	}
-	p.displayName = u.DisplayName
 	for _, ch := range u.Characters {
 		if ch.ID == characterID {
-			p.characterClass = ch.Class
-			p.emblemURL = ch.EmblemURL
+			p.CharacterClass = ch.Class
+			p.EmblemURL = ch.EmblemURL
 			break
 		}
 	}
 	return p
-}
-
-func stampParticipantMetadata(link domain.SnapshotLink, sessionID string, p tickParticipant) domain.SnapshotLink {
-	if sessionID != "" {
-		link.SessionID = sessionID
-	}
-	if p.userID != "" {
-		link.UserID = p.userID
-	}
-	if p.displayName != "" {
-		link.DisplayName = p.displayName
-	}
-	if p.characterClass != "" {
-		link.CharacterClass = p.characterClass
-	}
-	if p.emblemURL != "" {
-		link.EmblemURL = p.emblemURL
-	}
-	return link
 }
 
 func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain.SessionWithMeta, latestID string, linkRes linkActivitiesResult) (sessionTickOutcome, error) {
@@ -798,12 +767,12 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 	var postErrs []error
 	if !ses.IsCompleted() {
 		if !linkRes.hasPendingRetry {
-			if err := r.ticker.store.SetLastActivity(iterCtx, ses.ID, latestID, r.ticker.now()); err != nil {
+			if err := r.workflow.store.SetLastActivity(iterCtx, ses.ID, latestID, r.workflow.now()); err != nil {
 				out.errorsTotal++
 				postErrs = append(postErrs, fmt.Errorf("failed to save last activity for session %s: %w", ses.ID, err))
 			}
 		} else if len(newAggIDs) > 0 {
-			if err := r.ticker.store.TouchLastSeen(iterCtx, ses.ID, r.ticker.now()); err != nil {
+			if err := r.workflow.store.TouchLastSeen(iterCtx, ses.ID, r.workflow.now()); err != nil {
 				out.errorsTotal++
 				postErrs = append(postErrs, fmt.Errorf("failed to update last seen timestamp for session %s: %w", ses.ID, err))
 			}
@@ -811,7 +780,7 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 	}
 
 	if len(newAggIDs) > 0 {
-		if err := r.ticker.store.AddAggregateIDs(iterCtx, ses.ID, newAggIDs); err != nil {
+		if err := r.workflow.store.AddAggregateIDs(iterCtx, ses.ID, newAggIDs); err != nil {
 			dirty := make([]string, 0, len(linkRes.dirtySessionIDs))
 			for _, dirtyID := range linkRes.dirtySessionIDs {
 				if dirtyID != "" && dirtyID != ses.ID {
@@ -848,7 +817,7 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 
 func (r *tickRunner) recomputeDirtySummaries(ctx context.Context) {
 	sessionIDs := r.dirtySessionIDs.ToSlice()
-	if len(sessionIDs) == 0 || r.opts.DryRun || r.ticker.summaries == nil {
+	if len(sessionIDs) == 0 || r.opts.DryRun || r.workflow.summaries == nil {
 		return
 	}
 
@@ -860,7 +829,7 @@ func (r *tickRunner) recomputeDirtySummaries(ctx context.Context) {
 
 		ses, ok := r.sessionsByID[sessionID]
 		if !ok {
-			fetched, err := r.ticker.store.Get(iterCtx, sessionID)
+			fetched, err := r.workflow.store.Get(iterCtx, sessionID)
 			if err != nil {
 				if errors.Is(err, domain.ErrSessionNotFound) {
 					return nil
@@ -871,12 +840,13 @@ func (r *tickRunner) recomputeDirtySummaries(ctx context.Context) {
 			ses = fetched
 		}
 
-		summary, err := r.ticker.summaries.ComputeSessionSummary(iterCtx, ses)
+		summary, err := r.workflow.summaries.ComputeSessionSummary(iterCtx, ses)
 		if err != nil {
 			r.resp.ErrorsTotal++
 			return fmt.Errorf("failed to compute session summary for session %s: %w", ses.ID, err)
 		}
-		if err := r.ticker.summaries.UpdateSessionSummary(iterCtx, ses.ID, &summary); err != nil {
+		clog.WithGroupField(iterCtx, "sessionService.updateSummary", "sessionId", ses.ID)
+		if err := r.workflow.maintenance.UpdateSummary(iterCtx, ses.ID, &summary, r.workflow.now()); err != nil {
 			r.resp.ErrorsTotal++
 			return fmt.Errorf("failed to update session summary for session %s: %w", ses.ID, err)
 		}
@@ -897,12 +867,12 @@ func (r *tickRunner) finalizeCompSessions(ctx context.Context) {
 		})
 		return
 	}
-	if r.ticker.compFinalizer == nil {
+	if r.workflow.compFinalizer == nil {
 		return
 	}
 
 	_ = clog.LoopRollup(ctx, "sessionService.finalizeCompItem", sessionIDs, func(iterCtx context.Context, _ int, sessionID string) error {
-		if err := r.ticker.compFinalizer.FinalizeSession(iterCtx, sessionID); err != nil {
+		if err := r.workflow.compFinalizer.FinalizeSession(iterCtx, sessionID); err != nil {
 			r.resp.ErrorsTotal++
 			return err
 		}
@@ -912,37 +882,31 @@ func (r *tickRunner) finalizeCompSessions(ctx context.Context) {
 }
 
 func (r *tickRunner) cleanupEmptyCompleted(ctx context.Context) {
-	if r.ticker.cleaner == nil {
+	if r.workflow.cleaner == nil {
 		return
 	}
-	cleaned, err := r.ticker.cleaner.CleanupEmptyCompleted(ctx, r.opts.DryRun)
+	cleaned, err := r.workflow.cleaner.CleanupEmptyCompleted(ctx, r.opts.DryRun)
 	r.resp.EmptySessionsCleaned = cleaned
 	if err != nil {
 		r.resp.ErrorsTotal++
 	}
 }
 
-func hasSessionLink(agg *api.Aggregate, characterID string) bool {
-	if agg == nil {
-		return false
-	}
+func hasSessionLink(agg domain.Aggregate, characterID string) bool {
 	link, ok := agg.SnapshotLinks[characterID]
-	return ok && link.SessionID != nil
+	return ok && link.SessionID != ""
 }
 
-func isIncompletePerformance(perf api.InstancePerformance) bool {
+func isIncompletePerformance(perf domain.Performance) bool {
 	return perf.Extra == nil && len(perf.Weapons) == 0
 }
 
-func needsPerformanceRefresh(agg *api.Aggregate, characterID string, now time.Time) bool {
-	if agg == nil {
-		return false
-	}
+func needsPerformanceRefresh(agg domain.Aggregate, characterID string, now time.Time) bool {
 	link, ok := agg.SnapshotLinks[characterID]
-	if !ok || link.SessionID == nil || link.SnapshotID != nil {
+	if !ok || link.SessionID == "" || link.SnapshotID != "" {
 		return false
 	}
-	if link.ConfidenceSource != api.SystemConfidenceSource {
+	if link.ConfidenceSource != domain.ConfidenceSourceSystem {
 		return false
 	}
 	refTime := link.CreatedAt
@@ -956,10 +920,10 @@ func needsPerformanceRefresh(agg *api.Aggregate, characterID string, now time.Ti
 	return !ok || isIncompletePerformance(perf)
 }
 
-func filterTickActivities(activities []api.ActivityHistory) []api.ActivityHistory {
-	filtered := make([]api.ActivityHistory, 0, len(activities))
+func filterTickActivities(activities []domain.ActivityInfo) []domain.ActivityInfo {
+	filtered := make([]domain.ActivityInfo, 0, len(activities))
 	for _, a := range activities {
-		if a.IsPrivate != nil && *a.IsPrivate {
+		if a.HasIsPrivate && a.IsPrivate {
 			actLower := strings.ToLower(a.Activity)
 			locLower := strings.ToLower(a.Location)
 			isTributeOrIB := strings.Contains(actLower, "tribute") ||
@@ -975,14 +939,14 @@ func filterTickActivities(activities []api.ActivityHistory) []api.ActivityHistor
 	return filtered
 }
 
-func (t *ticker) endOrDeleteSession(ctx context.Context, ses domain.Session) error {
+func (t *TickWorkflow) endOrDeleteSession(ctx context.Context, ses domain.Session) error {
 	if len(ses.AggregateIDs) == 0 {
-		return t.store.Delete(ctx, ses.ID)
+		return t.maintenance.Delete(ctx, ses.ID)
 	}
 	return t.endSession(ctx, ses)
 }
 
-func (t *ticker) endSession(ctx context.Context, ses domain.Session) error {
+func (t *TickWorkflow) endSession(ctx context.Context, ses domain.Session) error {
 	completedBy := domain.AuditField{
 		ID:       "system",
 		Username: "system",
@@ -1000,7 +964,7 @@ func (t *ticker) endSession(ctx context.Context, ses domain.Session) error {
 			summaryPtr = &summary
 		}
 	}
-	if err := t.store.EndSession(ctx, ses.ID, completedBy, t.now(), summaryPtr); err != nil {
+	if err := t.maintenance.EndSession(ctx, ses.ID, completedBy, t.now(), summaryPtr); err != nil {
 		return fmt.Errorf("failed to end session: %w", err)
 	}
 	return nil

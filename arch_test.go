@@ -127,6 +127,7 @@ func TestCoreHexagonalArchitectureBoundaries(t *testing.T) {
 		"oneTrick/core/session",
 		"oneTrick/core/snapshot",
 		"oneTrick/core/telemetry",
+		"oneTrick/core/ticker",
 		"oneTrick/core/user",
 	} {
 		if _, ok := seenBase[required]; !ok {
@@ -462,6 +463,7 @@ var retiredDestinyPackages = []string{
 	"oneTrick/services/user",
 	"oneTrick/services/aggregate",
 	"oneTrick/services/snapshot",
+	"oneTrick/services/session",
 	"oneTrick/adapters/driven/fireteam",
 	"oneTrick/adapters/driven/activity",
 	"oneTrick/adapters/driven/telemetry",
@@ -587,10 +589,10 @@ func TestEvaluateBungieACLConfinementDetectsViolations(t *testing.T) {
 		},
 		{
 			ImportPath: "oneTrick",
-			Imports:    []string{"oneTrick/clients/bungie"},
+			Imports:    []string{"oneTrick/clients/bungie", "oneTrick/services/session"},
 		},
 		{
-			ImportPath: "oneTrick/services/session",
+			ImportPath: "oneTrick/core/ticker",
 			Imports:    []string{"oneTrick/clients/bungie", "oneTrick/services/destiny"},
 		},
 		{
@@ -602,8 +604,9 @@ func TestEvaluateBungieACLConfinementDetectsViolations(t *testing.T) {
 	got := evaluateBungieACLConfinement(pkgs)
 	joined := strings.Join(got, "\n")
 	for _, want := range []string{
-		"Bungie ACL violation: oneTrick/services/session imports oneTrick/clients/bungie",
-		"retired package violation: oneTrick/services/session imports oneTrick/services/destiny",
+		"Bungie ACL violation: oneTrick/core/ticker imports oneTrick/clients/bungie",
+		"retired package violation: oneTrick/core/ticker imports oneTrick/services/destiny",
+		"retired package violation: oneTrick imports oneTrick/services/session",
 		"retired package violation: oneTrick/services/user imports github.com/go-resty/resty/v2",
 		"retired package violation: oneTrick/services/user imports github.com/fatih/structs",
 	} {
@@ -611,7 +614,7 @@ func TestEvaluateBungieACLConfinementDetectsViolations(t *testing.T) {
 			t.Errorf("expected violation containing %q, got:\n%s", want, joined)
 		}
 	}
-	if len(got) != 4 {
-		t.Fatalf("expected 4 violations, got %d:\n%s", len(got), joined)
+	if len(got) != 5 {
+		t.Fatalf("expected 5 violations, got %d:\n%s", len(got), joined)
 	}
 }

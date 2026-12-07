@@ -16,9 +16,9 @@ import (
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
+	"oneTrick/core/ticker"
 	"oneTrick/core/user"
 	"oneTrick/logger"
-	legacysession "oneTrick/services/session"
 	"oneTrick/services/stats"
 	"oneTrick/validator"
 	"strings"
@@ -1661,23 +1661,22 @@ func TestSearchEndpoint(t *testing.T) {
 }
 
 type mockTickSessionService struct {
-	legacysession.Ticker
-	capturedOpts legacysession.TickOptions
+	capturedOpts ticker.Options
 	calls        int
-	result       *api.SessionTickResponse
+	result       *ticker.Result
 	err          error
 }
 
-func (m *mockTickSessionService) RunTick(_ context.Context, opts legacysession.TickOptions) (*api.SessionTickResponse, error) {
+func (m *mockTickSessionService) Run(_ context.Context, opts ticker.Options) (ticker.Result, error) {
 	m.calls++
 	m.capturedOpts = opts
 	if m.err != nil {
-		return nil, m.err
+		return ticker.Result{}, m.err
 	}
 	if m.result != nil {
-		return m.result, nil
+		return *m.result, nil
 	}
-	return &api.SessionTickResponse{
+	return ticker.Result{
 		DryRun:     opts.DryRun,
 		DurationMs: 12,
 	}, nil
@@ -1771,12 +1770,22 @@ func TestRunSessionTickHandler(t *testing.T) {
 
 	t.Run("default options via empty JSON object and nil Body return 200", func(t *testing.T) {
 		sesMock := &mockTickSessionService{
-			result: &api.SessionTickResponse{
-				DryRun:            false,
-				TotalSessions:     4,
-				SessionsProcessed: 3,
-				SessionsSkipped:   1,
-				DurationMs:        42,
+			result: &ticker.Result{
+				TotalSessions:           28,
+				SessionsProcessed:       13,
+				SessionsSkipped:         2,
+				SessionsStaleEnded:      3,
+				SessionsStaleDeleted:    4,
+				SessionsInactiveDeleted: 5,
+				SessionsErrored:         1,
+				LoadoutsSaved:           11,
+				LoadoutsFailed:          7,
+				ActivitiesFoundTotal:    19,
+				AggregatesAddedTotal:    17,
+				CompFinalizedCount:      6,
+				EmptySessionsCleaned:    8,
+				ErrorsTotal:             9,
+				DurationMs:              42,
 			},
 		}
 		srv := Server{
@@ -1802,8 +1811,8 @@ func TestRunSessionTickHandler(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatalf("failed to unmarshal response: %v", err)
 		}
-		if got.TotalSessions != 4 || got.SessionsProcessed != 3 || got.SessionsSkipped != 1 || got.DurationMs != 42 {
-			t.Fatalf("unexpected SessionTickResponse: %+v", got)
+		if want := api.SessionTickResponse(*sesMock.result); got != want {
+			t.Fatalf("unexpected SessionTickResponse: got %+v, want %+v", got, want)
 		}
 
 		// Direct call with nil Body
@@ -1835,7 +1844,7 @@ func TestRunSessionTickHandler(t *testing.T) {
 
 	t.Run("explicit dryRun and skipSave options are forwarded and enriched via clog", func(t *testing.T) {
 		sesMock := &mockTickSessionService{
-			result: &api.SessionTickResponse{
+			result: &ticker.Result{
 				DryRun:        true,
 				TotalSessions: 2,
 				DurationMs:    15,
