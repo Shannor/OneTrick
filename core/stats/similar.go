@@ -1,8 +1,6 @@
 package stats
 
 import (
-	"cmp"
-	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
 	"oneTrick/set"
@@ -70,19 +68,27 @@ func ComputeDomainSimilarCounts(snapshots []domain.CharacterSnapshot) map[string
 	return similarCounts
 }
 
-func ComputeSimilarCounts(snapshots []api.CharacterSnapshot) map[string]int {
-	domainSnaps := make([]domain.CharacterSnapshot, len(snapshots))
-	for i := range snapshots {
-		domainSnaps[i] = fromAPICharacterSnapshot(snapshots[i])
-	}
-	return ComputeDomainSimilarCounts(domainSnaps)
+type SimilarityTier string
+
+const (
+	SimilarityBase SimilarityTier = "base"
+	SimilarityHigh SimilarityTier = "high"
+)
+
+type SimilarSnapshot struct {
+	Snapshot           domain.CharacterSnapshot
+	Tier               SimilarityTier
+	ExoticArmorMatch   bool
+	PowerWeaponMatch   bool
+	ArmorSetBonusMatch bool
+	StatDiffs          map[string]int
 }
 
 // CompareSimilarLoadout classifies a candidate snapshot against a target snapshot ('high' vs 'base')
 // and computes Exotic armor match, Power weapon match, and non-zero ClassStat deltas (candidate - target).
 // Individual Legendary armor buckets are intentionally ignored.
-func CompareSimilarLoadout(target, candidate *api.CharacterSnapshot, tierLookup func(int64) int32) api.SimilarSnapshotItem {
-	var targetLoadout, candLoadout api.Loadout
+func CompareSimilarLoadout(target, candidate *domain.CharacterSnapshot, tierLookup func(int64) int32) SimilarSnapshot {
+	var targetLoadout, candLoadout domain.Loadout
 	if target != nil {
 		targetLoadout = target.Loadout
 	}
@@ -95,17 +101,17 @@ func CompareSimilarLoadout(target, candidate *api.CharacterSnapshot, tierLookup 
 	armorSetBonusMatch := armorSetBonusesMatch(target, candidate)
 	statDiffs := computeStatDiffs(target, candidate)
 
-	tier := api.SimilarityTierBase
+	tier := SimilarityBase
 	if exoticMatch {
-		tier = api.SimilarityTierHigh
+		tier = SimilarityHigh
 	}
 
-	var candVal api.CharacterSnapshot
+	var candVal domain.CharacterSnapshot
 	if candidate != nil {
 		candVal = *candidate
 	}
 
-	return api.SimilarSnapshotItem{
+	return SimilarSnapshot{
 		Snapshot:           candVal,
 		Tier:               tier,
 		ExoticArmorMatch:   exoticMatch,
@@ -115,12 +121,12 @@ func CompareSimilarLoadout(target, candidate *api.CharacterSnapshot, tierLookup 
 	}
 }
 
-func resolveInlineItemTierType(item api.ItemSnapshot) int32 {
-	if item.ItemProperties.BaseInfo.TierType != 0 {
-		return item.ItemProperties.BaseInfo.TierType
+func resolveInlineItemTierType(item domain.ItemSnapshot) int32 {
+	if item.Details.BaseInfo.TierType != 0 {
+		return item.Details.BaseInfo.TierType
 	}
-	tierName := strings.TrimSpace(item.ItemProperties.BaseInfo.TierTypeName)
-	displayTypeAndTier := strings.ToLower(strings.TrimSpace(item.ItemProperties.BaseInfo.ItemTypeAndTierDisplayName))
+	tierName := strings.TrimSpace(item.Details.BaseInfo.TierTypeName)
+	displayTypeAndTier := strings.ToLower(strings.TrimSpace(item.Details.BaseInfo.ItemTypeAndTierDisplayName))
 
 	if strings.EqualFold(tierName, "Exotic") || strings.HasPrefix(displayTypeAndTier, "exotic ") {
 		return exoticTierType
@@ -131,7 +137,7 @@ func resolveInlineItemTierType(item api.ItemSnapshot) int32 {
 	return 0
 }
 
-func findInlineExoticArmor(loadout api.Loadout) (string, api.ItemSnapshot, bool) {
+func findInlineExoticArmor(loadout domain.Loadout) (string, domain.ItemSnapshot, bool) {
 	for _, bucketKey := range inventory.ArmorBucketKeys() {
 		item, ok := loadout[bucketKey]
 		if !ok {
@@ -141,12 +147,12 @@ func findInlineExoticArmor(loadout api.Loadout) (string, api.ItemSnapshot, bool)
 			return bucketKey, item, true
 		}
 	}
-	return "", api.ItemSnapshot{}, false
+	return "", domain.ItemSnapshot{}, false
 }
 
-func collectMissingArmorTierHashes(target *api.CharacterSnapshot, candidates []api.CharacterSnapshot) []int64 {
+func collectMissingArmorTierHashes(target *domain.CharacterSnapshot, candidates []domain.CharacterSnapshot) []int64 {
 	var missing *set.OrderedSet[int64]
-	collectFromLoadout := func(loadout api.Loadout) {
+	collectFromLoadout := func(loadout domain.Loadout) {
 		if loadout == nil {
 			return
 		}
@@ -179,15 +185,15 @@ func collectMissingArmorTierHashes(target *api.CharacterSnapshot, candidates []a
 	return missing.ToSlice()
 }
 
-func findEquippedExoticArmor(loadout api.Loadout, tierLookup func(int64) int32) (string, api.ItemSnapshot, bool) {
+func findEquippedExoticArmor(loadout domain.Loadout, tierLookup func(int64) int32) (string, domain.ItemSnapshot, bool) {
 	if loadout == nil {
-		return "", api.ItemSnapshot{}, false
+		return "", domain.ItemSnapshot{}, false
 	}
 	if bucketKey, item, ok := findInlineExoticArmor(loadout); ok {
 		return bucketKey, item, true
 	}
 	if tierLookup == nil {
-		return "", api.ItemSnapshot{}, false
+		return "", domain.ItemSnapshot{}, false
 	}
 	for _, bucketKey := range inventory.ArmorBucketKeys() {
 		item, ok := loadout[bucketKey]
@@ -198,10 +204,10 @@ func findEquippedExoticArmor(loadout api.Loadout, tierLookup func(int64) int32) 
 			return bucketKey, item, true
 		}
 	}
-	return "", api.ItemSnapshot{}, false
+	return "", domain.ItemSnapshot{}, false
 }
 
-func exoticArmorMatches(target, candidate api.Loadout, tierLookup func(int64) int32) bool {
+func exoticArmorMatches(target, candidate domain.Loadout, tierLookup func(int64) int32) bool {
 	tBucket, tItem, tFound := findEquippedExoticArmor(target, tierLookup)
 	cBucket, cItem, cFound := findEquippedExoticArmor(candidate, tierLookup)
 
@@ -218,33 +224,21 @@ func exoticArmorMatches(target, candidate api.Loadout, tierLookup func(int64) in
 		if tItem.ItemHash != 0 && cItem.ItemHash != 0 && tItem.ItemHash != cItem.ItemHash {
 			return false
 		}
-		tInst := effectiveAPIItemInstanceID(tItem)
-		cInst := effectiveAPIItemInstanceID(cItem)
+		tInst := tItem.EffectiveInstanceID()
+		cInst := cItem.EffectiveInstanceID()
 		tHashStr := strconv.FormatInt(tItem.ItemHash, 10)
 		cHashStr := strconv.FormatInt(cItem.ItemHash, 10)
 
 		if tInst != "" && cInst != "" && tInst != tHashStr && cInst != cHashStr {
 			return tInst == cInst
 		}
-		return tItem.ItemHash == cItem.ItemHash && equalPerkHashes(tItem.ItemProperties.Perks, cItem.ItemProperties.Perks)
+		return tItem.ItemHash == cItem.ItemHash && equalPerkHashes(tItem.Details.Perks, cItem.Details.Perks)
 	}
 
 	return tItem.ItemHash != 0 && tItem.ItemHash == cItem.ItemHash
 }
 
-func effectiveAPIItemInstanceID(item api.ItemSnapshot) string {
-	return (domain.ItemSnapshot{
-		InstanceID: item.InstanceID,
-		ItemHash:   item.ItemHash,
-		Details: domain.ItemProperties{
-			BaseInfo: domain.BaseItemInfo{
-				InstanceID: item.ItemProperties.BaseInfo.InstanceId,
-			},
-		},
-	}).EffectiveInstanceID()
-}
-
-func equalPerkHashes(a, b []api.Perk) bool {
+func equalPerkHashes(a, b []domain.Perk) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -259,16 +253,16 @@ func equalPerkHashes(a, b []api.Perk) bool {
 	for i := range b {
 		bHashes[i] = b[i].Hash
 	}
-	slices.SortFunc(aHashes, cmp.Compare[int64])
-	slices.SortFunc(bHashes, cmp.Compare[int64])
+	slices.Sort(aHashes)
+	slices.Sort(bHashes)
 	return slices.Equal(aHashes, bHashes)
 }
 
-func powerWeaponMatches(target, candidate api.Loadout) bool {
+func powerWeaponMatches(target, candidate domain.Loadout) bool {
 	if target == nil && candidate == nil {
 		return true
 	}
-	var tPow, cPow api.ItemSnapshot
+	var tPow, cPow domain.ItemSnapshot
 	var tOK, cOK bool
 	if target != nil {
 		tPow, tOK = target[inventory.PowerKey]
@@ -283,8 +277,8 @@ func powerWeaponMatches(target, candidate api.Loadout) bool {
 		return false
 	}
 
-	tInst := effectiveAPIItemInstanceID(tPow)
-	cInst := effectiveAPIItemInstanceID(cPow)
+	tInst := tPow.EffectiveInstanceID()
+	cInst := cPow.EffectiveInstanceID()
 	tHashStr := strconv.FormatInt(tPow.ItemHash, 10)
 	cHashStr := strconv.FormatInt(cPow.ItemHash, 10)
 
@@ -294,31 +288,31 @@ func powerWeaponMatches(target, candidate api.Loadout) bool {
 	return tPow.ItemHash != 0 && tPow.ItemHash == cPow.ItemHash
 }
 
-func computeStatDiffs(target, candidate *api.CharacterSnapshot) *map[string]int {
+func computeStatDiffs(target, candidate *domain.CharacterSnapshot) map[string]int {
 	if target == nil && candidate == nil {
 		return nil
 	}
-	var tStats, cStats map[string]api.ClassStat
+	var tStats, cStats map[string]domain.ClassStat
 	if target != nil && target.Stats != nil {
-		tStats = *target.Stats
+		tStats = target.Stats
 	}
 	if candidate != nil && candidate.Stats != nil {
-		cStats = *candidate.Stats
+		cStats = candidate.Stats
 	}
 	if len(tStats) == 0 && len(cStats) == 0 {
 		return nil
 	}
 
-	keys := make(map[string]struct{}, len(tStats)+len(cStats))
+	keys := set.New[string]()
 	for k := range tStats {
-		keys[k] = struct{}{}
+		keys.Add(k)
 	}
 	for k := range cStats {
-		keys[k] = struct{}{}
+		keys.Add(k)
 	}
 
 	diffs := make(map[string]int)
-	for k := range keys {
+	for _, k := range keys.ToSlice() {
 		if k == powerStatHash {
 			continue
 		}
@@ -345,7 +339,7 @@ func computeStatDiffs(target, candidate *api.CharacterSnapshot) *map[string]int 
 	if len(diffs) == 0 {
 		return nil
 	}
-	return &diffs
+	return diffs
 }
 
 type unlockedSetPerkKey struct {
@@ -353,12 +347,12 @@ type unlockedSetPerkKey struct {
 	perkHash int64
 }
 
-func unlockedArmorSetPerks(snap *api.CharacterSnapshot) map[unlockedSetPerkKey]struct{} {
-	if snap == nil || snap.ArmorSetBonuses == nil || len(*snap.ArmorSetBonuses) == 0 {
+func unlockedArmorSetPerks(snap *domain.CharacterSnapshot) map[unlockedSetPerkKey]struct{} {
+	if snap == nil || len(snap.ArmorSetBonuses) == 0 {
 		return nil
 	}
 	unlocked := make(map[unlockedSetPerkKey]struct{})
-	for _, bonus := range *snap.ArmorSetBonuses {
+	for _, bonus := range snap.ArmorSetBonuses {
 		for _, perk := range bonus.ActivePerks {
 			unlocked[unlockedSetPerkKey{setHash: bonus.SetHash, perkHash: perk.Hash}] = struct{}{}
 		}
@@ -369,7 +363,7 @@ func unlockedArmorSetPerks(snap *api.CharacterSnapshot) map[unlockedSetPerkKey]s
 	return unlocked
 }
 
-func armorSetBonusesMatch(target, candidate *api.CharacterSnapshot) bool {
+func armorSetBonusesMatch(target, candidate *domain.CharacterSnapshot) bool {
 	tUnlocked := unlockedArmorSetPerks(target)
 	cUnlocked := unlockedArmorSetPerks(candidate)
 	if len(tUnlocked) != len(cUnlocked) {

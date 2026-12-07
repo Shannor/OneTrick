@@ -11,6 +11,7 @@ import (
 	coresnapshot "oneTrick/core/snapshot"
 	coretelemetry "oneTrick/core/telemetry"
 	coreuser "oneTrick/core/user"
+	"oneTrick/set"
 	"oneTrick/utils"
 	"strings"
 	"sync"
@@ -23,12 +24,13 @@ import (
 )
 
 const (
-	usersCollection          = "users"
-	userInBatchLimit         = 30
-	userOrInBatchLimit       = 15
-	userPrefixLimit          = 25
-	legacyUsersCacheTTL      = 5 * time.Minute
-	userPrefixHighEnd        = "\uf8ff"
+	usersCollection        = "users"
+	userInBatchLimit       = 30
+	userOrInBatchLimit     = 15
+	userLookupInBatchLimit = 10 // Three lookup fields share Firestore’s 30-disjunction limit.
+	userPrefixLimit        = 25
+	legacyUsersCacheTTL    = 5 * time.Minute
+	userPrefixHighEnd      = "\uf8ff"
 )
 
 type UserStore struct {
@@ -138,6 +140,47 @@ func (s *UserStore) GetUser(ctx context.Context, lookupID string) (domain.User, 
 		return fromUserDoc(raw, doc.Ref.ID), nil
 	}
 	return domain.User{}, domain.ErrUserNotFound
+}
+
+// FindByLookupIDs resolves each requested user or membership ID using the same
+// indexed fields as GetUser. Missing IDs are omitted from the result.
+func (s *UserStore) FindByLookupIDs(ctx context.Context, lookupIDs []string) (map[string]domain.User, error) {
+	ids := utils.UniqueTrimmedStrings(lookupIDs)
+	users := make(map[string]domain.User, len(ids))
+	if s.db == nil {
+		return users, nil
+	}
+
+	col := s.db.Collection(usersCollection)
+	var lookupErr error
+	for _, chunk := range utils.Chunk(ids, userLookupInBatchLimit) {
+		filter := firestore.OrFilter{Filters: []firestore.EntityFilter{
+			firestore.PropertyFilter{Path: "id", Operator: "in", Value: chunk},
+			firestore.PropertyFilter{Path: "memberId", Operator: "in", Value: chunk},
+			firestore.PropertyFilter{Path: "primaryMembershipId", Operator: "in", Value: chunk},
+		}}
+		docs, err := col.WhereEntity(filter).Documents(ctx).GetAll()
+		if err != nil {
+			return users, errors.Join(lookupErr, err)
+		}
+
+		requested := set.FromSlice(chunk)
+		for _, doc := range docs {
+			var raw userDoc
+			if err := doc.DataTo(&raw); err != nil {
+				lookupErr = errors.Join(lookupErr, fmt.Errorf("decode user %s: %w", doc.Ref.ID, err))
+				continue
+			}
+			user := fromUserDoc(raw, doc.Ref.ID)
+			for _, id := range [...]string{raw.ID, raw.MemberID, raw.PrimaryMembershipID} {
+				if _, found := users[id]; !found && requested.Contains(id) {
+					users[id] = user
+				}
+			}
+		}
+	}
+
+	return users, lookupErr
 }
 
 func (s *UserStore) GetByIDs(ctx context.Context, userIDs []string) ([]domain.User, error) {

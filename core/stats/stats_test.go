@@ -4,10 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"oneTrick/api"
 	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
 	"oneTrick/core/inventory"
-	"oneTrick/core/user"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -17,7 +16,7 @@ import (
 
 func TestSnapshotMetricsSorting(t *testing.T) {
 	now := time.Now()
-	snaps := []api.CharacterSnapshot{
+	snaps := []domain.CharacterSnapshot{
 		{
 			ID:        "snap-1",
 			CreatedAt: now.Add(-1 * time.Hour),
@@ -34,7 +33,7 @@ func TestSnapshotMetricsSorting(t *testing.T) {
 	}
 
 	// Test sort by matches_played desc
-	slices.SortFunc(snaps, func(a, b api.CharacterSnapshot) int {
+	slices.SortFunc(snaps, func(a, b domain.CharacterSnapshot) int {
 		ca, cb := counts[a.ID], counts[b.ID]
 		return cb - ca
 	})
@@ -44,7 +43,7 @@ func TestSnapshotMetricsSorting(t *testing.T) {
 	}
 
 	// Test sort by created_at desc
-	slices.SortFunc(snaps, func(a, b api.CharacterSnapshot) int {
+	slices.SortFunc(snaps, func(a, b domain.CharacterSnapshot) int {
 		return b.CreatedAt.Compare(a.CreatedAt)
 	})
 
@@ -53,57 +52,16 @@ func TestSnapshotMetricsSorting(t *testing.T) {
 	}
 }
 
-func TestPlayerStatsMapping(t *testing.T) {
-	ps := api.PlayerStats{
-		Kills: new(api.StatsValuePair{
-			DisplayValue: new("25"),
-			Value:        new(25.0),
-		}),
-		Deaths: new(api.StatsValuePair{
-			DisplayValue: new("10"),
-			Value:        new(10.0),
-		}),
-		Kd: new(api.StatsValuePair{
-			DisplayValue: new("2.50"),
-			Value:        new(2.50),
-		}),
-	}
-
-	if *ps.Kills.Value != 25.0 || *ps.Kd.Value != 2.50 {
-		t.Errorf("stats value mismatch: %+v", ps)
-	}
-}
-
-func TestStatsMatchesGameMode(t *testing.T) {
-	tests := []struct {
-		mode     string
-		activity string
-		gameMode api.GameMode
-		want     bool
-	}{
-		{"Clash Quickplay", "Competitive: Matchmade", api.GameModeCompetitive, true},
-		{"Clash Quickplay", "Competitive: Matchmade", api.GameModeQuickPlay, false},
-		{"Zone Control", "Competitive: Matchmade", api.GameModeCompetitive, true},
-		{"Zone Control", "Competitive: Matchmade", api.GameModeQuickPlay, false},
-		{"Iron Banner Control", "Control: Matchmade", api.GameModeIronBanner, true},
-		{"Iron Banner Control", "Control: Matchmade", api.GameModeQuickPlay, false},
-		{"Control Quickplay", "Control: Matchmade", api.GameModeQuickPlay, true},
-		{"Trials of Osiris", "Trials of Osiris: Matchmade", api.GameModeTrials, true},
-	}
-
-	for _, tt := range tests {
-		h := api.ActivityHistory{
-			Mode:     new(tt.mode),
-			Activity: tt.activity,
-		}
-		if got := MatchesGameMode(h, tt.gameMode); got != tt.want {
-			t.Errorf("MatchesGameMode((%q, %q), %q) = %v, want %v", tt.mode, tt.activity, tt.gameMode, got, tt.want)
-		}
+func TestBuildPlayerStats(t *testing.T) {
+	stats := buildPlayerStats(aggStatSummary{Kills: 25, Deaths: 10}, 1)
+	if stats.Kills != (domain.StatValuePair{Value: 25, DisplayValue: "25", Present: true}) ||
+		stats.KD != (domain.StatValuePair{Value: 2.5, DisplayValue: "2.50", Present: true}) {
+		t.Errorf("stats value mismatch: %+v", stats)
 	}
 }
 
 func TestFilterSnapshotsByGameModeAndMinGames(t *testing.T) {
-	allSnapshots := []api.CharacterSnapshot{
+	allSnapshots := []domain.CharacterSnapshot{
 		{ID: "snap-zero"},
 		{ID: "snap-three"},
 		{ID: "snap-six"},
@@ -115,37 +73,37 @@ func TestFilterSnapshotsByGameModeAndMinGames(t *testing.T) {
 	}
 
 	t.Run("gameMode set with minimumGames=0 excludes snapshots with 0 games", func(t *testing.T) {
-		filtered := filterSnapshotsByGameModeAndMinGames(allSnapshots, counts, new(api.GameModeCompetitive), 0)
+		filtered := filterSnapshotsByGameModeAndMinGames(allSnapshots, counts, gamemode.Competitive, 0)
 		if len(filtered) != 2 || filtered[0].ID != "snap-three" || filtered[1].ID != "snap-six" {
 			t.Errorf("expected [snap-three, snap-six], got %+v", filtered)
 		}
 	})
 
 	t.Run("gameMode set with minimumGames=5 excludes snapshots with <5 games", func(t *testing.T) {
-		filtered := filterSnapshotsByGameModeAndMinGames(allSnapshots, counts, new(api.GameModeCompetitive), 5)
+		filtered := filterSnapshotsByGameModeAndMinGames(allSnapshots, counts, gamemode.Competitive, 5)
 		if len(filtered) != 1 || filtered[0].ID != "snap-six" {
 			t.Errorf("expected [snap-six], got %+v", filtered)
 		}
 	})
 
 	t.Run("gameMode nil with minimumGames=0 includes snapshots with 0 games", func(t *testing.T) {
-		filtered := filterSnapshotsByGameModeAndMinGames(allSnapshots, counts, nil, 0)
+		filtered := filterSnapshotsByGameModeAndMinGames(allSnapshots, counts, "", 0)
 		if len(filtered) != 3 {
 			t.Errorf("expected all 3 snapshots, got %+v", filtered)
 		}
 	})
 
 	t.Run("gameMode allGameModes with minimumGames=0 includes snapshots with 0 games", func(t *testing.T) {
-		filtered := filterSnapshotsByGameModeAndMinGames(allSnapshots, counts, new(api.GameModeAll), 0)
+		filtered := filterSnapshotsByGameModeAndMinGames(allSnapshots, counts, gamemode.All, 0)
 		if len(filtered) != 3 {
 			t.Errorf("expected all 3 snapshots, got %+v", filtered)
 		}
 	})
 
 	t.Run("archived snapshots are always excluded", func(t *testing.T) {
-		withArchived := append(slices.Clone(allSnapshots), api.CharacterSnapshot{
+		withArchived := append(slices.Clone(allSnapshots), domain.CharacterSnapshot{
 			ID:           "snap-archived",
-			MergedIntoID: new("snap-six"),
+			MergedIntoID: "snap-six",
 		})
 		countsWithArchived := map[string]int{
 			"snap-zero":     0,
@@ -153,7 +111,7 @@ func TestFilterSnapshotsByGameModeAndMinGames(t *testing.T) {
 			"snap-six":      6,
 			"snap-archived": 20,
 		}
-		filtered := filterSnapshotsByGameModeAndMinGames(withArchived, countsWithArchived, nil, 0)
+		filtered := filterSnapshotsByGameModeAndMinGames(withArchived, countsWithArchived, "", 0)
 		if len(filtered) != 3 {
 			t.Errorf("expected archived snapshot excluded, got %+v", filtered)
 		}
@@ -188,34 +146,34 @@ func (m *mockManifestService) GetItemsByIDs(_ context.Context, ids []int64) (map
 	return out, nil
 }
 
-func makeBaseTestLoadout(kinID string, enID string, subclassHash int64, powerID string, powerHash int64) api.Loadout {
-	return api.Loadout{
+func makeBaseTestLoadout(kinID string, enID string, subclassHash int64, powerID string, powerHash int64) domain.Loadout {
+	return domain.Loadout{
 		inventory.KineticKey: {
 			InstanceID: kinID,
 			ItemHash:   1001,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: kinID, TierType: 6},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: kinID, TierType: 6},
 			},
 		},
 		inventory.EnergyKey: {
 			InstanceID: enID,
 			ItemHash:   2002,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: enID, TierType: 5},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: enID, TierType: 5},
 			},
 		},
 		inventory.SubClassKey: {
 			InstanceID: "sub-inst",
 			ItemHash:   subclassHash,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{Name: "Gunslinger"},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{Name: "Gunslinger"},
 			},
 		},
 		inventory.PowerKey: {
 			InstanceID: powerID,
 			ItemHash:   powerHash,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: powerID, TierType: 5},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: powerID, TierType: 5},
 			},
 		},
 	}
@@ -228,51 +186,51 @@ func TestCompareSimilarLoadoutTiersAndDiffs(t *testing.T) {
 
 	t.Run("matching Exotic Helmet marks high similarity and ignores Legendary armor swaps", func(t *testing.T) {
 		targetLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
-		targetLoadout[helmetKey] = api.ItemSnapshot{
+		targetLoadout[helmetKey] = domain.ItemSnapshot{
 			InstanceID: "helm-inst-a",
 			ItemHash:   999111, // St0mp-EE5 / Knucklehead
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{TierType: 6, TierTypeName: "Exotic"},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{TierType: 6, TierTypeName: "Exotic"},
 			},
 		}
-		targetLoadout[chestKey] = api.ItemSnapshot{
+		targetLoadout[chestKey] = domain.ItemSnapshot{
 			InstanceID: "chest-leg-a",
 			ItemHash:   555001,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{TierType: 5, TierTypeName: "Legendary"},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{TierType: 5, TierTypeName: "Legendary"},
 			},
 		}
 
 		candLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-2", 4002)
-		candLoadout[helmetKey] = api.ItemSnapshot{
+		candLoadout[helmetKey] = domain.ItemSnapshot{
 			InstanceID: "helm-inst-b", // Different copy of the same standard Exotic armor still matches by ItemHash!
 			ItemHash:   999111,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{TierType: 6, TierTypeName: "Exotic"},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{TierType: 6, TierTypeName: "Exotic"},
 			},
 		}
-		candLoadout[chestKey] = api.ItemSnapshot{
+		candLoadout[chestKey] = domain.ItemSnapshot{
 			InstanceID: "chest-leg-b", // Swapped Legendary chest piece ignored!
 			ItemHash:   555999,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{TierType: 5, TierTypeName: "Legendary"},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{TierType: 5, TierTypeName: "Legendary"},
 			},
 		}
 
-		target := &api.CharacterSnapshot{
+		target := &domain.CharacterSnapshot{
 			ID:      "target",
 			Loadout: targetLoadout,
-			Stats: &map[string]api.ClassStat{
+			Stats: map[string]domain.ClassStat{
 				"1943323491": {Name: "Recovery", Value: 90},
 				"392767087":  {Name: "Resilience", Value: 70},
 				"2996146975": {Name: "Mobility", Value: 100},
 				"1935470627": {Name: "Power", Value: 2000},
 			},
 		}
-		cand := &api.CharacterSnapshot{
+		cand := &domain.CharacterSnapshot{
 			ID:      "cand",
 			Loadout: candLoadout,
-			Stats: &map[string]api.ClassStat{
+			Stats: map[string]domain.ClassStat{
 				"1943323491": {Name: "Recovery", Value: 100},
 				"392767087":  {Name: "Resilience", Value: 60},
 				"2996146975": {Name: "Mobility", Value: 100},
@@ -281,7 +239,7 @@ func TestCompareSimilarLoadoutTiersAndDiffs(t *testing.T) {
 		}
 
 		res := CompareSimilarLoadout(target, cand, nil)
-		if res.Tier != api.SimilarityTierHigh || !res.ExoticArmorMatch {
+		if res.Tier != SimilarityHigh || !res.ExoticArmorMatch {
 			t.Fatalf("expected high tier & exoticArmorMatch=true, got %+v", res)
 		}
 		if res.PowerWeaponMatch {
@@ -290,7 +248,7 @@ func TestCompareSimilarLoadoutTiersAndDiffs(t *testing.T) {
 		if res.StatDiffs == nil {
 			t.Fatal("expected non-nil statDiffs")
 		}
-		diffs := *res.StatDiffs
+		diffs := res.StatDiffs
 		if len(diffs) != 2 || diffs["Recovery"] != 10 || diffs["Resilience"] != -10 {
 			t.Fatalf("expected {Recovery: 10, Resilience: -10} (omitting 0-delta Mobility and Power level), got %+v", diffs)
 		}
@@ -298,24 +256,24 @@ func TestCompareSimilarLoadoutTiersAndDiffs(t *testing.T) {
 
 	t.Run("swapped Exotic armor marks base similarity", func(t *testing.T) {
 		targetLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
-		targetLoadout[helmetKey] = api.ItemSnapshot{
+		targetLoadout[helmetKey] = domain.ItemSnapshot{
 			InstanceID: "helm-1",
 			ItemHash:   999111,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{TierType: 6},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{TierType: 6},
 			},
 		}
 		candLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
-		candLoadout[helmetKey] = api.ItemSnapshot{
+		candLoadout[helmetKey] = domain.ItemSnapshot{
 			InstanceID: "helm-2",
 			ItemHash:   999222,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{TierType: 6},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{TierType: 6},
 			},
 		}
 
-		res := CompareSimilarLoadout(&api.CharacterSnapshot{Loadout: targetLoadout}, &api.CharacterSnapshot{Loadout: candLoadout}, nil)
-		if res.Tier != api.SimilarityTierBase || res.ExoticArmorMatch {
+		res := CompareSimilarLoadout(&domain.CharacterSnapshot{Loadout: targetLoadout}, &domain.CharacterSnapshot{Loadout: candLoadout}, nil)
+		if res.Tier != SimilarityBase || res.ExoticArmorMatch {
 			t.Fatalf("expected base tier & exoticArmorMatch=false, got %+v", res)
 		}
 		if !res.PowerWeaponMatch {
@@ -330,8 +288,8 @@ func TestCompareSimilarLoadoutTiersAndDiffs(t *testing.T) {
 		targetLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
 		candLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
 
-		res := CompareSimilarLoadout(&api.CharacterSnapshot{Loadout: targetLoadout}, &api.CharacterSnapshot{Loadout: candLoadout}, nil)
-		if res.Tier != api.SimilarityTierHigh || !res.ExoticArmorMatch {
+		res := CompareSimilarLoadout(&domain.CharacterSnapshot{Loadout: targetLoadout}, &domain.CharacterSnapshot{Loadout: candLoadout}, nil)
+		if res.Tier != SimilarityHigh || !res.ExoticArmorMatch {
 			t.Fatalf("expected high tier when neither loadout has Exotic armor, got %+v", res)
 		}
 	})
@@ -341,75 +299,75 @@ func TestCompareSimilarLoadoutTiersAndDiffs(t *testing.T) {
 
 		targetLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
 		// server-tick style: top-level InstanceID == itemHash string, real ID on BaseInfo.InstanceId
-		targetLoadout[classKey] = api.ItemSnapshot{
+		targetLoadout[classKey] = domain.ItemSnapshot{
 			InstanceID: strconv.FormatInt(relativismHash, 10),
 			ItemHash:   relativismHash,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: "6917530110359965980", TierType: 6},
-				Perks:    []api.Perk{{Hash: 101}, {Hash: 202}},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: "6917530110359965980", TierType: 6},
+				Perks:    []domain.Perk{{Hash: 101}, {Hash: 202}},
 			},
 		}
 
 		diffRollLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
-		diffRollLoadout[classKey] = api.ItemSnapshot{
+		diffRollLoadout[classKey] = domain.ItemSnapshot{
 			InstanceID: strconv.FormatInt(relativismHash, 10),
 			ItemHash:   relativismHash,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: "6917530999999999999", TierType: 6},
-				Perks:    []api.Perk{{Hash: 101}, {Hash: 303}},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: "6917530999999999999", TierType: 6},
+				Perks:    []domain.Perk{{Hash: 101}, {Hash: 303}},
 			},
 		}
 
 		sameRollBackendLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
-		sameRollBackendLoadout[classKey] = api.ItemSnapshot{
+		sameRollBackendLoadout[classKey] = domain.ItemSnapshot{
 			InstanceID: "6917530110359965980",
 			ItemHash:   relativismHash,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{InstanceId: "6917530110359965980", TierType: 6},
-				Perks:    []api.Perk{{Hash: 202}, {Hash: 101}},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{InstanceID: "6917530110359965980", TierType: 6},
+				Perks:    []domain.Perk{{Hash: 202}, {Hash: 101}},
 			},
 		}
 
-		resDiff := CompareSimilarLoadout(&api.CharacterSnapshot{Loadout: targetLoadout}, &api.CharacterSnapshot{Loadout: diffRollLoadout}, nil)
-		if resDiff.Tier != api.SimilarityTierBase || resDiff.ExoticArmorMatch {
+		resDiff := CompareSimilarLoadout(&domain.CharacterSnapshot{Loadout: targetLoadout}, &domain.CharacterSnapshot{Loadout: diffRollLoadout}, nil)
+		if resDiff.Tier != SimilarityBase || resDiff.ExoticArmorMatch {
 			t.Fatalf("expected different Relativism rolls to be base similarity, got %+v", resDiff)
 		}
 
-		resSame := CompareSimilarLoadout(&api.CharacterSnapshot{Loadout: targetLoadout}, &api.CharacterSnapshot{Loadout: sameRollBackendLoadout}, nil)
-		if resSame.Tier != api.SimilarityTierHigh || !resSame.ExoticArmorMatch {
+		resSame := CompareSimilarLoadout(&domain.CharacterSnapshot{Loadout: targetLoadout}, &domain.CharacterSnapshot{Loadout: sameRollBackendLoadout}, nil)
+		if resSame.Tier != SimilarityHigh || !resSame.ExoticArmorMatch {
 			t.Fatalf("expected identical Relativism roll across server-tick/backend to be high similarity, got %+v", resSame)
 		}
 
 		// Fallback to sorted perk hashes when InstanceID is missing
 		noInstA := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
-		noInstA[classKey] = api.ItemSnapshot{
+		noInstA[classKey] = domain.ItemSnapshot{
 			ItemHash: relativismHash,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{TierType: 6},
-				Perks:    []api.Perk{{Hash: 202}, {Hash: 101}},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{TierType: 6},
+				Perks:    []domain.Perk{{Hash: 202}, {Hash: 101}},
 			},
 		}
 		noInstB := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
-		noInstB[classKey] = api.ItemSnapshot{
+		noInstB[classKey] = domain.ItemSnapshot{
 			ItemHash: relativismHash,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{TierType: 6},
-				Perks:    []api.Perk{{Hash: 101}, {Hash: 999}},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{TierType: 6},
+				Perks:    []domain.Perk{{Hash: 101}, {Hash: 999}},
 			},
 		}
-		if r := CompareSimilarLoadout(&api.CharacterSnapshot{Loadout: noInstA}, &api.CharacterSnapshot{Loadout: noInstB}, nil); r.Tier != api.SimilarityTierBase {
+		if r := CompareSimilarLoadout(&domain.CharacterSnapshot{Loadout: noInstA}, &domain.CharacterSnapshot{Loadout: noInstB}, nil); r.Tier != SimilarityBase {
 			t.Fatalf("expected perk-hash fallback to mark differing rolls as base, got %+v", r)
 		}
 	})
 
 	t.Run("legacy tierType == 0 falls back to tierLookup", func(t *testing.T) {
 		targetLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
-		targetLoadout[helmetKey] = api.ItemSnapshot{
+		targetLoadout[helmetKey] = domain.ItemSnapshot{
 			InstanceID: "legacy-helm-1",
 			ItemHash:   777001, // TierType omitted (0)
 		}
 		candLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
-		candLoadout[helmetKey] = api.ItemSnapshot{
+		candLoadout[helmetKey] = domain.ItemSnapshot{
 			InstanceID: "legacy-helm-2",
 			ItemHash:   777002, // Different Exotic helmet, TierType omitted (0)
 		}
@@ -421,8 +379,8 @@ func TestCompareSimilarLoadoutTiersAndDiffs(t *testing.T) {
 			return 5
 		}
 
-		res := CompareSimilarLoadout(&api.CharacterSnapshot{Loadout: targetLoadout}, &api.CharacterSnapshot{Loadout: candLoadout}, lookup)
-		if res.Tier != api.SimilarityTierBase || res.ExoticArmorMatch {
+		res := CompareSimilarLoadout(&domain.CharacterSnapshot{Loadout: targetLoadout}, &domain.CharacterSnapshot{Loadout: candLoadout}, lookup)
+		if res.Tier != SimilarityBase || res.ExoticArmorMatch {
 			t.Fatalf("expected legacy tierType==0 Exotic mismatch to resolve to base via tierLookup, got %+v", res)
 		}
 	})
@@ -430,152 +388,148 @@ func TestCompareSimilarLoadoutTiersAndDiffs(t *testing.T) {
 
 func TestCompareSimilarLoadoutArmorSetBonuses(t *testing.T) {
 	helmetKey := inventory.HelmetArmorKey
-	makeSnap := func(exoticHelmHash int64, bonuses []api.ArmorSetBonus) *api.CharacterSnapshot {
+	makeSnap := func(exoticHelmHash int64, bonuses []domain.ArmorSetBonus) *domain.CharacterSnapshot {
 		lo := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
 		if exoticHelmHash != 0 {
-			lo[helmetKey] = api.ItemSnapshot{
+			lo[helmetKey] = domain.ItemSnapshot{
 				InstanceID: "helm",
 				ItemHash:   exoticHelmHash,
-				ItemProperties: api.ItemProperties{
-					BaseInfo: api.BaseItemInfo{TierType: 6},
+				Details: domain.ItemProperties{
+					BaseInfo: domain.BaseItemInfo{TierType: 6},
 				},
 			}
 		}
-		var bonusesPtr *[]api.ArmorSetBonus
-		if bonuses != nil {
-			bonusesPtr = &bonuses
-		}
-		return &api.CharacterSnapshot{
+		return &domain.CharacterSnapshot{
 			Loadout:         lo,
-			ArmorSetBonuses: bonusesPtr,
+			ArmorSetBonuses: bonuses,
 		}
 	}
 
-	setA2pc := api.ArmorSetBonus{
+	setA2pc := domain.ArmorSetBonus{
 		SetHash:     1000,
 		SetName:     "Set A",
 		ActiveCount: 2,
-		ActivePerks: []api.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 1002, Name: "A 2pc"}},
+		ActivePerks: []domain.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 1002, Name: "A 2pc"}},
 	}
-	setA3pc := api.ArmorSetBonus{
+	setA3pc := domain.ArmorSetBonus{
 		SetHash:     1000,
 		SetName:     "Set A",
 		ActiveCount: 3,
-		ActivePerks: []api.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 1002, Name: "A 2pc"}},
+		ActivePerks: []domain.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 1002, Name: "A 2pc"}},
 	}
-	setA4pc := api.ArmorSetBonus{
+	setA4pc := domain.ArmorSetBonus{
 		SetHash:     1000,
 		SetName:     "Set A",
 		ActiveCount: 4,
-		ActivePerks: []api.ArmorSetBonusPerk{
+		ActivePerks: []domain.ArmorSetBonusPerk{
 			{RequiredSetCount: 2, Hash: 1002, Name: "A 2pc"},
 			{RequiredSetCount: 4, Hash: 1004, Name: "A 4pc"},
 		},
 	}
-	setA5pc := api.ArmorSetBonus{
+	setA5pc := domain.ArmorSetBonus{
 		SetHash:     1000,
 		SetName:     "Set A",
 		ActiveCount: 5,
-		ActivePerks: []api.ArmorSetBonusPerk{
+		ActivePerks: []domain.ArmorSetBonusPerk{
 			{RequiredSetCount: 2, Hash: 1002, Name: "A 2pc"},
 			{RequiredSetCount: 4, Hash: 1004, Name: "A 4pc"},
 		},
 	}
-	setB2pc := api.ArmorSetBonus{
+	setB2pc := domain.ArmorSetBonus{
 		SetHash:     2000,
 		SetName:     "Set B",
 		ActiveCount: 2,
-		ActivePerks: []api.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 2002, Name: "B 2pc"}},
+		ActivePerks: []domain.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 2002, Name: "B 2pc"}},
 	}
-	setB3pc := api.ArmorSetBonus{
+	setB3pc := domain.ArmorSetBonus{
 		SetHash:     2000,
 		SetName:     "Set B",
 		ActiveCount: 3,
-		ActivePerks: []api.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 2002, Name: "B 2pc"}},
+		ActivePerks: []domain.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 2002, Name: "B 2pc"}},
 	}
-	setC2pc := api.ArmorSetBonus{
+	setC2pc := domain.ArmorSetBonus{
 		SetHash:     3000,
 		SetName:     "Set C",
 		ActiveCount: 2,
-		ActivePerks: []api.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 3002, Name: "C 2pc"}},
+		ActivePerks: []domain.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 3002, Name: "C 2pc"}},
 	}
 
 	tests := []struct {
 		name      string
-		target    *api.CharacterSnapshot
-		candidate *api.CharacterSnapshot
+		target    *domain.CharacterSnapshot
+		candidate *domain.CharacterSnapshot
 		wantMatch bool
-		wantTier  api.SimilarityTier
+		wantTier  SimilarityTier
 	}{
 		{
 			name:      "none vs none matches",
 			target:    makeSnap(555, nil),
 			candidate: makeSnap(555, nil),
 			wantMatch: true,
-			wantTier:  api.SimilarityTierHigh,
+			wantTier:  SimilarityHigh,
 		},
 		{
 			name:      "none vs empty slice matches",
 			target:    makeSnap(555, nil),
-			candidate: makeSnap(555, []api.ArmorSetBonus{}),
+			candidate: makeSnap(555, []domain.ArmorSetBonus{}),
 			wantMatch: true,
-			wantTier:  api.SimilarityTierHigh,
+			wantTier:  SimilarityHigh,
 		},
 		{
 			name:      "2pc vs 3pc same set matches",
-			target:    makeSnap(555, []api.ArmorSetBonus{setA2pc}),
-			candidate: makeSnap(555, []api.ArmorSetBonus{setA3pc}),
+			target:    makeSnap(555, []domain.ArmorSetBonus{setA2pc}),
+			candidate: makeSnap(555, []domain.ArmorSetBonus{setA3pc}),
 			wantMatch: true,
-			wantTier:  api.SimilarityTierHigh,
+			wantTier:  SimilarityHigh,
 		},
 		{
 			name:      "4pc vs 5pc same set matches",
-			target:    makeSnap(555, []api.ArmorSetBonus{setA4pc}),
-			candidate: makeSnap(555, []api.ArmorSetBonus{setA5pc}),
+			target:    makeSnap(555, []domain.ArmorSetBonus{setA4pc}),
+			candidate: makeSnap(555, []domain.ArmorSetBonus{setA5pc}),
 			wantMatch: true,
-			wantTier:  api.SimilarityTierHigh,
+			wantTier:  SimilarityHigh,
 		},
 		{
 			name:      "2pc vs 4pc same set differs without altering SimilarityTier",
-			target:    makeSnap(555, []api.ArmorSetBonus{setA2pc}),
-			candidate: makeSnap(555, []api.ArmorSetBonus{setA4pc}),
+			target:    makeSnap(555, []domain.ArmorSetBonus{setA2pc}),
+			candidate: makeSnap(555, []domain.ArmorSetBonus{setA4pc}),
 			wantMatch: false,
-			wantTier:  api.SimilarityTierHigh,
+			wantTier:  SimilarityHigh,
 		},
 		{
 			name:      "dual 2pc Set A + 2pc Set B matches 3pc Set B + 2pc Set A regardless of slice order",
-			target:    makeSnap(555, []api.ArmorSetBonus{setA2pc, setB2pc}),
-			candidate: makeSnap(555, []api.ArmorSetBonus{setB3pc, setA2pc}),
+			target:    makeSnap(555, []domain.ArmorSetBonus{setA2pc, setB2pc}),
+			candidate: makeSnap(555, []domain.ArmorSetBonus{setB3pc, setA2pc}),
 			wantMatch: true,
-			wantTier:  api.SimilarityTierHigh,
+			wantTier:  SimilarityHigh,
 		},
 		{
 			name:      "dual 2pc Set A + 2pc Set B differs from single 2pc Set A",
-			target:    makeSnap(555, []api.ArmorSetBonus{setA2pc, setB2pc}),
-			candidate: makeSnap(555, []api.ArmorSetBonus{setA2pc}),
+			target:    makeSnap(555, []domain.ArmorSetBonus{setA2pc, setB2pc}),
+			candidate: makeSnap(555, []domain.ArmorSetBonus{setA2pc}),
 			wantMatch: false,
-			wantTier:  api.SimilarityTierHigh,
+			wantTier:  SimilarityHigh,
 		},
 		{
 			name:      "dual 2pc Set A + 2pc Set B differs from 2pc Set A + 2pc Set C",
-			target:    makeSnap(555, []api.ArmorSetBonus{setA2pc, setB2pc}),
-			candidate: makeSnap(555, []api.ArmorSetBonus{setA2pc, setC2pc}),
+			target:    makeSnap(555, []domain.ArmorSetBonus{setA2pc, setB2pc}),
+			candidate: makeSnap(555, []domain.ArmorSetBonus{setA2pc, setC2pc}),
 			wantMatch: false,
-			wantTier:  api.SimilarityTierHigh,
+			wantTier:  SimilarityHigh,
 		},
 		{
 			name:      "dual 2pc Set A + 2pc Set B differs from 4pc Set A",
-			target:    makeSnap(555, []api.ArmorSetBonus{setA2pc, setB2pc}),
-			candidate: makeSnap(555, []api.ArmorSetBonus{setA4pc}),
+			target:    makeSnap(555, []domain.ArmorSetBonus{setA2pc, setB2pc}),
+			candidate: makeSnap(555, []domain.ArmorSetBonus{setA4pc}),
 			wantMatch: false,
-			wantTier:  api.SimilarityTierHigh,
+			wantTier:  SimilarityHigh,
 		},
 		{
 			name:      "matching set bonuses do not upgrade base tier when Exotic armor differs",
-			target:    makeSnap(555, []api.ArmorSetBonus{setA2pc, setB2pc}),
-			candidate: makeSnap(666, []api.ArmorSetBonus{setA2pc, setB2pc}),
+			target:    makeSnap(555, []domain.ArmorSetBonus{setA2pc, setB2pc}),
+			candidate: makeSnap(666, []domain.ArmorSetBonus{setA2pc, setB2pc}),
 			wantMatch: true,
-			wantTier:  api.SimilarityTierBase,
+			wantTier:  SimilarityBase,
 		},
 	}
 
@@ -593,15 +547,15 @@ func TestCompareSimilarLoadoutArmorSetBonuses(t *testing.T) {
 }
 
 func TestComputeSimilarCountsSkipsArchivedAndIncomplete(t *testing.T) {
-	snaps := []api.CharacterSnapshot{
+	snaps := []domain.CharacterSnapshot{
 		{ID: "a", Loadout: makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)},
 		{ID: "b", Loadout: makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-2", 4002)},
-		{ID: "archived", MergedIntoID: new("a"), Loadout: makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-3", 4003)},
+		{ID: "archived", MergedIntoID: "a", Loadout: makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-3", 4003)},
 		{ID: "empty-kin", Loadout: makeBaseTestLoadout("", "en-1", 3003, "pow-1", 4001)},
 		{ID: "empty-kin-2", Loadout: makeBaseTestLoadout("", "en-1", 3003, "pow-1", 4001)},
 	}
 
-	simCounts := ComputeSimilarCounts(snaps)
+	simCounts := ComputeDomainSimilarCounts(snaps)
 	if simCounts["a"] != 1 || simCounts["b"] != 1 {
 		t.Fatalf("expected simCounts[a]=1 and simCounts[b]=1 (excluding archived), got %+v", simCounts)
 	}
@@ -638,14 +592,14 @@ func (f *fakeStatsStore) ListCharacterMatchStats(ctx context.Context, characterI
 }
 
 type fakeSnapshotService struct {
-	byID       map[string]*api.CharacterSnapshot
-	all        []api.CharacterSnapshot
-	recent     []api.CharacterSnapshot
-	getErr     error
-	getAllErr  error
-	recentErr  error
-	getByIDsFn   func(ctx context.Context, ids []string) ([]api.CharacterSnapshot, error)
-	getAllFn     func(ctx context.Context, userID, characterID string, count, offset int) ([]api.CharacterSnapshot, error)
+	byID         map[string]*domain.CharacterSnapshot
+	all          []domain.CharacterSnapshot
+	recent       []domain.CharacterSnapshot
+	getErr       error
+	getAllErr    error
+	recentErr    error
+	getByIDsFn   func(ctx context.Context, ids []string) ([]domain.CharacterSnapshot, error)
+	getAllFn     func(ctx context.Context, userID, characterID string, count, offset int) ([]domain.CharacterSnapshot, error)
 	getHits      atomic.Int32
 	getByIDsHits atomic.Int32
 	getAllHits   atomic.Int32
@@ -657,14 +611,14 @@ func (f *fakeSnapshotService) Get(_ context.Context, snapshotID string) (domain.
 		return domain.CharacterSnapshot{}, f.getErr
 	}
 	if s, ok := f.byID[snapshotID]; ok && s != nil {
-		return fromAPICharacterSnapshot(*s), nil
+		return *s, nil
 	}
 	return domain.CharacterSnapshot{}, domain.ErrSnapshotNotFound
 }
 
 func (f *fakeSnapshotService) ListByCharacter(ctx context.Context, userID, characterID string) ([]domain.CharacterSnapshot, error) {
 	f.getAllHits.Add(1)
-	var snaps []api.CharacterSnapshot
+	var snaps []domain.CharacterSnapshot
 	if f.getAllFn != nil {
 		var err error
 		snaps, err = f.getAllFn(ctx, userID, characterID, 0, 0)
@@ -677,30 +631,18 @@ func (f *fakeSnapshotService) ListByCharacter(ctx context.Context, userID, chara
 		}
 		snaps = f.all
 	}
-	out := make([]domain.CharacterSnapshot, len(snaps))
-	for i, s := range snaps {
-		out[i] = fromAPICharacterSnapshot(s)
-	}
-	return out, nil
+	return slices.Clone(snaps), nil
 }
 
 func (f *fakeSnapshotService) GetByIDs(ctx context.Context, ids []string) ([]domain.CharacterSnapshot, error) {
 	f.getByIDsHits.Add(1)
 	if f.getByIDsFn != nil {
-		snaps, err := f.getByIDsFn(ctx, ids)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]domain.CharacterSnapshot, len(snaps))
-		for i, s := range snaps {
-			out[i] = fromAPICharacterSnapshot(s)
-		}
-		return out, nil
+		return f.getByIDsFn(ctx, ids)
 	}
 	out := make([]domain.CharacterSnapshot, 0, len(ids))
 	for _, id := range ids {
 		if s, ok := f.byID[id]; ok && s != nil {
-			out = append(out, fromAPICharacterSnapshot(*s))
+			out = append(out, *s)
 		}
 	}
 	return out, nil
@@ -714,16 +656,33 @@ func (f *fakeSnapshotService) ListRecent(_ context.Context, limit int) ([]domain
 	if limit > 0 && limit < len(src) {
 		src = src[:limit]
 	}
-	out := make([]domain.CharacterSnapshot, len(src))
-	for i, s := range src {
-		out[i] = fromAPICharacterSnapshot(s)
+	return slices.Clone(src), nil
+}
+
+func TestGetAggregatesForSnapshot(t *testing.T) {
+	snapshots := &fakeSnapshotService{
+		byID: map[string]*domain.CharacterSnapshot{
+			"snapshot-id": {ID: "snapshot-id"},
+		},
 	}
-	return out, nil
+	aggregates := &fakeAggregateReader{aggs: []domain.Aggregate{{ID: "aggregate-id"}}}
+	service := NewService(nil, aggregates, snapshots, nil, nil)
+
+	_, err := service.GetAggregatesForSnapshot(t.Context(), "missing", gamemode.Trials)
+	if !errors.Is(err, domain.ErrSnapshotNotFound) || aggregates.snapshotID != "" {
+		t.Fatalf("expected missing snapshot error before aggregate lookup, got %v", err)
+	}
+
+	results, err := service.GetAggregatesForSnapshot(t.Context(), "snapshot-id", gamemode.Trials)
+	if err != nil || len(results) != 1 || results[0].ID != "aggregate-id" ||
+		aggregates.snapshotID != "snapshot-id" || aggregates.gameMode != gamemode.Trials {
+		t.Fatalf("expected the snapshot's Trials aggregates, got %v, err=%v", results, err)
+	}
 }
 
 func TestGetBestPerformingLoadoutsEmpty(t *testing.T) {
 	s := NewService(&fakeStatsStore{}, nil, nil, nil, nil)
-	loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", nil, 3, 10)
+	loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", "", 3, 10)
 	if err != nil {
 		t.Fatalf("expected nil error when no loadouts found, got %v", err)
 	}
@@ -734,7 +693,7 @@ func TestGetBestPerformingLoadoutsEmpty(t *testing.T) {
 
 func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 	t.Run("filters min games, archived, deleted snapshots, and backfills to limit without orphaned map keys", func(t *testing.T) {
-		mode := api.GameModeTrials
+		mode := gamemode.Trials
 		store := &fakeStatsStore{
 			matches: []CharacterMatchStat{
 				// snap-archived: 2 games, 100 KD -> ranked #1, archived
@@ -759,21 +718,21 @@ func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 			},
 		}
 		snaps := &fakeSnapshotService{
-			byID: map[string]*api.CharacterSnapshot{
+			byID: map[string]*domain.CharacterSnapshot{
 				"snap-top":          {ID: "snap-top", Name: "Top"},
 				"snap-zero-partial": {ID: "snap-zero-partial", Name: "Partial"},
 				"snap-third-active": {ID: "snap-third-active", Name: "Third"},
-				"snap-archived":     {ID: "snap-archived", Name: "Archived", MergedIntoID: new("snap-top")},
+				"snap-archived":     {ID: "snap-archived", Name: "Archived", MergedIntoID: "snap-top"},
 				"snap-below-min":    {ID: "snap-below-min", Name: "BelowMin"},
 			},
 		}
 		s := NewService(store, nil, snaps, nil, nil)
 
-		loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", &mode, 2, 2)
+		loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", mode, 2, 2)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if store.capturedCharID != "char-1" || store.capturedGameMode != string(api.GameModeTrials) {
+		if store.capturedCharID != "char-1" || store.capturedGameMode != string(gamemode.Trials) {
 			t.Fatalf("expected store called with char-1 and trials mode, got char=%q mode=%q", store.capturedCharID, store.capturedGameMode)
 		}
 		if len(loadouts) != 2 || loadouts[0].ID != "snap-top" || loadouts[1].ID != "snap-zero-partial" {
@@ -790,23 +749,23 @@ func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 				t.Fatalf("expected %s excluded from counts", excluded)
 			}
 		}
-		if counts["snap-top"] != 2 || *perfStats["snap-top"].Kd.Value != 3.0 || *perfStats["snap-top"].Standing.Value != 0.5 {
+		if counts["snap-top"] != 2 || perfStats["snap-top"].KD.Value != 3.0 || perfStats["snap-top"].Standing.Value != 0.5 {
 			t.Fatalf("unexpected snap-top stats: count=%d stats=%+v", counts["snap-top"], perfStats["snap-top"])
 		}
-		if counts["snap-zero-partial"] != 2 || *perfStats["snap-zero-partial"].Kd.Value != 2.0 || *perfStats["snap-zero-partial"].Standing.Value != 0.0 {
+		if counts["snap-zero-partial"] != 2 || perfStats["snap-zero-partial"].KD.Value != 2.0 || perfStats["snap-zero-partial"].Standing.Value != 0.0 {
 			t.Fatalf("unexpected snap-zero-partial stats: count=%d stats=%+v", counts["snap-zero-partial"], perfStats["snap-zero-partial"])
 		}
 	})
 
 	t.Run("walks multiple GetByIDs batches when more than 10 leading candidates are archived or deleted", func(t *testing.T) {
 		matches := make([]CharacterMatchStat, 0, 14)
-		byID := make(map[string]*api.CharacterSnapshot, 14)
+		byID := make(map[string]*domain.CharacterSnapshot, 14)
 
 		for i := 0; i < 11; i++ {
 			id := fmt.Sprintf("snap-skip-%02d", i)
 			matches = append(matches, CharacterMatchStat{SnapshotID: id, Kills: 100 - i, Deaths: 1, Won: true})
 			if i%2 == 0 {
-				byID[id] = &api.CharacterSnapshot{ID: id, MergedIntoID: new("snap-active-1")}
+				byID[id] = &domain.CharacterSnapshot{ID: id, MergedIntoID: "snap-active-1"}
 			}
 		}
 		matches = append(matches,
@@ -814,16 +773,16 @@ func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 			CharacterMatchStat{SnapshotID: "snap-active-2", Kills: 8, Deaths: 2, Won: false},
 			CharacterMatchStat{SnapshotID: "snap-active-3", Kills: 6, Deaths: 2, Won: false},
 		)
-		byID["snap-active-1"] = &api.CharacterSnapshot{ID: "snap-active-1", Name: "Active 1"}
-		byID["snap-active-2"] = &api.CharacterSnapshot{ID: "snap-active-2", Name: "Active 2"}
-		byID["snap-active-3"] = &api.CharacterSnapshot{ID: "snap-active-3", Name: "Active 3"}
+		byID["snap-active-1"] = &domain.CharacterSnapshot{ID: "snap-active-1", Name: "Active 1"}
+		byID["snap-active-2"] = &domain.CharacterSnapshot{ID: "snap-active-2", Name: "Active 2"}
+		byID["snap-active-3"] = &domain.CharacterSnapshot{ID: "snap-active-3", Name: "Active 3"}
 
 		var batchCalls int
 		snaps := &fakeSnapshotService{
 			byID: byID,
-			getByIDsFn: func(_ context.Context, ids []string) ([]api.CharacterSnapshot, error) {
+			getByIDsFn: func(_ context.Context, ids []string) ([]domain.CharacterSnapshot, error) {
 				batchCalls++
-				out := make([]api.CharacterSnapshot, 0, len(ids))
+				out := make([]domain.CharacterSnapshot, 0, len(ids))
 				for i := len(ids) - 1; i >= 0; i-- {
 					if s, ok := byID[ids[i]]; ok {
 						out = append(out, *s)
@@ -835,7 +794,7 @@ func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 		store := &fakeStatsStore{matches: matches}
 		s := NewService(store, nil, snaps, nil, nil)
 
-		loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", new(api.GameModeAll), 2, 1)
+		loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", gamemode.All, 2, 1)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -856,7 +815,7 @@ func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 
 func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 	now := time.Now().UTC()
-	baseSnaps := []api.CharacterSnapshot{
+	baseSnaps := []domain.CharacterSnapshot{
 		{ID: "snap-1", CharacterID: "char-1", CreatedAt: now.Add(-time.Hour), Loadout: makeBaseTestLoadout("k1", "e1", 1, "p1", 10)},
 		{ID: "snap-2", CharacterID: "char-1", CreatedAt: now, Loadout: makeBaseTestLoadout("k2", "e2", 1, "p2", 10)},
 	}
@@ -866,7 +825,7 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 		storeStarted := make(chan struct{})
 
 		snaps := &fakeSnapshotService{
-			getAllFn: func(ctx context.Context, _, _ string, _, _ int) ([]api.CharacterSnapshot, error) {
+			getAllFn: func(ctx context.Context, _, _ string, _, _ int) ([]domain.CharacterSnapshot, error) {
 				close(snapStarted)
 				select {
 				case <-storeStarted:
@@ -892,31 +851,31 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 		}
 
 		svc := NewService(store, nil, snaps, nil, nil)
-		items, statsMap, countsMap, _, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", nil, 0, "kd_ratio", true, 10, 0)
+		items, statsMap, countsMap, _, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", "", 0, "kd_ratio", true, 10, 0)
 		if err != nil {
 			t.Fatalf("GetSnapshotsWithMetrics failed: %v", err)
 		}
 		if len(items) != 2 || items[0].ID != "snap-1" || items[1].ID != "snap-2" {
 			t.Fatalf("expected [snap-1, snap-2] sorted by kd_ratio, got %+v", items)
 		}
-		if statsMap == nil || countsMap == nil || (*countsMap)["snap-1"] != 1 || *(*statsMap)["snap-1"].Kd.Value != 4.0 {
+		if statsMap == nil || countsMap == nil || countsMap["snap-1"] != 1 || statsMap["snap-1"].KD.Value != 4.0 {
 			t.Fatalf("unexpected stats/counts: stats=%+v counts=%+v", statsMap, countsMap)
 		}
 	})
 
 	t.Run("fast path skips statsStore and excludes archived snapshots when needsAggs is false and sortBy is created_at", func(t *testing.T) {
 		store := &fakeStatsStore{}
-		withArchived := append(slices.Clone(baseSnaps), api.CharacterSnapshot{
+		withArchived := append(slices.Clone(baseSnaps), domain.CharacterSnapshot{
 			ID:           "snap-archived",
 			CharacterID:  "char-1",
 			CreatedAt:    now.Add(time.Minute),
-			MergedIntoID: new("snap-1"),
+			MergedIntoID: "snap-1",
 			Loadout:      makeBaseTestLoadout("k1", "e1", 1, "p3", 10),
 		})
 		snaps := &fakeSnapshotService{all: withArchived}
 		svc := NewService(store, nil, snaps, nil, nil)
 
-		items, statsMap, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", nil, 0, "created_at", false, 10, 0)
+		items, statsMap, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", "", 0, "created_at", false, 10, 0)
 		if err != nil {
 			t.Fatalf("fast-path GetSnapshotsWithMetrics failed: %v", err)
 		}
@@ -926,7 +885,7 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 		if len(items) != 2 || items[0].ID != "snap-2" || items[1].ID != "snap-1" || statsMap != nil || countsMap != nil {
 			t.Fatalf("unexpected fast-path response: items=%+v stats=%v counts=%v", items, statsMap, countsMap)
 		}
-		if simCounts == nil || len(*simCounts) != 0 {
+		if simCounts == nil || len(simCounts) != 0 {
 			t.Fatalf("expected empty similarCounts when only archived peer matches, got %+v", simCounts)
 		}
 	})
@@ -934,7 +893,7 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 	t.Run("cancels peer goroutine and returns error when statsStore fails", func(t *testing.T) {
 		wantErr := errors.New("projected query failed")
 		snaps := &fakeSnapshotService{
-			getAllFn: func(ctx context.Context, _, _ string, _, _ int) ([]api.CharacterSnapshot, error) {
+			getAllFn: func(ctx context.Context, _, _ string, _, _ int) ([]domain.CharacterSnapshot, error) {
 				<-ctx.Done()
 				return nil, ctx.Err()
 			},
@@ -942,7 +901,7 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 		store := &fakeStatsStore{err: wantErr}
 		svc := NewService(store, nil, snaps, nil, nil)
 
-		_, _, _, _, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", nil, 0, "kd_ratio", true, 10, 0)
+		_, _, _, _, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", "", 0, "kd_ratio", true, 10, 0)
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("expected error %v, got %v", wantErr, err)
 		}
@@ -951,35 +910,35 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 
 func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 	now := time.Now().UTC()
-	mainSnap := api.CharacterSnapshot{
+	mainSnap := domain.CharacterSnapshot{
 		ID:          "snap-main",
 		UserID:      "user-1",
 		CharacterID: "char-1",
 		CreatedAt:   now.Add(-5 * time.Minute),
 		Loadout:     makeBaseTestLoadout("k1", "e1", 3003, "p1", 4001),
 	}
-	zeroOffshoot := api.CharacterSnapshot{
+	zeroOffshoot := domain.CharacterSnapshot{
 		ID:          "snap-zero",
 		UserID:      "user-1",
 		CharacterID: "char-1",
 		CreatedAt:   now,
 		Loadout:     makeBaseTestLoadout("k1", "e1", 3003, "p2", 4002),
 	}
-	oneOffshoot := api.CharacterSnapshot{
+	oneOffshoot := domain.CharacterSnapshot{
 		ID:          "snap-one",
 		UserID:      "user-1",
 		CharacterID: "char-1",
 		CreatedAt:   now.Add(-1 * time.Minute),
 		Loadout:     makeBaseTestLoadout("k1", "e1", 3003, "p3", 4003),
 	}
-	twoOffshoot := api.CharacterSnapshot{
+	twoOffshoot := domain.CharacterSnapshot{
 		ID:          "snap-two",
 		UserID:      "user-1",
 		CharacterID: "char-1",
 		CreatedAt:   now.Add(-2 * time.Minute),
 		Loadout:     makeBaseTestLoadout("k1", "e1", 3003, "p4", 4004),
 	}
-	uniqueHigh := api.CharacterSnapshot{
+	uniqueHigh := domain.CharacterSnapshot{
 		ID:          "snap-unique",
 		UserID:      "user-1",
 		CharacterID: "char-1",
@@ -987,8 +946,8 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		Loadout:     makeBaseTestLoadout("k3", "e3", 3003, "p1", 4001),
 	}
 
-	allSnaps := []api.CharacterSnapshot{zeroOffshoot, oneOffshoot, twoOffshoot, mainSnap, uniqueHigh}
-	snapsByID := make(map[string]*api.CharacterSnapshot, len(allSnaps))
+	allSnaps := []domain.CharacterSnapshot{zeroOffshoot, oneOffshoot, twoOffshoot, mainSnap, uniqueHigh}
+	snapsByID := make(map[string]*domain.CharacterSnapshot, len(allSnaps))
 	for i := range allSnaps {
 		snapsByID[allSnaps[i].ID] = &allSnaps[i]
 	}
@@ -1011,7 +970,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		svc := NewService(&fakeStatsStore{matches: matches}, nil, &fakeSnapshotService{byID: snapsByID, all: allSnaps}, nil, nil)
 
 		items, _, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(
-			context.Background(), "user-1", "char-1", nil, 5, "created_at", true, 10, 0,
+			context.Background(), "user-1", "char-1", "", 5, "created_at", true, 10, 0,
 		)
 		if err != nil {
 			t.Fatalf("GetSnapshotsWithMetrics failed: %v", err)
@@ -1019,13 +978,13 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		if len(items) != 2 || items[0].ID != mainSnap.ID || items[1].ID != uniqueHigh.ID {
 			t.Fatalf("expected [%s, %s], got %+v", mainSnap.ID, uniqueHigh.ID, items)
 		}
-		if countsMap == nil || (*countsMap)[mainSnap.ID] != 6 || (*countsMap)[uniqueHigh.ID] != 8 {
+		if countsMap == nil || countsMap[mainSnap.ID] != 6 || countsMap[uniqueHigh.ID] != 8 {
 			t.Fatalf("unexpected countsMap: %+v", countsMap)
 		}
-		if simCounts == nil || (*simCounts)[mainSnap.ID] != 3 {
+		if simCounts == nil || simCounts[mainSnap.ID] != 3 {
 			t.Fatalf("expected pre-filter similarCounts[%s]=3, got %+v", mainSnap.ID, simCounts)
 		}
-		if _, exists := (*simCounts)[uniqueHigh.ID]; exists {
+		if _, exists := simCounts[uniqueHigh.ID]; exists {
 			t.Fatalf("expected %s omitted from similarCounts, got %+v", uniqueHigh.ID, simCounts)
 		}
 
@@ -1051,23 +1010,23 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		store := &fakeStatsStore{matches: trialsMatches}
 		svc := NewService(store, nil, &fakeSnapshotService{byID: snapsByID, all: allSnaps}, nil, nil)
 
-		mode := api.GameModeTrials
+		mode := gamemode.Trials
 		items, _, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(
-			context.Background(), "user-1", "char-1", &mode, 0, "created_at", true, 10, 0,
+			context.Background(), "user-1", "char-1", mode, 0, "created_at", true, 10, 0,
 		)
 		if err != nil {
 			t.Fatalf("GetSnapshotsWithMetrics(gameMode=trials) failed: %v", err)
 		}
-		if store.capturedGameMode != string(api.GameModeTrials) {
-			t.Fatalf("expected store gameMode=%q, got %q", api.GameModeTrials, store.capturedGameMode)
+		if store.capturedGameMode != string(gamemode.Trials) {
+			t.Fatalf("expected store gameMode=%q, got %q", gamemode.Trials, store.capturedGameMode)
 		}
 		if len(items) != 3 || items[0].ID != twoOffshoot.ID || items[1].ID != mainSnap.ID || items[2].ID != uniqueHigh.ID {
 			t.Fatalf("expected [%s, %s, %s], got %+v", twoOffshoot.ID, mainSnap.ID, uniqueHigh.ID, items)
 		}
-		if countsMap == nil || (*countsMap)[mainSnap.ID] != 5 || (*countsMap)[twoOffshoot.ID] != 2 || (*countsMap)[uniqueHigh.ID] != 4 {
+		if countsMap == nil || countsMap[mainSnap.ID] != 5 || countsMap[twoOffshoot.ID] != 2 || countsMap[uniqueHigh.ID] != 4 {
 			t.Fatalf("unexpected Trials countsMap: %+v", countsMap)
 		}
-		if simCounts == nil || (*simCounts)[mainSnap.ID] != 3 || (*simCounts)[twoOffshoot.ID] != 3 {
+		if simCounts == nil || simCounts[mainSnap.ID] != 3 || simCounts[twoOffshoot.ID] != 3 {
 			t.Fatalf("expected pre-filter similarCounts=3 for both surviving similar snapshots, got %+v", simCounts)
 		}
 	})
@@ -1075,14 +1034,14 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 
 func TestGetSimilarSnapshotsUsesProjectedStoreAndConcurrentFetch(t *testing.T) {
 	now := time.Now().UTC()
-	target := &api.CharacterSnapshot{
+	target := &domain.CharacterSnapshot{
 		ID:          "snap-target",
 		UserID:      "user-1",
 		CharacterID: "char-1",
 		CreatedAt:   now,
 		Loadout:     makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001),
 	}
-	cand := api.CharacterSnapshot{
+	cand := domain.CharacterSnapshot{
 		ID:          "snap-cand",
 		UserID:      "user-1",
 		CharacterID: "char-1",
@@ -1095,12 +1054,12 @@ func TestGetSimilarSnapshotsUsesProjectedStoreAndConcurrentFetch(t *testing.T) {
 		storeStarted := make(chan struct{})
 
 		snaps := &fakeSnapshotService{
-			byID: map[string]*api.CharacterSnapshot{target.ID: target},
-			getAllFn: func(ctx context.Context, _, _ string, _, _ int) ([]api.CharacterSnapshot, error) {
+			byID: map[string]*domain.CharacterSnapshot{target.ID: target},
+			getAllFn: func(ctx context.Context, _, _ string, _, _ int) ([]domain.CharacterSnapshot, error) {
 				close(snapStarted)
 				select {
 				case <-storeStarted:
-					return []api.CharacterSnapshot{*target, cand}, nil
+					return []domain.CharacterSnapshot{*target, cand}, nil
 				case <-time.After(2 * time.Second):
 					return nil, errors.New("timed out waiting for store query in GetSimilarSnapshots")
 				}
@@ -1133,20 +1092,20 @@ func TestGetSimilarSnapshotsUsesProjectedStoreAndConcurrentFetch(t *testing.T) {
 		if gotTarget.ID != target.ID || len(items) != 1 || items[0].Snapshot.ID != cand.ID {
 			t.Fatalf("unexpected GetSimilarSnapshots output: target=%v items=%+v", gotTarget, items)
 		}
-		if countsMap[target.ID] != 1 || countsMap[cand.ID] != 1 || *statsMap[target.ID].Kd.Value != 2.0 {
+		if countsMap[target.ID] != 1 || countsMap[cand.ID] != 1 || statsMap[target.ID].KD.Value != 2.0 {
 			t.Fatalf("unexpected stats/counts: stats=%+v counts=%+v", statsMap, countsMap)
 		}
 	})
 
 	t.Run("archived target skips GetAllByCharacter and still returns projected stats", func(t *testing.T) {
-		archived := &api.CharacterSnapshot{
+		archived := &domain.CharacterSnapshot{
 			ID:           "snap-arch",
 			UserID:       "user-1",
 			CharacterID:  "char-1",
-			MergedIntoID: new("snap-target"),
+			MergedIntoID: "snap-target",
 		}
 		snaps := &fakeSnapshotService{
-			byID: map[string]*api.CharacterSnapshot{archived.ID: archived},
+			byID: map[string]*domain.CharacterSnapshot{archived.ID: archived},
 		}
 		store := &fakeStatsStore{
 			matches: []CharacterMatchStat{
@@ -1157,7 +1116,7 @@ func TestGetSimilarSnapshotsUsesProjectedStoreAndConcurrentFetch(t *testing.T) {
 		gotTarget, items, statsMap, countsMap, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   archived.ID,
 			IncludeStats: true,
-			GameMode:     string(api.GameModeTrials),
+			GameMode:     string(gamemode.Trials),
 		})
 		if err != nil {
 			t.Fatalf("GetSimilarSnapshots(archived) failed: %v", err)
@@ -1165,23 +1124,23 @@ func TestGetSimilarSnapshotsUsesProjectedStoreAndConcurrentFetch(t *testing.T) {
 		if snaps.getAllHits.Load() != 0 {
 			t.Fatalf("expected archived target not to call GetAllByCharacter, got %d", snaps.getAllHits.Load())
 		}
-		if store.capturedGameMode != string(api.GameModeTrials) {
-			t.Fatalf("expected archived target to pass gameMode=%q, got %q", api.GameModeTrials, store.capturedGameMode)
+		if store.capturedGameMode != string(gamemode.Trials) {
+			t.Fatalf("expected archived target to pass gameMode=%q, got %q", gamemode.Trials, store.capturedGameMode)
 		}
-		if gotTarget.ID != archived.ID || len(items) != 0 || countsMap[archived.ID] != 1 || *statsMap[archived.ID].Kd.Value != 2.0 {
+		if gotTarget.ID != archived.ID || len(items) != 0 || countsMap[archived.ID] != 1 || statsMap[archived.ID].KD.Value != 2.0 {
 			t.Fatalf("unexpected archived target result: items=%+v stats=%+v counts=%+v", items, statsMap, countsMap)
 		}
 	})
 
 	t.Run("archived target with includeStats=false skips store and GetAllByCharacter", func(t *testing.T) {
-		archived := &api.CharacterSnapshot{
+		archived := &domain.CharacterSnapshot{
 			ID:           "snap-arch-fast",
 			UserID:       "user-1",
 			CharacterID:  "char-1",
-			MergedIntoID: new("snap-target"),
+			MergedIntoID: "snap-target",
 		}
 		snaps := &fakeSnapshotService{
-			byID: map[string]*api.CharacterSnapshot{archived.ID: archived},
+			byID: map[string]*domain.CharacterSnapshot{archived.ID: archived},
 		}
 		store := &fakeStatsStore{}
 		svc := NewService(store, nil, snaps, nil, nil)
@@ -1209,18 +1168,18 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 	helmetKey := inventory.HelmetArmorKey
 	chestKey := inventory.ChestArmorKey
 
-	makeSnapWithHelmet := func(id string, createdAt time.Time, kin, en string, helmetHash int64, tierType int32) api.CharacterSnapshot {
+	makeSnapWithHelmet := func(id string, createdAt time.Time, kin, en string, helmetHash int64, tierType int32) domain.CharacterSnapshot {
 		lo := makeBaseTestLoadout(kin, en, 3003, "pow-"+id, 4001)
 		if helmetHash != 0 {
-			lo[helmetKey] = api.ItemSnapshot{
+			lo[helmetKey] = domain.ItemSnapshot{
 				InstanceID: "helm-" + id,
 				ItemHash:   helmetHash,
-				ItemProperties: api.ItemProperties{
-					BaseInfo: api.BaseItemInfo{TierType: tierType},
+				Details: domain.ItemProperties{
+					BaseInfo: domain.BaseItemInfo{TierType: tierType},
 				},
 			}
 		}
-		return api.CharacterSnapshot{
+		return domain.CharacterSnapshot{
 			ID:          id,
 			UserID:      "user-1",
 			CharacterID: "char-1",
@@ -1243,8 +1202,8 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			},
 		}
 		snaps := &fakeSnapshotService{
-			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
-			all:  []api.CharacterSnapshot{targetSnap, candBaseNewest, candHighOlder, candHighNewerB, candHighNewerA},
+			byID: map[string]*domain.CharacterSnapshot{targetSnap.ID: &targetSnap},
+			all:  []domain.CharacterSnapshot{targetSnap, candBaseNewest, candHighOlder, candHighNewerB, candHighNewerA},
 		}
 		svc := NewService(store, nil, snaps, nil, nil)
 
@@ -1252,7 +1211,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			SnapshotID:   targetSnap.ID,
 			IncludeStats: false,
 			Tier:         SimilarTierAll,
-			GameMode:     string(api.GameModeTrials),
+			GameMode:     string(gamemode.Trials),
 		})
 		if err != nil {
 			t.Fatalf("GetSimilarSnapshots(includeStats=false) failed: %v", err)
@@ -1263,7 +1222,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 		if statsMap != nil || countsMap != nil {
 			t.Fatalf("expected nil stats and count maps when includeStats=false, got stats=%v counts=%v", statsMap, countsMap)
 		}
-		if gotTarget == nil || gotTarget.ID != targetSnap.ID {
+		if gotTarget.ID != targetSnap.ID {
 			t.Fatalf("unexpected target: %+v", gotTarget)
 		}
 		wantOrder := []string{"cand-high-a", "cand-high-b", "cand-high-older", "cand-base-newest"}
@@ -1290,8 +1249,8 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			},
 		}
 		snaps := &fakeSnapshotService{
-			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
-			all:  []api.CharacterSnapshot{targetSnap, candHigh, candBase},
+			byID: map[string]*domain.CharacterSnapshot{targetSnap.ID: &targetSnap},
+			all:  []domain.CharacterSnapshot{targetSnap, candHigh, candBase},
 		}
 		svc := NewService(store, nil, snaps, nil, nil)
 
@@ -1303,7 +1262,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetSimilarSnapshots(tier=high) failed: %v", err)
 		}
-		if len(items) != 1 || items[0].Snapshot.ID != candHigh.ID || items[0].Tier != api.SimilarityTierHigh {
+		if len(items) != 1 || items[0].Snapshot.ID != candHigh.ID || items[0].Tier != SimilarityHigh {
 			t.Fatalf("expected only [cand-high], got %+v", items)
 		}
 		if _, exists := countsMap[candBase.ID]; exists {
@@ -1331,8 +1290,8 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			},
 		}
 		snaps := &fakeSnapshotService{
-			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
-			all:  []api.CharacterSnapshot{targetSnap, candLowMatches, candHighMatches},
+			byID: map[string]*domain.CharacterSnapshot{targetSnap.ID: &targetSnap},
+			all:  []domain.CharacterSnapshot{targetSnap, candLowMatches, candHighMatches},
 		}
 		svc := NewService(store, nil, snaps, nil, nil)
 
@@ -1340,13 +1299,13 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			SnapshotID:   targetSnap.ID,
 			IncludeStats: true,
 			Tier:         SimilarTierAll,
-			GameMode:     string(api.GameModeTrials),
+			GameMode:     string(gamemode.Trials),
 		})
 		if err != nil {
 			t.Fatalf("GetSimilarSnapshots(gameMode=trials) failed: %v", err)
 		}
-		if store.capturedGameMode != string(api.GameModeTrials) {
-			t.Fatalf("expected store gameMode=%q, got %q", api.GameModeTrials, store.capturedGameMode)
+		if store.capturedGameMode != string(gamemode.Trials) {
+			t.Fatalf("expected store gameMode=%q, got %q", gamemode.Trials, store.capturedGameMode)
 		}
 		if len(items) != 2 || items[0].Snapshot.ID != candHighMatches.ID || items[1].Snapshot.ID != candLowMatches.ID {
 			t.Fatalf("expected match-count desc ordering [cand-older-high-games, cand-newer-low-games], got %+v", items)
@@ -1354,7 +1313,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 		if countsMap[candHighMatches.ID] != 2 || countsMap[candLowMatches.ID] != 1 {
 			t.Fatalf("unexpected countsMap: %+v", countsMap)
 		}
-		if *statsMap[targetSnap.ID].Kd.Value != 3.0 {
+		if statsMap[targetSnap.ID].KD.Value != 3.0 {
 			t.Fatalf("expected target KD 3.0, got %+v", statsMap[targetSnap.ID])
 		}
 
@@ -1362,7 +1321,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 		_, _, _, _, err = svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
 			SnapshotID:   targetSnap.ID,
 			IncludeStats: true,
-			GameMode:     string(api.GameModeAll),
+			GameMode:     string(gamemode.All),
 		})
 		if err != nil {
 			t.Fatalf("GetSimilarSnapshots(gameMode=allGameModes) failed: %v", err)
@@ -1375,7 +1334,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 	t.Run("legacy snapshots missing BaseInfo.TierType batch-fetch via a single GetItemsByIDs call with 0 GetItem calls", func(t *testing.T) {
 		targetSnap := makeSnapWithHelmet("target", now, "kin-1", "en-1", 888001, 0)
 		// Also give target a legacy Legendary chest piece (tierType=0) to prove multiple armor hashes batch together.
-		targetSnap.Loadout[chestKey] = api.ItemSnapshot{
+		targetSnap.Loadout[chestKey] = domain.ItemSnapshot{
 			InstanceID: "chest-target",
 			ItemHash:   777001,
 		}
@@ -1384,7 +1343,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 		// Non-mergeable snapshot and archived snapshot should NOT trigger manifest lookups for their armor hashes.
 		nonMergeable := makeSnapWithHelmet("non-mergeable", now.Add(-3*time.Minute), "kin-diff", "en-diff", 666001, 0)
 		archived := makeSnapWithHelmet("archived", now.Add(-4*time.Minute), "kin-1", "en-1", 666002, 0)
-		archived.MergedIntoID = new("target")
+		archived.MergedIntoID = "target"
 
 		manifestMock := &mockManifestService{
 			items: map[int64]domain.ItemManifest{
@@ -1395,8 +1354,8 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 			callCount: make(map[int64]int),
 		}
 		snaps := &fakeSnapshotService{
-			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
-			all:  []api.CharacterSnapshot{targetSnap, candHigh, candBase, nonMergeable, archived},
+			byID: map[string]*domain.CharacterSnapshot{targetSnap.ID: &targetSnap},
+			all:  []domain.CharacterSnapshot{targetSnap, candHigh, candBase, nonMergeable, archived},
 		}
 		svc := NewService(nil, nil, snaps, nil, manifestMock)
 
@@ -1423,10 +1382,10 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 		if len(items) != 2 {
 			t.Fatalf("expected 2 items, got %d", len(items))
 		}
-		if items[0].Snapshot.ID != candHigh.ID || items[0].Tier != api.SimilarityTierHigh {
+		if items[0].Snapshot.ID != candHigh.ID || items[0].Tier != SimilarityHigh {
 			t.Fatalf("expected items[0]=cand-high (high tier), got %+v", items[0])
 		}
-		if items[1].Snapshot.ID != candBase.ID || items[1].Tier != api.SimilarityTierBase {
+		if items[1].Snapshot.ID != candBase.ID || items[1].Tier != SimilarityBase {
 			t.Fatalf("expected items[1]=cand-base (base tier), got %+v", items[1])
 		}
 	})
@@ -1435,25 +1394,25 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 		// Helmet has tierType==0, while ChestArmor carries inline TierType==6 (Exotic).
 		// Because Destiny 2 equips at most 1 Exotic armor piece, no manifest lookup is needed for Helmet.
 		targetSnap := makeSnapWithHelmet("target", now, "kin-1", "en-1", 777001, 0)
-		targetSnap.Loadout[chestKey] = api.ItemSnapshot{
+		targetSnap.Loadout[chestKey] = domain.ItemSnapshot{
 			InstanceID: "exotic-chest-1",
 			ItemHash:   999555,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{TierType: 6},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{TierType: 6},
 			},
 		}
 		cand := makeSnapWithHelmet("cand", now.Add(-1*time.Minute), "kin-1", "en-1", 777002, 0)
-		cand.Loadout[chestKey] = api.ItemSnapshot{
+		cand.Loadout[chestKey] = domain.ItemSnapshot{
 			InstanceID: "exotic-chest-2",
 			ItemHash:   999555,
-			ItemProperties: api.ItemProperties{
-				BaseInfo: api.BaseItemInfo{TierType: 6},
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{TierType: 6},
 			},
 		}
 		manifestMock := &mockManifestService{}
 		snaps := &fakeSnapshotService{
-			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
-			all:  []api.CharacterSnapshot{targetSnap, cand},
+			byID: map[string]*domain.CharacterSnapshot{targetSnap.ID: &targetSnap},
+			all:  []domain.CharacterSnapshot{targetSnap, cand},
 		}
 		svc := NewService(nil, nil, snaps, nil, manifestMock)
 
@@ -1467,7 +1426,7 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 		if manifestMock.getItemsByIDsCalls != 0 || manifestMock.getItemCalls != 0 {
 			t.Fatalf("expected 0 manifest calls when inline Exotic present in Chest slot, got batch=%d single=%d", manifestMock.getItemsByIDsCalls, manifestMock.getItemCalls)
 		}
-		if len(items) != 1 || items[0].Tier != api.SimilarityTierHigh {
+		if len(items) != 1 || items[0].Tier != SimilarityHigh {
 			t.Fatalf("expected 1 high-tier item, got %+v", items)
 		}
 	})
@@ -1477,8 +1436,8 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 		cand := makeSnapWithHelmet("cand", now.Add(-1*time.Minute), "kin-1", "en-1", 888002, 0)
 		manifestMock := &mockManifestService{getItemsByIDsErr: errors.New("manifest unavailable")}
 		snaps := &fakeSnapshotService{
-			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
-			all:  []api.CharacterSnapshot{targetSnap, cand},
+			byID: map[string]*domain.CharacterSnapshot{targetSnap.ID: &targetSnap},
+			all:  []domain.CharacterSnapshot{targetSnap, cand},
 		}
 		svc := NewService(nil, nil, snaps, nil, manifestMock)
 
@@ -1496,8 +1455,8 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 		// When 0 mergeable candidates exist, GetItemsByIDs should not be called even if target has tierType==0.
 		manifestMockNoCand := &mockManifestService{}
 		snapsNoCand := &fakeSnapshotService{
-			byID: map[string]*api.CharacterSnapshot{targetSnap.ID: &targetSnap},
-			all:  []api.CharacterSnapshot{targetSnap},
+			byID: map[string]*domain.CharacterSnapshot{targetSnap.ID: &targetSnap},
+			all:  []domain.CharacterSnapshot{targetSnap},
 		}
 		svcNoCand := NewService(nil, nil, snapsNoCand, nil, manifestMockNoCand)
 		_, noCandItems, _, _, err := svcNoCand.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
@@ -1516,13 +1475,13 @@ func TestGetSimilarSnapshotsParamsAndBatchedManifestFallback(t *testing.T) {
 func TestGetFeaturedLoadoutsRecentFallbackSkipsArchived(t *testing.T) {
 	now := time.Now().UTC()
 	snaps := &fakeSnapshotService{
-		recent: []api.CharacterSnapshot{
+		recent: []domain.CharacterSnapshot{
 			{
 				ID:           "snap-archived",
 				UserID:       "user-1",
 				CharacterID:  "char-1",
 				CreatedAt:    now,
-				MergedIntoID: new("snap-active-1"),
+				MergedIntoID: "snap-active-1",
 			},
 			{
 				ID:          "snap-active-1",
@@ -1540,7 +1499,7 @@ func TestGetFeaturedLoadoutsRecentFallbackSkipsArchived(t *testing.T) {
 	}
 	svc := NewService(nil, nil, snaps, nil, nil)
 
-	featured, err := svc.GetFeaturedLoadouts(context.Background(), 2, nil)
+	featured, err := svc.GetFeaturedLoadouts(context.Background(), 2, "")
 	if err != nil {
 		t.Fatalf("GetFeaturedLoadouts failed: %v", err)
 	}
@@ -1555,10 +1514,14 @@ func TestGetFeaturedLoadoutsRecentFallbackSkipsArchived(t *testing.T) {
 }
 
 type fakeAggregateReader struct {
-	aggs []domain.Aggregate
+	aggs       []domain.Aggregate
+	snapshotID string
+	gameMode   string
 }
 
-func (f *fakeAggregateReader) ListBySnapshotID(_ context.Context, _ string, _ string) ([]domain.Aggregate, error) {
+func (f *fakeAggregateReader) ListBySnapshotID(_ context.Context, snapshotID, gameMode string) ([]domain.Aggregate, error) {
+	f.snapshotID = snapshotID
+	f.gameMode = gameMode
 	return f.aggs, nil
 }
 
@@ -1566,22 +1529,23 @@ func (f *fakeAggregateReader) ListByGameMode(_ context.Context, _ string, _ int)
 	return f.aggs, nil
 }
 
-type fakeUserReaderSvc struct {
-	user.Service
-	users       map[string]domain.User
-	getUserHits atomic.Int32
+type fakeUserReader struct {
+	users   map[string]domain.User
+	batches [][]string
 }
 
-func (f *fakeUserReaderSvc) GetUser(_ context.Context, lookupID string) (domain.User, error) {
-	f.getUserHits.Add(1)
-	u, ok := f.users[lookupID]
-	if !ok {
-		return domain.User{}, user.ErrNotFound
+func (f *fakeUserReader) FindByLookupIDs(_ context.Context, ids []string) (map[string]domain.User, error) {
+	f.batches = append(f.batches, slices.Clone(ids))
+	users := make(map[string]domain.User, len(ids))
+	for _, id := range ids {
+		if user, ok := f.users[id]; ok {
+			users[id] = user
+		}
 	}
-	return u, nil
+	return users, nil
 }
 
-func TestGetFeaturedLoadoutsBatchesSnapshotsAndMemoizesUsers(t *testing.T) {
+func TestGetFeaturedLoadoutsBatchesSnapshotsAndUsers(t *testing.T) {
 	now := time.Now().UTC()
 	var aggs []domain.Aggregate
 	for i := 0; i < 6; i++ {
@@ -1610,13 +1574,16 @@ func TestGetFeaturedLoadoutsBatchesSnapshotsAndMemoizesUsers(t *testing.T) {
 	})
 
 	snaps := &fakeSnapshotService{
-		byID: map[string]*api.CharacterSnapshot{
+		byID: map[string]*domain.CharacterSnapshot{
 			"snap-p1": {ID: "snap-p1", UserID: "user-shared", CharacterID: "char-1", CreatedAt: now},
 			"snap-p2": {ID: "snap-p2", UserID: "user-shared", CharacterID: "char-2", CreatedAt: now},
-			"snap-f1": {ID: "snap-f1", UserID: "user-shared", CharacterID: "char-3", CreatedAt: now},
+			"snap-f1": {ID: "snap-f1", UserID: "lookup-fallback", CharacterID: "char-3", CreatedAt: now},
+		},
+		recent: []domain.CharacterSnapshot{
+			{ID: "snap-recent", UserID: "user-recent", CreatedAt: now},
 		},
 	}
-	users := &fakeUserReaderSvc{
+	users := &fakeUserReader{
 		users: map[string]domain.User{
 			"user-shared": {
 				ID:          "user-shared",
@@ -1627,16 +1594,18 @@ func TestGetFeaturedLoadoutsBatchesSnapshotsAndMemoizesUsers(t *testing.T) {
 					{ID: "char-3", Class: "Titan"},
 				},
 			},
+			"lookup-fallback": {ID: "user-fallback", Characters: []domain.Character{{ID: "char-3", Class: "Titan"}}},
+			"user-recent":     {ID: "user-recent"},
 		},
 	}
 
 	svc := NewService(nil, &fakeAggregateReader{aggs: aggs}, snaps, users, nil)
-	featured, err := svc.GetFeaturedLoadouts(context.Background(), 3, nil)
+	featured, err := svc.GetFeaturedLoadouts(context.Background(), 3, "")
 	if err != nil {
 		t.Fatalf("GetFeaturedLoadouts failed: %v", err)
 	}
-	if len(featured) == 0 {
-		t.Fatalf("expected non-empty featured loadouts")
+	if len(featured) != 3 {
+		t.Fatalf("expected two ranked loadouts and one recent fallback, got %d", len(featured))
 	}
 	if snaps.getHits.Load() != 0 {
 		t.Fatalf("expected 0 single-doc Get calls, got %d", snaps.getHits.Load())
@@ -1644,8 +1613,12 @@ func TestGetFeaturedLoadoutsBatchesSnapshotsAndMemoizesUsers(t *testing.T) {
 	if snaps.getByIDsHits.Load() != 2 {
 		t.Fatalf("expected 2 batched GetByIDs calls (primary + fallback), got %d", snaps.getByIDsHits.Load())
 	}
-	if users.getUserHits.Load() != 1 {
-		t.Fatalf("expected 1 memoized GetUser call for user-shared across 3 snapshots, got %d", users.getUserHits.Load())
+	wantBatches := [][]string{{"user-shared", "lookup-fallback"}, {"user-recent"}}
+	if !slices.EqualFunc(users.batches, wantBatches, slices.Equal[[]string]) {
+		t.Fatalf("expected ranked and recent owner batches %v, got %v", wantBatches, users.batches)
+	}
+	if featured[0].User.ID != "user-fallback" || featured[1].User.DisplayName != "Guardian#1234" ||
+		featured[2].User.ID != "user-recent" || featured[2].Stats.Kills.Present {
+		t.Fatalf("unexpected featured loadouts: %+v", featured)
 	}
 }
-

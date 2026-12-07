@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"oneTrick/services/stats"
+	"oneTrick/core/stats"
 
 	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"

@@ -14,10 +14,10 @@ import (
 	"oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
+	"oneTrick/core/stats"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/ticker"
 	"oneTrick/core/user"
-	"oneTrick/services/stats"
 	"oneTrick/utils"
 	"slices"
 	"strings"
@@ -28,6 +28,14 @@ import (
 
 // ensure that we've conformed to the `ServerInterface` with a compile-time check
 var _ api.StrictServerInterface = (*Server)(nil)
+
+type statsService interface {
+	GetAggregatesForSnapshot(context.Context, string, string) ([]domain.Aggregate, error)
+	GetBestPerformingLoadouts(context.Context, string, string, int, int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error)
+	GetFeaturedLoadouts(context.Context, int, string) ([]stats.FeaturedLoadout, error)
+	GetSnapshotsWithMetrics(context.Context, string, string, string, int, string, bool, int, int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error)
+	GetSimilarSnapshots(context.Context, stats.SimilarSnapshotsParams) (domain.CharacterSnapshot, []stats.SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error)
+}
 
 type Server struct {
 	AuthWorkflow               auth.LoginWorkflow
@@ -40,7 +48,7 @@ type Server struct {
 	SessionMaintenanceWorkflow coresession.MaintenanceWorkflow
 	SessionTicker              ticker.Runner
 	FireteamService            fireteam.Service
-	StatsService               stats.Service
+	StatsService               statsService
 	TelemetryService           telemetry.Service
 	ActivityService            activity.Service
 	InternalAPIKey             string
@@ -57,7 +65,7 @@ func NewServer(
 	sessionMaintenanceWorkflow coresession.MaintenanceWorkflow,
 	sessionTicker ticker.Runner,
 	fireteamService fireteam.Service,
-	statsService stats.Service,
+	statsService statsService,
 	telemetrySvc telemetry.Service,
 	activitySvc activity.Service,
 	internalAPIKey string,
@@ -154,11 +162,11 @@ func (s Server) GetSimilarSnapshots(ctx context.Context, request api.GetSimilarS
 		}
 		return api.GetSimilarSnapshots500JSONResponse{Message: err.Error()}, nil
 	}
-	if target == nil {
+	if target.ID == "" {
 		return api.GetSimilarSnapshots404JSONResponse{Message: "snapshot not found"}, nil
 	}
 
-	return httpadapter.ToAPISimilarSnapshotsResponse(*target, items, stats, counts), nil
+	return httpadapter.ToAPISimilarSnapshotsResponse(target, items, stats, counts), nil
 }
 
 func (s Server) StartUserSession(ctx context.Context, request api.StartUserSessionRequestObject) (api.StartUserSessionResponseObject, error) {
@@ -256,15 +264,11 @@ func (s Server) GetBestPerformingLoadouts(ctx context.Context, request api.GetBe
 	if request.Params.GameMode != nil {
 		clog.WithGroupField(ctx, "request", "gameMode", string(*request.Params.GameMode))
 	}
-	result, performanceStats, counts, err := s.StatsService.GetBestPerformingLoadouts(ctx, characterID, request.Params.GameMode, count, minimumGames)
+	result, performanceStats, counts, err := s.StatsService.GetBestPerformingLoadouts(ctx, characterID, httpadapter.ToStatsGameMode(request.Params.GameMode), count, minimumGames)
 	if err != nil {
 		return api.GetBestPerformingLoadouts200JSONResponse{}, err
 	}
-	return api.GetBestPerformingLoadouts200JSONResponse{
-		Items: result,
-		Stats: performanceStats,
-		Count: counts,
-	}, nil
+	return httpadapter.ToAPIBestPerformingLoadoutsResponse(result, performanceStats, counts), nil
 }
 
 func (s Server) GetFeaturedLoadouts(ctx context.Context, request api.GetFeaturedLoadoutsRequestObject) (api.GetFeaturedLoadoutsResponseObject, error) {
@@ -274,16 +278,14 @@ func (s Server) GetFeaturedLoadouts(ctx context.Context, request api.GetFeatured
 	}
 	clog.WithGroupField(ctx, "request", "count", count)
 
-	featured, err := s.StatsService.GetFeaturedLoadouts(ctx, count, request.Params.GameMode)
+	featured, err := s.StatsService.GetFeaturedLoadouts(ctx, count, httpadapter.ToStatsGameMode(request.Params.GameMode))
 	if err != nil {
 		return api.GetFeaturedLoadouts500JSONResponse(api.OneTrickError{
 			Message: err.Error(),
 		}), nil
 	}
 
-	return api.GetFeaturedLoadouts200JSONResponse{
-		Items: featured,
-	}, nil
+	return httpadapter.ToAPIFeaturedLoadoutsResponse(featured), nil
 }
 
 func (s Server) GetFireteam(ctx context.Context, request api.GetFireteamRequestObject) (api.GetFireteamResponseObject, error) {
@@ -576,12 +578,7 @@ func (s Server) UpdateSnapshot(ctx context.Context, request api.UpdateSnapshotRe
 
 func (s Server) GetSnapshotAggregates(ctx context.Context, request api.GetSnapshotAggregatesRequestObject) (api.GetSnapshotAggregatesResponseObject, error) {
 	clog.WithGroupField(ctx, "request", "snapshotId", request.SnapshotID)
-	snap, err := s.SnapshotService.Get(ctx, request.SnapshotID)
-	if err != nil {
-		return nil, err
-	}
-
-	aggs, err := s.StatsService.GetAggregatesForSnapshot(ctx, snap.ID, request.Params.GameMode)
+	aggs, err := s.StatsService.GetAggregatesForSnapshot(ctx, request.SnapshotID, httpadapter.ToStatsGameMode(request.Params.GameMode))
 	if err != nil {
 		return nil, err
 	}
@@ -632,7 +629,7 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 		ctx,
 		userID,
 		characterID,
-		request.Params.GameMode,
+		httpadapter.ToStatsGameMode(request.Params.GameMode),
 		minimumGames,
 		sortBy,
 		includeStats,
@@ -643,12 +640,7 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 		return nil, fmt.Errorf("failed to fetch snapshots: %w", err)
 	}
 
-	return api.GetSnapshots200JSONResponse{
-		Items:         items,
-		Stats:         stats,
-		Count:         counts,
-		SimilarCounts: similarCounts,
-	}, nil
+	return httpadapter.ToAPISnapshotsResponse(items, stats, counts, similarCounts), nil
 }
 
 func (s Server) CreateSnapshot(ctx context.Context, request api.CreateSnapshotRequestObject) (api.CreateSnapshotResponseObject, error) {

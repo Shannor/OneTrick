@@ -312,6 +312,22 @@ func TestFirestoreEmulatorUserStoreWireCompatibility(t *testing.T) {
 		}
 	}
 
+	lookups := []string{legacyDocID, "bnet-legacy-" + runID, "pm-legacy-" + runID}
+	batchedLookups := []string{" " + legacyDocID + " "}
+	for i := range userLookupInBatchLimit {
+		batchedLookups = append(batchedLookups, fmt.Sprintf("nonexistent-%s-%d", runID, i))
+	}
+	batchedLookups = append(batchedLookups, lookups...)
+	users, err := store.FindByLookupIDs(ctx, batchedLookups)
+	if err != nil || len(users) != len(lookups) {
+		t.Fatalf("FindByLookupIDs expected the three aliases, got %v, err=%v", users, err)
+	}
+	for _, lookup := range lookups {
+		if users[lookup].ID != legacyDocID {
+			t.Fatalf("FindByLookupIDs[%q] = %q, want %q", lookup, users[lookup].ID, legacyDocID)
+		}
+	}
+
 	if _, err := store.GetUser(ctx, "nonexistent-"+runID); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("expected domain.ErrUserNotFound, got %v", err)
 	}

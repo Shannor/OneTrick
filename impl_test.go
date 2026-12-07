@@ -15,11 +15,11 @@ import (
 	"oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
+	"oneTrick/core/stats"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/ticker"
 	"oneTrick/core/user"
 	"oneTrick/logger"
-	"oneTrick/services/stats"
 	"oneTrick/validator"
 	"strings"
 	"sync/atomic"
@@ -434,21 +434,21 @@ func TestGetSessionsZeroIndexedPageOffset(t *testing.T) {
 }
 
 type mockStatsService struct {
-	stats.Service
+	statsService
 	capturedCount         int
 	capturedOffset        int
-	capturedGameMode      *api.GameMode
+	capturedGameMode      string
 	capturedCharacterID   string
 	capturedMinimumGames  int
 	capturedLimit         int
-	bestLoadouts          []api.CharacterSnapshot
-	bestStats             map[string]api.PlayerStats
+	bestLoadouts          []domain.CharacterSnapshot
+	bestStats             map[string]domain.PlayerStats
 	bestCounts            map[string]int
 	bestErr               error
-	similarCountsResp     *map[string]int
-	similarTarget         *api.CharacterSnapshot
-	similarItems          []api.SimilarSnapshotItem
-	similarStats          map[string]api.PlayerStats
+	similarCountsResp     map[string]int
+	similarTarget         domain.CharacterSnapshot
+	similarItems          []stats.SimilarSnapshot
+	similarStats          map[string]domain.PlayerStats
 	similarCountsMap      map[string]int
 	similarErr            error
 	capturedSimilarParams stats.SimilarSnapshotsParams
@@ -457,10 +457,10 @@ type mockStatsService struct {
 func (m *mockStatsService) GetBestPerformingLoadouts(
 	ctx context.Context,
 	characterID string,
-	gameMode *api.GameMode,
+	gameMode string,
 	limit int,
 	minimumGames int,
-) ([]api.CharacterSnapshot, map[string]api.PlayerStats, map[string]int, error) {
+) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error) {
 	m.capturedCharacterID = characterID
 	m.capturedGameMode = gameMode
 	m.capturedLimit = limit
@@ -475,39 +475,39 @@ func (m *mockStatsService) GetSnapshotsWithMetrics(
 	ctx context.Context,
 	userID string,
 	characterID string,
-	gameMode *api.GameMode,
+	gameMode string,
 	minimumGames int,
 	sortBy string,
 	includeStats bool,
 	count int,
 	offset int,
-) ([]api.CharacterSnapshot, *map[string]api.PlayerStats, *map[string]int, *map[string]int, error) {
+) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error) {
 	m.capturedCount = count
 	m.capturedOffset = offset
 	m.capturedGameMode = gameMode
-	return []api.CharacterSnapshot{}, nil, nil, m.similarCountsResp, nil
+	return []domain.CharacterSnapshot{}, nil, nil, m.similarCountsResp, nil
 }
 
 func (m *mockStatsService) GetSimilarSnapshots(
 	ctx context.Context,
 	params stats.SimilarSnapshotsParams,
-) (*api.CharacterSnapshot, []api.SimilarSnapshotItem, map[string]api.PlayerStats, map[string]int, error) {
+) (domain.CharacterSnapshot, []stats.SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error) {
 	m.capturedSimilarParams = params
 	if m.similarErr != nil {
-		return nil, nil, nil, nil, m.similarErr
+		return domain.CharacterSnapshot{}, nil, nil, nil, m.similarErr
 	}
-	if m.similarTarget != nil {
+	if m.similarTarget.ID != "" {
 		return m.similarTarget, m.similarItems, m.similarStats, m.similarCountsMap, nil
 	}
-	return &api.CharacterSnapshot{ID: params.SnapshotID, Name: "Trials Hawkmoon", Loadout: api.Loadout{}}, []api.SimilarSnapshotItem{}, nil, nil, nil
+	return domain.CharacterSnapshot{ID: params.SnapshotID, Name: "Trials Hawkmoon", Loadout: domain.Loadout{}}, []stats.SimilarSnapshot{}, nil, nil, nil
 }
 
-func (m *mockStatsService) GetFeaturedLoadouts(ctx context.Context, count int, gameMode *api.GameMode) ([]api.FeaturedLoadout, error) {
-	return []api.FeaturedLoadout{
+func (m *mockStatsService) GetFeaturedLoadouts(ctx context.Context, count int, gameMode string) ([]stats.FeaturedLoadout, error) {
+	return []stats.FeaturedLoadout{
 		{
-			FeaturedReason: new("Top Hunter PvP Loadout of the Day"),
-			UsageCount:     new(5),
-			Snapshot: api.CharacterSnapshot{
+			FeaturedReason: "Top Hunter PvP Loadout of the Day",
+			UsageCount:     5,
+			Snapshot: domain.CharacterSnapshot{
 				ID:   "snap-1",
 				Name: "Featured Hunter Loadout",
 			},
@@ -518,9 +518,9 @@ func (m *mockStatsService) GetFeaturedLoadouts(ctx context.Context, count int, g
 func TestGetBestPerformingLoadoutsHandler(t *testing.T) {
 	mode := api.GameModeAll
 	statsMock := &mockStatsService{
-		bestLoadouts: []api.CharacterSnapshot{{ID: "snap-1", Name: "Best Loadout"}},
-		bestStats: map[string]api.PlayerStats{
-			"snap-1": {Kd: new(api.StatsValuePair{Value: new(2.5)})},
+		bestLoadouts: []domain.CharacterSnapshot{{ID: "snap-1", Name: "Best Loadout"}},
+		bestStats: map[string]domain.PlayerStats{
+			"snap-1": {KD: domain.StatValuePair{Value: 2.5, Present: true}},
 		},
 		bestCounts: map[string]int{"snap-1": 12},
 	}
@@ -544,7 +544,7 @@ func TestGetBestPerformingLoadoutsHandler(t *testing.T) {
 	if statsMock.capturedCharacterID != "char-123" || statsMock.capturedLimit != 3 || statsMock.capturedMinimumGames != 10 {
 		t.Fatalf("unexpected captured args: char=%q limit=%d minGames=%d", statsMock.capturedCharacterID, statsMock.capturedLimit, statsMock.capturedMinimumGames)
 	}
-	if statsMock.capturedGameMode == nil || *statsMock.capturedGameMode != api.GameModeAll {
+	if statsMock.capturedGameMode != string(api.GameModeAll) {
 		t.Fatalf("expected allGameModes forwarded, got %v", statsMock.capturedGameMode)
 	}
 	if len(okResp.Items) != 1 || okResp.Items[0].ID != "snap-1" || okResp.Count["snap-1"] != 12 {
@@ -1037,20 +1037,20 @@ func TestGetSimilarSnapshotsAndSimilarCountsHandler(t *testing.T) {
 
 	t.Run("returns 200 with target, tiered items, stats, and counts using default params", func(t *testing.T) {
 		counts := map[string]int{"target-1": 12, "cand-1": 3}
-		statsMap := map[string]api.PlayerStats{
-			"target-1": {Kd: new(api.StatsValuePair{Value: new(1.50)})},
-			"cand-1":   {Kd: new(api.StatsValuePair{Value: new(2.00)})},
+		statsMap := map[string]domain.PlayerStats{
+			"target-1": {KD: domain.StatValuePair{Value: 1.50, Present: true}},
+			"cand-1":   {KD: domain.StatValuePair{Value: 2.00, Present: true}},
 		}
 		diffs := map[string]int{"Recovery": 10}
 		statsMock := &mockStatsService{
-			similarTarget: &api.CharacterSnapshot{ID: "target-1", Name: "Trials Hawkmoon", Loadout: api.Loadout{}},
-			similarItems: []api.SimilarSnapshotItem{
+			similarTarget: domain.CharacterSnapshot{ID: "target-1", Name: "Trials Hawkmoon", Loadout: domain.Loadout{}},
+			similarItems: []stats.SimilarSnapshot{
 				{
-					Snapshot:         api.CharacterSnapshot{ID: "cand-1", Name: "Offshoot", Loadout: api.Loadout{}},
-					Tier:             api.SimilarityTierHigh,
+					Snapshot:         domain.CharacterSnapshot{ID: "cand-1", Name: "Offshoot", Loadout: domain.Loadout{}},
+					Tier:             stats.SimilarityHigh,
 					ExoticArmorMatch: true,
 					PowerWeaponMatch: false,
-					StatDiffs:        &diffs,
+					StatDiffs:        diffs,
 				},
 			},
 			similarCountsMap: counts,
@@ -1083,11 +1083,11 @@ func TestGetSimilarSnapshotsAndSimilarCountsHandler(t *testing.T) {
 		tier := api.SimilarTierFilterHigh
 		gameMode := api.GameModeTrials
 		statsMock := &mockStatsService{
-			similarTarget: &api.CharacterSnapshot{ID: "target-1", Name: "Trials Hawkmoon", Loadout: api.Loadout{}},
-			similarItems: []api.SimilarSnapshotItem{
+			similarTarget: domain.CharacterSnapshot{ID: "target-1", Name: "Trials Hawkmoon", Loadout: domain.Loadout{}},
+			similarItems: []stats.SimilarSnapshot{
 				{
-					Snapshot:         api.CharacterSnapshot{ID: "cand-1", Name: "Offshoot", Loadout: api.Loadout{}},
-					Tier:             api.SimilarityTierHigh,
+					Snapshot:         domain.CharacterSnapshot{ID: "cand-1", Name: "Offshoot", Loadout: domain.Loadout{}},
+					Tier:             stats.SimilarityHigh,
 					ExoticArmorMatch: true,
 				},
 			},
@@ -1137,7 +1137,7 @@ func TestGetSimilarSnapshotsAndSimilarCountsHandler(t *testing.T) {
 
 	t.Run("GetSnapshots returns similarCounts", func(t *testing.T) {
 		simCounts := map[string]int{"snap-a": 2}
-		statsMock := &mockStatsService{similarCountsResp: &simCounts}
+		statsMock := &mockStatsService{similarCountsResp: simCounts}
 		server := Server{StatsService: statsMock}
 
 		resp, err := server.GetSnapshots(context.Background(), api.GetSnapshotsRequestObject{
@@ -3418,26 +3418,13 @@ func (m *mockAggregateService) BackfillAggregateData(_ context.Context) (aggrega
 	return m.backfillRes, nil
 }
 
-type mockSnapshotForAggregatesService struct {
-	snapshot.Service
-	snap domain.CharacterSnapshot
-	err  error
-}
-
-func (m *mockSnapshotForAggregatesService) Get(_ context.Context, _ string) (domain.CharacterSnapshot, error) {
-	if m.err != nil {
-		return domain.CharacterSnapshot{}, m.err
-	}
-	return m.snap, nil
-}
-
 type mockStatsForAggregatesService struct {
-	stats.Service
+	statsService
 	aggs []domain.Aggregate
 	err  error
 }
 
-func (m *mockStatsForAggregatesService) GetAggregatesForSnapshot(_ context.Context, _ string, _ *api.GameMode) ([]domain.Aggregate, error) {
+func (m *mockStatsForAggregatesService) GetAggregatesForSnapshot(_ context.Context, _ string, _ string) ([]domain.Aggregate, error) {
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -3481,9 +3468,6 @@ func TestServerBackfillAggregateData(t *testing.T) {
 func TestServerGetSnapshotAggregates(t *testing.T) {
 	now := time.Date(2026, 11, 29, 18, 0, 0, 0, time.UTC)
 	server := Server{
-		SnapshotService: &mockSnapshotForAggregatesService{
-			snap: domain.CharacterSnapshot{ID: "snap-1"},
-		},
 		StatsService: &mockStatsForAggregatesService{
 			aggs: []domain.Aggregate{
 				{
