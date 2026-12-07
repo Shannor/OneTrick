@@ -3,6 +3,8 @@ package httpadapter
 import (
 	"context"
 	"errors"
+	"slices"
+
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	coresession "oneTrick/core/session"
@@ -226,8 +228,7 @@ func ToAPIFinalizeSessionsCompError(err error) api.FinalizeSessionsCompResponseO
 	switch {
 	case allFinalizationErrorsMatch(err, coresession.ErrNotFound):
 		return api.FinalizeSessionsComp404JSONResponse{Message: "session not found", Status: api.ErrUnknownError}
-	case allFinalizationErrorsMatch(err, coresession.ErrSessionNotCompleted),
-		allFinalizationErrorsMatch(err, coresession.ErrInvalidRequest):
+	case allFinalizationErrorsMatch(err, coresession.ErrNotFound, coresession.ErrSessionNotCompleted, coresession.ErrInvalidRequest):
 		return api.FinalizeSessionsComp400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
 	default:
 		return api.FinalizeSessionsComp500JSONResponse{
@@ -238,16 +239,18 @@ func ToAPIFinalizeSessionsCompError(err error) api.FinalizeSessionsCompResponseO
 }
 
 // Comp finalization joins failures from each session in the batch.
-func allFinalizationErrorsMatch(err, target error) bool {
+func allFinalizationErrorsMatch(err error, targets ...error) bool {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, cause := range joined.Unwrap() {
-			if !allFinalizationErrorsMatch(cause, target) {
+			if !allFinalizationErrorsMatch(cause, targets...) {
 				return false
 			}
 		}
 		return true
 	}
-	return errors.Is(err, target)
+	return slices.ContainsFunc(targets, func(target error) bool {
+		return errors.Is(err, target)
+	})
 }
 
 func ToAPIBackfillSessionSummariesResponse(res coresession.BackfillSessionSummariesResult) api.BackfillSessionSummaries200JSONResponse {

@@ -72,7 +72,11 @@ func TestRouterReturnsTypedHandlerErrors(t *testing.T) {
 		},
 		FireteamService: &mockFireteamService{err: fmt.Errorf("load party: %w", domain.ErrPrivateProfile)},
 		CompFinalizationWorkflow: &mockCompSessionService{
-			finalizeErrors: map[string]error{"missing": missingSession, "broken": unavailable},
+			finalizeErrors: map[string]error{
+				"missing": missingSession,
+				"active":  fmt.Errorf("active session: %w", coresession.ErrSessionNotCompleted),
+				"broken":  unavailable,
+			},
 		},
 		InternalAPIKey: "test-key",
 	}
@@ -96,7 +100,8 @@ func TestRouterReturnsTypedHandlerErrors(t *testing.T) {
 		{"featured loadouts store unavailable", "GET", "/metrics/featured-loadouts", "", 500},
 		{"private fireteam", "GET", "/fireteam", "", 403},
 		{"missing session in finalization batch", "POST", "/internal/sessions/finalize-comp", `{"sessionIds":["missing"]}`, 404},
-		{"storage failure in finalization batch", "POST", "/internal/sessions/finalize-comp", `{"sessionIds":["missing","broken"]}`, 500},
+		{"missing and active sessions in finalization batch", "POST", "/internal/sessions/finalize-comp", `{"sessionIds":["missing","active"]}`, 400},
+		{"storage failure in finalization batch", "POST", "/internal/sessions/finalize-comp", `{"sessionIds":["missing","active","broken"]}`, 500},
 		{"snapshot backfill store unavailable", "POST", "/admin/backfill-snapshot-base-info", "", 500},
 	}
 
