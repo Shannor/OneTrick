@@ -7,6 +7,7 @@ import (
 	bungiedriven "oneTrick/adapters/driven/bungie"
 	cachedriven "oneTrick/adapters/driven/cache"
 	firestoredriven "oneTrick/adapters/driven/firestore"
+	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/clients/gcp"
 	"oneTrick/core/activity"
@@ -195,7 +196,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	// Clear out the servers array in the swagger spec so host validation matches any bind address.
 	swagger.Servers = nil
 	r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-		ErrorHandler: logger.GinValidationErrorHandler,
+		ErrorHandler: httpadapter.GinValidationErrorHandler,
 		Options: openapi3filter.Options{
 			AuthenticationFunc: validator.Authenticate,
 		},

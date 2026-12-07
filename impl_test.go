@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/core/activity"
 	"oneTrick/core/aggregate"
@@ -1201,7 +1202,7 @@ func TestHTTPRouterOpenAPIMiddlewareEndpoints(t *testing.T) {
 	r := gin.New()
 	r.ContextWithFallback = true
 	r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-		ErrorHandler: logger.GinValidationErrorHandler,
+		ErrorHandler: httpadapter.GinValidationErrorHandler,
 		Options: openapi3filter.Options{
 			AuthenticationFunc: validator.Authenticate,
 		},
@@ -1517,7 +1518,7 @@ func TestStartSessionAndFinalizeSessionsCompHandlers(t *testing.T) {
 		r := gin.New()
 		r.ContextWithFallback = true
 		r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-			ErrorHandler: logger.GinValidationErrorHandler,
+			ErrorHandler: httpadapter.GinValidationErrorHandler,
 			Options: openapi3filter.Options{
 				AuthenticationFunc: validator.Authenticate,
 			},
@@ -1614,7 +1615,7 @@ func TestSearchEndpoint(t *testing.T) {
 	r.ContextWithFallback = true
 	r.Use(logger.CanonicalLogger())
 	r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-		ErrorHandler: logger.GinValidationErrorHandler,
+		ErrorHandler: httpadapter.GinValidationErrorHandler,
 		Options: openapi3filter.Options{
 			AuthenticationFunc: validator.Authenticate,
 		},
@@ -1715,7 +1716,7 @@ func TestRunSessionTickHandler(t *testing.T) {
 		r := gin.New()
 		r.ContextWithFallback = true
 		r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-			ErrorHandler: logger.GinValidationErrorHandler,
+			ErrorHandler: httpadapter.GinValidationErrorHandler,
 			Options: openapi3filter.Options{
 				AuthenticationFunc: validator.Authenticate,
 			},
@@ -2279,7 +2280,7 @@ func TestHTTPRouterCharacterTelemetryEndpoint(t *testing.T) {
 	r := gin.New()
 	r.ContextWithFallback = true
 	r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-		ErrorHandler: logger.GinValidationErrorHandler,
+		ErrorHandler: httpadapter.GinValidationErrorHandler,
 		Options: openapi3filter.Options{
 			AuthenticationFunc: validator.Authenticate,
 		},
@@ -2354,7 +2355,7 @@ func TestGetFireteamEndpoint(t *testing.T) {
 		r.ContextWithFallback = true
 		r.Use(logger.CanonicalLogger())
 		r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-			ErrorHandler: logger.GinValidationErrorHandler,
+			ErrorHandler: httpadapter.GinValidationErrorHandler,
 			Options: openapi3filter.Options{
 				AuthenticationFunc: validator.Authenticate,
 			},
@@ -2515,7 +2516,7 @@ func TestStartFireteamSessionsEndpoint(t *testing.T) {
 		r.ContextWithFallback = true
 		r.Use(logger.CanonicalLogger())
 		r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-			ErrorHandler: logger.GinValidationErrorHandler,
+			ErrorHandler: httpadapter.GinValidationErrorHandler,
 			Options: openapi3filter.Options{
 				AuthenticationFunc: validator.Authenticate,
 			},
@@ -2713,7 +2714,7 @@ func TestStartSessionAndStartUserSessionFireteamGuard(t *testing.T) {
 		r.ContextWithFallback = true
 		r.Use(logger.CanonicalLogger())
 		r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-			ErrorHandler: logger.GinValidationErrorHandler,
+			ErrorHandler: httpadapter.GinValidationErrorHandler,
 			Options: openapi3filter.Options{
 				AuthenticationFunc: validator.Authenticate,
 			},

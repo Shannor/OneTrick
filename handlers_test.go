@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	coresession "oneTrick/core/session"
@@ -140,7 +141,7 @@ func newHandlerTestRouter(t *testing.T, server Server) *gin.Engine {
 	router.ContextWithFallback = true
 	router.Use(logger.CanonicalLogger())
 	router.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-		ErrorHandler: logger.GinValidationErrorHandler,
+		ErrorHandler: httpadapter.GinValidationErrorHandler,
 		Options:      openapi3filter.Options{AuthenticationFunc: validator.Authenticate},
 	}))
 	h := api.NewStrictHandler(server, []api.StrictMiddlewareFunc{logger.GinStrictMiddleware[api.StrictHandlerFunc]})
@@ -228,6 +229,30 @@ func TestRouterRedactsInternalErrorsAndReportsActivityThrottle(t *testing.T) {
 			t.Fatalf("expected typed 503 for throttle, got %d %s (decode error: %v)", res.Code, res.Body, err)
 		}
 	})
+}
+
+func TestRouterUpdateSessionMissingNameReturnsTypedBadRequest(t *testing.T) {
+	sessions := &mockSessionCompleteService{}
+	router := newHandlerTestRouter(t, Server{SessionService: sessions})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/sessions/example",
+		strings.NewReader(`{"description":"Missing session name"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-User-ID", "user-1")
+	req.Header.Set("X-Membership-ID", "123")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+
+	res, err := api.ParseUpdateSessionClientResponse(recorder.Result())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode() != http.StatusBadRequest || res.JSON400 == nil ||
+		res.JSON400.Status != api.ErrUnknownError || !strings.Contains(res.JSON400.Message, "name") {
+		t.Fatalf("expected typed 400 identifying missing name, got %d %s", res.StatusCode(), res.Body)
+	}
+	if sessions.updateCalls.Load() != 0 {
+		t.Fatal("validation must reject the request before the session service runs")
+	}
 }
 
 func TestHandlerRequestGuards(t *testing.T) {

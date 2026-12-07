@@ -264,9 +264,3 @@ func GinParamErrorHandler(c *gin.Context, err error, status int) {
 	recordFailure(c.Request.Context(), "bind-request-params", err)
 	c.JSON(status, gin.H{"msg": err.Error()})
 }
-
-// GinValidationErrorHandler is a gin-middleware Options.ErrorHandler for OpenAPI validation errors.
-func GinValidationErrorHandler(c *gin.Context, message string, status int) {
-	recordFailure(c.Request.Context(), "validate-request", errors.New(message))
-	c.AbortWithStatusJSON(status, gin.H{"error": message})
-}
