@@ -120,7 +120,7 @@ func runDeployCommand(args []string) error {
 	flags.StringVar(&config.seedDatabaseID, "seed-database", "", "Named Firestore database containing curated preview fixtures")
 	flags.StringVar(&config.seedVersion, "seed-version", "", "Immutable identifier for the curated fixture set")
 	flags.StringVar(&config.runtimeServiceAccount, "runtime-service-account", "", "Cloud Run runtime service account email")
-	flags.StringVar(&config.manifestDatabaseID, "manifest-database", "(default)", "Database containing shared Destiny manifest data")
+	flags.StringVar(&config.manifestDatabaseID, "manifest-database", "", "Named database containing shared Destiny manifest data")
 	flags.StringVar(&config.d2APIKeySecret, "d2-api-key-secret", "", "Secret Manager secret ID containing the preview Bungie API key")
 	flags.StringVar(&config.d2ClientIDSecret, "d2-client-id-secret", "", "Secret Manager secret ID containing the preview Bungie client ID")
 	flags.StringVar(&config.d2ClientSecretSecret, "d2-client-secret-secret", "", "Secret Manager secret ID containing the preview Bungie client secret")
@@ -223,8 +223,8 @@ func validateDeployConfig(config deployConfig) (previewNames, error) {
 	if !projectIDPattern.MatchString(config.projectID) || !regionPattern.MatchString(config.region) || !artifactRepositoryPattern.MatchString(config.artifactRepository) || !projectIDPattern.MatchString(config.seedProjectID) || !validDatabaseID(config.seedDatabaseID) || config.seedVersion == "" || !serviceAccountPattern.MatchString(config.runtimeServiceAccount) {
 		return previewNames{}, errors.New("project, region, artifact repository, seed project/database/version, and runtime service account are required")
 	}
-	if config.manifestDatabaseID != "(default)" && !validDatabaseID(config.manifestDatabaseID) || config.manifestDatabaseID == names.databaseID {
-		return previewNames{}, errors.New("manifest database must be set and must differ from the branch sandbox database")
+	if !validDatabaseID(config.manifestDatabaseID) || strings.HasPrefix(config.manifestDatabaseID, "sbx-") {
+		return previewNames{}, errors.New("manifest database must be a named database outside the preview sandbox namespace")
 	}
 	for name, secret := range map[string]string{
 		"D2 API key":       config.d2APIKeySecret,
@@ -237,6 +237,9 @@ func validateDeployConfig(config deployConfig) (previewNames, error) {
 	}
 	if config.seedProjectID == config.projectID && config.seedDatabaseID == names.databaseID {
 		return previewNames{}, errors.New("seed source and branch target must be different Firestore databases")
+	}
+	if config.seedProjectID == config.projectID && config.seedDatabaseID == config.manifestDatabaseID {
+		return previewNames{}, errors.New("manifest database must be different from the curated fixture database")
 	}
 	return names, nil
 }
@@ -258,6 +261,22 @@ func validSecretID(id string) bool {
 }
 
 func deploy(ctx context.Context, config deployConfig, names previewNames, runner commandRunner) (string, error) {
+	databasesJSON, err := runner.Run(ctx, "gcloud", "firestore", "databases", "list", "--project="+config.projectID, "--format=json")
+	if err != nil {
+		return "", err
+	}
+	manifestExists, err := databaseExists(databasesJSON, config.manifestDatabaseID)
+	if err != nil {
+		return "", err
+	}
+	if !manifestExists {
+		return "", fmt.Errorf("shared manifest database %q does not exist in project %q", config.manifestDatabaseID, config.projectID)
+	}
+	branchDatabaseExists, err := databaseExists(databasesJSON, names.databaseID)
+	if err != nil {
+		return "", err
+	}
+
 	image := fmt.Sprintf("%s-docker.pkg.dev/%s/%s/onetrick:%s", config.region, config.projectID, config.artifactRepository, config.imageTag)
 	sourceImage := "onetrick-preview:" + config.imageTag
 	if err := run(ctx, runner, "docker", "tag", sourceImage, image); err != nil {
@@ -270,15 +289,7 @@ func deploy(ctx context.Context, config deployConfig, names previewNames, runner
 		return "", err
 	}
 
-	databasesJSON, err := runner.Run(ctx, "gcloud", "firestore", "databases", "list", "--project="+config.projectID, "--format=json")
-	if err != nil {
-		return "", err
-	}
-	exists, err := databaseExists(databasesJSON, names.databaseID)
-	if err != nil {
-		return "", err
-	}
-	if !exists {
+	if !branchDatabaseExists {
 		if err := run(ctx, runner, "gcloud", "firestore", "databases", "create", "--database="+names.databaseID, "--location="+config.region, "--type=firestore-native", "--delete-protection", "--project="+config.projectID, "--quiet"); err != nil {
 			return "", err
 		}

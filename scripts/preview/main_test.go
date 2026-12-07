@@ -72,7 +72,7 @@ func TestDeployCreatesNamedDBAndPrivateScaleToZeroService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := &fakeRunner{databaseList: `[{"name":"projects/preview/databases/(default)"}]`}
+	runner := &fakeRunner{databaseList: `[{"name":"projects/preview/databases/(default)"},{"name":"projects/preview/databases/shared-manifest"}]`}
 	url, err := deploy(context.Background(), config, names, runner)
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func TestDeployCreatesNamedDBAndPrivateScaleToZeroService(t *testing.T) {
 	if !runner.hasCallWith("--no-allow-unauthenticated") || !runner.hasCallWith("--min=0") || !runner.hasCallWith("--max=2") {
 		t.Fatal("expected a private, scale-to-zero Cloud Run service with a bounded maximum")
 	}
-	if !runner.hasCallArgContaining("FIRESTORE_DATABASE_ID="+names.databaseID) || !runner.hasCallArgContaining("MANIFEST_DATABASE_ID=(default)") {
+	if !runner.hasCallArgContaining("FIRESTORE_DATABASE_ID="+names.databaseID) || !runner.hasCallArgContaining("MANIFEST_DATABASE_ID=shared-manifest") {
 		t.Fatal("expected separate sandbox and manifest database IDs")
 	}
 	for _, call := range runner.calls {
@@ -129,7 +129,7 @@ func TestDeployReusesExistingNamedDBAndFailsClosedOnCreateFailure(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := &fakeRunner{databaseList: `[{"name":"projects/preview/databases/` + names.databaseID + `"}]`}
+	runner := &fakeRunner{databaseList: `[{"name":"projects/preview/databases/shared-manifest"},{"name":"projects/preview/databases/` + names.databaseID + `"}]`}
 	if _, err := deploy(context.Background(), config, names, runner); err != nil {
 		t.Fatal(err)
 	}
@@ -152,11 +152,34 @@ func TestDeployReusesExistingNamedDBAndFailsClosedOnCreateFailure(t *testing.T) 
 	}
 }
 
-func TestValidateDeployConfig(t *testing.T) {
+func TestDeployRequiresExistingManifestDatabaseBeforePublishingImage(t *testing.T) {
 	config := validTestDeployConfig()
-	config.manifestDatabaseID = ""
+	names, err := validateDeployConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{databaseList: `[{"name":"projects/preview/databases/(default)"}]`}
+	if _, err := deploy(context.Background(), config, names, runner); err == nil {
+		t.Fatal("deploy() unexpectedly succeeded without the shared manifest database")
+	}
+	if runner.hasCall("docker", "push") || runner.hasCall("gcloud", "firestore", "databases", "create") || runner.hasCall("gcloud", "run", "deploy") {
+		t.Fatalf("deploy() performed side effects before verifying the manifest database: %+v", runner.calls)
+	}
+}
+
+func TestValidateDeployConfig(t *testing.T) {
+	for _, databaseID := range []string{"", "(default)", "sbx-shared-manifest"} {
+		config := validTestDeployConfig()
+		config.manifestDatabaseID = databaseID
+		if _, err := validateDeployConfig(config); err == nil {
+			t.Errorf("expected manifest database %q to be rejected", databaseID)
+		}
+	}
+	config := validTestDeployConfig()
+	config.seedProjectID = config.projectID
+	config.seedDatabaseID = config.manifestDatabaseID
 	if _, err := validateDeployConfig(config); err == nil {
-		t.Fatal("expected missing manifest database to be rejected")
+		t.Error("expected in-project fixture database reuse as the manifest database to be rejected")
 	}
 	config = validTestDeployConfig()
 	config.d2APIKeySecret = "secret,other=value"
@@ -181,7 +204,7 @@ func validTestDeployConfig() deployConfig {
 		seedDatabaseID:        "curated-fixtures",
 		seedVersion:           "fixture-set-1",
 		runtimeServiceAccount: "onetrick-preview@preview-project.iam.gserviceaccount.com",
-		manifestDatabaseID:    "(default)",
+		manifestDatabaseID:    "shared-manifest",
 		d2APIKeySecret:        "preview-d2-api-key",
 		d2ClientIDSecret:      "preview-d2-client-id",
 		d2ClientSecretSecret:  "preview-d2-client-secret",

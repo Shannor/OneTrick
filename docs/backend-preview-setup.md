@@ -2,7 +2,7 @@
 
 This is the first OT-77 backend milestone. It adds a manually dispatched OneTrick preview; it does not yet add PR-label deploys, UI pairing, shared-resource teardown, preview login links, or the orphan reaper.
 
-The workflow must be dispatched from `main`. Its `branch` input selects a branch in this repository to build. The build job has no Google credentials; after it publishes the exact source commit to the job summary, a required reviewer must approve the `preview-deploy` environment before the image can be pushed or deployed. Review the branch and commit as trusted code: the service reads the shared default manifest database.
+The workflow must be dispatched from `main`. Its `branch` input selects a branch in this repository to build. The build job has no Google credentials; after it publishes the exact source commit to the job summary, a required reviewer must approve the `preview-deploy` environment before the image can be pushed or deployed. Review the branch and commit as trusted code: the service reads one shared, named manifest-only database, never production `(default)`.
 
 ## One-time GitHub setup
 
@@ -14,20 +14,20 @@ The workflow must be dispatched from `main`. Its `branch` input selects a branch
    | --- | --- |
    | `PREVIEW_WORKLOAD_IDENTITY_PROVIDER` | Full WIF provider resource name (`projects/.../providers/...`) |
    | `PREVIEW_DEPLOY_SERVICE_ACCOUNT` | Dedicated workflow identity; not the Cloud Run runtime identity |
-   | `PREVIEW_PROJECT_ID` | Project with the shared manifest `(default)` database and the named preview databases |
+   | `PREVIEW_PROJECT_ID` | Project with the shared named manifest-only database and the named preview databases |
    | `PREVIEW_REGION` | Cloud Run, Artifact Registry, and new Firestore database location |
    | `PREVIEW_ARTIFACT_REPOSITORY` | Existing Docker Artifact Registry repository |
    | `PREVIEW_SEED_PROJECT_ID` | Project holding the curated fixture database |
    | `PREVIEW_SEED_DATABASE_ID` | Named Firestore database containing synthetic/approved fixtures only |
    | `PREVIEW_SEED_VERSION` | Immutable fixture-set identifier; change only when intentionally replacing fixture data |
    | `PREVIEW_RUNTIME_SERVICE_ACCOUNT` | Dedicated identity attached to each preview Cloud Run service |
-   | `PREVIEW_MANIFEST_DATABASE_ID` | Optional; defaults to `(default)` |
+   | `PREVIEW_MANIFEST_DATABASE_ID` | Required named shared manifest-only database; cannot be `(default)` or use the `sbx-` preview prefix |
    | `PREVIEW_D2_API_KEY_SECRET` | Secret Manager secret ID for the preview Bungie API key |
    | `PREVIEW_D2_CLIENT_ID_SECRET` | Secret Manager secret ID for the preview Bungie client ID |
    | `PREVIEW_D2_CLIENT_SECRET_SECRET` | Secret Manager secret ID for the preview Bungie client secret |
 
 4. Create the three preview Bungie secrets in Secret Manager. Give the runtime service account `roles/secretmanager.secretAccessor` on only those secrets. Do not reuse production credentials or put secret values in GitHub variables, workflow summaries, or PR comments.
-5. Create the Artifact Registry repository before the first run. Enable Firestore in the target project and confirm its `(default)` database contains the manifest data the backend should read. Use a curated fixture database in a separate project or otherwise isolated source; never seed from production user data.
+5. Create the Artifact Registry repository before the first run. Enable Firestore in the target project, create one named database for shared Destiny manifest data, and populate it once from an approved manifest source. Keep only the manifest collections there, refresh that shared database on an operator-managed schedule, and do not copy manifest data into each preview sandbox. The workflow fails before publishing an image if this named database is missing. Use a curated fixture database in a separate project or otherwise isolated source; never seed from production user data.
 
 For example, with the environment variables from the table set locally, enable the APIs and create the image repository once:
 
@@ -44,9 +44,9 @@ gcloud artifacts repositories create "$PREVIEW_ARTIFACT_REPOSITORY" \
 
 Use a custom deploy role and narrowly scoped predefined roles rather than project Owner/Editor. The workflow identity needs to push to the one preview Artifact Registry repository, create/describe only the preview services and named databases, deploy the Firestore rules/index configuration, and act as the configured runtime service account. It also needs read-only access to the curated seed database and write access to branch sandbox databases for the seeder. Where the required API permissions are not available at a resource level, keep this automation identity on a dedicated preview project and document the residual project scope.
 
-Use IAM Conditions for Firestore data access. The runtime identity should have `roles/datastore.user` only when `resource.name` matches the preview database prefix, such as `resource.name.startsWith("projects/PROJECT_ID/databases/sbx-")`, and `roles/datastore.viewer` only for `projects/PROJECT_ID/databases/(default)`. This allows the server to read manifests without granting it write access to the shared default database. Grant the workflow identity `roles/datastore.viewer` only on the exact curated source database and condition its target write permission on the `sbx-` database prefix. Verify the effective principal and database resource name in audit logs before broadening a denied permission.
+Use IAM Conditions for Firestore data access. The runtime identity should have `roles/datastore.user` only when `resource.name` matches the preview database prefix, such as `resource.name.startsWith("projects/PROJECT_ID/databases/sbx-")`, and `roles/datastore.viewer` only for the exact shared manifest database, such as `projects/PROJECT_ID/databases/MANIFEST_DATABASE_ID`. Do not grant the runtime identity access to production `(default)`; remove inherited or project-wide grants that would allow it to read or write that database, then verify access is denied as well as confirming the named manifest database is readable. Grant the workflow identity `roles/datastore.viewer` only on the exact curated source database and condition its target write permission on the `sbx-` database prefix. Verify the effective principal and database resource name in audit logs before broadening a denied permission.
 
-The preview service is deployed with unauthenticated invocation disabled, `min=0`, and `max=2`. It reads and writes app data in a branch-derived `sbx-<slug>` database; manifest reads use the configured `(default)` database. Firestore rules and indexes are applied to the named sandbox only. The sync tool skips manifest collections and uses a completion marker: failed partial seeds can be retried, while a completed seed is left unchanged on redeploy.
+The preview service is deployed with unauthenticated invocation disabled, `min=0`, and `max=2`. It reads and writes app data in a branch-derived `sbx-<slug>` database; all previews read manifests from the same configured named database. Firestore rules and indexes are applied to the named sandbox only. The sync tool skips manifest collections and uses a completion marker: failed partial seeds can be retried, while a completed seed is left unchanged on redeploy.
 
 Grant `roles/run.invoker` to the operator identities that need to smoke-test the private service; do not grant `allUsers`.
 
