@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"oneTrick/api"
 	"oneTrick/core/domain"
-	"oneTrick/services/stats"
+	"oneTrick/core/stats"
 	"os"
 	"testing"
 	"time"
@@ -365,7 +365,7 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	// Verify end-to-end GetBestPerformingLoadouts handles nil PlayerStats without panicking and does NOT count nil Standing as a win.
 	statsSvc := stats.NewService(store, aggStore, snapStore, nil, nil)
 
-	loadouts, perfStats, counts, err := statsSvc.GetBestPerformingLoadouts(ctx, charID, new(api.GameModeAll), 5, 1)
+	loadouts, perfStats, counts, err := statsSvc.GetBestPerformingLoadouts(ctx, charID, string(api.GameModeAll), 5, 1)
 	if err != nil {
 		t.Fatalf("GetBestPerformingLoadouts failed: %v", err)
 	}
@@ -378,13 +378,13 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	if counts[snapPartial] != 2 {
 		t.Fatalf("expected 2 counted games for snapPartial, got %d", counts[snapPartial])
 	}
-	if *perfStats[snapPartial].Kills.Value != 8 || *perfStats[snapPartial].Deaths.Value != 4 || *perfStats[snapPartial].Kd.Value != 2.0 {
+	if perfStats[snapPartial].Kills.Value != 8 || perfStats[snapPartial].Deaths.Value != 4 || perfStats[snapPartial].KD.Value != 2.0 {
 		t.Fatalf("unexpected snapPartial stats: %+v", perfStats[snapPartial])
 	}
-	if *perfStats[snapPartial].Standing.Value != 0.0 {
-		t.Fatalf("expected 0.0 win rate when Standing is nil, got %v", *perfStats[snapPartial].Standing.Value)
+	if perfStats[snapPartial].Standing.Value != 0.0 {
+		t.Fatalf("expected 0.0 win rate when Standing is nil, got %v", perfStats[snapPartial].Standing.Value)
 	}
-	if *perfStats[snapGood].Standing.Value != 1.0 {
-		t.Fatalf("expected 1.0 win rate for snapGood, got %v", *perfStats[snapGood].Standing.Value)
+	if perfStats[snapGood].Standing.Value != 1.0 {
+		t.Fatalf("expected 1.0 win rate for snapGood, got %v", perfStats[snapGood].Standing.Value)
 	}
 }

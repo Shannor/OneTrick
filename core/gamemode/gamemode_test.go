@@ -49,3 +49,27 @@ func TestNormalizeModeName(t *testing.T) {
 		})
 	}
 }
+
+func TestEstimateNameDisambiguatesModes(t *testing.T) {
+	tests := []struct {
+		mode     string
+		activity string
+		gameMode string
+		want     bool
+	}{
+		{"Clash Quickplay", "Competitive: Matchmade", Competitive, true},
+		{"Clash Quickplay", "Competitive: Matchmade", QuickPlay, false},
+		{"Zone Control", "Competitive: Matchmade", Competitive, true},
+		{"Zone Control", "Competitive: Matchmade", QuickPlay, false},
+		{"Iron Banner Control", "Control: Matchmade", IronBanner, true},
+		{"Iron Banner Control", "Control: Matchmade", QuickPlay, false},
+		{"Control Quickplay", "Control: Matchmade", QuickPlay, true},
+		{"Trials of Osiris", "Trials of Osiris: Matchmade", Trials, true},
+	}
+
+	for _, tt := range tests {
+		if got := EstimateName(tt.mode, tt.activity) == tt.gameMode; got != tt.want {
+			t.Errorf("EstimateName(%q, %q) == %q: got %v, want %v", tt.mode, tt.activity, tt.gameMode, got, tt.want)
+		}
+	}
+}

@@ -2,7 +2,8 @@ package httpadapter
 
 import (
 	"oneTrick/api"
-	"oneTrick/services/stats"
+	"oneTrick/core/domain"
+	"oneTrick/core/stats"
 	"testing"
 )
 
@@ -56,7 +57,7 @@ func TestToSimilarSnapshotsParams(t *testing.T) {
 }
 
 func TestToAPISimilarSnapshotsResponse(t *testing.T) {
-	target := api.CharacterSnapshot{ID: "snap-1", Name: "Trials Hawkmoon"}
+	target := domain.CharacterSnapshot{ID: "snap-1", Name: "Trials Hawkmoon"}
 
 	t.Run("normalizes nil items to empty slice and leaves nil stats/counts as nil pointers", func(t *testing.T) {
 		got := ToAPISimilarSnapshotsResponse(target, nil, nil, nil)
@@ -72,12 +73,12 @@ func TestToAPISimilarSnapshotsResponse(t *testing.T) {
 	})
 
 	t.Run("wraps non-nil stats and counts maps for OpenAPI response", func(t *testing.T) {
-		statsMap := map[string]api.PlayerStats{
-			"snap-1": {Kd: new(api.StatsValuePair{Value: new(1.75)})},
+		statsMap := map[string]domain.PlayerStats{
+			"snap-1": {KD: domain.StatValuePair{Value: 1.75, Present: true}},
 		}
 		countsMap := map[string]int{"snap-1": 4}
 
-		got := ToAPISimilarSnapshotsResponse(target, []api.SimilarSnapshotItem{}, statsMap, countsMap)
+		got := ToAPISimilarSnapshotsResponse(target, []stats.SimilarSnapshot{}, statsMap, countsMap)
 		if got.Stats == nil || *(*got.Stats)["snap-1"].Kd.Value != 1.75 {
 			t.Fatalf("unexpected Stats pointer: %+v", got.Stats)
 		}

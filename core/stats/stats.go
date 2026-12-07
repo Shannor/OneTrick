@@ -1,0 +1,669 @@
+package stats
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
+	"slices"
+	"strconv"
+	"strings"
+
+	clog "github.com/Shannor/canonical-logger"
+	"golang.org/x/sync/errgroup"
+)
+
+const (
+	DefaultSnapshotPageSize = 10
+	minimumRankedBatchSize  = 10
+	ratioDisplayPrecision   = 2
+
+	SortCreatedAt     = "created_at"
+	sortWinRate       = "win_rate"
+	sortKDRatio       = "kd_ratio"
+	sortMatchesPlayed = "matches_played"
+)
+
+var (
+	errCharacterIDRequired = errors.New("characterID is required")
+	errStatsStoreMissing   = errors.New("stats store is not configured")
+)
+
+// Queries is the driving port for snapshot and loadout statistics.
+type Queries interface {
+	GetAggregatesForSnapshot(ctx context.Context, snapshotID, gameMode string) ([]domain.Aggregate, error)
+	GetBestPerformingLoadouts(ctx context.Context, characterID, gameMode string, limit, minimumGames int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error)
+	GetFeaturedLoadouts(ctx context.Context, count int, gameMode string) ([]FeaturedLoadout, error)
+	GetSnapshotsWithMetrics(ctx context.Context, userID, characterID, gameMode string, minimumGames int, sortBy string, includeStats bool, count, offset int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error)
+	GetSimilarSnapshots(ctx context.Context, params SimilarSnapshotsParams) (domain.CharacterSnapshot, []SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error)
+}
+
+type ItemManifestReader interface {
+	GetItemsByIDs(ctx context.Context, ids []int64) (map[int64]domain.ItemManifest, error)
+}
+
+type AggregateReader interface {
+	ListBySnapshotID(ctx context.Context, snapshotID string, gameMode string) ([]domain.Aggregate, error)
+	ListByGameMode(ctx context.Context, gameMode string, limit int) ([]domain.Aggregate, error)
+}
+
+type SnapshotReader interface {
+	Get(ctx context.Context, snapshotID string) (domain.CharacterSnapshot, error)
+	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
+	ListByCharacter(ctx context.Context, userID, characterID string) ([]domain.CharacterSnapshot, error)
+	ListRecent(ctx context.Context, limit int) ([]domain.CharacterSnapshot, error)
+}
+
+type UserReader interface {
+	FindByLookupIDs(ctx context.Context, lookupIDs []string) (map[string]domain.User, error)
+}
+
+type Service struct {
+	store        Store
+	aggregates   AggregateReader
+	snapshots    SnapshotReader
+	users        UserReader
+	itemManifest ItemManifestReader
+}
+
+func NewService(store Store, aggregates AggregateReader, snapshots SnapshotReader, users UserReader, itemManifest ItemManifestReader) *Service {
+	return &Service{
+		store:        store,
+		aggregates:   aggregates,
+		snapshots:    snapshots,
+		users:        users,
+		itemManifest: itemManifest,
+	}
+}
+
+type aggStatSummary struct {
+	Kills   int
+	Deaths  int
+	Assists int
+	Wins    int
+}
+
+func summarizeCharacterMatchStats(matches []CharacterMatchStat) (map[string]aggStatSummary, map[string]int) {
+	stats := make(map[string]aggStatSummary)
+	counts := make(map[string]int)
+	for _, match := range matches {
+		if match.SnapshotID == "" {
+			continue
+		}
+		st := stats[match.SnapshotID]
+		st.Kills += match.Kills
+		st.Deaths += match.Deaths
+		st.Assists += match.Assists
+		if match.Won {
+			st.Wins++
+		}
+		stats[match.SnapshotID] = st
+		counts[match.SnapshotID]++
+	}
+	return stats, counts
+}
+
+func buildPlayerStats(st aggStatSummary, count int) domain.PlayerStats {
+	countStat := func(value int) domain.StatValuePair {
+		return domain.StatValuePair{Value: float64(value), DisplayValue: strconv.Itoa(value), Present: true}
+	}
+	ratioStat := func(value float64) domain.StatValuePair {
+		return domain.StatValuePair{Value: value, DisplayValue: strconv.FormatFloat(value, 'f', ratioDisplayPrecision, 64), Present: true}
+	}
+	return domain.PlayerStats{
+		Assists:  countStat(st.Assists),
+		Deaths:   countStat(st.Deaths),
+		Kills:    countStat(st.Kills),
+		KD:       ratioStat(getKD(st.Kills, st.Deaths)),
+		KDA:      ratioStat(getKDA(st.Kills, st.Deaths, st.Assists)),
+		Standing: ratioStat(getKD(st.Wins, count)),
+	}
+}
+
+func buildPageSimilarCounts(snapshots []domain.CharacterSnapshot, allSimilarCounts map[string]int) map[string]int {
+	simMap := make(map[string]int)
+	for _, snap := range snapshots {
+		if c := allSimilarCounts[snap.ID]; c > 0 {
+			simMap[snap.ID] = c
+		}
+	}
+	return simMap
+}
+
+func normalizeGameMode(gameMode string) string {
+	if gameMode == gamemode.All {
+		return ""
+	}
+	return gameMode
+}
+
+func hasGameModeFilter(gameMode string) bool {
+	return normalizeGameMode(gameMode) != ""
+}
+
+func filterActiveDomainSnapshots(snaps []domain.CharacterSnapshot) []domain.CharacterSnapshot {
+	out := make([]domain.CharacterSnapshot, 0, len(snaps))
+	for _, snap := range snaps {
+		if !snap.IsArchived() {
+			out = append(out, snap)
+		}
+	}
+	return out
+}
+
+func filterSnapshotsByGameModeAndMinGames(allSnapshots []domain.CharacterSnapshot, counts map[string]int, gameMode string, minimumGames int) []domain.CharacterSnapshot {
+	gameModeActive := hasGameModeFilter(gameMode)
+	filtered := make([]domain.CharacterSnapshot, 0, len(allSnapshots))
+	for _, snap := range allSnapshots {
+		if snap.IsArchived() {
+			continue
+		}
+		matchCount := counts[snap.ID]
+		if gameModeActive && matchCount == 0 {
+			continue
+		}
+		if minimumGames > 0 && matchCount < minimumGames {
+			continue
+		}
+		filtered = append(filtered, snap)
+	}
+	return filtered
+}
+
+func paginateSlice[T any](snapshots []T, count int, offset int) []T {
+	if offset > 0 {
+		if offset >= len(snapshots) {
+			return []T{}
+		}
+		snapshots = snapshots[offset:]
+	}
+	limit := DefaultSnapshotPageSize
+	if count > 0 {
+		limit = count
+	}
+	if limit < len(snapshots) {
+		snapshots = snapshots[:limit]
+	}
+	return snapshots
+}
+
+func (s *Service) GetAggregatesForSnapshot(ctx context.Context, snapshotID string, gameMode string) ([]domain.Aggregate, error) {
+	if snapshotID == "" {
+		return nil, domain.ErrSnapshotNotFound
+	}
+	clog.WithGroupField(ctx, "statsService.getAggregatesForSnapshot", "snapshotId", snapshotID)
+
+	modeFilter := normalizeGameMode(gameMode)
+	if modeFilter != "" {
+		clog.WithGroupField(ctx, "statsService.getAggregatesForSnapshot", "gameMode", modeFilter)
+	}
+
+	snap, err := s.snapshots.Get(ctx, snapshotID)
+	if err != nil {
+		return nil, err
+	}
+	results, err := s.aggregates.ListBySnapshotID(ctx, snap.ID, modeFilter)
+	if err != nil {
+		return nil, err
+	}
+	clog.WithGroupField(ctx, "statsService.getAggregatesForSnapshot", "returnedCount", len(results))
+	return results, nil
+}
+
+func (s *Service) GetSnapshotsWithMetrics(
+	ctx context.Context,
+	userID string,
+	characterID string,
+	gameMode string,
+	minimumGames int,
+	sortBy string,
+	includeStats bool,
+	count int,
+	offset int,
+) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error) {
+	if characterID == "" {
+		return nil, nil, nil, nil, errCharacterIDRequired
+	}
+
+	gameModeActive := hasGameModeFilter(gameMode)
+	withMetrics := includeStats || sortBy == sortWinRate || sortBy == sortKDRatio || sortBy == sortMatchesPlayed
+	needsAggs := withMetrics || gameModeActive || minimumGames > 0
+
+	clog.WithGroupFields(ctx, "statsService.getSnapshotsWithMetrics", clog.Fields{
+		"userId":       userID,
+		"characterId":  characterID,
+		"minimumGames": minimumGames,
+		"sortBy":       sortBy,
+		"includeStats": includeStats,
+		"count":        count,
+		"offset":       offset,
+		"fastPath":     !needsAggs && sortBy == SortCreatedAt,
+	})
+	if gameMode != "" {
+		clog.WithGroupField(ctx, "statsService.getSnapshotsWithMetrics", "gameMode", gameMode)
+	}
+
+	// Always load all active character snapshots upfront so similarCounts is computed across
+	// the full active character pool BEFORE applying minimumGames or gameMode filters.
+	if !needsAggs && sortBy == SortCreatedAt {
+		domainSnaps, err := s.snapshots.ListByCharacter(ctx, userID, characterID)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		activeDomain := filterActiveDomainSnapshots(domainSnaps)
+		allSimilarCounts := ComputeDomainSimilarCounts(activeDomain)
+		slices.SortFunc(activeDomain, func(a, b domain.CharacterSnapshot) int {
+			return b.CreatedAt.Compare(a.CreatedAt)
+		})
+		paged := paginateSlice(activeDomain, count, offset)
+		clog.WithGroupField(ctx, "statsService.getSnapshotsWithMetrics", "returnedCount", len(paged))
+		return paged, nil, nil, buildPageSimilarCounts(paged, allSimilarCounts), nil
+	}
+
+	if s.store == nil {
+		return nil, nil, nil, nil, errStatsStoreMissing
+	}
+
+	var (
+		activeDomain     []domain.CharacterSnapshot
+		allSimilarCounts map[string]int
+		matchStats       []CharacterMatchStat
+		stats            map[string]aggStatSummary
+		counts           map[string]int
+	)
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		domainSnaps, err := s.snapshots.ListByCharacter(gctx, userID, characterID)
+		if err != nil {
+			return err
+		}
+		activeDomain = filterActiveDomainSnapshots(domainSnaps)
+		allSimilarCounts = ComputeDomainSimilarCounts(activeDomain)
+		return nil
+	})
+	g.Go(func() error {
+		ms, err := s.store.ListCharacterMatchStats(gctx, characterID, normalizeGameMode(gameMode))
+		if err != nil {
+			return err
+		}
+		matchStats = ms
+		stats, counts = summarizeCharacterMatchStats(ms)
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, nil, nil, nil, err
+	}
+
+	filteredDomain := filterSnapshotsByGameModeAndMinGames(activeDomain, counts, gameMode, minimumGames)
+	passedFilterCount := len(filteredDomain)
+
+	slices.SortFunc(filteredDomain, func(a, b domain.CharacterSnapshot) int {
+		switch sortBy {
+		case sortWinRate:
+			ca, cb := counts[a.ID], counts[b.ID]
+			wra := getKD(stats[a.ID].Wins, ca)
+			wrb := getKD(stats[b.ID].Wins, cb)
+			if wra == wrb {
+				return b.CreatedAt.Compare(a.CreatedAt)
+			}
+			if wra < wrb {
+				return 1
+			}
+			return -1
+		case sortKDRatio:
+			sa, sb := stats[a.ID], stats[b.ID]
+			kda := getKD(sa.Kills, sa.Deaths)
+			kdb := getKD(sb.Kills, sb.Deaths)
+			if kda == kdb {
+				return b.CreatedAt.Compare(a.CreatedAt)
+			}
+			if kda < kdb {
+				return 1
+			}
+			return -1
+		case sortMatchesPlayed:
+			ca, cb := counts[a.ID], counts[b.ID]
+			if ca == cb {
+				return b.CreatedAt.Compare(a.CreatedAt)
+			}
+			return cb - ca
+		case SortCreatedAt:
+			fallthrough
+		default:
+			return b.CreatedAt.Compare(a.CreatedAt)
+		}
+	})
+
+	filteredSnapshots := paginateSlice(filteredDomain, count, offset)
+
+	clog.WithGroupFields(ctx, "statsService.getSnapshotsWithMetrics", clog.Fields{
+		"numAggregates":                 len(matchStats),
+		"totalSnapshotsInDb":            len(activeDomain),
+		"uniqueSnapshotsWithAggMatches": len(counts),
+		"passedFilterCount":             passedFilterCount,
+		"returnedCount":                 len(filteredSnapshots),
+	})
+
+	simMap := buildPageSimilarCounts(filteredSnapshots, allSimilarCounts)
+	if len(filteredSnapshots) == 0 && offset > 0 {
+		return []domain.CharacterSnapshot{}, nil, nil, simMap, nil
+	}
+
+	var finalPlayerStats map[string]domain.PlayerStats
+	var finalCounts map[string]int
+
+	if withMetrics {
+		psMap := make(map[string]domain.PlayerStats, len(filteredSnapshots))
+		cMap := make(map[string]int, len(filteredSnapshots))
+		for _, snap := range filteredSnapshots {
+			c := counts[snap.ID]
+			st := stats[snap.ID]
+			cMap[snap.ID] = c
+			psMap[snap.ID] = buildPlayerStats(st, c)
+		}
+		finalPlayerStats = psMap
+		finalCounts = cMap
+	}
+
+	return filteredSnapshots, finalPlayerStats, finalCounts, simMap, nil
+}
+
+func (s *Service) GetSimilarSnapshots(
+	ctx context.Context,
+	params SimilarSnapshotsParams,
+) (domain.CharacterSnapshot, []SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error) {
+	if params.SnapshotID == "" {
+		return domain.CharacterSnapshot{}, nil, nil, nil, domain.ErrSnapshotNotFound
+	}
+	if params.IncludeStats && s.store == nil {
+		return domain.CharacterSnapshot{}, nil, nil, nil, errStatsStoreMissing
+	}
+
+	gameMode := normalizeGameMode(params.GameMode)
+	tier := cmp.Or(params.Tier, SimilarTierAll)
+
+	clog.WithGroupFields(ctx, "statsService.getSimilarSnapshots", clog.Fields{
+		"snapshotId":   params.SnapshotID,
+		"includeStats": params.IncludeStats,
+		"tier":         string(tier),
+	})
+	if gameMode != "" {
+		clog.WithGroupField(ctx, "statsService.getSimilarSnapshots", "gameMode", gameMode)
+	}
+
+	target, err := s.snapshots.Get(ctx, params.SnapshotID)
+	if err != nil {
+		return domain.CharacterSnapshot{}, nil, nil, nil, err
+	}
+
+	if target.IsArchived() {
+		clog.WithGroupFields(ctx, "statsService.getSimilarSnapshots", clog.Fields{
+			"characterId":    target.CharacterID,
+			"candidateCount": 0,
+		})
+		if !params.IncludeStats {
+			return target, []SimilarSnapshot{}, nil, nil, nil
+		}
+		matchStats, err := s.store.ListCharacterMatchStats(ctx, target.CharacterID, gameMode)
+		if err != nil {
+			return domain.CharacterSnapshot{}, nil, nil, nil, err
+		}
+		aggStats, aggCounts := summarizeCharacterMatchStats(matchStats)
+		cMap := map[string]int{target.ID: aggCounts[target.ID]}
+		psMap := map[string]domain.PlayerStats{target.ID: buildPlayerStats(aggStats[target.ID], aggCounts[target.ID])}
+		return target, []SimilarSnapshot{}, psMap, cMap, nil
+	}
+
+	var (
+		aggStats           map[string]aggStatSummary
+		aggCounts          map[string]int
+		domainAllSnapshots []domain.CharacterSnapshot
+	)
+
+	if params.IncludeStats {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() error {
+			matchStats, err := s.store.ListCharacterMatchStats(gctx, target.CharacterID, gameMode)
+			if err != nil {
+				return err
+			}
+			aggStats, aggCounts = summarizeCharacterMatchStats(matchStats)
+			return nil
+		})
+		g.Go(func() error {
+			snaps, err := s.snapshots.ListByCharacter(gctx, target.UserID, target.CharacterID)
+			if err != nil {
+				return err
+			}
+			domainAllSnapshots = snaps
+			return nil
+		})
+		if err := g.Wait(); err != nil {
+			return domain.CharacterSnapshot{}, nil, nil, nil, err
+		}
+	} else {
+		snaps, err := s.snapshots.ListByCharacter(ctx, target.UserID, target.CharacterID)
+		if err != nil {
+			return domain.CharacterSnapshot{}, nil, nil, nil, err
+		}
+		domainAllSnapshots = snaps
+	}
+
+	candidates := make([]domain.CharacterSnapshot, 0, len(domainAllSnapshots))
+	for i := range domainAllSnapshots {
+		cand := &domainAllSnapshots[i]
+		if cand.ID == "" || cand.ID == target.ID || cand.IsArchived() {
+			continue
+		}
+		if !target.CanMerge(*cand) {
+			continue
+		}
+		candidates = append(candidates, *cand)
+	}
+
+	tierByHash := s.batchResolveItemTiers(ctx, &target, candidates)
+	var tierLookup func(int64) int32
+	if len(tierByHash) > 0 {
+		tierLookup = func(itemHash int64) int32 {
+			return tierByHash[itemHash]
+		}
+	}
+
+	items := make([]SimilarSnapshot, 0, len(candidates))
+	for i := range candidates {
+		item := CompareSimilarLoadout(&target, &candidates[i], tierLookup)
+		if tier == SimilarTierHigh && item.Tier != SimilarityHigh {
+			continue
+		}
+		items = append(items, item)
+	}
+
+	slices.SortFunc(items, func(a, b SimilarSnapshot) int {
+		if a.Tier != b.Tier {
+			if a.Tier == SimilarityHigh {
+				return -1
+			}
+			return 1
+		}
+		if params.IncludeStats {
+			ca, cb := aggCounts[a.Snapshot.ID], aggCounts[b.Snapshot.ID]
+			if ca != cb {
+				return cb - ca
+			}
+		}
+		if cmpTime := b.Snapshot.CreatedAt.Compare(a.Snapshot.CreatedAt); cmpTime != 0 {
+			return cmpTime
+		}
+		return strings.Compare(a.Snapshot.ID, b.Snapshot.ID)
+	})
+
+	clog.WithGroupFields(ctx, "statsService.getSimilarSnapshots", clog.Fields{
+		"characterId":    target.CharacterID,
+		"candidateCount": len(items),
+	})
+
+	if !params.IncludeStats {
+		return target, items, nil, nil, nil
+	}
+
+	psMap := make(map[string]domain.PlayerStats, len(items)+1)
+	cMap := make(map[string]int, len(items)+1)
+
+	targetCount := aggCounts[target.ID]
+	cMap[target.ID] = targetCount
+	psMap[target.ID] = buildPlayerStats(aggStats[target.ID], targetCount)
+
+	for _, item := range items {
+		c := aggCounts[item.Snapshot.ID]
+		cMap[item.Snapshot.ID] = c
+		psMap[item.Snapshot.ID] = buildPlayerStats(aggStats[item.Snapshot.ID], c)
+	}
+
+	return target, items, psMap, cMap, nil
+}
+
+func (s *Service) batchResolveItemTiers(
+	ctx context.Context,
+	target *domain.CharacterSnapshot,
+	candidates []domain.CharacterSnapshot,
+) map[int64]int32 {
+	if len(candidates) == 0 || s.itemManifest == nil {
+		return nil
+	}
+	missingHashes := collectMissingArmorTierHashes(target, candidates)
+	if len(missingHashes) == 0 {
+		return nil
+	}
+	defs, err := s.itemManifest.GetItemsByIDs(ctx, missingHashes)
+	if err != nil {
+		clog.WithGroupField(ctx, "statsService.getSimilarSnapshots", "manifestLookupError", err.Error())
+		return nil
+	}
+	tiers := make(map[int64]int32, len(defs))
+	for hash, def := range defs {
+		tiers[hash] = def.TierType
+	}
+	return tiers
+}
+
+func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID string, gameMode string, limit int, minimumGames int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error) {
+	if characterID == "" {
+		return nil, nil, nil, errCharacterIDRequired
+	}
+	if s.store == nil {
+		return nil, nil, nil, errStatsStoreMissing
+	}
+
+	matchStats, err := s.store.ListCharacterMatchStats(ctx, characterID, normalizeGameMode(gameMode))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	stats, counts := summarizeCharacterMatchStats(matchStats)
+
+	type pair struct {
+		id     string
+		stats  aggStatSummary
+		counts int
+	}
+	pairs := make([]pair, 0, len(stats))
+	skipped := 0
+	for id, obj := range stats {
+		if counts[id] < minimumGames {
+			skipped++
+			continue
+		}
+		pairs = append(pairs, pair{id: id, stats: obj, counts: counts[id]})
+	}
+	clog.WithGroupFields(ctx, "statsService.getBestPerformingLoadouts", clog.Fields{
+		"characterId":    characterID,
+		"minimumGames":   minimumGames,
+		"skippedCount":   skipped,
+		"matchStatCount": len(matchStats),
+	})
+	if gameMode != "" {
+		clog.WithGroupField(ctx, "statsService.getBestPerformingLoadouts", "gameMode", gameMode)
+	}
+
+	slices.SortFunc(pairs, func(a, b pair) int {
+		kda := getKD(a.stats.Kills, a.stats.Deaths)
+		kdb := getKD(b.stats.Kills, b.stats.Deaths)
+		if kda != kdb {
+			if kda < kdb {
+				return 1
+			}
+			return -1
+		}
+		if a.counts != b.counts {
+			return b.counts - a.counts
+		}
+		return strings.Compare(a.id, b.id)
+	})
+
+	if limit <= 0 || len(pairs) == 0 {
+		clog.WithGroupField(ctx, "statsService.getBestPerformingLoadouts", "returnedCount", 0)
+		return []domain.CharacterSnapshot{}, map[string]domain.PlayerStats{}, map[string]int{}, nil
+	}
+
+	capHint := min(limit, len(pairs))
+	loadouts := make([]domain.CharacterSnapshot, 0, capHint)
+	finalPlayerStats := make(map[string]domain.PlayerStats, capHint)
+	finalCount := make(map[string]int, capHint)
+
+	// Walk ranked candidates in batches so archived or deleted snapshots don't under-fill limit or orphan map keys.
+	batchSize := max(limit, minimumRankedBatchSize)
+	for start := 0; start < len(pairs) && len(loadouts) < limit; start += batchSize {
+		end := min(start+batchSize, len(pairs))
+		batch := pairs[start:end]
+
+		batchIDs := make([]string, len(batch))
+		for i, p := range batch {
+			batchIDs[i] = p.id
+		}
+
+		fetched, err := s.snapshots.GetByIDs(ctx, batchIDs)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+
+		activeByID := make(map[string]domain.CharacterSnapshot, len(fetched))
+		for _, snap := range fetched {
+			if snap.IsArchived() {
+				continue
+			}
+			activeByID[snap.ID] = snap
+		}
+
+		for _, p := range batch {
+			snap, ok := activeByID[p.id]
+			if !ok {
+				continue
+			}
+			loadouts = append(loadouts, snap)
+			finalPlayerStats[p.id] = buildPlayerStats(p.stats, p.counts)
+			finalCount[p.id] = p.counts
+			if len(loadouts) == limit {
+				break
+			}
+		}
+	}
+
+	clog.WithGroupField(ctx, "statsService.getBestPerformingLoadouts", "returnedCount", len(loadouts))
+	return loadouts, finalPlayerStats, finalCount, nil
+}
+
+func getKD(kills int, deaths int) float64 {
+	if deaths == 0 {
+		return float64(kills)
+	}
+	return float64(kills) / float64(deaths)
+}
+
+func getKDA(kills int, deaths int, assists int) float64 {
+	if deaths == 0 {
+		return float64(kills) + float64(assists)
+	}
+	return (float64(kills) + float64(assists)) / float64(deaths)
+}

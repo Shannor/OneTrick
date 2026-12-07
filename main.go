@@ -15,12 +15,12 @@ import (
 	"oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
+	"oneTrick/core/stats"
 	"oneTrick/core/telemetry"
 	"oneTrick/core/ticker"
 	"oneTrick/core/user"
 	"oneTrick/envvars"
 	"oneTrick/logger"
-	"oneTrick/services/stats"
 	"oneTrick/validator"
 	"os"
 
@@ -141,7 +141,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		compRankGateway,
 	)
 	statsStore := firestoredriven.NewStatsStore(appDB)
-	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userService, manifestCache)
+	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userStore, manifestCache)
 	telemetryService := telemetry.NewService(
 		userStore,
 		snapshotStore,

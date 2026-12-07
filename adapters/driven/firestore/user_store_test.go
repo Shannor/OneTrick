@@ -15,6 +15,9 @@ import (
 	"time"
 
 	"cloud.google.com/go/firestore"
+	"google.golang.org/api/option"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func TestLegacyUnindexedUsersCache(t *testing.T) {
@@ -312,6 +315,22 @@ func TestFirestoreEmulatorUserStoreWireCompatibility(t *testing.T) {
 		}
 	}
 
+	lookups := []string{legacyDocID, "bnet-legacy-" + runID, "pm-legacy-" + runID}
+	batchedLookups := []string{" " + legacyDocID + " "}
+	for i := range userLookupInBatchLimit {
+		batchedLookups = append(batchedLookups, fmt.Sprintf("nonexistent-%s-%d", runID, i))
+	}
+	batchedLookups = append(batchedLookups, lookups...)
+	users, err := store.FindByLookupIDs(ctx, batchedLookups)
+	if err != nil || len(users) != len(lookups) {
+		t.Fatalf("FindByLookupIDs expected the three aliases, got %v, err=%v", users, err)
+	}
+	for _, lookup := range lookups {
+		if users[lookup].ID != legacyDocID {
+			t.Fatalf("FindByLookupIDs[%q] = %q, want %q", lookup, users[lookup].ID, legacyDocID)
+		}
+	}
+
 	if _, err := store.GetUser(ctx, "nonexistent-"+runID); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("expected domain.ErrUserNotFound, got %v", err)
 	}
@@ -494,5 +513,55 @@ func TestFirestoreEmulatorUserStoreFindByPartyMembershipIDs(t *testing.T) {
 	}
 	if _, ok := byID[uMember.ID]; !ok {
 		t.Fatalf("expected %s to match via memberId in second chunk", uMember.ID)
+	}
+}
+
+func TestFirestoreEmulatorUserLookupContinuesAfterFailedBatch(t *testing.T) {
+	host := os.Getenv("FIRESTORE_EMULATOR_HOST")
+	if host == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST not set")
+	}
+	// Supply our own emulator connection so the interceptor can fail one query.
+	t.Setenv("FIRESTORE_EMULATOR_HOST", "")
+	queryFailure := errors.New("injected batch failure")
+	var queryCalls atomic.Int32
+	conn, err := grpc.NewClient(host,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithStreamInterceptor(func(ctx context.Context, desc *grpc.StreamDesc, conn *grpc.ClientConn,
+			method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+			if method == "/google.firestore.v1.Firestore/RunQuery" && queryCalls.Add(1) == 1 {
+				return nil, queryFailure
+			}
+			return streamer(ctx, desc, conn, method, opts...)
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, err := firestore.NewClient(ctx, "gruntt-destiny-test", option.WithGRPCConn(conn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	userID := fmt.Sprintf("lookup-batch-%d", time.Now().UnixNano())
+	doc := db.Collection(usersCollection).Doc(userID)
+	if _, err := doc.Set(ctx, userDoc{ID: userID}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = doc.Delete(context.Background()) })
+
+	ids := make([]string, 0, userLookupInBatchLimit+1)
+	for i := range userLookupInBatchLimit {
+		ids = append(ids, fmt.Sprintf("%s-missing-%d", userID, i))
+	}
+	ids = append(ids, userID)
+	users, err := NewUserStore(db).FindByLookupIDs(ctx, ids)
+	if err == nil || users[userID].ID != userID || queryCalls.Load() != 2 {
+		t.Fatalf("expected a batch error and the later user, got users=%v, err=%v, queries=%d", users, err, queryCalls.Load())
 	}
 }

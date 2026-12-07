@@ -1,14 +1,14 @@
-package stats_test
+package firestore_test
 
 import (
 	"context"
 	"fmt"
 	firestoredriven "oneTrick/adapters/driven/firestore"
-	"oneTrick/api"
 	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
 	"oneTrick/core/inventory"
+	"oneTrick/core/stats"
 	"oneTrick/ptr"
-	"oneTrick/services/stats"
 	"os"
 	"slices"
 	"testing"
@@ -135,7 +135,7 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	}
 
 	aggCounter := 0
-	seedGames := func(snapID string, n int, mode api.GameMode, killsPerGame, deathsPerGame float64) {
+	seedGames := func(snapID string, n int, mode string, killsPerGame, deathsPerGame float64) {
 		for i := 0; i < n; i++ {
 			aggCounter++
 			aggID := fmt.Sprintf("%s-agg-%d", runID, aggCounter)
@@ -192,14 +192,14 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	seedSnap(snapU, -6*time.Minute, "kin-uniq", "en-uniq", 3003, 888001, 6, nil)
 	seedSnap(snapZ, 0, "kin-grp1", "en-grp1", 3003, 888001, 6, new(snapA))
 
-	seedGames(snapA, 15, api.GameModeQuickPlay, 20, 10)
-	seedGames(snapA, 5, api.GameModeTrials, 10, 5) // 20 total games across modes
-	seedGames(snapB, 1, api.GameModeQuickPlay, 12, 6)
-	seedGames(snapC, 2, api.GameModeTrials, 14, 7)
-	seedGames(snapD, 3, api.GameModeQuickPlay, 15, 10)
-	seedGames(snapE, 3, api.GameModeQuickPlay, 18, 9)
-	seedGames(snapU, 8, api.GameModeQuickPlay, 16, 8)
-	seedGames(snapZ, 10, api.GameModeQuickPlay, 30, 5)
+	seedGames(snapA, 15, gamemode.QuickPlay, 20, 10)
+	seedGames(snapA, 5, gamemode.Trials, 10, 5) // 20 total games across modes
+	seedGames(snapB, 1, gamemode.QuickPlay, 12, 6)
+	seedGames(snapC, 2, gamemode.Trials, 14, 7)
+	seedGames(snapD, 3, gamemode.QuickPlay, 15, 10)
+	seedGames(snapE, 3, gamemode.QuickPlay, 18, 9)
+	seedGames(snapU, 8, gamemode.QuickPlay, 16, 8)
+	seedGames(snapZ, 10, gamemode.QuickPlay, 30, 5)
 
 	manifestMock := &emulatorMockManifestService{
 		items: map[int64]domain.ItemManifest{
@@ -213,27 +213,27 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 
 	// 1. Critical Regression Test: minimumGames = 5
 	// Loadout B (1 game) and C (2 games) are filtered out by minimumGames=5, yet Loadout A MUST still report similarCounts[A] == 2!
-	items, _, counts, simCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, userID, charID, nil, 5, "matches_played", true, 10, 0)
+	items, _, counts, simCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, userID, charID, "", 5, "matches_played", true, 10, 0)
 	if err != nil {
 		t.Fatalf("GetSnapshotsWithMetrics(minGames=5) failed: %v", err)
 	}
 	if len(items) != 2 || items[0].ID != snapA || items[1].ID != snapU {
 		t.Fatalf("expected [snapA, snapU] under minGames=5, got %+v", items)
 	}
-	if counts == nil || (*counts)[snapA] != 20 {
+	if counts == nil || counts[snapA] != 20 {
 		t.Fatalf("expected counts[snapA]=20, got %+v", counts)
 	}
-	if simCounts == nil || (*simCounts)[snapA] != 2 {
+	if simCounts == nil || simCounts[snapA] != 2 {
 		t.Fatalf("expected filter-safe similarCounts[snapA]=2 despite B & C having <5 games, got %+v", simCounts)
 	}
-	if _, exists := (*simCounts)[snapU]; exists {
+	if _, exists := simCounts[snapU]; exists {
 		t.Fatalf("expected snapU omitted from similarCounts, got %+v", simCounts)
 	}
 
 	// 2. gameMode = trials filters out peers with 0 Trials matches (snapB, snapD, snapE, snapU)
 	//    while preserving pre-filter similarCounts == 2 for surviving snapA and snapC.
-	trialsMode := api.GameModeTrials
-	trialsItems, _, trialsCountsMap, trialsSimilarCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, userID, charID, &trialsMode, 0, "created_at", true, 10, 0)
+	trialsMode := gamemode.Trials
+	trialsItems, _, trialsCountsMap, trialsSimilarCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, userID, charID, trialsMode, 0, "created_at", true, 10, 0)
 	if err != nil {
 		t.Fatalf("GetSnapshotsWithMetrics(gameMode=trials) failed: %v", err)
 	}
@@ -244,19 +244,19 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	if !slices.Equal(gotTrialsIDs, []string{snapA, snapC}) {
 		t.Fatalf("expected [snapA, snapC] under gameMode=trials, got %v", gotTrialsIDs)
 	}
-	if trialsCountsMap == nil || (*trialsCountsMap)[snapA] != 5 || (*trialsCountsMap)[snapC] != 2 {
+	if trialsCountsMap == nil || trialsCountsMap[snapA] != 5 || trialsCountsMap[snapC] != 2 {
 		t.Fatalf("expected Trials counts {A:5, C:2}, got %+v", trialsCountsMap)
 	}
-	if trialsSimilarCounts == nil || (*trialsSimilarCounts)[snapA] != 2 || (*trialsSimilarCounts)[snapC] != 2 {
+	if trialsSimilarCounts == nil || trialsSimilarCounts[snapA] != 2 || trialsSimilarCounts[snapC] != 2 {
 		t.Fatalf("expected pre-filter similarCounts {A:2, C:2}, got %+v", trialsSimilarCounts)
 	}
 
 	// 3. Fast-path (minimumGames=0, sortBy="created_at", includeStats=false) still computes similarCounts and excludes archived Z!
-	fastItems, _, _, fastSimCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, userID, charID, nil, 0, "created_at", false, 10, 0)
+	fastItems, _, _, fastSimCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, userID, charID, "", 0, "created_at", false, 10, 0)
 	if err != nil {
 		t.Fatalf("fast-path GetSnapshotsWithMetrics failed: %v", err)
 	}
-	if len(fastItems) != 6 || (*fastSimCounts)[snapA] != 2 || (*fastSimCounts)[snapD] != 1 || (*fastSimCounts)[snapE] != 1 {
+	if len(fastItems) != 6 || fastSimCounts[snapA] != 2 || fastSimCounts[snapD] != 1 || fastSimCounts[snapE] != 1 {
 		t.Fatalf("unexpected fast-path response: len=%d simCounts=%+v", len(fastItems), fastSimCounts)
 	}
 
@@ -276,16 +276,16 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	if target.ID != snapA || len(simItems) != 2 {
 		t.Fatalf("expected 2 similar items [B, C] for snapA, got %d: %+v", len(simItems), simItems)
 	}
-	if simItems[0].Snapshot.ID != snapB || simItems[0].Tier != api.SimilarityTierHigh {
+	if simItems[0].Snapshot.ID != snapB || simItems[0].Tier != stats.SimilarityHigh {
 		t.Fatalf("expected first candidate to be snapB (high tier), got %+v", simItems[0])
 	}
-	if simItems[1].Snapshot.ID != snapC || simItems[1].Tier != api.SimilarityTierBase {
+	if simItems[1].Snapshot.ID != snapC || simItems[1].Tier != stats.SimilarityBase {
 		t.Fatalf("expected second candidate to be snapC (base tier), got %+v", simItems[1])
 	}
 	if simAllCounts[snapA] != 20 || simAllCounts[snapB] != 1 || simAllCounts[snapC] != 2 {
 		t.Fatalf("expected global counts {A:20, B:1, C:2}, got %+v", simAllCounts)
 	}
-	if simStats == nil || *simStats[snapA].Kd.Value != 2.0 {
+	if simStats == nil || simStats[snapA].KD.Value != 2.0 {
 		t.Fatalf("expected target KD 2.0 in GetSimilarSnapshots stats, got %+v", simStats)
 	}
 	if manifestMock.getItemCalls != 0 {
@@ -315,7 +315,7 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	_, _, trialsStats, trialsCounts, err := statsSvc.GetSimilarSnapshots(ctx, stats.SimilarSnapshotsParams{
 		SnapshotID:   snapA,
 		IncludeStats: true,
-		GameMode:     string(api.GameModeTrials),
+		GameMode:     gamemode.Trials,
 	})
 	if err != nil {
 		t.Fatalf("GetSimilarSnapshots(gameMode=trials) failed: %v", err)
@@ -325,7 +325,7 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	}
 
 	// 5. GetFeaturedLoadouts excludes soft-archived snapshot Z even though Z has 10 games and newest createdAt!
-	featured, err := statsSvc.GetFeaturedLoadouts(ctx, 5, nil)
+	featured, err := statsSvc.GetFeaturedLoadouts(ctx, 5, "")
 	if err != nil {
 		t.Fatalf("GetFeaturedLoadouts failed: %v", err)
 	}

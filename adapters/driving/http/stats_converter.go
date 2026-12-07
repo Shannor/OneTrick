@@ -2,7 +2,9 @@ package httpadapter
 
 import (
 	"oneTrick/api"
-	"oneTrick/services/stats"
+	"oneTrick/core/domain"
+	"oneTrick/core/stats"
+	"oneTrick/ptr"
 )
 
 func ToSimilarSnapshotsParams(request api.GetSimilarSnapshotsRequestObject) stats.SimilarSnapshotsParams {
@@ -16,40 +18,113 @@ func ToSimilarSnapshotsParams(request api.GetSimilarSnapshotsRequestObject) stat
 		tier = stats.SimilarTierHigh
 	}
 
-	var gameMode string
-	if request.Params.GameMode != nil {
-		gameMode = string(*request.Params.GameMode)
-	}
-
 	return stats.SimilarSnapshotsParams{
 		SnapshotID:   request.SnapshotID,
 		IncludeStats: includeStats,
 		Tier:         tier,
-		GameMode:     gameMode,
+		GameMode:     ToStatsGameMode(request.Params.GameMode),
 	}
 }
 
+func ToStatsGameMode(mode *api.GameMode) string {
+	return string(ptr.Deref(mode))
+}
+
+func toAPIStatsMap(values map[string]domain.PlayerStats) map[string]api.PlayerStats {
+	if values == nil {
+		return nil
+	}
+	out := make(map[string]api.PlayerStats, len(values))
+	for id, value := range values {
+		out[id] = toAPIPlayerStats(value)
+	}
+	return out
+}
+
+func optionalMap[V any](values map[string]V) *map[string]V {
+	if values == nil {
+		return nil
+	}
+	return new(values)
+}
+
 func ToAPISimilarSnapshotsResponse(
-	target api.CharacterSnapshot,
-	items []api.SimilarSnapshotItem,
-	statsMap map[string]api.PlayerStats,
+	target domain.CharacterSnapshot,
+	items []stats.SimilarSnapshot,
+	statsMap map[string]domain.PlayerStats,
 	countsMap map[string]int,
 ) api.GetSimilarSnapshots200JSONResponse {
-	if items == nil {
-		items = []api.SimilarSnapshotItem{}
-	}
-	var statsPtr *map[string]api.PlayerStats
-	if statsMap != nil {
-		statsPtr = &statsMap
-	}
-	var countsPtr *map[string]int
-	if countsMap != nil {
-		countsPtr = &countsMap
+	out := make([]api.SimilarSnapshotItem, len(items))
+	for i, item := range items {
+		out[i] = api.SimilarSnapshotItem{
+			Snapshot:           ToAPICharacterSnapshot(item.Snapshot),
+			Tier:               api.SimilarityTier(item.Tier),
+			ArmorSetBonusMatch: item.ArmorSetBonusMatch,
+			ExoticArmorMatch:   item.ExoticArmorMatch,
+			PowerWeaponMatch:   item.PowerWeaponMatch,
+			StatDiffs:          optionalMap(item.StatDiffs),
+		}
 	}
 	return api.GetSimilarSnapshots200JSONResponse{
-		Target: target,
-		Items:  items,
-		Stats:  statsPtr,
-		Count:  countsPtr,
+		Target: ToAPICharacterSnapshot(target),
+		Items:  out,
+		Stats:  optionalMap(toAPIStatsMap(statsMap)),
+		Count:  optionalMap(countsMap),
 	}
+}
+
+func ToAPIBestPerformingLoadoutsResponse(
+	items []domain.CharacterSnapshot,
+	statsMap map[string]domain.PlayerStats,
+	counts map[string]int,
+) api.GetBestPerformingLoadouts200JSONResponse {
+	return api.GetBestPerformingLoadouts200JSONResponse{
+		Items: ToAPICharacterSnapshots(items),
+		Stats: toAPIStatsMap(statsMap),
+		Count: counts,
+	}
+}
+
+func ToAPISnapshotsResponse(
+	items []domain.CharacterSnapshot,
+	statsMap map[string]domain.PlayerStats,
+	counts, similarCounts map[string]int,
+) api.GetSnapshots200JSONResponse {
+	return api.GetSnapshots200JSONResponse{
+		Items:         ToAPICharacterSnapshots(items),
+		Stats:         optionalMap(toAPIStatsMap(statsMap)),
+		Count:         optionalMap(counts),
+		SimilarCounts: optionalMap(similarCounts),
+	}
+}
+
+func ToAPIFeaturedLoadoutsResponse(items []stats.FeaturedLoadout) api.GetFeaturedLoadouts200JSONResponse {
+	var out []api.FeaturedLoadout
+	if items != nil {
+		out = make([]api.FeaturedLoadout, len(items))
+	}
+	for i, item := range items {
+		featured := api.FeaturedLoadout{
+			Snapshot:       ToAPICharacterSnapshot(item.Snapshot),
+			UsageCount:     new(item.UsageCount),
+			FeaturedReason: ptr.NonEmpty(item.FeaturedReason),
+		}
+		if item.Stats.Kills.Present {
+			featured.Stats = new(toAPIPlayerStats(item.Stats))
+		}
+		if item.User.ID != "" {
+			// Featured loadouts expose the same public owner fields as before.
+			featured.User = &api.User{
+				ID:                  item.User.ID,
+				DisplayName:         item.User.DisplayName,
+				UniqueName:          item.User.UniqueName,
+				MemberID:            item.User.MemberID,
+				PrimaryMembershipID: item.User.PrimaryMembershipID,
+				CreatedAt:           item.User.CreatedAt,
+				CharacterIDs:        item.User.CharacterIDs,
+			}
+		}
+		out[i] = featured
+	}
+	return api.GetFeaturedLoadouts200JSONResponse{Items: out}
 }

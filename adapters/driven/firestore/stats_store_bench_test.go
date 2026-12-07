@@ -7,7 +7,7 @@ import (
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
-	"oneTrick/services/stats"
+	"oneTrick/core/stats"
 	"os"
 	"strconv"
 	"testing"
@@ -352,7 +352,7 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			items, _, _, _, err := statsSvc.GetSnapshotsWithMetrics(ctx, userID, charID, nil, 5, "kd_ratio", true, 10, 0)
+			items, _, _, _, err := statsSvc.GetSnapshotsWithMetrics(ctx, userID, charID, "", 5, "kd_ratio", true, 10, 0)
 			if err != nil || len(items) == 0 {
 				b.Fatalf("expected non-empty items, got %d err=%v", len(items), err)
 			}
@@ -381,7 +381,7 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			items, _, _, err := statsSvc.GetBestPerformingLoadouts(ctx, charID, nil, 3, 10)
+			items, _, _, err := statsSvc.GetBestPerformingLoadouts(ctx, charID, "", 3, 10)
 			if err != nil || len(items) != 3 {
 				b.Fatalf("expected 3 best loadouts, got %d err=%v", len(items), err)
 			}
