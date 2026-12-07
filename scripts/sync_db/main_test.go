@@ -253,3 +253,26 @@ func TestDefaultCollections(t *testing.T) {
 		t.Errorf("did not expect defaultCollections to contain fireteamSessions")
 	}
 }
+
+func TestSeedMarkerValidation(t *testing.T) {
+	marker := &seedMarker{
+		sourceProject: "fixture-project",
+		sourceDB:      "curated-fixtures",
+		version:       "fixture-set-1",
+	}
+	for _, state := range []string{"running", "complete"} {
+		got, err := marker.validate(marker.data(state))
+		if err != nil || got != state {
+			t.Errorf("validate(%q) = (%q, %v), want (%q, nil)", state, got, err, state)
+		}
+	}
+
+	wrongSource := marker.data("complete")
+	wrongSource["sourceDatabase"] = "production"
+	if _, err := marker.validate(wrongSource); err == nil {
+		t.Error("validate() accepted a marker from a different source database")
+	}
+	if _, err := marker.validate(marker.data("unknown")); err == nil {
+		t.Error("validate() accepted an unknown marker state")
+	}
+}

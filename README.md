@@ -71,6 +71,10 @@ The project follows a clean architecture approach with a focus on separation of 
 - **New Endpoints**: When adding a new endpoint in `api/openapi.json`, ensure you define all basic response types (200, 400, 401, 404, 500).
 - **Naming Conventions**: For schema fields like `id`, `url`, etc., add the `x-go-name` property to specify the Go struct field name (e.g., `ID`, `URL`).
 
+## Cloud Run previews
+
+The manually dispatched backend branch preview and its one-time GCP setup are documented in [`docs/backend-preview-setup.md`](docs/backend-preview-setup.md).
+
 ## Tools & Libraries
 
 - **[Gin](https://github.com/gin-gonic/gin)**: HTTP web framework.

@@ -1,0 +1,149 @@
+name: Backend preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Existing OneTrick branch to build and deploy (dispatch this workflow from main)
+        required: true
+        type: string
+
+permissions:
+  contents: none
+
+concurrency:
+  group: backend-preview-${{ inputs.branch }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      image_tag: ${{ steps.source.outputs.sha }}
+      slug: ${{ steps.names.outputs.slug }}
+    steps:
+      - name: Check out trusted preview tooling
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Derive bounded preview name
+        id: names
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          slug="$(go run ./scripts/preview name --branch "$BRANCH")"
+          printf 'slug=%s\n' "$slug" >> "$GITHUB_OUTPUT"
+
+      - name: Check out requested backend branch
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ inputs.branch }}
+          path: source
+          persist-credentials: false
+
+      - name: Build unprivileged preview image
+        id: source
+        run: |
+          sha="$(git -C source rev-parse HEAD)"
+          image="onetrick-preview:$sha"
+          docker build --pull --tag "$image" source
+          docker save --output "$RUNNER_TEMP/onetrick-preview.tar" "$image"
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          {
+            printf '### Backend preview candidate\n\n'
+            printf -- '- Derived sandbox suffix: `%s`\n' "$SLUG"
+            printf -- '- Built commit: `%s`\n' "$sha"
+            printf '\nReview this exact commit before approving the `preview-deploy` environment.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          SLUG: ${{ steps.names.outputs.slug }}
+
+      - name: Upload image for gated deployment
+        uses: actions/upload-artifact@v4
+        with:
+          name: onetrick-preview-${{ github.run_id }}
+          path: ${{ runner.temp }}/onetrick-preview.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: preview-deploy
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out trusted preview tooling
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download built image
+        uses: actions/download-artifact@v4
+        with:
+          name: onetrick-preview-${{ github.run_id }}
+          path: ${{ runner.temp }}/preview
+
+      - name: Load built image
+        run: docker load --input "$RUNNER_TEMP/preview/onetrick-preview.tar"
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.PREVIEW_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.PREVIEW_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.PREVIEW_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v3
+        with:
+          project_id: ${{ vars.PREVIEW_PROJECT_ID }}
+
+      - name: Prepare database, seed fixtures, and deploy private service
+        env:
+          BRANCH: ${{ inputs.branch }}
+          IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+          PROJECT_ID: ${{ vars.PREVIEW_PROJECT_ID }}
+          REGION: ${{ vars.PREVIEW_REGION }}
+          ARTIFACT_REPOSITORY: ${{ vars.PREVIEW_ARTIFACT_REPOSITORY }}
+          SEED_PROJECT_ID: ${{ vars.PREVIEW_SEED_PROJECT_ID }}
+          SEED_DATABASE_ID: ${{ vars.PREVIEW_SEED_DATABASE_ID }}
+          SEED_VERSION: ${{ vars.PREVIEW_SEED_VERSION }}
+          MANIFEST_DATABASE_ID: ${{ vars.PREVIEW_MANIFEST_DATABASE_ID }}
+          D2_API_KEY_SECRET: ${{ vars.PREVIEW_D2_API_KEY_SECRET }}
+          D2_CLIENT_ID_SECRET: ${{ vars.PREVIEW_D2_CLIENT_ID_SECRET }}
+          D2_CLIENT_SECRET_SECRET: ${{ vars.PREVIEW_D2_CLIENT_SECRET_SECRET }}
+        run: |
+          go run ./scripts/preview deploy \
+            --branch "$BRANCH" \
+            --image-tag "$IMAGE_TAG" \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --artifact-repository "$ARTIFACT_REPOSITORY" \
+            --seed-project "$SEED_PROJECT_ID" \
+            --seed-database "$SEED_DATABASE_ID" \
+            --seed-version "$SEED_VERSION" \
+            --manifest-database "$MANIFEST_DATABASE_ID" \
+            --d2-api-key-secret "$D2_API_KEY_SECRET" \
+            --d2-client-id-secret "$D2_CLIENT_ID_SECRET" \
+            --d2-client-secret-secret "$D2_CLIENT_SECRET_SECRET"

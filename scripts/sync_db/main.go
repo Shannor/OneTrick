@@ -17,6 +17,8 @@ import (
 	"github.com/joho/godotenv"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/api/iterator"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -67,6 +69,13 @@ type syncConfig struct {
 	targetDB       string
 	emulatorHost   string
 	useCloudTarget bool
+}
+
+type seedMarker struct {
+	ref           *firestore.DocumentRef
+	sourceProject string
+	sourceDB      string
+	version       string
 }
 
 func resolveSyncConfig(opts syncOptions) (syncConfig, error) {
@@ -152,6 +161,8 @@ func main() {
 	limitFlag := flag.Int("limit", 0, "Max documents to copy per collection (0 for unlimited)")
 	collectionsFlag := flag.String("collections", "", "Comma-separated list of collections to copy (leave empty for all defaults)")
 	skipManifestFlag := flag.Bool("skip-manifest", false, "Skip d2* manifest collections for super-fast sync of app data only")
+	seedMarkerPathFlag := flag.String("seed-marker", "", "Write a completion marker after a successful Cloud Firestore seed (collection/document)")
+	seedVersionFlag := flag.String("seed-version", "", "Immutable identifier for the curated seed data; required with -seed-marker")
 	concurrencyFlag := flag.Int("concurrency", defaultConcurrency, "Number of concurrent workers for high-speed batching")
 	flag.Parse()
 
@@ -176,6 +187,12 @@ func main() {
 	})
 	if err != nil {
 		log.Fatalf("Invalid sync configuration: %v", err)
+	}
+	if (*seedMarkerPathFlag == "") != (*seedVersionFlag == "") {
+		log.Fatal("-seed-marker and -seed-version must be provided together")
+	}
+	if *seedMarkerPathFlag != "" && !cfg.useCloudTarget {
+		log.Fatal("-seed-marker requires a Cloud Firestore target database")
 	}
 
 	ctx := context.Background()
@@ -225,6 +242,39 @@ func main() {
 		}
 	}
 	defer dstClient.Close()
+
+	var marker *seedMarker
+	if *seedMarkerPathFlag != "" {
+		marker, err = newSeedMarker(dstClient, *seedMarkerPathFlag, cfg.sourceProject, cfg.sourceDB, *seedVersionFlag)
+		if err != nil {
+			log.Fatalf("Invalid seed marker configuration: %v", err)
+		}
+		markerSnapshot, markerErr := marker.ref.Get(ctx)
+		if markerErr == nil && markerSnapshot.Exists() {
+			state, err := marker.validate(markerSnapshot.Data())
+			if err != nil {
+				log.Fatalf("Existing seed marker does not match this seed: %v", err)
+			}
+			if state == "complete" {
+				fmt.Printf("Seed %q is already complete; leaving target data unchanged.\n", marker.version)
+				return
+			}
+		}
+		if markerErr == nil && !markerSnapshot.Exists() {
+			markerErr = status.Error(codes.NotFound, "seed marker does not exist")
+		}
+		if markerErr != nil && status.Code(markerErr) != codes.NotFound {
+			log.Fatalf("Failed to check seed completion marker: %v", markerErr)
+		}
+		if status.Code(markerErr) == codes.NotFound {
+			if err := ensureTargetCollectionsEmpty(ctx, dstClient); err != nil {
+				log.Fatalf("Refusing to seed a non-empty target without a matching in-progress marker: %v", err)
+			}
+			if _, err := marker.ref.Create(ctx, marker.data("running")); err != nil {
+				log.Fatalf("Failed to claim seed target: %v", err)
+			}
+		}
+	}
 
 	var targetCollections []string
 	if *collectionsFlag != "" {
@@ -331,8 +381,68 @@ func main() {
 	if readsFailed > 0 || writesFailed > 0 {
 		log.Fatalf("\nSync failed: %d source read error(s), %d document write failure(s) (%d succeeded) in %s.", readsFailed, writesFailed, succeeded, time.Since(start).Round(time.Millisecond))
 	}
+	if marker != nil {
+		if _, err := marker.ref.Update(ctx, []firestore.Update{{Path: "state", Value: "complete"}, {Path: "completedAt", Value: firestore.ServerTimestamp}}); err != nil {
+			log.Fatalf("Sync succeeded, but failed to write seed completion marker: %v", err)
+		}
+	}
 
 	fmt.Printf("\nDone! Copied %d total document(s) to %s in %s.\n", succeeded, cfg.targetDescription(), time.Since(start).Round(time.Millisecond))
+}
+
+func newSeedMarker(client *firestore.Client, path, sourceProject, sourceDB, version string) (*seedMarker, error) {
+	parts := strings.Split(path, "/")
+	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+		return nil, fmt.Errorf("seed marker path must be collection/document")
+	}
+	if strings.TrimSpace(version) == "" {
+		return nil, fmt.Errorf("seed version cannot be empty")
+	}
+	return &seedMarker{
+		ref:           client.Collection(parts[0]).Doc(parts[1]),
+		sourceProject: sourceProject,
+		sourceDB:      sourceDB,
+		version:       version,
+	}, nil
+}
+
+func (m *seedMarker) data(state string) map[string]interface{} {
+	return map[string]interface{}{
+		"sourceProject":  m.sourceProject,
+		"sourceDatabase": m.sourceDB,
+		"version":        m.version,
+		"state":          state,
+	}
+}
+
+func (m *seedMarker) validate(data map[string]interface{}) (string, error) {
+	for key, expected := range map[string]string{
+		"sourceProject":  m.sourceProject,
+		"sourceDatabase": m.sourceDB,
+		"version":        m.version,
+	} {
+		actual, ok := data[key].(string)
+		if !ok || actual != expected {
+			return "", fmt.Errorf("marker field %q is %q, want %q", key, actual, expected)
+		}
+	}
+	state, ok := data["state"].(string)
+	if !ok || state != "running" && state != "complete" {
+		return "", fmt.Errorf("marker state is %q, want running or complete", state)
+	}
+	return state, nil
+}
+
+func ensureTargetCollectionsEmpty(ctx context.Context, client *firestore.Client) error {
+	iter := client.Collections(ctx)
+	collection, err := iter.Next()
+	if err == iterator.Done {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("list target collections: %w", err)
+	}
+	return fmt.Errorf("collection %q already exists", collection.ID)
 }
 
 func withEmulatorHost(host string, fn func() error) error {
