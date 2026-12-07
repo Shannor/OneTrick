@@ -1,5 +1,10 @@
 package set
 
+import (
+	"iter"
+	"maps"
+)
+
 // Set represents a collection of unique elements.
 // It provides methods for adding, removing, and checking
 // for the existence of elements.
@@ -46,6 +51,11 @@ func (s *Set[T]) Contains(item T) bool {
 // Size returns the number of items in the Set.
 func (s *Set[T]) Size() int {
 	return len(s.items)
+}
+
+// All returns an iterator over the set in unspecified order.
+func (s *Set[T]) All() iter.Seq[T] {
+	return maps.Keys(s.items)
 }
 
 // ToSlice returns all the items in the Set as a slice.

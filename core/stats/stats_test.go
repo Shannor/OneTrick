@@ -1622,3 +1622,31 @@ func TestGetFeaturedLoadoutsBatchesSnapshotsAndUsers(t *testing.T) {
 		t.Fatalf("unexpected featured loadouts: %+v", featured)
 	}
 }
+
+func TestGetFeaturedLoadoutsHonorsCountDuringClassSelection(t *testing.T) {
+	snaps := &fakeSnapshotService{byID: map[string]*domain.CharacterSnapshot{
+		"titan":   {ID: "titan", CharacterID: "titan", UserID: "owner-titan"},
+		"hunter":  {ID: "hunter", CharacterID: "hunter", UserID: "owner-hunter"},
+		"warlock": {ID: "warlock", CharacterID: "warlock", UserID: "owner-warlock"},
+	}}
+	users := &fakeUserReader{users: map[string]domain.User{
+		"owner-titan":   {ID: "owner-titan", Characters: []domain.Character{{ID: "titan", Class: "Titan"}}},
+		"owner-hunter":  {ID: "owner-hunter", Characters: []domain.Character{{ID: "hunter", Class: "Hunter"}}},
+		"owner-warlock": {ID: "owner-warlock", Characters: []domain.Character{{ID: "warlock", Class: "Warlock"}}},
+	}}
+	aggregates := &fakeAggregateReader{aggs: []domain.Aggregate{{
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			"titan":   {SnapshotID: "titan"},
+			"hunter":  {SnapshotID: "hunter"},
+			"warlock": {SnapshotID: "warlock"},
+		},
+	}}}
+	service := NewService(nil, aggregates, snaps, users, nil)
+
+	for _, count := range []int{1, 2, 3} {
+		items, err := service.GetFeaturedLoadouts(t.Context(), count, "")
+		if err != nil || len(items) != count {
+			t.Fatalf("count=%d: got %d featured loadouts, err=%v", count, len(items), err)
+		}
+	}
+}

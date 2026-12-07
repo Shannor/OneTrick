@@ -143,7 +143,8 @@ func (s *UserStore) GetUser(ctx context.Context, lookupID string) (domain.User, 
 }
 
 // FindByLookupIDs resolves each requested user or membership ID using the same
-// indexed fields as GetUser. Missing IDs are omitted from the result.
+// indexed fields as GetUser. It returns successful matches alongside any
+// errors encountered while reading the batches. Missing IDs are omitted.
 func (s *UserStore) FindByLookupIDs(ctx context.Context, lookupIDs []string) (map[string]domain.User, error) {
 	ids := utils.UniqueTrimmedStrings(lookupIDs)
 	users := make(map[string]domain.User, len(ids))
@@ -161,7 +162,11 @@ func (s *UserStore) FindByLookupIDs(ctx context.Context, lookupIDs []string) (ma
 		}}
 		docs, err := col.WhereEntity(filter).Documents(ctx).GetAll()
 		if err != nil {
-			return users, errors.Join(lookupErr, err)
+			lookupErr = errors.Join(lookupErr, err)
+			if ctx.Err() != nil {
+				break
+			}
+			continue
 		}
 
 		requested := set.FromSlice(chunk)

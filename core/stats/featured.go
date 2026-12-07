@@ -212,8 +212,11 @@ func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode s
 		return true
 	}
 
-	// Guarantee at least 1 Titan, 1 Hunter, and 1 Warlock
+	// Prefer one of each class when the requested count allows it.
 	for _, cls := range []string{"Titan", "Hunter", "Warlock"} {
+		if len(featured) >= count {
+			break
+		}
 		for _, cand := range classBuckets[cls] {
 			if addCandidate(cand) {
 				break

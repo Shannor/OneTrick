@@ -312,7 +312,7 @@ func computeStatDiffs(target, candidate *domain.CharacterSnapshot) map[string]in
 	}
 
 	diffs := make(map[string]int)
-	for _, k := range keys.ToSlice() {
+	for k := range keys.All() {
 		if k == powerStatHash {
 			continue
 		}
