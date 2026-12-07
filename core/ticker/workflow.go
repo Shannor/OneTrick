@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+// Runner is the entry point for running a session tick.
+type Runner interface {
+	Run(ctx context.Context, opts Options) (Result, error)
+}
+
 type SessionTickStore interface {
 	Get(ctx context.Context, sessionID string) (domain.Session, error)
 	GetTickCandidates(ctx context.Context, completedSince time.Time) ([]domain.SessionWithMeta, error)

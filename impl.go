@@ -29,10 +29,6 @@ import (
 // ensure that we've conformed to the `ServerInterface` with a compile-time check
 var _ api.StrictServerInterface = (*Server)(nil)
 
-type sessionTickRunner interface {
-	Run(context.Context, ticker.Options) (ticker.Result, error)
-}
-
 type Server struct {
 	AuthWorkflow               auth.LoginWorkflow
 	UserService                user.Service
@@ -42,7 +38,7 @@ type Server struct {
 	SessionCompletionWorkflow  coresession.CompletionWorkflow
 	CompFinalizationWorkflow   coresession.CompFinalizationWorkflow
 	SessionMaintenanceWorkflow coresession.MaintenanceWorkflow
-	SessionTicker              sessionTickRunner
+	SessionTicker              ticker.Runner
 	FireteamService            fireteam.Service
 	StatsService               stats.Service
 	TelemetryService           telemetry.Service
@@ -59,7 +55,7 @@ func NewServer(
 	sessionCompletionWorkflow coresession.CompletionWorkflow,
 	compFinalizationWorkflow coresession.CompFinalizationWorkflow,
 	sessionMaintenanceWorkflow coresession.MaintenanceWorkflow,
-	sessionTicker sessionTickRunner,
+	sessionTicker ticker.Runner,
 	fireteamService fireteam.Service,
 	statsService stats.Service,
 	telemetrySvc telemetry.Service,
