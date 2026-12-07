@@ -129,7 +129,6 @@ jobs:
           SEED_PROJECT_ID: ${{ vars.PREVIEW_SEED_PROJECT_ID }}
           SEED_DATABASE_ID: ${{ vars.PREVIEW_SEED_DATABASE_ID }}
           SEED_VERSION: ${{ vars.PREVIEW_SEED_VERSION }}
-          RUNTIME_SERVICE_ACCOUNT: ${{ vars.PREVIEW_RUNTIME_SERVICE_ACCOUNT }}
           MANIFEST_DATABASE_ID: ${{ vars.PREVIEW_MANIFEST_DATABASE_ID }}
           D2_API_KEY_SECRET: ${{ vars.PREVIEW_D2_API_KEY_SECRET }}
           D2_CLIENT_ID_SECRET: ${{ vars.PREVIEW_D2_CLIENT_ID_SECRET }}
@@ -144,7 +143,6 @@ jobs:
             --seed-project "$SEED_PROJECT_ID" \
             --seed-database "$SEED_DATABASE_ID" \
             --seed-version "$SEED_VERSION" \
-            --runtime-service-account "$RUNTIME_SERVICE_ACCOUNT" \
             --manifest-database "$MANIFEST_DATABASE_ID" \
             --d2-api-key-secret "$D2_API_KEY_SECRET" \
             --d2-client-id-secret "$D2_CLIENT_ID_SECRET" \

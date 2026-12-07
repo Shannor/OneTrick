@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,7 +22,6 @@ var imageTagPattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var projectIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 var regionPattern = regexp.MustCompile(`^[a-z]+-[a-z0-9-]+[0-9]+$`)
 var artifactRepositoryPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
-var serviceAccountPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$`)
 var databaseIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{2,61}[a-z0-9]$`)
 
 type commandRunner interface {
@@ -32,33 +32,35 @@ type execRunner struct{}
 
 func (execRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	output, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
 	if err != nil {
-		return output, fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, strings.TrimSpace(string(output)))
+		return output, fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()+"\n"+string(output)))
 	}
 	return output, nil
 }
 
 type deployConfig struct {
-	branch                string
-	imageTag              string
-	projectID             string
-	region                string
-	artifactRepository    string
-	seedProjectID         string
-	seedDatabaseID        string
-	seedVersion           string
-	runtimeServiceAccount string
-	manifestDatabaseID    string
-	d2APIKeySecret        string
-	d2ClientIDSecret      string
-	d2ClientSecretSecret  string
+	branch               string
+	imageTag             string
+	projectID            string
+	region               string
+	artifactRepository   string
+	seedProjectID        string
+	seedDatabaseID       string
+	seedVersion          string
+	manifestDatabaseID   string
+	d2APIKeySecret       string
+	d2ClientIDSecret     string
+	d2ClientSecretSecret string
 }
 
 type previewNames struct {
-	slug        string
-	databaseID  string
-	serviceName string
+	slug             string
+	databaseID       string
+	serviceName      string
+	runtimeAccountID string
 }
 
 type firestoreDatabase struct {
@@ -97,12 +99,17 @@ func main() {
 func runName(args []string) error {
 	flags := flag.NewFlagSet("name", flag.ContinueOnError)
 	branch := flags.String("branch", "", "Git branch name to deploy")
+	runtimeAccount := flags.Bool("runtime-account", false, "Print the branch runtime service account ID instead of the slug")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	names, err := namesForBranch(*branch)
 	if err != nil {
 		return err
+	}
+	if *runtimeAccount {
+		fmt.Println(names.runtimeAccountID)
+		return nil
 	}
 	fmt.Println(names.slug)
 	return nil
@@ -119,7 +126,6 @@ func runDeployCommand(args []string) error {
 	flags.StringVar(&config.seedProjectID, "seed-project", "", "GCP project ID containing curated preview fixtures")
 	flags.StringVar(&config.seedDatabaseID, "seed-database", "", "Named Firestore database containing curated preview fixtures")
 	flags.StringVar(&config.seedVersion, "seed-version", "", "Immutable identifier for the curated fixture set")
-	flags.StringVar(&config.runtimeServiceAccount, "runtime-service-account", "", "Cloud Run runtime service account email")
 	flags.StringVar(&config.manifestDatabaseID, "manifest-database", "", "Named database containing shared Destiny manifest data")
 	flags.StringVar(&config.d2APIKeySecret, "d2-api-key-secret", "", "Secret Manager secret ID containing the preview Bungie API key")
 	flags.StringVar(&config.d2ClientIDSecret, "d2-client-id-secret", "", "Secret Manager secret ID containing the preview Bungie client ID")
@@ -186,9 +192,10 @@ func namesForBranch(branch string) (previewNames, error) {
 	}
 	slug := fmt.Sprintf("%s-%s", base, hex.EncodeToString(digest[:6]))
 	return previewNames{
-		slug:        slug,
-		databaseID:  "sbx-" + slug,
-		serviceName: "onetrick-" + slug,
+		slug:             slug,
+		databaseID:       "sbx-" + slug,
+		serviceName:      "onetrick-" + slug,
+		runtimeAccountID: "otp-" + hex.EncodeToString(digest[:12]),
 	}, nil
 }
 
@@ -220,8 +227,8 @@ func validateDeployConfig(config deployConfig) (previewNames, error) {
 	if !imageTagPattern.MatchString(config.imageTag) {
 		return previewNames{}, fmt.Errorf("image tag must be a lowercase 40-character Git commit SHA")
 	}
-	if !projectIDPattern.MatchString(config.projectID) || !regionPattern.MatchString(config.region) || !artifactRepositoryPattern.MatchString(config.artifactRepository) || !projectIDPattern.MatchString(config.seedProjectID) || !validDatabaseID(config.seedDatabaseID) || config.seedVersion == "" || !serviceAccountPattern.MatchString(config.runtimeServiceAccount) {
-		return previewNames{}, errors.New("project, region, artifact repository, seed project/database/version, and runtime service account are required")
+	if !projectIDPattern.MatchString(config.projectID) || !regionPattern.MatchString(config.region) || !artifactRepositoryPattern.MatchString(config.artifactRepository) || !projectIDPattern.MatchString(config.seedProjectID) || !validDatabaseID(config.seedDatabaseID) || config.seedVersion == "" {
+		return previewNames{}, errors.New("project, region, artifact repository, and seed project/database/version are required")
 	}
 	if !validDatabaseID(config.manifestDatabaseID) || strings.HasPrefix(config.manifestDatabaseID, "sbx-") {
 		return previewNames{}, errors.New("manifest database must be a named database outside the preview sandbox namespace")
@@ -277,15 +284,12 @@ func deploy(ctx context.Context, config deployConfig, names previewNames, runner
 		return "", err
 	}
 
-	image := fmt.Sprintf("%s-docker.pkg.dev/%s/%s/onetrick:%s", config.region, config.projectID, config.artifactRepository, config.imageTag)
-	sourceImage := "onetrick-preview:" + config.imageTag
-	if err := run(ctx, runner, "docker", "tag", sourceImage, image); err != nil {
-		return "", err
+	runtimeAccount := names.runtimeAccountID + "@" + config.projectID + ".iam.gserviceaccount.com"
+	if _, err := runner.Run(ctx, "gcloud", "iam", "service-accounts", "describe", runtimeAccount, "--project="+config.projectID); err != nil {
+		return "", fmt.Errorf("check branch runtime account %s (see the preview setup guide): %w", runtimeAccount, err)
 	}
-	if err := run(ctx, runner, "gcloud", "auth", "configure-docker", config.region+"-docker.pkg.dev", "--quiet"); err != nil {
-		return "", err
-	}
-	if err := run(ctx, runner, "docker", "push", image); err != nil {
+	image, err := pushPreviewImage(ctx, runner, config)
+	if err != nil {
 		return "", err
 	}
 
@@ -310,11 +314,14 @@ func deploy(ctx context.Context, config deployConfig, names previewNames, runner
 		return "", err
 	}
 
-	if err := run(ctx, runner, "gcloud", "run", "deploy", names.serviceName,
+	if err := waitForFirestoreIndexes(ctx, runner, config.projectID, names.databaseID); err != nil {
+		return "", err
+	}
+	if _, err := runner.Run(ctx, "gcloud", "run", "deploy", names.serviceName,
 		"--image="+image,
 		"--project="+config.projectID,
 		"--region="+config.region,
-		"--service-account="+config.runtimeServiceAccount,
+		"--service-account="+runtimeAccount,
 		"--port=8080",
 		"--cpu=1",
 		"--memory=1Gi",
@@ -322,6 +329,7 @@ func deploy(ctx context.Context, config deployConfig, names previewNames, runner
 		"--min=0",
 		"--max=2",
 		"--no-allow-unauthenticated",
+		"--invoker-iam-check",
 		"--ingress=all",
 		"--set-env-vars=ENVIRONMENT=dev,GCP_PROJECT_ID="+config.projectID+",FIRESTORE_DATABASE_ID="+names.databaseID+",MANIFEST_DATABASE_ID="+config.manifestDatabaseID,
 		"--set-secrets=D2_API_KEY="+config.d2APIKeySecret+":latest,D2_CLIENT_ID="+config.d2ClientIDSecret+":latest,D2_CLIENT_SECRET="+config.d2ClientSecretSecret+":latest",
@@ -329,15 +337,7 @@ func deploy(ctx context.Context, config deployConfig, names previewNames, runner
 	); err != nil {
 		return "", err
 	}
-	output, err := runner.Run(ctx, "gcloud", "run", "services", "describe", names.serviceName, "--project="+config.projectID, "--region="+config.region, "--format=value(status.url)")
-	if err != nil {
-		return "", err
-	}
-	url := strings.TrimSpace(string(output))
-	if url == "" {
-		return "", errors.New("Cloud Run did not return a service URL")
-	}
-	return url, nil
+	return verifyPrivateService(ctx, runner, config, names.serviceName)
 }
 
 func deployFirestoreConfig(ctx context.Context, runner commandRunner, projectID, databaseID string) error {
@@ -345,7 +345,7 @@ func deployFirestoreConfig(ctx context.Context, runner commandRunner, projectID,
 		Firestore: []firebaseFirestoreDatabaseConfig{{
 			Database: databaseID,
 			Rules:    "firestore.rules",
-			Indexes:  "firestore.indexes.json",
+			Indexes:  firestoreIndexConfigPath,
 		}},
 	}
 	data, err := json.Marshal(config)
