@@ -1,4 +1,4 @@
-package session
+package ticker
 
 import (
 	"context"
@@ -6,12 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"oneTrick/api"
 	"oneTrick/core/domain"
 	coresession "oneTrick/core/session"
-	"oneTrick/core/snapshot"
-	"oneTrick/core/user"
-	"oneTrick/ptr"
 	"slices"
 	"strconv"
 	"sync"
@@ -30,7 +26,7 @@ type lastSnapshotRecord struct {
 
 type memorySessionStore struct {
 	mu                           sync.Mutex
-	docs                         map[string]*api.Session
+	docs                         map[string]*domain.Session
 	updatedAt                    map[string]time.Time
 	lastSnapshots                map[string]lastSnapshotRecord
 	candidateOrder               []string
@@ -41,20 +37,21 @@ type memorySessionStore struct {
 }
 
 var (
-	_ TickStore                         = (*memorySessionStore)(nil)
+	_ SessionTickStore                  = (*memorySessionStore)(nil)
+	_ SessionMaintenanceStore           = (*memorySessionStore)(nil)
 	_ coresession.Store                 = (*memorySessionStore)(nil)
 	_ coresession.CompFinalizationStore = (*memorySessionStore)(nil)
 )
 
 func newMemorySessionStore() *memorySessionStore {
 	return &memorySessionStore{
-		docs:          make(map[string]*api.Session),
+		docs:          make(map[string]*domain.Session),
 		updatedAt:     make(map[string]time.Time),
 		lastSnapshots: make(map[string]lastSnapshotRecord),
 	}
 }
 
-func cloneSession(s *api.Session) api.Session {
+func cloneSession(s *domain.Session) domain.Session {
 	cp := *s
 	if s.AggregateIDs != nil {
 		cp.AggregateIDs = append([]string(nil), s.AggregateIDs...)
@@ -70,164 +67,6 @@ func cloneSession(s *api.Session) api.Session {
 	return cp
 }
 
-func apiSessionToDomain(s *api.Session) domain.Session {
-	cp := cloneSession(s)
-	out := domain.Session{
-		ID:                 cp.ID,
-		Name:               ptr.Deref(cp.Name),
-		Description:        ptr.Deref(cp.Description),
-		UserID:             cp.UserID,
-		CharacterID:        cp.CharacterID,
-		AggregateIDs:       cp.AggregateIDs,
-		StartedAt:          cp.StartedAt,
-		CompletedAt:        cp.CompletedAt,
-		LastSeenActivityID: ptr.Deref(cp.LastSeenActivityID),
-		LastSeenTimestamp:  cp.LastSeenTimestamp,
-	}
-	if cp.Status != nil {
-		out.Status = domain.SessionStatus(*cp.Status)
-	}
-	if cp.StartedBy != nil {
-		out.StartedBy = &domain.AuditField{
-			ID:       cp.StartedBy.ID,
-			Username: cp.StartedBy.Username,
-		}
-	}
-	if cp.CompletedBy != nil {
-		out.CompletedBy = &domain.AuditField{
-			ID:       cp.CompletedBy.ID,
-			Username: cp.CompletedBy.Username,
-		}
-	}
-	if cp.CompTracking != nil {
-		ct := &domain.CompTracking{
-			Enabled:    cp.CompTracking.Enabled,
-			PointDelta: cp.CompTracking.PointDelta,
-		}
-		if cp.CompTracking.Start != nil {
-			ct.Start = &domain.CompRankSnapshot{
-				Points:       cp.CompTracking.Start.Points,
-				StepIndex:    cp.CompTracking.Start.StepIndex,
-				DivisionName: ptr.Deref(cp.CompTracking.Start.DivisionName),
-				Icon:         ptr.Deref(cp.CompTracking.Start.Icon),
-				RecordedAt:   cp.CompTracking.Start.RecordedAt,
-			}
-		}
-		if cp.CompTracking.End != nil {
-			ct.End = &domain.CompRankSnapshot{
-				Points:       cp.CompTracking.End.Points,
-				StepIndex:    cp.CompTracking.End.StepIndex,
-				DivisionName: ptr.Deref(cp.CompTracking.End.DivisionName),
-				Icon:         ptr.Deref(cp.CompTracking.End.Icon),
-				RecordedAt:   cp.CompTracking.End.RecordedAt,
-			}
-		}
-		out.CompTracking = ct
-	}
-	if cp.Summary != nil {
-		sum := &domain.SessionSummary{
-			TotalMatches: ptr.Deref(cp.Summary.TotalMatches),
-			Wins:         ptr.Deref(cp.Summary.Wins),
-			Losses:       ptr.Deref(cp.Summary.Losses),
-			Kills:        ptr.Deref(cp.Summary.Kills),
-			Deaths:       ptr.Deref(cp.Summary.Deaths),
-			Assists:      ptr.Deref(cp.Summary.Assists),
-			WinRate:      ptr.Deref(cp.Summary.WinRate),
-			KDRatio:      ptr.Deref(cp.Summary.KDRatio),
-			KDARatio:     ptr.Deref(cp.Summary.KDARatio),
-			ModesPlayed:  ptr.Deref(cp.Summary.ModesPlayed),
-		}
-		if cp.Summary.TopWeapons != nil {
-			sum.TopWeapons = make([]domain.SessionWeaponSummary, 0, len(*cp.Summary.TopWeapons))
-			for _, w := range *cp.Summary.TopWeapons {
-				sum.TopWeapons = append(sum.TopWeapons, domain.SessionWeaponSummary{
-					Name:  ptr.Deref(w.Name),
-					Icon:  ptr.Deref(w.Icon),
-					Kills: ptr.Deref(w.Kills),
-				})
-			}
-		}
-		if cp.Summary.Companions != nil {
-			sum.Companions = make([]domain.SessionCompanion, 0, len(*cp.Summary.Companions))
-			for _, c := range *cp.Summary.Companions {
-				sc := domain.SessionCompanion{
-					UserID:        c.UserID,
-					DisplayName:   c.DisplayName,
-					SharedMatches: c.SharedMatches,
-					Wins:          c.Wins,
-					Losses:        c.Losses,
-					Sessions:      make([]domain.CompanionInstance, 0, len(c.Sessions)),
-				}
-				for _, cs := range c.Sessions {
-					sc.Sessions = append(sc.Sessions, domain.CompanionInstance{
-						SessionID:     cs.SessionID,
-						CharacterID:   cs.CharacterID,
-						Class:         ptr.Deref(cs.Class),
-						EmblemURL:     ptr.Deref(cs.EmblemURL),
-						SharedMatches: cs.SharedMatches,
-					})
-				}
-				sum.Companions = append(sum.Companions, sc)
-			}
-		}
-		out.Summary = sum
-	}
-	return out
-}
-
-func domainSummaryToAPI(sum *domain.SessionSummary) *api.SessionSummary {
-	if sum == nil {
-		return nil
-	}
-	topWeapons := make([]api.SessionWeaponSummary, 0, len(sum.TopWeapons))
-	for _, w := range sum.TopWeapons {
-		topWeapons = append(topWeapons, api.SessionWeaponSummary{
-			Name:  ptr.NonEmpty(w.Name),
-			Icon:  ptr.NonEmpty(w.Icon),
-			Kills: new(w.Kills),
-		})
-	}
-	companions := make([]api.SessionCompanion, 0, len(sum.Companions))
-	for _, c := range sum.Companions {
-		instances := make([]api.CompanionInstance, 0, len(c.Sessions))
-		for _, cs := range c.Sessions {
-			instances = append(instances, api.CompanionInstance{
-				SessionID:     cs.SessionID,
-				CharacterID:   cs.CharacterID,
-				Class:         ptr.NonEmpty(cs.Class),
-				EmblemURL:     ptr.NonEmpty(cs.EmblemURL),
-				SharedMatches: cs.SharedMatches,
-			})
-		}
-		companions = append(companions, api.SessionCompanion{
-			UserID:        c.UserID,
-			DisplayName:   c.DisplayName,
-			SharedMatches: c.SharedMatches,
-			Wins:          c.Wins,
-			Losses:        c.Losses,
-			Sessions:      instances,
-		})
-	}
-	modes := sum.ModesPlayed
-	if modes == nil {
-		modes = []string{}
-	}
-	return &api.SessionSummary{
-		TotalMatches: new(sum.TotalMatches),
-		Wins:         new(sum.Wins),
-		Losses:       new(sum.Losses),
-		Kills:        new(sum.Kills),
-		Deaths:       new(sum.Deaths),
-		Assists:      new(sum.Assists),
-		WinRate:      new(sum.WinRate),
-		KDRatio:      new(sum.KDRatio),
-		KDARatio:     new(sum.KDARatio),
-		ModesPlayed:  &modes,
-		TopWeapons:   &topWeapons,
-		Companions:   &companions,
-	}
-}
-
 func (m *memorySessionStore) Get(_ context.Context, sessionID string) (domain.Session, error) {
 	m.getDocCalls.Add(1)
 	m.mu.Lock()
@@ -236,7 +75,7 @@ func (m *memorySessionStore) Get(_ context.Context, sessionID string) (domain.Se
 	if !ok {
 		return domain.Session{}, domain.ErrSessionNotFound
 	}
-	return apiSessionToDomain(s), nil
+	return cloneSession(s), nil
 }
 
 func (m *memorySessionStore) GetWithMeta(_ context.Context, sessionID string) (domain.SessionWithMeta, error) {
@@ -254,7 +93,7 @@ func (m *memorySessionStore) GetWithMeta(_ context.Context, sessionID string) (d
 	}
 	rec := m.lastSnapshots[sessionID]
 	return domain.SessionWithMeta{
-		Session:                apiSessionToDomain(s),
+		Session:                cloneSession(s),
 		UpdatedAt:              upd,
 		LastSnapshotID:         rec.snapshotID,
 		LastSnapshotHash:       rec.hash,
@@ -267,7 +106,7 @@ func (m *memorySessionStore) List(_ context.Context, _ coresession.ListFilter) (
 	defer m.mu.Unlock()
 	out := make([]domain.Session, 0, len(m.docs))
 	for _, s := range m.docs {
-		out = append(out, apiSessionToDomain(s))
+		out = append(out, cloneSession(s))
 	}
 	return out, nil
 }
@@ -294,7 +133,7 @@ func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince
 	out := make([]domain.SessionWithMeta, 0, len(ids))
 	for _, id := range ids {
 		s := m.docs[id]
-		isPending := s.Status != nil && *s.Status == api.SessionPending
+		isPending := s.Status == domain.SessionStatusPending
 		isRecentCompleted := s.CompletedAt != nil && !s.CompletedAt.Before(completedSince)
 		if !isPending && !isRecentCompleted {
 			continue
@@ -306,7 +145,7 @@ func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince
 		}
 		rec := m.lastSnapshots[id]
 		out = append(out, domain.SessionWithMeta{
-			Session:                apiSessionToDomain(s),
+			Session:                cloneSession(s),
 			UpdatedAt:              upd,
 			LastSnapshotID:         rec.snapshotID,
 			LastSnapshotHash:       rec.hash,
@@ -325,14 +164,10 @@ func (m *memorySessionStore) UpdateMetadata(_ context.Context, sessionID string,
 		return domain.ErrSessionNotFound
 	}
 	if input.Name != "" {
-		s.Name = new(input.Name)
+		s.Name = input.Name
 	}
 	if input.HasDescription {
-		if input.Description == "" {
-			s.Description = nil
-		} else {
-			s.Description = new(input.Description)
-		}
+		s.Description = input.Description
 	}
 	return nil
 }
@@ -346,7 +181,7 @@ func (m *memorySessionStore) Complete(_ context.Context, sessionID string, compl
 		return domain.ErrSessionNotFound
 	}
 	s.CompletedAt = &completedAt
-	s.Status = new(api.SessionComplete)
+	s.Status = domain.SessionStatusComplete
 	return nil
 }
 
@@ -358,15 +193,11 @@ func (m *memorySessionStore) EndSession(_ context.Context, sessionID string, com
 	if !ok {
 		return domain.ErrSessionNotFound
 	}
-	cb := api.AuditField{
-		ID:       completedBy.ID,
-		Username: completedBy.Username,
-	}
-	s.CompletedBy = &cb
-	s.Status = new(api.SessionComplete)
+	s.CompletedBy = &completedBy
+	s.Status = domain.SessionStatusComplete
 	s.CompletedAt = &completedAt
 	if summary != nil {
-		s.Summary = domainSummaryToAPI(summary)
+		s.Summary = summary
 	}
 	m.updatedAt[sessionID] = completedAt
 	return nil
@@ -380,7 +211,7 @@ func (m *memorySessionStore) UpdateSummary(_ context.Context, sessionID string, 
 	if !ok {
 		return domain.ErrSessionNotFound
 	}
-	s.Summary = domainSummaryToAPI(summary)
+	s.Summary = summary
 	m.updatedAt[sessionID] = updatedAt
 	return nil
 }
@@ -396,15 +227,9 @@ func (m *memorySessionStore) UpdateCompTrackingEnd(ctx context.Context, sessionI
 		return domain.ErrSessionNotFound
 	}
 	if s.CompTracking == nil {
-		s.CompTracking = &api.CompTracking{Enabled: true}
+		s.CompTracking = &domain.CompTracking{Enabled: true}
 	}
-	s.CompTracking.End = &api.CompRankSnapshot{
-		Points:       end.Points,
-		StepIndex:    end.StepIndex,
-		DivisionName: ptr.NonEmpty(end.DivisionName),
-		Icon:         ptr.NonEmpty(end.Icon),
-		RecordedAt:   end.RecordedAt,
-	}
+	s.CompTracking.End = &end
 	s.CompTracking.PointDelta = pointDelta
 	return nil
 }
@@ -417,7 +242,7 @@ func (m *memorySessionStore) SetLastActivity(_ context.Context, sessionID, activ
 	if !ok {
 		return domain.ErrSessionNotFound
 	}
-	s.LastSeenActivityID = new(activityID)
+	s.LastSeenActivityID = activityID
 	s.LastSeenTimestamp = &seenAt
 	m.updatedAt[sessionID] = seenAt
 	return nil
@@ -489,7 +314,7 @@ func (m *memorySessionStore) ListCompletedInWindow(_ context.Context, since, unt
 	defer m.mu.Unlock()
 	out := make([]domain.Session, 0)
 	for _, s := range m.docs {
-		if s.Status == nil || *s.Status != api.SessionComplete {
+		if s.Status != domain.SessionStatusComplete {
 			continue
 		}
 		if s.CompletedAt == nil {
@@ -498,13 +323,12 @@ func (m *memorySessionStore) ListCompletedInWindow(_ context.Context, since, unt
 		if s.CompletedAt.Before(since) || s.CompletedAt.After(until) {
 			continue
 		}
-		out = append(out, apiSessionToDomain(s))
+		out = append(out, cloneSession(s))
 	}
 	return out, nil
 }
 
 type fakeSessionUserService struct {
-	user.Service
 	u                       *domain.User
 	users                   map[string]*domain.User
 	getUserErr              error
@@ -584,10 +408,10 @@ func (f *fakeSessionUserService) GetUser(_ context.Context, userID string) (doma
 		if u, ok := f.users[userID]; ok && u != nil {
 			return *u, nil
 		}
-		return domain.User{}, user.ErrNotFound
+		return domain.User{}, domain.ErrUserNotFound
 	}
 	if f.u == nil {
-		return domain.User{}, user.ErrNotFound
+		return domain.User{}, domain.ErrUserNotFound
 	}
 	return *f.u, nil
 }
@@ -604,34 +428,34 @@ func (f *fakeSessionUserService) GetPrimaryMembership(ctx context.Context, userI
 		if u, ok := f.users[userID]; ok && u != nil {
 			return u.PrimaryMembership()
 		}
-		return 0, 0, user.ErrNotFound
+		return 0, 0, domain.ErrUserNotFound
 	}
 	if f.u == nil {
-		return 0, 0, user.ErrNotFound
+		return 0, 0, domain.ErrUserNotFound
 	}
 	return f.u.PrimaryMembership()
 }
 
 type fakeSessionD2Service struct {
 	mu                sync.Mutex
-	snapshots         []*api.CompRankSnapshot
+	snapshots         []*domain.CompRankSnapshot
 	calls             atomic.Int32
 	perfCalls         atomic.Int32
 	perfCallsByAct    map[string]int
 	perfCharIDsByAct  map[string][]string
-	getCompRankFn     func(ctx context.Context, pmID, membershipType int64, characterID string) (*api.CompRankSnapshot, error)
-	getActivityFn     func(ctx context.Context, membershipID string, membershipType int64, characterID string) ([]api.ActivityHistory, error)
-	getPerformancesFn func(ctx context.Context, activityID string, characterIDs []string) (map[string]api.InstancePerformance, error)
-	activitiesByChr   map[string][]api.ActivityHistory
+	getCompRankFn     func(ctx context.Context, pmID, membershipType int64, characterID string) (*domain.CompRankSnapshot, error)
+	getActivityFn     func(ctx context.Context, membershipID string, membershipType int64, characterID string) ([]domain.ActivityInfo, error)
+	getPerformancesFn func(ctx context.Context, activityID string, characterIDs []string) (map[string]domain.Performance, error)
+	activitiesByChr   map[string][]domain.ActivityInfo
 	activityErrByCh   map[string]error
-	perfsByAct        map[string]map[string]api.InstancePerformance
+	perfsByAct        map[string]map[string]domain.Performance
 	perfErrByAct      map[string]error
 }
 
 func (f *fakeSessionD2Service) GetCompetitiveRank(ctx context.Context, pmID int64, membershipType int64, characterID string) (domain.CompRankSnapshot, bool, error) {
 	idx := int(f.calls.Add(1)) - 1
 	var (
-		snap *api.CompRankSnapshot
+		snap *domain.CompRankSnapshot
 		err  error
 	)
 	if f.getCompRankFn != nil {
@@ -649,17 +473,11 @@ func (f *fakeSessionD2Service) GetCompetitiveRank(ctx context.Context, pmID int6
 	if snap == nil {
 		return domain.CompRankSnapshot{}, false, nil
 	}
-	return domain.CompRankSnapshot{
-		Points:       snap.Points,
-		StepIndex:    snap.StepIndex,
-		DivisionName: ptr.Deref(snap.DivisionName),
-		Icon:         ptr.Deref(snap.Icon),
-		RecordedAt:   snap.RecordedAt,
-	}, true, nil
+	return *snap, true, nil
 }
 
 func (f *fakeSessionD2Service) GetActivityHistory(ctx context.Context, membershipID string, membershipType int64, characterID string, _ domain.ActivityQueryMode, _ int64, _ int64) ([]domain.ActivityInfo, error) {
-	var histories []api.ActivityHistory
+	var histories []domain.ActivityInfo
 	if f.getActivityFn != nil {
 		var err error
 		histories, err = f.getActivityFn(ctx, membershipID, membershipType, characterID)
@@ -672,28 +490,7 @@ func (f *fakeSessionD2Service) GetActivityHistory(ctx context.Context, membershi
 		}
 		histories = f.activitiesByChr[characterID]
 	}
-	out := make([]domain.ActivityInfo, 0, len(histories))
-	for _, h := range histories {
-		info := domain.ActivityInfo{
-			ReferenceID:  h.ReferenceID,
-			ActivityHash: h.ActivityHash,
-			InstanceID:   h.InstanceID,
-			Location:     h.Location,
-			Description:  h.Description,
-			Activity:     h.Activity,
-			ImageURL:     h.ImageURL,
-			ActivityIcon: h.ActivityIcon,
-			Period:       h.Period,
-			Mode:         ptr.Deref(h.Mode),
-			IsPrivate:    ptr.Deref(h.IsPrivate),
-			HasIsPrivate: h.IsPrivate != nil,
-		}
-		if h.EstimatedGameMode != nil {
-			info.EstimatedGameMode = string(*h.EstimatedGameMode)
-		}
-		out = append(out, info)
-	}
-	return out, nil
+	return histories, nil
 }
 
 func (f *fakeSessionD2Service) GetPerformances(ctx context.Context, activityID string, characterIDs []string) (map[string]domain.Performance, error) {
@@ -710,103 +507,22 @@ func (f *fakeSessionD2Service) GetPerformances(ctx context.Context, activityID s
 	f.mu.Unlock()
 
 	if f.getPerformancesFn != nil {
-		raw, err := f.getPerformancesFn(ctx, activityID, characterIDs)
-		if err != nil {
-			return nil, err
-		}
-		out := make(map[string]domain.Performance, len(raw))
-		for cid, perf := range raw {
-			out[cid] = fromTestAPIPerformance(perf)
-		}
-		return out, nil
+		return f.getPerformancesFn(ctx, activityID, characterIDs)
 	}
 	if err, ok := f.perfErrByAct[activityID]; ok && err != nil {
 		return nil, err
 	}
 	all := f.perfsByAct[activityID]
 	if len(characterIDs) == 0 {
-		out := make(map[string]domain.Performance, len(all))
-		for cid, perf := range all {
-			out[cid] = fromTestAPIPerformance(perf)
-		}
-		return out, nil
+		return maps.Clone(all), nil
 	}
 	filtered := make(map[string]domain.Performance, len(characterIDs))
 	for _, cid := range characterIDs {
 		if perf, ok := all[cid]; ok {
-			filtered[cid] = fromTestAPIPerformance(perf)
+			filtered[cid] = perf
 		}
 	}
 	return filtered, nil
-}
-
-func fromTestAPIStatPair(p *api.StatsValuePair) domain.StatValuePair {
-	if p == nil {
-		return domain.StatValuePair{}
-	}
-	return domain.StatValuePair{
-		Value:        ptr.Deref(p.Value),
-		DisplayValue: ptr.Deref(p.DisplayValue),
-		Present:      true,
-	}
-}
-
-func fromTestAPIUniqueStats(vals *map[string]api.UniqueStatValue) map[string]domain.UniqueStatValue {
-	if vals == nil {
-		return nil
-	}
-	out := make(map[string]domain.UniqueStatValue, len(*vals))
-	for k, v := range *vals {
-		out[k] = domain.UniqueStatValue{
-			Name: ptr.Deref(v.Name),
-			Basic: domain.StatValuePair{
-				Value:        ptr.Deref(v.Basic.Value),
-				DisplayValue: ptr.Deref(v.Basic.DisplayValue),
-				Present:      v.Basic.Value != nil || v.Basic.DisplayValue != nil,
-			},
-			PGA:        fromTestAPIStatPair(v.Pga),
-			Weighted:   fromTestAPIStatPair(v.Weighted),
-			ActivityID: v.ActivityID,
-		}
-	}
-	return out
-}
-
-func fromTestAPIPerformance(perf api.InstancePerformance) domain.Performance {
-	weapons := make(map[string]domain.WeaponMetrics, len(perf.Weapons))
-	for k, w := range perf.Weapons {
-		wm := domain.WeaponMetrics{
-			ReferenceID:         ptr.Deref(w.ReferenceID),
-			BucketHash:          ptr.Deref(w.BucketHash),
-			ItemTypeDisplayName: ptr.Deref(w.ItemTypeDisplayName),
-			Stats:               fromTestAPIUniqueStats(w.Stats),
-		}
-		if w.Display != nil {
-			wm.HasDisplay = true
-			wm.Display = domain.WeaponDisplay{
-				Name:        w.Display.Name,
-				Description: w.Display.Description,
-				Icon:        ptr.Deref(w.Display.Icon),
-				HasIcon:     w.Display.HasIcon,
-			}
-		}
-		weapons[k] = wm
-	}
-	return domain.Performance{
-		PlayerStats: domain.PlayerStats{
-			Kills:      fromTestAPIStatPair(perf.PlayerStats.Kills),
-			Assists:    fromTestAPIStatPair(perf.PlayerStats.Assists),
-			Deaths:     fromTestAPIStatPair(perf.PlayerStats.Deaths),
-			KD:         fromTestAPIStatPair(perf.PlayerStats.Kd),
-			KDA:        fromTestAPIStatPair(perf.PlayerStats.Kda),
-			Standing:   fromTestAPIStatPair(perf.PlayerStats.Standing),
-			Team:       fromTestAPIStatPair(perf.PlayerStats.Team),
-			FireteamID: fromTestAPIStatPair(perf.PlayerStats.FireTeamID),
-			TimePlayed: fromTestAPIStatPair(perf.PlayerStats.TimePlayed),
-		},
-		Weapons: weapons,
-		Extra:   fromTestAPIUniqueStats(perf.Extra),
-	}
 }
 
 type fakeSessionSnapshotService struct {
@@ -818,8 +534,8 @@ type fakeSessionSnapshotService struct {
 	byID          map[string]domain.CharacterSnapshot
 	getByIDsErr   error
 	saveErrByChar map[string]error
-	checkInFn     func(userID, membershipID, characterID string, opts snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error)
-	checkInCtxFn  func(ctx context.Context, userID, membershipID, characterID string, opts snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error)
+	checkInFn     func(userID, membershipID, characterID string, opts domain.SessionCheckInOptions) (domain.SessionCheckInResult, error)
+	checkInCtxFn  func(ctx context.Context, userID, membershipID, characterID string, opts domain.SessionCheckInOptions) (domain.SessionCheckInResult, error)
 	findBestFitFn func(userID, characterID string, period time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error)
 }
 
@@ -844,10 +560,10 @@ func (f *fakeSessionSnapshotService) GetByIDs(_ context.Context, snapshotIDs []s
 	return out, nil
 }
 
-func (f *fakeSessionSnapshotService) SaveSessionCheckIn(ctx context.Context, userID, membershipID, characterID string, opts snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error) {
+func (f *fakeSessionSnapshotService) SaveSessionCheckIn(ctx context.Context, userID, membershipID, characterID string, opts domain.SessionCheckInOptions) (domain.SessionCheckInResult, error) {
 	f.saveCalls.Add(1)
 	if err, ok := f.saveErrByChar[characterID]; ok && err != nil {
-		return snapshot.SessionCheckInResult{}, err
+		return domain.SessionCheckInResult{}, err
 	}
 	if f.checkInCtxFn != nil {
 		res, err := f.checkInCtxFn(ctx, userID, membershipID, characterID, opts)
@@ -864,7 +580,7 @@ func (f *fakeSessionSnapshotService) SaveSessionCheckIn(ctx context.Context, use
 		return res, err
 	}
 	f.writes.Add(1)
-	return snapshot.SessionCheckInResult{
+	return domain.SessionCheckInResult{
 		SnapshotID:      "snap-" + characterID,
 		SnapshotHash:    "hash-" + characterID,
 		HistoryRecorded: true,
@@ -888,35 +604,35 @@ type fakeSessionAggregateService struct {
 	mu         sync.Mutex
 	writes     atomic.Int32
 	getCalls   atomic.Int32
-	byID       map[string]*api.Aggregate
-	byActivity map[string]*api.Aggregate
+	byID       map[string]*domain.Aggregate
+	byActivity map[string]*domain.Aggregate
 	seq        int
 	nowFn      func() time.Time
 }
 
 var (
-	_ sessionAggregateService    = (*fakeSessionAggregateService)(nil)
+	_ ActivityLinker             = (*fakeSessionAggregateService)(nil)
 	_ coresession.AggregateStore = (*fakeSessionAggregateService)(nil)
 )
 
 func newFakeSessionAggregateService() *fakeSessionAggregateService {
 	return &fakeSessionAggregateService{
-		byID:       make(map[string]*api.Aggregate),
-		byActivity: make(map[string]*api.Aggregate),
+		byID:       make(map[string]*domain.Aggregate),
+		byActivity: make(map[string]*domain.Aggregate),
 	}
 }
 
-func cloneAggregate(agg *api.Aggregate) api.Aggregate {
+func cloneAggregate(agg *domain.Aggregate) domain.Aggregate {
 	cp := *agg
-	cp.CharacterIds = slices.Clone(agg.CharacterIds)
-	cp.SessionIds = slices.Clone(agg.SessionIds)
-	cp.SnapshotIds = slices.Clone(agg.SnapshotIds)
+	cp.CharacterIDs = slices.Clone(agg.CharacterIDs)
+	cp.SessionIDs = slices.Clone(agg.SessionIDs)
+	cp.SnapshotIDs = slices.Clone(agg.SnapshotIDs)
 	cp.SnapshotLinks = maps.Clone(agg.SnapshotLinks)
 	cp.Performance = maps.Clone(agg.Performance)
 	return cp
 }
 
-func (f *fakeSessionAggregateService) seed(agg api.Aggregate) {
+func (f *fakeSessionAggregateService) seed(agg domain.Aggregate) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cp := cloneAggregate(&agg)
@@ -931,7 +647,7 @@ func (f *fakeSessionAggregateService) ListByIDs(_ context.Context, IDs []string)
 	out := make([]domain.Aggregate, 0, len(IDs))
 	for _, id := range IDs {
 		if agg, ok := f.byID[id]; ok {
-			out = append(out, fromAPIAggregate(cloneAggregate(agg)))
+			out = append(out, cloneAggregate(agg))
 		}
 	}
 	return out, nil
@@ -943,68 +659,65 @@ func (f *fakeSessionAggregateService) GetByActivityIDs(_ context.Context, IDs []
 	out := make([]domain.Aggregate, 0, len(IDs))
 	for _, id := range IDs {
 		if agg, ok := f.byActivity[id]; ok {
-			out = append(out, fromAPIAggregate(cloneAggregate(agg)))
+			out = append(out, cloneAggregate(agg))
 		}
 	}
 	return out, nil
 }
 
-func (f *fakeSessionAggregateService) UpsertSessionActivity(_ context.Context, characterID string, history domain.ActivityInfo, domainLink domain.SnapshotLink, domainPerf domain.Performance) (domain.Aggregate, error) {
+func (f *fakeSessionAggregateService) UpsertSessionActivity(_ context.Context, characterID string, history domain.ActivityInfo, link domain.SnapshotLink, performance domain.Performance) (domain.Aggregate, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.writes.Add(1)
-	activityHistory := toAPIActivityHistory(history)
-	link := toAPISnapshotLink(domainLink)
-	performance := toAPIInstancePerformance(domainPerf)
-	if existing, ok := f.byActivity[activityHistory.InstanceID]; ok {
+	if existing, ok := f.byActivity[history.InstanceID]; ok {
 		if existing.SnapshotLinks == nil {
-			existing.SnapshotLinks = make(map[string]api.SnapshotLink)
+			existing.SnapshotLinks = make(map[string]domain.SnapshotLink)
 		}
 		if existing.Performance == nil {
-			existing.Performance = make(map[string]api.InstancePerformance)
+			existing.Performance = make(map[string]domain.Performance)
 		}
 		existing.SnapshotLinks[characterID] = link
 		existing.Performance[characterID] = performance
-		if link.SessionID != nil && !slices.Contains(existing.SessionIds, *link.SessionID) {
-			existing.SessionIds = append(existing.SessionIds, *link.SessionID)
+		if link.SessionID != "" && !slices.Contains(existing.SessionIDs, link.SessionID) {
+			existing.SessionIDs = append(existing.SessionIDs, link.SessionID)
 		}
-		if link.SnapshotID != nil && *link.SnapshotID != "" && !slices.Contains(existing.SnapshotIds, *link.SnapshotID) {
-			existing.SnapshotIds = append(existing.SnapshotIds, *link.SnapshotID)
+		if link.SnapshotID != "" && !slices.Contains(existing.SnapshotIDs, link.SnapshotID) {
+			existing.SnapshotIDs = append(existing.SnapshotIDs, link.SnapshotID)
 		}
-		if characterID != "" && !slices.Contains(existing.CharacterIds, characterID) {
-			existing.CharacterIds = append(existing.CharacterIds, characterID)
+		if characterID != "" && !slices.Contains(existing.CharacterIDs, characterID) {
+			existing.CharacterIDs = append(existing.CharacterIDs, characterID)
 		}
-		return fromAPIAggregate(cloneAggregate(existing)), nil
+		return cloneAggregate(existing), nil
 	}
 
 	f.seq++
 	id := fmt.Sprintf("agg-%d", f.seq)
 	var sessionIDs []string
-	if link.SessionID != nil {
-		sessionIDs = []string{*link.SessionID}
+	if link.SessionID != "" {
+		sessionIDs = []string{link.SessionID}
 	}
 	var snapshotIDs []string
-	if link.SnapshotID != nil && *link.SnapshotID != "" {
-		snapshotIDs = []string{*link.SnapshotID}
+	if link.SnapshotID != "" {
+		snapshotIDs = []string{link.SnapshotID}
 	}
 	createdAt := time.Now()
 	if f.nowFn != nil {
 		createdAt = f.nowFn()
 	}
-	agg := &api.Aggregate{
+	agg := &domain.Aggregate{
 		ID:              id,
-		ActivityID:      activityHistory.InstanceID,
-		ActivityDetails: activityHistory,
-		CharacterIds:    []string{characterID},
-		SessionIds:      sessionIDs,
-		SnapshotIds:     snapshotIDs,
-		SnapshotLinks:   map[string]api.SnapshotLink{characterID: link},
-		Performance:     map[string]api.InstancePerformance{characterID: performance},
+		ActivityID:      history.InstanceID,
+		ActivityDetails: history,
+		CharacterIDs:    []string{characterID},
+		SessionIDs:      sessionIDs,
+		SnapshotIDs:     snapshotIDs,
+		SnapshotLinks:   map[string]domain.SnapshotLink{characterID: link},
+		Performance:     map[string]domain.Performance{characterID: performance},
 		CreatedAt:       createdAt,
 	}
 	f.byID[id] = agg
-	f.byActivity[activityHistory.InstanceID] = agg
-	return fromAPIAggregate(cloneAggregate(agg)), nil
+	f.byActivity[history.InstanceID] = agg
+	return cloneAggregate(agg), nil
 }
 
 func (f *fakeSessionAggregateService) RemoveSessionLinks(_ context.Context, sessionID string) ([]string, error) {
@@ -1013,40 +726,40 @@ func (f *fakeSessionAggregateService) RemoveSessionLinks(_ context.Context, sess
 	siblings := make([]string, 0)
 	seen := make(map[string]struct{})
 	for id, agg := range f.byID {
-		if !slices.Contains(agg.SessionIds, sessionID) {
+		if !slices.Contains(agg.SessionIDs, sessionID) {
 			continue
 		}
 		f.writes.Add(1)
-		filteredSessions := make([]string, 0, len(agg.SessionIds))
-		for _, sid := range agg.SessionIds {
+		filteredSessions := make([]string, 0, len(agg.SessionIDs))
+		for _, sid := range agg.SessionIDs {
 			if sid != sessionID {
 				filteredSessions = append(filteredSessions, sid)
 			}
 		}
-		agg.SessionIds = filteredSessions
+		agg.SessionIDs = filteredSessions
 
 		for cid, link := range agg.SnapshotLinks {
-			if link.SessionID != nil && *link.SessionID == sessionID {
-				link.SessionID = nil
+			if link.SessionID != "" && link.SessionID == sessionID {
+				link.SessionID = ""
 				agg.SnapshotLinks[cid] = link
 			}
 		}
 
-		hasSnapshot := len(agg.SnapshotIds) > 0
+		hasSnapshot := len(agg.SnapshotIDs) > 0
 		if !hasSnapshot {
 			for _, link := range agg.SnapshotLinks {
-				if link.SnapshotID != nil && *link.SnapshotID != "" {
+				if link.SnapshotID != "" {
 					hasSnapshot = true
 					break
 				}
 			}
 		}
-		if len(agg.SessionIds) == 0 && !hasSnapshot {
+		if len(agg.SessionIDs) == 0 && !hasSnapshot {
 			delete(f.byID, id)
 			delete(f.byActivity, agg.ActivityID)
 			continue
 		}
-		for _, sid := range agg.SessionIds {
+		for _, sid := range agg.SessionIDs {
 			if sid == "" || sid == sessionID {
 				continue
 			}
@@ -1136,34 +849,38 @@ type service struct {
 	userService      *fakeSessionUserService
 	compRanks        coresession.CompRankReader
 	activityHistory  ActivityHistoryReader
-	performances     ActivityPerformanceReader
+	performances     CarnageReportGateway
 	snapshotService  *fakeSessionSnapshotService
 	manifestService  coresession.ManifestReader
 	nowFn            func() time.Time
 }
 
-func (s *service) RunTick(ctx context.Context, opts TickOptions) (*api.SessionTickResponse, error) {
+func (s *service) Run(ctx context.Context, opts Options) (Result, error) {
 	var (
-		tickStore TickStore
-		coreStore coresession.Store
-		compStore coresession.CompFinalizationStore
-		aggSvc    sessionAggregateService
-		aggStore  coresession.AggregateStore
-		snapSvc   sessionSnapshotService
-		snapRead  coresession.SnapshotReader
-		tickUser  TickUserReader
-		coreUser  coresession.UserReader
-		compUser  coresession.CompUserReader
-		cleaner   EmptySessionCleaner
+		tickStore   SessionTickStore
+		maintenance SessionMaintenanceStore
+		coreStore   coresession.Store
+		compStore   coresession.CompFinalizationStore
+		aggSvc      ActivityLinker
+		aggReader   AggregateTickStore
+		aggStore    coresession.AggregateStore
+		snapSvc     SnapshotTracker
+		snapRead    coresession.SnapshotReader
+		tickUser    UserReader
+		coreUser    coresession.UserReader
+		compUser    coresession.CompUserReader
+		cleaner     EmptySessionCleaner
 	)
 	if s.store != nil {
 		tickStore = s.store
+		maintenance = s.store
 		coreStore = s.store
 		compStore = s.store
 		cleaner = &testEmptyCleaner{store: s.store, nowFn: s.nowFn}
 	}
 	if s.aggregateService != nil {
 		aggSvc = s.aggregateService
+		aggReader = s.aggregateService
 		aggStore = s.aggregateService
 	}
 	if s.snapshotService != nil {
@@ -1175,7 +892,7 @@ func (s *service) RunTick(ctx context.Context, opts TickOptions) (*api.SessionTi
 		coreUser = s.userService
 		compUser = s.userService
 	}
-	var summaries SummaryUpdater
+	var summaries SummaryComputer
 	if coreStore != nil {
 		summaries = coresession.NewService(coreStore, aggStore, snapRead, coreUser, s.manifestService)
 	}
@@ -1183,43 +900,23 @@ func (s *service) RunTick(ctx context.Context, opts TickOptions) (*api.SessionTi
 	if compStore != nil && compUser != nil && s.compRanks != nil {
 		compFinalizer = coresession.NewCompFinalizationWorkflow(compStore, compUser, s.compRanks)
 	}
-	t := &ticker{
-		store:            tickStore,
-		aggregateService: aggSvc,
-		userService:      tickUser,
-		activityHistory:  s.activityHistory,
-		performances:     s.performances,
-		snapshotService:  snapSvc,
-		summaries:        summaries,
-		compFinalizer:    compFinalizer,
-		cleaner:          cleaner,
-		nowFn:            s.nowFn,
-	}
-	return t.RunTick(ctx, opts)
+	t := NewTickWorkflow(tickStore, maintenance, aggReader, aggSvc, tickUser, s.activityHistory, s.performances, snapSvc, summaries, compFinalizer, cleaner)
+	t.nowFn = s.nowFn
+	return t.Run(ctx, opts)
 }
 
-func statVal(v float64) *api.StatsValuePair {
-	return &api.StatsValuePair{Value: new(v)}
+func statVal(v float64) domain.StatValuePair {
+	return domain.StatValuePair{Value: v, Present: true}
 }
 
-func weaponMetrics(refID int64, kills float64, fallbackName, fallbackIcon string) api.WeaponInstanceMetrics {
-	stats := map[string]api.UniqueStatValue{
-		"uniqueWeaponKills": {
-			Name:  new("uniqueWeaponKills"),
-			Basic: api.StatsValuePair{Value: new(kills)},
+func weaponMetrics(refID int64, kills float64, fallbackName, fallbackIcon string) domain.WeaponMetrics {
+	return domain.WeaponMetrics{
+		ReferenceID: refID,
+		HasDisplay:  fallbackName != "" || fallbackIcon != "",
+		Display:     domain.WeaponDisplay{Name: fallbackName, Icon: fallbackIcon},
+		Stats: map[string]domain.UniqueStatValue{
+			"uniqueWeaponKills": {Name: "uniqueWeaponKills", Basic: statVal(kills)},
 		},
-	}
-	var disp *api.Display
-	if fallbackName != "" || fallbackIcon != "" {
-		disp = &api.Display{Name: fallbackName}
-		if fallbackIcon != "" {
-			disp.Icon = new(fallbackIcon)
-		}
-	}
-	return api.WeaponInstanceMetrics{
-		ReferenceID: new(refID),
-		Stats:       &stats,
-		Display:     disp,
 	}
 }
 
@@ -1292,18 +989,15 @@ func findBoolAttr(attrs []slog.Attr, key string) (bool, bool) {
 	}
 	return walk(attrs)
 }
-func TestSessionService_RunTickScaffolding(t *testing.T) {
+func TestRunTickScaffolding(t *testing.T) {
 	svc := &service{
 		store: newMemorySessionStore(),
 	}
-	ctx := clog.NewContext(context.Background())
+	ctx := clog.NewContext(t.Context())
 
-	res, err := svc.RunTick(ctx, TickOptions{DryRun: true, SkipSave: true})
+	res, err := svc.Run(ctx, Options{DryRun: true, SkipSave: true})
 	if err != nil {
 		t.Fatalf("RunTick failed: %v", err)
-	}
-	if res == nil {
-		t.Fatal("expected non-nil SessionTickResponse")
 	}
 	if !res.DryRun {
 		t.Fatalf("expected DryRun=true in response, got %+v", res)
@@ -1317,12 +1011,12 @@ func TestRunTick_ActiveSessionHappyPathAndSkipSave(t *testing.T) {
 	startedAt := now.Add(-30 * time.Minute)
 
 	store := newMemorySessionStore()
-	store.docs["ses-active"] = &api.Session{
+	store.docs["ses-active"] = &domain.Session{
 		ID:          "ses-active",
 		UserID:      "user-1",
 		CharacterID: "char-1",
 		StartedAt:   startedAt,
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
 
 	uSvc := &fakeSessionUserService{
@@ -1334,33 +1028,33 @@ func TestRunTick_ActiveSessionHappyPathAndSkipSave(t *testing.T) {
 	}
 
 	aggSvc := newFakeSessionAggregateService()
-	aggSvc.seed(api.Aggregate{
+	aggSvc.seed(domain.Aggregate{
 		ID:         "agg-existing",
 		ActivityID: "act-already-linked",
-		SnapshotLinks: map[string]api.SnapshotLink{
-			"char-1": {SessionID: new("ses-active")},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			"char-1": {SessionID: "ses-active"},
 		},
 	})
 
 	d2Svc := &fakeSessionD2Service{
-		activitiesByChr: map[string][]api.ActivityHistory{
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-1": {
-				{InstanceID: "act-priv", Activity: "Private Rumble", Location: "Burnout", IsPrivate: new(true), Period: now.Add(-1 * time.Minute)},
-				{InstanceID: "act-new", Activity: "Control", Mode: new("Control"), Location: "Javelin-4", IsPrivate: new(false), Period: now.Add(-5 * time.Minute)},
-				{InstanceID: "act-already-linked", Activity: "Control", Mode: new("Control"), Period: now.Add(-10 * time.Minute)},
-				{InstanceID: "act-too-old", Activity: "Control", Mode: new("Control"), Period: startedAt.Add(-20 * time.Minute)},
+				{InstanceID: "act-priv", Activity: "Private Rumble", Location: "Burnout", IsPrivate: true, HasIsPrivate: true, Period: now.Add(-1 * time.Minute)},
+				{InstanceID: "act-new", Activity: "Control", Mode: "Control", Location: "Javelin-4", IsPrivate: false, HasIsPrivate: true, Period: now.Add(-5 * time.Minute)},
+				{InstanceID: "act-already-linked", Activity: "Control", Mode: "Control", Period: now.Add(-10 * time.Minute)},
+				{InstanceID: "act-too-old", Activity: "Control", Mode: "Control", Period: startedAt.Add(-20 * time.Minute)},
 			},
 		},
-		perfsByAct: map[string]map[string]api.InstancePerformance{
+		perfsByAct: map[string]map[string]domain.Performance{
 			"act-new": {
 				"char-1": {
-					PlayerStats: api.PlayerStats{
+					PlayerStats: domain.PlayerStats{
 						Standing: statVal(0),
 						Kills:    statVal(12),
 						Deaths:   statVal(4),
 						Assists:  statVal(2),
 					},
-					Weapons: map[string]api.WeaponInstanceMetrics{
+					Weapons: map[string]domain.WeaponMetrics{
 						"1001": weaponMetrics(1001, 12, "Rose", "/img/rose.png"),
 					},
 				},
@@ -1379,7 +1073,7 @@ func TestRunTick_ActiveSessionHappyPathAndSkipSave(t *testing.T) {
 		nowFn:           func() time.Time { return now },
 	}
 
-	resp, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{})
+	resp, err := svc.Run(clog.NewContext(t.Context()), Options{})
 	if err != nil {
 		t.Fatalf("RunTick failed: %v", err)
 	}
@@ -1388,7 +1082,7 @@ func TestRunTick_ActiveSessionHappyPathAndSkipSave(t *testing.T) {
 	}
 
 	updated := store.docs["ses-active"]
-	if updated.LastSeenActivityID == nil || *updated.LastSeenActivityID != "act-new" {
+	if updated.LastSeenActivityID != "act-new" {
 		t.Fatalf("expected LastSeenActivityID='act-new', got %v", updated.LastSeenActivityID)
 	}
 	if updated.LastSeenTimestamp == nil || !updated.LastSeenTimestamp.Equal(now) {
@@ -1397,18 +1091,18 @@ func TestRunTick_ActiveSessionHappyPathAndSkipSave(t *testing.T) {
 	if len(updated.AggregateIDs) != 1 {
 		t.Fatalf("expected 1 linked aggregate ID, got %v", updated.AggregateIDs)
 	}
-	if updated.Summary == nil || *updated.Summary.TotalMatches != 1 || *updated.Summary.Kills != 12 {
+	if updated.Summary == nil || updated.Summary.TotalMatches != 1 || updated.Summary.Kills != 12 {
 		t.Fatalf("expected persisted session summary, got %+v", updated.Summary)
 	}
 
 	// Second tick with SkipSave: true and a newer activity should skip snapshot.Save.
-	d2Svc.activitiesByChr["char-1"] = append([]api.ActivityHistory{
-		{InstanceID: "act-new-2", Activity: "Control", Mode: new("Control"), Period: now.Add(-1 * time.Minute)},
+	d2Svc.activitiesByChr["char-1"] = append([]domain.ActivityInfo{
+		{InstanceID: "act-new-2", Activity: "Control", Mode: "Control", Period: now.Add(-1 * time.Minute)},
 	}, d2Svc.activitiesByChr["char-1"]...)
 	d2Svc.perfsByAct["act-new-2"] = d2Svc.perfsByAct["act-new"]
 	snapSvc.saveCalls.Store(0)
 
-	resp2, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true})
+	resp2, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true})
 	if err != nil {
 		t.Fatalf("RunTick(SkipSave=true) failed: %v", err)
 	}
@@ -1427,55 +1121,55 @@ func TestRunTick_DryRunPerformsZeroWrites(t *testing.T) {
 	oldComplete := now.Add(-1 * time.Hour)
 
 	store := newMemorySessionStore()
-	store.docs["ses-active"] = &api.Session{
+	store.docs["ses-active"] = &domain.Session{
 		ID:          "ses-active",
 		UserID:      "user-1",
 		CharacterID: "char-active",
 		StartedAt:   now.Add(-20 * time.Minute),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
-	store.docs["ses-stale-ended"] = &api.Session{
+	store.docs["ses-stale-ended"] = &domain.Session{
 		ID:                "ses-stale-ended",
 		UserID:            "user-1",
 		CharacterID:       "char-stale-1",
 		StartedAt:         now.Add(-4 * time.Hour),
 		LastSeenTimestamp: &staleTime,
 		AggregateIDs:      []string{"agg-old"},
-		CompTracking:      &api.CompTracking{Enabled: true, Start: &api.CompRankSnapshot{Points: 5000}},
-		Status:            new(api.SessionPending),
+		CompTracking:      &domain.CompTracking{Enabled: true, Start: &domain.CompRankSnapshot{Points: 5000}},
+		Status:            domain.SessionStatusPending,
 	}
-	store.docs["ses-stale-deleted"] = &api.Session{
+	store.docs["ses-stale-deleted"] = &domain.Session{
 		ID:                "ses-stale-deleted",
 		UserID:            "user-1",
 		CharacterID:       "char-stale-2",
 		StartedAt:         now.Add(-4 * time.Hour),
 		LastSeenTimestamp: &staleTime,
-		Status:            new(api.SessionPending),
+		Status:            domain.SessionStatusPending,
 	}
-	store.docs["ses-inactive"] = &api.Session{
+	store.docs["ses-inactive"] = &domain.Session{
 		ID:          "ses-inactive",
 		UserID:      "user-1",
 		CharacterID: "char-inactive",
 		StartedAt:   now.Add(-3 * time.Hour),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
-	store.docs["ses-recent-complete"] = &api.Session{
+	store.docs["ses-recent-complete"] = &domain.Session{
 		ID:           "ses-recent-complete",
 		UserID:       "user-1",
 		CharacterID:  "char-comp",
 		StartedAt:    now.Add(-1 * time.Hour),
 		CompletedAt:  &recentComplete,
 		AggregateIDs: []string{"agg-comp"},
-		CompTracking: &api.CompTracking{Enabled: true, Start: &api.CompRankSnapshot{Points: 5200}},
-		Status:       new(api.SessionComplete),
+		CompTracking: &domain.CompTracking{Enabled: true, Start: &domain.CompRankSnapshot{Points: 5200}},
+		Status:       domain.SessionStatusComplete,
 	}
-	store.docs["ses-old-empty-complete"] = &api.Session{
+	store.docs["ses-old-empty-complete"] = &domain.Session{
 		ID:          "ses-old-empty-complete",
 		UserID:      "user-1",
 		CharacterID: "char-old",
 		StartedAt:   now.Add(-2 * time.Hour),
 		CompletedAt: &oldComplete,
-		Status:      new(api.SessionComplete),
+		Status:      domain.SessionStatusComplete,
 	}
 
 	uSvc := &fakeSessionUserService{
@@ -1486,14 +1180,14 @@ func TestRunTick_DryRunPerformsZeroWrites(t *testing.T) {
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
-		activitiesByChr: map[string][]api.ActivityHistory{
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-active": {
 				{InstanceID: "act-dry-1", Activity: "Control", Period: now.Add(-5 * time.Minute)},
 			},
 		},
-		perfsByAct: map[string]map[string]api.InstancePerformance{
+		perfsByAct: map[string]map[string]domain.Performance{
 			"act-dry-1": {
-				"char-active": {PlayerStats: api.PlayerStats{Kills: statVal(10)}},
+				"char-active": {PlayerStats: domain.PlayerStats{Kills: statVal(10)}},
 			},
 		},
 	}
@@ -1510,7 +1204,7 @@ func TestRunTick_DryRunPerformsZeroWrites(t *testing.T) {
 		nowFn:           func() time.Time { return now },
 	}
 
-	resp, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{DryRun: true})
+	resp, err := svc.Run(clog.NewContext(t.Context()), Options{DryRun: true})
 	if err != nil {
 		t.Fatalf("RunTick(DryRun=true) failed: %v", err)
 	}
@@ -1540,17 +1234,17 @@ func TestRunTick_RecentlyCompletedLateActivityAndInProcessCompFinalize(t *testin
 	completedAt := now.Add(-5 * time.Minute)
 
 	store := newMemorySessionStore()
-	store.docs["ses-comp"] = &api.Session{
+	store.docs["ses-comp"] = &domain.Session{
 		ID:                 "ses-comp",
 		UserID:             "user-1",
 		CharacterID:        "char-1",
 		StartedAt:          now.Add(-45 * time.Minute),
 		CompletedAt:        &completedAt,
-		LastSeenActivityID: new("act-prev"),
-		Status:             new(api.SessionComplete),
-		CompTracking: &api.CompTracking{
+		LastSeenActivityID: "act-prev",
+		Status:             domain.SessionStatusComplete,
+		CompTracking: &domain.CompTracking{
 			Enabled: true,
-			Start:   &api.CompRankSnapshot{Points: 5800},
+			Start:   &domain.CompRankSnapshot{Points: 5800},
 		},
 	}
 
@@ -1562,18 +1256,18 @@ func TestRunTick_RecentlyCompletedLateActivityAndInProcessCompFinalize(t *testin
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
-		snapshots: []*api.CompRankSnapshot{
-			{Points: 6050, DivisionName: new("Platinum II")},
+		snapshots: []*domain.CompRankSnapshot{
+			{Points: 6050, DivisionName: "Platinum II"},
 		},
-		activitiesByChr: map[string][]api.ActivityHistory{
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-1": {
-				{InstanceID: "act-late", Activity: "Competitive", Mode: new("Competitive"), Period: now.Add(-6 * time.Minute)},
+				{InstanceID: "act-late", Activity: "Competitive", Mode: "Competitive", Period: now.Add(-6 * time.Minute)},
 			},
 		},
-		perfsByAct: map[string]map[string]api.InstancePerformance{
+		perfsByAct: map[string]map[string]domain.Performance{
 			"act-late": {
 				"char-1": {
-					PlayerStats: api.PlayerStats{
+					PlayerStats: domain.PlayerStats{
 						Standing: statVal(0),
 						Kills:    statVal(14),
 						Deaths:   statVal(7),
@@ -1595,7 +1289,7 @@ func TestRunTick_RecentlyCompletedLateActivityAndInProcessCompFinalize(t *testin
 		nowFn:           func() time.Time { return now },
 	}
 
-	resp, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{})
+	resp, err := svc.Run(clog.NewContext(t.Context()), Options{})
 	if err != nil {
 		t.Fatalf("RunTick failed: %v", err)
 	}
@@ -1607,10 +1301,10 @@ func TestRunTick_RecentlyCompletedLateActivityAndInProcessCompFinalize(t *testin
 	}
 
 	ses := store.docs["ses-comp"]
-	if ses.LastSeenActivityID == nil || *ses.LastSeenActivityID != "act-prev" {
+	if ses.LastSeenActivityID != "act-prev" {
 		t.Fatalf("expected completed session LastSeenActivityID to remain 'act-prev', got %v", ses.LastSeenActivityID)
 	}
-	if ses.Summary == nil || *ses.Summary.TotalMatches != 1 {
+	if ses.Summary == nil || ses.Summary.TotalMatches != 1 {
 		t.Fatalf("expected recomputed summary on completed session, got %+v", ses.Summary)
 	}
 	if ses.CompTracking == nil || ses.CompTracking.End == nil || ses.CompTracking.End.Points != 6050 {
@@ -1626,65 +1320,65 @@ func TestRunTick_StaleAndInactiveLifecycle(t *testing.T) {
 	staleTime := now.Add(-3 * time.Hour)
 
 	store := newMemorySessionStore()
-	store.docs["ses-1-stale-end"] = &api.Session{
+	store.docs["ses-1-stale-end"] = &domain.Session{
 		ID:                "ses-1-stale-end",
 		UserID:            "user-1",
 		CharacterID:       "char-1",
 		StartedAt:         now.Add(-4 * time.Hour),
 		LastSeenTimestamp: &staleTime,
 		AggregateIDs:      []string{"agg-1"},
-		Status:            new(api.SessionPending),
-		CompTracking: &api.CompTracking{
+		Status:            domain.SessionStatusPending,
+		CompTracking: &domain.CompTracking{
 			Enabled: true,
-			Start:   &api.CompRankSnapshot{Points: 4000},
+			Start:   &domain.CompRankSnapshot{Points: 4000},
 		},
 	}
-	store.docs["ses-2-stale-del"] = &api.Session{
+	store.docs["ses-2-stale-del"] = &domain.Session{
 		ID:                "ses-2-stale-del",
 		UserID:            "user-1",
 		CharacterID:       "char-2",
 		StartedAt:         now.Add(-4 * time.Hour),
 		LastSeenTimestamp: &staleTime,
-		Status:            new(api.SessionPending),
+		Status:            domain.SessionStatusPending,
 	}
-	store.docs["ses-3-inactive-del"] = &api.Session{
+	store.docs["ses-3-inactive-del"] = &domain.Session{
 		ID:          "ses-3-inactive-del",
 		UserID:      "user-1",
 		CharacterID: "char-3",
 		StartedAt:   now.Add(-3 * time.Hour),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
-	store.docs["ses-4-inactive-with-aggs"] = &api.Session{
+	store.docs["ses-4-inactive-with-aggs"] = &domain.Session{
 		ID:           "ses-4-inactive-with-aggs",
 		UserID:       "user-1",
 		CharacterID:  "char-3b",
 		StartedAt:    now.Add(-3 * time.Hour),
 		AggregateIDs: []string{"agg-1"},
-		Status:       new(api.SessionPending),
-		CompTracking: &api.CompTracking{
+		Status:       domain.SessionStatusPending,
+		CompTracking: &domain.CompTracking{
 			Enabled: true,
-			Start:   &api.CompRankSnapshot{Points: 4500},
+			Start:   &domain.CompRankSnapshot{Points: 4500},
 		},
 	}
-	store.docs["ses-5-seen-skip"] = &api.Session{
+	store.docs["ses-5-seen-skip"] = &domain.Session{
 		ID:                 "ses-5-seen-skip",
 		UserID:             "user-1",
 		CharacterID:        "char-4",
 		StartedAt:          now.Add(-30 * time.Minute),
-		LastSeenActivityID: new("act-same"),
-		Status:             new(api.SessionPending),
+		LastSeenActivityID: "act-same",
+		Status:             domain.SessionStatusPending,
 	}
 
 	aggSvc := newFakeSessionAggregateService()
-	aggSvc.seed(api.Aggregate{
+	aggSvc.seed(domain.Aggregate{
 		ID:         "agg-1",
 		ActivityID: "act-1",
-		ActivityDetails: api.ActivityHistory{
+		ActivityDetails: domain.ActivityInfo{
 			InstanceID: "act-1",
-			Mode:       new("Competitive"),
+			Mode:       "Competitive",
 		},
-		Performance: map[string]api.InstancePerformance{
-			"char-1": {PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(8), Deaths: statVal(4)}},
+		Performance: map[string]domain.Performance{
+			"char-1": {PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(8), Deaths: statVal(4)}},
 		},
 	})
 
@@ -1696,8 +1390,8 @@ func TestRunTick_StaleAndInactiveLifecycle(t *testing.T) {
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
-		snapshots: []*api.CompRankSnapshot{{Points: 4120}, {Points: 4600}},
-		activitiesByChr: map[string][]api.ActivityHistory{
+		snapshots: []*domain.CompRankSnapshot{{Points: 4120}, {Points: 4600}},
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-4": {
 				{InstanceID: "act-same", Activity: "Control", Period: now.Add(-10 * time.Minute)},
 			},
@@ -1725,7 +1419,7 @@ func TestRunTick_StaleAndInactiveLifecycle(t *testing.T) {
 		nowFn:           func() time.Time { return now },
 	}
 
-	resp, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{})
+	resp, err := svc.Run(clog.NewContext(t.Context()), Options{})
 	if err != nil {
 		t.Fatalf("RunTick failed: %v", err)
 	}
@@ -1737,20 +1431,20 @@ func TestRunTick_StaleAndInactiveLifecycle(t *testing.T) {
 	}
 
 	ended := store.docs["ses-1-stale-end"]
-	if ended == nil || ended.Status == nil || *ended.Status != api.SessionComplete {
+	if ended == nil || ended.Status != domain.SessionStatusComplete {
 		t.Fatalf("expected ses-1-stale-end to be completed, got %+v", ended)
 	}
 	if ended.CompletedBy == nil || ended.CompletedBy.ID != "system" {
 		t.Fatalf("expected CompletedBy system, got %+v", ended.CompletedBy)
 	}
-	if ended.Summary == nil || *ended.Summary.TotalMatches != 1 {
+	if ended.Summary == nil || ended.Summary.TotalMatches != 1 {
 		t.Fatalf("expected summary computed on auto-end, got %+v", ended.Summary)
 	}
 	if ended.CompTracking == nil || ended.CompTracking.End == nil || *ended.CompTracking.PointDelta != 120 {
 		t.Fatalf("expected comp finalized on auto-end with delta=120, got %+v", ended.CompTracking)
 	}
 	endedInactive := store.docs["ses-4-inactive-with-aggs"]
-	if endedInactive == nil || endedInactive.Status == nil || *endedInactive.Status != api.SessionComplete {
+	if endedInactive == nil || endedInactive.Status != domain.SessionStatusComplete {
 		t.Fatalf("expected inactive session with aggregates to be completed rather than deleted, got %+v", endedInactive)
 	}
 	if endedInactive.CompTracking == nil || endedInactive.CompTracking.End == nil || *endedInactive.CompTracking.PointDelta != 100 {
@@ -1768,33 +1462,33 @@ func TestRunTick_MissingPerformanceWarningAndPartialFailureResilience(t *testing
 	now := time.Date(2026, 5, 1, 14, 0, 0, 0, time.UTC)
 
 	store := newMemorySessionStore()
-	store.docs["ses-1-missing-perf"] = &api.Session{
+	store.docs["ses-1-missing-perf"] = &domain.Session{
 		ID:          "ses-1-missing-perf",
 		UserID:      "user-ok",
 		CharacterID: "char-missing-perf",
 		StartedAt:   now.Add(-20 * time.Minute),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
-	store.docs["ses-2-bad-user"] = &api.Session{
+	store.docs["ses-2-bad-user"] = &domain.Session{
 		ID:          "ses-2-bad-user",
 		UserID:      "user-missing",
 		CharacterID: "char-bad-user",
 		StartedAt:   now.Add(-20 * time.Minute),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
-	store.docs["ses-3-save-fail"] = &api.Session{
+	store.docs["ses-3-save-fail"] = &domain.Session{
 		ID:          "ses-3-save-fail",
 		UserID:      "user-ok",
 		CharacterID: "char-save-fail",
 		StartedAt:   now.Add(-20 * time.Minute),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
-	store.docs["ses-4-healthy"] = &api.Session{
+	store.docs["ses-4-healthy"] = &domain.Session{
 		ID:          "ses-4-healthy",
 		UserID:      "user-ok",
 		CharacterID: "char-healthy",
 		StartedAt:   now.Add(-20 * time.Minute),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
 
 	uSvc := &fakeSessionUserService{
@@ -1807,22 +1501,22 @@ func TestRunTick_MissingPerformanceWarningAndPartialFailureResilience(t *testing
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
-		activitiesByChr: map[string][]api.ActivityHistory{
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-missing-perf": {
 				{InstanceID: "act-no-char", Activity: "Control", Period: now.Add(-5 * time.Minute)},
 			},
 			"char-healthy": {
-				{InstanceID: "act-healthy", Activity: "Control", Mode: new("Control"), Period: now.Add(-5 * time.Minute)},
+				{InstanceID: "act-healthy", Activity: "Control", Mode: "Control", Period: now.Add(-5 * time.Minute)},
 			},
 		},
-		perfsByAct: map[string]map[string]api.InstancePerformance{
+		perfsByAct: map[string]map[string]domain.Performance{
 			"act-no-char": {
-				"other-character": {PlayerStats: api.PlayerStats{Kills: statVal(5)}},
+				"other-character": {PlayerStats: domain.PlayerStats{Kills: statVal(5)}},
 			},
 			"act-healthy": {
 				"char-healthy": {
-					PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(9), Deaths: statVal(3)},
-					Weapons: map[string]api.WeaponInstanceMetrics{
+					PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(9), Deaths: statVal(3)},
+					Weapons: map[string]domain.WeaponMetrics{
 						"1001": weaponMetrics(1001, 9, "Rose", "/img/rose.png"),
 					},
 				},
@@ -1845,8 +1539,8 @@ func TestRunTick_MissingPerformanceWarningAndPartialFailureResilience(t *testing
 		nowFn:           func() time.Time { return now },
 	}
 
-	ctx := clog.NewContext(context.Background())
-	resp, err := svc.RunTick(ctx, TickOptions{})
+	ctx := clog.NewContext(t.Context())
+	resp, err := svc.Run(ctx, Options{})
 	if err != nil {
 		t.Fatalf("RunTick should return response despite per-session errors, got err: %v", err)
 	}
@@ -1870,12 +1564,12 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 	now := t0
 
 	store := newMemorySessionStore()
-	store.docs["ses-throttle"] = &api.Session{
+	store.docs["ses-throttle"] = &domain.Session{
 		ID:          "ses-throttle",
 		UserID:      "user-1",
 		CharacterID: "char-1",
 		StartedAt:   t0,
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
 
 	uSvc := &fakeSessionUserService{
@@ -1888,23 +1582,23 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 
 	currentHash := "hash-loadout-a"
 	currentSnapID := "snap-a"
-	var seenOpts []snapshot.SessionCheckInOptions
+	var seenOpts []domain.SessionCheckInOptions
 
 	snapSvc := &fakeSessionSnapshotService{
-		checkInFn: func(_, _, _ string, opts snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error) {
+		checkInFn: func(_, _, _ string, opts domain.SessionCheckInOptions) (domain.SessionCheckInResult, error) {
 			seenOpts = append(seenOpts, opts)
 			if opts.LastSnapshotID != "" &&
 				opts.LastSnapshotHash == currentHash &&
 				!opts.LastSnapshotRecordedAt.IsZero() &&
 				now.Sub(opts.LastSnapshotRecordedAt) < opts.HeartbeatInterval {
-				return snapshot.SessionCheckInResult{
+				return domain.SessionCheckInResult{
 					SnapshotID:      opts.LastSnapshotID,
 					SnapshotHash:    currentHash,
 					HistoryRecorded: false,
 					RecordedAt:      opts.LastSnapshotRecordedAt,
 				}, nil
 			}
-			return snapshot.SessionCheckInResult{
+			return domain.SessionCheckInResult{
 				SnapshotID:      currentSnapID,
 				SnapshotHash:    currentHash,
 				HistoryRecorded: true,
@@ -1926,8 +1620,8 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 	}
 
 	// Tick 1 (t=0m): initial session check-in records history and persists last-snapshot metadata.
-	ctx1 := clog.NewContext(context.Background())
-	resp1, err := svc.RunTick(ctx1, TickOptions{})
+	ctx1 := clog.NewContext(t.Context())
+	resp1, err := svc.Run(ctx1, Options{})
 	if err != nil {
 		t.Fatalf("Tick 1 failed: %v", err)
 	}
@@ -1946,8 +1640,8 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 
 	// Tick 2 (t=10m, unchanged loadout): skips history, skips session store writes, and logs loadoutsThrottled=1.
 	now = t0.Add(10 * time.Minute)
-	ctx2 := clog.NewContext(context.Background())
-	resp2, err := svc.RunTick(ctx2, TickOptions{})
+	ctx2 := clog.NewContext(t.Context())
+	resp2, err := svc.Run(ctx2, Options{})
 	if err != nil {
 		t.Fatalf("Tick 2 failed: %v", err)
 	}
@@ -1965,7 +1659,7 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 	now = t0.Add(15 * time.Minute)
 	currentHash = "hash-loadout-b"
 	currentSnapID = "snap-b"
-	resp3, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{})
+	resp3, err := svc.Run(clog.NewContext(t.Context()), Options{})
 	if err != nil {
 		t.Fatalf("Tick 3 failed: %v", err)
 	}
@@ -1978,8 +1672,8 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 
 	// Tick 4 (t=44m58s, 29m58s after Tick 3): 28m cushion absorbs cron dispatch jitter so Tick 6 emits heartbeat.
 	now = t0.Add(45*time.Minute - 2*time.Second)
-	ctx4 := clog.NewContext(context.Background())
-	resp4, err := svc.RunTick(ctx4, TickOptions{})
+	ctx4 := clog.NewContext(t.Context())
+	resp4, err := svc.Run(ctx4, Options{})
 	if err != nil {
 		t.Fatalf("Tick 4 failed: %v", err)
 	}
@@ -1999,13 +1693,13 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 	completedAt := t0.Add(-40 * time.Second)
 
 	store := newMemorySessionStore()
-	store.docs["ses-completed"] = &api.Session{
+	store.docs["ses-completed"] = &domain.Session{
 		ID:          "ses-completed",
 		UserID:      "user-1",
 		CharacterID: "char-1",
 		StartedAt:   t0.Add(-45 * time.Minute),
 		CompletedAt: &completedAt,
-		Status:      new(api.SessionComplete),
+		Status:      domain.SessionStatusComplete,
 	}
 
 	uSvc := &fakeSessionUserService{
@@ -2017,16 +1711,16 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 	}
 
 	d2Svc := &fakeSessionD2Service{
-		activitiesByChr: map[string][]api.ActivityHistory{
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-1": {
-				{InstanceID: "act-17289048887", Activity: "Competitive", Mode: new("Zone Control"), Period: t0.Add(-15 * time.Minute)},
+				{InstanceID: "act-17289048887", Activity: "Competitive", Mode: "Zone Control", Period: t0.Add(-15 * time.Minute)},
 			},
 		},
-		perfsByAct: map[string]map[string]api.InstancePerformance{
+		perfsByAct: map[string]map[string]domain.Performance{
 			"act-17289048887": {
 				// Tick 1: Bungie PGCR returned entry.Values before entry.Extended (extra/weapons) was ready.
 				"char-1": {
-					PlayerStats: api.PlayerStats{
+					PlayerStats: domain.PlayerStats{
 						Standing: statVal(0),
 						Kills:    statVal(20),
 						Deaths:   statVal(8),
@@ -2072,8 +1766,8 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 	}
 
 	// Tick 1: persists match immediately with noMatch and logs warning.
-	ctx1 := clog.NewContext(context.Background())
-	resp1, err := svc.RunTick(ctx1, TickOptions{})
+	ctx1 := clog.NewContext(t.Context())
+	resp1, err := svc.Run(ctx1, Options{})
 	if err != nil {
 		t.Fatalf("Tick 1 failed: %v", err)
 	}
@@ -2089,33 +1783,33 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 	if aggAfterTick1 == nil {
 		t.Fatal("Tick 1 expected aggregate to be created")
 	}
-	if aggAfterTick1.SnapshotLinks["char-1"].SnapshotID != nil || aggAfterTick1.SnapshotLinks["char-1"].ConfidenceLevel != api.NoMatchConfidenceLevel {
+	if aggAfterTick1.SnapshotLinks["char-1"].SnapshotID != "" || aggAfterTick1.SnapshotLinks["char-1"].ConfidenceLevel != domain.ConfidenceNoMatch {
 		t.Fatalf("Tick 1 expected noMatch without snapshot, got %+v", aggAfterTick1.SnapshotLinks["char-1"])
 	}
 
 	// Tick 2 (+5m, within 15m completed grace window): Bungie PGCR extended stats & weapons are now populated.
 	now = t0.Add(5 * time.Minute)
-	extraStats := map[string]api.UniqueStatValue{
-		"precisionKills": {Basic: api.StatsValuePair{Value: new(float64(9))}},
+	extraStats := map[string]domain.UniqueStatValue{
+		"precisionKills": {Basic: domain.StatValuePair{Value: 9, Present: true}},
 	}
-	d2Svc.perfsByAct["act-17289048887"] = map[string]api.InstancePerformance{
+	d2Svc.perfsByAct["act-17289048887"] = map[string]domain.Performance{
 		"char-1": {
-			PlayerStats: api.PlayerStats{
+			PlayerStats: domain.PlayerStats{
 				Standing: statVal(0),
 				Kills:    statVal(20),
 				Deaths:   statVal(8),
 				Assists:  statVal(4),
 			},
-			Extra: &extraStats,
-			Weapons: map[string]api.WeaponInstanceMetrics{
+			Extra: extraStats,
+			Weapons: map[string]domain.WeaponMetrics{
 				"2819552809": weaponMetrics(2819552809, 11, "Energy Pulse", "/img/pulse.png"),
 				"1432682459": weaponMetrics(1432682459, 7, "Kinetic Shotgun", "/img/shotty.png"),
 			},
 		},
 	}
 
-	ctx2 := clog.NewContext(context.Background())
-	resp2, err := svc.RunTick(ctx2, TickOptions{})
+	ctx2 := clog.NewContext(t.Context())
+	resp2, err := svc.Run(ctx2, Options{})
 	if err != nil {
 		t.Fatalf("Tick 2 failed: %v", err)
 	}
@@ -2128,11 +1822,11 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 
 	aggAfterTick2 := aggSvc.byActivity["act-17289048887"]
 	link := aggAfterTick2.SnapshotLinks["char-1"]
-	if link.SnapshotID == nil || *link.SnapshotID != "snap-expected" || link.ConfidenceLevel != api.HighConfidenceLevel {
+	if link.SnapshotID == "" || link.SnapshotID != "snap-expected" || link.ConfidenceLevel != domain.ConfidenceHigh {
 		t.Fatalf("Tick 2 expected refreshed High confidence link to snap-expected, got %+v", link)
 	}
-	if !slices.Contains(aggAfterTick2.SnapshotIds, "snap-expected") {
-		t.Fatalf("Tick 2 expected snapshotIds to contain snap-expected, got %v", aggAfterTick2.SnapshotIds)
+	if !slices.Contains(aggAfterTick2.SnapshotIDs, "snap-expected") {
+		t.Fatalf("Tick 2 expected snapshotIds to contain snap-expected, got %v", aggAfterTick2.SnapshotIDs)
 	}
 	if len(aggAfterTick2.Performance["char-1"].Weapons) != 2 || aggAfterTick2.Performance["char-1"].Extra == nil {
 		t.Fatalf("Tick 2 expected refreshed weapons and extra stats, got %+v", aggAfterTick2.Performance["char-1"])
@@ -2142,10 +1836,10 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 	if len(ses.AggregateIDs) != 1 {
 		t.Fatalf("Tick 2 must not duplicate AggregateIDs on refresh, got %v", ses.AggregateIDs)
 	}
-	if ses.Summary == nil || *ses.Summary.TotalMatches != 1 || *ses.Summary.Kills != 20 {
+	if ses.Summary == nil || ses.Summary.TotalMatches != 1 || ses.Summary.Kills != 20 {
 		t.Fatalf("Tick 2 expected recomputed summary without double-counting, got %+v", ses.Summary)
 	}
-	if ses.Summary.TopWeapons == nil || len(*ses.Summary.TopWeapons) != 2 {
+	if ses.Summary.TopWeapons == nil || len(ses.Summary.TopWeapons) != 2 {
 		t.Fatalf("Tick 2 expected TopWeapons populated after refresh, got %+v", ses.Summary.TopWeapons)
 	}
 
@@ -2154,7 +1848,7 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 	d2Svc.perfCalls.Store(0)
 	writesBeforeTick3 := aggSvc.writes.Load()
 
-	resp3, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{})
+	resp3, err := svc.Run(clog.NewContext(t.Context()), Options{})
 	if err != nil {
 		t.Fatalf("Tick 3 failed: %v", err)
 	}
@@ -2168,12 +1862,12 @@ func TestRunTick_ActiveSessionIncompletePGCRRetryAndWindowExpiry(t *testing.T) {
 	now := t0
 
 	store := newMemorySessionStore()
-	store.docs["ses-active"] = &api.Session{
+	store.docs["ses-active"] = &domain.Session{
 		ID:          "ses-active",
 		UserID:      "user-1",
 		CharacterID: "char-1",
 		StartedAt:   t0.Add(-20 * time.Minute),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
 
 	uSvc := &fakeSessionUserService{
@@ -2185,15 +1879,15 @@ func TestRunTick_ActiveSessionIncompletePGCRRetryAndWindowExpiry(t *testing.T) {
 	}
 
 	d2Svc := &fakeSessionD2Service{
-		activitiesByChr: map[string][]api.ActivityHistory{
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-1": {
-				{InstanceID: "act-inc", Activity: "Control", Mode: new("Control"), Period: t0.Add(-5 * time.Minute)},
+				{InstanceID: "act-inc", Activity: "Control", Mode: "Control", Period: t0.Add(-5 * time.Minute)},
 			},
 		},
-		perfsByAct: map[string]map[string]api.InstancePerformance{
+		perfsByAct: map[string]map[string]domain.Performance{
 			"act-inc": {
 				"char-1": {
-					PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(15), Deaths: statVal(5)},
+					PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(15), Deaths: statVal(5)},
 				},
 			},
 		},
@@ -2234,15 +1928,15 @@ func TestRunTick_ActiveSessionIncompletePGCRRetryAndWindowExpiry(t *testing.T) {
 	}
 
 	// Tick 1 (t=0): incomplete PGCR saved, but LastSeenActivityID is NOT advanced yet.
-	resp1, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true})
+	resp1, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true})
 	if err != nil {
 		t.Fatalf("Tick 1 failed: %v", err)
 	}
 	if resp1.SessionsProcessed != 1 || resp1.AggregatesAddedTotal != 1 {
 		t.Fatalf("Tick 1 unexpected response: %+v", resp1)
 	}
-	if store.docs["ses-active"].LastSeenActivityID != nil {
-		t.Fatalf("Tick 1 should hold LastSeenActivityID while PGCR is incomplete, got %v", *store.docs["ses-active"].LastSeenActivityID)
+	if store.docs["ses-active"].LastSeenActivityID != "" {
+		t.Fatalf("Tick 1 should hold LastSeenActivityID while PGCR is incomplete, got %v", store.docs["ses-active"].LastSeenActivityID)
 	}
 	if ts := store.docs["ses-active"].LastSeenTimestamp; ts == nil || !ts.Equal(t0) {
 		t.Fatalf("Tick 1 expected LastSeenTimestamp=%v even while holding LastSeenActivityID, got %v", t0, ts)
@@ -2251,33 +1945,33 @@ func TestRunTick_ActiveSessionIncompletePGCRRetryAndWindowExpiry(t *testing.T) {
 	// Tick 2 (t=5m): Bungie STILL returns incomplete PGCR -> no redundant aggregate write, LastSeenActivityID still held.
 	now = t0.Add(5 * time.Minute)
 	aggWritesBeforeTick2 := aggSvc.writes.Load()
-	resp2, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true})
+	resp2, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true})
 	if err != nil {
 		t.Fatalf("Tick 2 failed: %v", err)
 	}
 	if resp2.SessionsSkipped != 1 || resp2.SessionsProcessed != 0 || aggSvc.writes.Load() != aggWritesBeforeTick2 {
 		t.Fatalf("Tick 2 expected skip with no aggregate rewrite, got resp=%+v aggWrites=%d->%d", resp2, aggWritesBeforeTick2, aggSvc.writes.Load())
 	}
-	if store.docs["ses-active"].LastSeenActivityID != nil {
-		t.Fatalf("Tick 2 should continue holding LastSeenActivityID while still incomplete, got %v", *store.docs["ses-active"].LastSeenActivityID)
+	if store.docs["ses-active"].LastSeenActivityID != "" {
+		t.Fatalf("Tick 2 should continue holding LastSeenActivityID while still incomplete, got %v", store.docs["ses-active"].LastSeenActivityID)
 	}
 
 	// Tick 3 (t=10m): Bungie returns complete PGCR -> refreshes aggregate AND advances LastSeenActivityID.
 	now = t0.Add(10 * time.Minute)
-	extraStats := map[string]api.UniqueStatValue{
-		"precisionKills": {Basic: api.StatsValuePair{Value: new(float64(6))}},
+	extraStats := map[string]domain.UniqueStatValue{
+		"precisionKills": {Basic: domain.StatValuePair{Value: 6, Present: true}},
 	}
-	d2Svc.perfsByAct["act-inc"] = map[string]api.InstancePerformance{
+	d2Svc.perfsByAct["act-inc"] = map[string]domain.Performance{
 		"char-1": {
-			PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(15), Deaths: statVal(5)},
-			Extra:       &extraStats,
-			Weapons: map[string]api.WeaponInstanceMetrics{
+			PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(15), Deaths: statVal(5)},
+			Extra:       extraStats,
+			Weapons: map[string]domain.WeaponMetrics{
 				"1001": weaponMetrics(1001, 15, "Rose", "/img/rose.png"),
 			},
 		},
 	}
 
-	resp3, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true})
+	resp3, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true})
 	if err != nil {
 		t.Fatalf("Tick 3 failed: %v", err)
 	}
@@ -2285,10 +1979,10 @@ func TestRunTick_ActiveSessionIncompletePGCRRetryAndWindowExpiry(t *testing.T) {
 		t.Fatalf("Tick 3 unexpected response: %+v", resp3)
 	}
 	ses := store.docs["ses-active"]
-	if ses.LastSeenActivityID == nil || *ses.LastSeenActivityID != "act-inc" {
+	if ses.LastSeenActivityID != "act-inc" {
 		t.Fatalf("Tick 3 expected LastSeenActivityID to advance to 'act-inc', got %v", ses.LastSeenActivityID)
 	}
-	if len(ses.AggregateIDs) != 1 || ses.Summary == nil || ses.Summary.TopWeapons == nil || len(*ses.Summary.TopWeapons) != 1 {
+	if len(ses.AggregateIDs) != 1 || ses.Summary == nil || ses.Summary.TopWeapons == nil || len(ses.Summary.TopWeapons) != 1 {
 		t.Fatalf("Tick 3 expected deduplicated AggregateIDs and populated TopWeapons, got aggs=%v summary=%+v", ses.AggregateIDs, ses.Summary)
 	}
 }
@@ -2299,56 +1993,55 @@ func TestRunTick_PendingRetryUpdatesLastSeenAndPreventsPrematureExpiry(t *testin
 	tests := []struct {
 		name             string
 		setupSession     func(store *memorySessionStore, aggSvc *fakeSessionAggregateService)
-		wantHeldActivity *string
-		activities       []api.ActivityHistory
+		wantHeldActivity string
+		activities       []domain.ActivityInfo
 	}{
 		{
 			name: "inactive session near cutoff does not expire after partial PGCR",
 			setupSession: func(store *memorySessionStore, _ *fakeSessionAggregateService) {
-				store.docs["ses-near-cutoff"] = &api.Session{
+				store.docs["ses-near-cutoff"] = &domain.Session{
 					ID:          "ses-near-cutoff",
 					UserID:      "user-1",
 					CharacterID: "char-1",
 					StartedAt:   t0.Add(-118 * time.Minute),
-					Status:      new(api.SessionPending),
+					Status:      domain.SessionStatusPending,
 				}
 			},
-			wantHeldActivity: nil,
-			activities: []api.ActivityHistory{
-				{InstanceID: "act-inc", Activity: "Control", Mode: new("Control"), Period: t0.Add(-2 * time.Minute)},
+			activities: []domain.ActivityInfo{
+				{InstanceID: "act-inc", Activity: "Control", Mode: "Control", Period: t0.Add(-2 * time.Minute)},
 			},
 		},
 		{
 			name: "stale session near cutoff refreshes lastSeenTimestamp while holding cursor",
 			setupSession: func(store *memorySessionStore, aggSvc *fakeSessionAggregateService) {
 				prevSeen := t0.Add(-118 * time.Minute)
-				store.docs["ses-near-cutoff"] = &api.Session{
+				store.docs["ses-near-cutoff"] = &domain.Session{
 					ID:                 "ses-near-cutoff",
 					UserID:             "user-1",
 					CharacterID:        "char-1",
 					StartedAt:          t0.Add(-150 * time.Minute),
-					LastSeenActivityID: new("act-prev"),
+					LastSeenActivityID: "act-prev",
 					LastSeenTimestamp:  &prevSeen,
 					AggregateIDs:       []string{"agg-prev"},
-					Status:             new(api.SessionPending),
+					Status:             domain.SessionStatusPending,
 				}
 				store.updatedAt["ses-near-cutoff"] = prevSeen
-				aggSvc.seed(api.Aggregate{
+				aggSvc.seed(domain.Aggregate{
 					ID:         "agg-prev",
 					ActivityID: "act-prev",
 					CreatedAt:  prevSeen,
-					Performance: map[string]api.InstancePerformance{
+					Performance: map[string]domain.Performance{
 						"char-1": {
-							PlayerStats: api.PlayerStats{Kills: statVal(10), Deaths: statVal(5)},
-							Extra:       &map[string]api.UniqueStatValue{},
+							PlayerStats: domain.PlayerStats{Kills: statVal(10), Deaths: statVal(5)},
+							Extra:       map[string]domain.UniqueStatValue{},
 						},
 					},
 				})
 			},
-			wantHeldActivity: new("act-prev"),
-			activities: []api.ActivityHistory{
-				{InstanceID: "act-inc", Activity: "Control", Mode: new("Control"), Period: t0.Add(-2 * time.Minute)},
-				{InstanceID: "act-prev", Activity: "Control", Mode: new("Control"), Period: t0.Add(-120 * time.Minute)},
+			wantHeldActivity: "act-prev",
+			activities: []domain.ActivityInfo{
+				{InstanceID: "act-inc", Activity: "Control", Mode: "Control", Period: t0.Add(-2 * time.Minute)},
+				{InstanceID: "act-prev", Activity: "Control", Mode: "Control", Period: t0.Add(-120 * time.Minute)},
 			},
 		},
 	}
@@ -2369,12 +2062,12 @@ func TestRunTick_PendingRetryUpdatesLastSeenAndPreventsPrematureExpiry(t *testin
 				},
 			}
 			d2Svc := &fakeSessionD2Service{
-				activitiesByChr: map[string][]api.ActivityHistory{
+				activitiesByChr: map[string][]domain.ActivityInfo{
 					"char-1": tc.activities,
 				},
-				perfsByAct: map[string]map[string]api.InstancePerformance{
+				perfsByAct: map[string]map[string]domain.Performance{
 					"act-inc": {
-						"char-1": {PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(12), Deaths: statVal(4)}},
+						"char-1": {PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(12), Deaths: statVal(4)}},
 					},
 				},
 			}
@@ -2399,7 +2092,7 @@ func TestRunTick_PendingRetryUpdatesLastSeenAndPreventsPrematureExpiry(t *testin
 			}
 
 			// Tick 1 (t=0, 118m since start/lastSeen): partial PGCR saves aggregate and bumps LastSeenTimestamp, holding LastSeenActivityID.
-			resp1, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true})
+			resp1, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true})
 			if err != nil {
 				t.Fatalf("Tick 1 failed: %v", err)
 			}
@@ -2410,21 +2103,20 @@ func TestRunTick_PendingRetryUpdatesLastSeenAndPreventsPrematureExpiry(t *testin
 			if ses.LastSeenTimestamp == nil || !ses.LastSeenTimestamp.Equal(t0) {
 				t.Fatalf("Tick 1 expected LastSeenTimestamp=%v, got %v", t0, ses.LastSeenTimestamp)
 			}
-			if (tc.wantHeldActivity == nil) != (ses.LastSeenActivityID == nil) ||
-				(tc.wantHeldActivity != nil && *ses.LastSeenActivityID != *tc.wantHeldActivity) {
+			if ses.LastSeenActivityID != tc.wantHeldActivity {
 				t.Fatalf("Tick 1 expected LastSeenActivityID=%v, got %v", tc.wantHeldActivity, ses.LastSeenActivityID)
 			}
 
-			// Tick 2 (t=5m, 123m since original start/lastSeen > 2h CutOffDuration): session must stay active rather than expiring.
+			// Tick 2 (t=5m, 123m since original start/lastSeen > 2h cutOffDuration): session must stay active rather than expiring.
 			now = t0.Add(5 * time.Minute)
-			resp2, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true})
+			resp2, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true})
 			if err != nil {
 				t.Fatalf("Tick 2 failed: %v", err)
 			}
 			if resp2.SessionsStaleEnded != 0 || resp2.SessionsInactiveDeleted != 0 || resp2.SessionsStaleDeleted != 0 {
 				t.Fatalf("Tick 2 prematurely expired active session: %+v", resp2)
 			}
-			if ses.Status == nil || *ses.Status != api.SessionPending {
+			if ses.Status != domain.SessionStatusPending {
 				t.Fatalf("Tick 2 expected session to remain pending, got %v", ses.Status)
 			}
 		})
@@ -2436,31 +2128,31 @@ func TestRunTick_IncompletePGCRStopsRetryingAfterWindow(t *testing.T) {
 	now := t0
 
 	store := newMemorySessionStore()
-	store.docs["ses-expired-retry"] = &api.Session{
+	store.docs["ses-expired-retry"] = &domain.Session{
 		ID:           "ses-expired-retry",
 		UserID:       "user-1",
 		CharacterID:  "char-1",
 		StartedAt:    t0.Add(-40 * time.Minute),
 		AggregateIDs: []string{"agg-old-inc"},
-		Status:       new(api.SessionPending),
+		Status:       domain.SessionStatusPending,
 	}
 
 	aggSvc := newFakeSessionAggregateService()
-	aggSvc.seed(api.Aggregate{
+	aggSvc.seed(domain.Aggregate{
 		ID:         "agg-old-inc",
 		ActivityID: "act-old-inc",
 		CreatedAt:  t0.Add(-35 * time.Minute),
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			"char-1": {
 				CharacterID:      "char-1",
-				SessionID:        new("ses-expired-retry"),
-				ConfidenceLevel:  api.NoMatchConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SessionID:        "ses-expired-retry",
+				ConfidenceLevel:  domain.ConfidenceNoMatch,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        t0.Add(-35 * time.Minute),
 			},
 		},
-		Performance: map[string]api.InstancePerformance{
-			"char-1": {PlayerStats: api.PlayerStats{Kills: statVal(10)}},
+		Performance: map[string]domain.Performance{
+			"char-1": {PlayerStats: domain.PlayerStats{Kills: statVal(10)}},
 		},
 	})
 
@@ -2472,7 +2164,7 @@ func TestRunTick_IncompletePGCRStopsRetryingAfterWindow(t *testing.T) {
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
-		activitiesByChr: map[string][]api.ActivityHistory{
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-1": {
 				{InstanceID: "act-old-inc", Activity: "Control", Period: t0.Add(-36 * time.Minute)},
 			},
@@ -2489,49 +2181,49 @@ func TestRunTick_IncompletePGCRStopsRetryingAfterWindow(t *testing.T) {
 		nowFn:           func() time.Time { return now },
 	}
 
-	resp, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true})
+	resp, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true})
 	if err != nil {
 		t.Fatalf("RunTick failed: %v", err)
 	}
 	if resp.SessionsSkipped != 1 || d2Svc.perfCalls.Load() != 0 {
 		t.Fatalf("expected expired retry window to skip without GetPerformances, got resp=%+v perfCalls=%d", resp, d2Svc.perfCalls.Load())
 	}
-	if got := store.docs["ses-expired-retry"].LastSeenActivityID; got == nil || *got != "act-old-inc" {
+	if got := store.docs["ses-expired-retry"].LastSeenActivityID; got != "act-old-inc" {
 		t.Fatalf("expected LastSeenActivityID to advance once retry window expired, got %v", got)
 	}
 
 	// Verify guardrails: manual links and complete 0-kill matches (Extra != nil) do not trigger refresh.
-	extra := map[string]api.UniqueStatValue{}
-	manualAgg := &api.Aggregate{
+	extra := map[string]domain.UniqueStatValue{}
+	manualAgg := domain.Aggregate{
 		CreatedAt: now.Add(-5 * time.Minute),
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			"char-1": {
-				SessionID:        new("ses-1"),
-				ConfidenceSource: api.UserConfidenceSource,
+				SessionID:        "ses-1",
+				ConfidenceSource: domain.ConfidenceSourceUser,
 				CreatedAt:        now.Add(-5 * time.Minute),
 			},
 		},
-		Performance: map[string]api.InstancePerformance{
-			"char-1": {PlayerStats: api.PlayerStats{Kills: statVal(10)}},
+		Performance: map[string]domain.Performance{
+			"char-1": {PlayerStats: domain.PlayerStats{Kills: statVal(10)}},
 		},
 	}
 	if needsPerformanceRefresh(manualAgg, "char-1", now) {
 		t.Fatal("expected manual confidence link not to trigger refresh")
 	}
 
-	zeroKillCompleteAgg := &api.Aggregate{
+	zeroKillCompleteAgg := domain.Aggregate{
 		CreatedAt: now.Add(-5 * time.Minute),
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			"char-1": {
-				SessionID:        new("ses-1"),
-				ConfidenceSource: api.SystemConfidenceSource,
+				SessionID:        "ses-1",
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        now.Add(-5 * time.Minute),
 			},
 		},
-		Performance: map[string]api.InstancePerformance{
+		Performance: map[string]domain.Performance{
 			"char-1": {
-				PlayerStats: api.PlayerStats{Kills: statVal(0)},
-				Extra:       &extra,
+				PlayerStats: domain.PlayerStats{Kills: statVal(0)},
+				Extra:       extra,
 			},
 		},
 	}
@@ -2544,31 +2236,31 @@ func TestRunTick_DryRunIncompletePGCRParity(t *testing.T) {
 	t0 := time.Date(2026, 11, 23, 6, 30, 0, 0, time.UTC)
 
 	store := newMemorySessionStore()
-	store.docs["ses-dry"] = &api.Session{
+	store.docs["ses-dry"] = &domain.Session{
 		ID:           "ses-dry",
 		UserID:       "user-1",
 		CharacterID:  "char-1",
 		StartedAt:    t0.Add(-20 * time.Minute),
 		AggregateIDs: []string{"agg-inc"},
-		Status:       new(api.SessionPending),
+		Status:       domain.SessionStatusPending,
 	}
 
 	aggSvc := newFakeSessionAggregateService()
-	aggSvc.seed(api.Aggregate{
+	aggSvc.seed(domain.Aggregate{
 		ID:         "agg-inc",
 		ActivityID: "act-inc",
 		CreatedAt:  t0.Add(-5 * time.Minute),
-		SnapshotLinks: map[string]api.SnapshotLink{
+		SnapshotLinks: map[string]domain.SnapshotLink{
 			"char-1": {
 				CharacterID:      "char-1",
-				SessionID:        new("ses-dry"),
-				ConfidenceLevel:  api.NoMatchConfidenceLevel,
-				ConfidenceSource: api.SystemConfidenceSource,
+				SessionID:        "ses-dry",
+				ConfidenceLevel:  domain.ConfidenceNoMatch,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
 				CreatedAt:        t0.Add(-5 * time.Minute),
 			},
 		},
-		Performance: map[string]api.InstancePerformance{
-			"char-1": {PlayerStats: api.PlayerStats{Kills: statVal(12), Deaths: statVal(4)}},
+		Performance: map[string]domain.Performance{
+			"char-1": {PlayerStats: domain.PlayerStats{Kills: statVal(12), Deaths: statVal(4)}},
 		},
 	})
 
@@ -2580,14 +2272,14 @@ func TestRunTick_DryRunIncompletePGCRParity(t *testing.T) {
 		},
 	}
 	d2Svc := &fakeSessionD2Service{
-		activitiesByChr: map[string][]api.ActivityHistory{
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-1": {
 				{InstanceID: "act-inc", Activity: "Control", Period: t0.Add(-6 * time.Minute)},
 			},
 		},
-		perfsByAct: map[string]map[string]api.InstancePerformance{
+		perfsByAct: map[string]map[string]domain.Performance{
 			"act-inc": {
-				"char-1": {PlayerStats: api.PlayerStats{Kills: statVal(12), Deaths: statVal(4)}},
+				"char-1": {PlayerStats: domain.PlayerStats{Kills: statVal(12), Deaths: statVal(4)}},
 			},
 		},
 	}
@@ -2604,8 +2296,8 @@ func TestRunTick_DryRunIncompletePGCRParity(t *testing.T) {
 	}
 
 	// Dry-run while PGCR is still incomplete: matches live tick (skipped, 0 refreshed, warning emitted, 0 DB writes).
-	ctx1 := clog.NewContext(context.Background())
-	resp1, err := svc.RunTick(ctx1, TickOptions{DryRun: true})
+	ctx1 := clog.NewContext(t.Context())
+	resp1, err := svc.Run(ctx1, Options{DryRun: true})
 	if err != nil {
 		t.Fatalf("dry-run Tick 1 failed: %v", err)
 	}
@@ -2623,21 +2315,21 @@ func TestRunTick_DryRunIncompletePGCRParity(t *testing.T) {
 	}
 
 	// Dry-run once PGCR is complete: reports processed + refreshed with still zero DB writes.
-	extra := map[string]api.UniqueStatValue{
-		"precisionKills": {Basic: api.StatsValuePair{Value: new(float64(5))}},
+	extra := map[string]domain.UniqueStatValue{
+		"precisionKills": {Basic: domain.StatValuePair{Value: 5, Present: true}},
 	}
-	d2Svc.perfsByAct["act-inc"] = map[string]api.InstancePerformance{
+	d2Svc.perfsByAct["act-inc"] = map[string]domain.Performance{
 		"char-1": {
-			PlayerStats: api.PlayerStats{Kills: statVal(12), Deaths: statVal(4)},
-			Extra:       &extra,
-			Weapons: map[string]api.WeaponInstanceMetrics{
+			PlayerStats: domain.PlayerStats{Kills: statVal(12), Deaths: statVal(4)},
+			Extra:       extra,
+			Weapons: map[string]domain.WeaponMetrics{
 				"1001": weaponMetrics(1001, 12, "Rose", "/img/rose.png"),
 			},
 		},
 	}
 
-	ctx2 := clog.NewContext(context.Background())
-	resp2, err := svc.RunTick(ctx2, TickOptions{DryRun: true})
+	ctx2 := clog.NewContext(t.Context())
+	resp2, err := svc.Run(ctx2, Options{DryRun: true})
 	if err != nil {
 		t.Fatalf("dry-run Tick 2 failed: %v", err)
 	}
@@ -2657,26 +2349,26 @@ func TestRunTick_FireteamSharedActivityDeduplicatesPGCRAndStampsParticipantMetad
 	soloTime := now.Add(-10 * time.Minute)
 
 	store := newMemorySessionStore()
-	store.docs["ses-1"] = &api.Session{
+	store.docs["ses-1"] = &domain.Session{
 		ID:          "ses-1",
 		UserID:      "user-1",
 		CharacterID: "char-1",
 		StartedAt:   now.Add(-30 * time.Minute),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
-	store.docs["ses-2"] = &api.Session{
+	store.docs["ses-2"] = &domain.Session{
 		ID:          "ses-2",
 		UserID:      "user-2",
 		CharacterID: "char-2",
 		StartedAt:   now.Add(-30 * time.Minute),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
-	store.docs["ses-3"] = &api.Session{
+	store.docs["ses-3"] = &domain.Session{
 		ID:          "ses-3",
 		UserID:      "user-3",
 		CharacterID: "char-3",
 		StartedAt:   now.Add(-30 * time.Minute),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
 
 	uSvc := &fakeSessionUserService{
@@ -2711,41 +2403,41 @@ func TestRunTick_FireteamSharedActivityDeduplicatesPGCRAndStampsParticipantMetad
 		},
 	}
 
-	sharedActivity := api.ActivityHistory{
+	sharedActivity := domain.ActivityInfo{
 		InstanceID: "act-shared",
 		Activity:   "Trials of Osiris",
-		Mode:       new("Trials of Osiris"),
+		Mode:       "Trials of Osiris",
 		Period:     matchTime,
 	}
-	soloActivity := api.ActivityHistory{
+	soloActivity := domain.ActivityInfo{
 		InstanceID: "act-solo-1",
 		Activity:   "Control",
-		Mode:       new("Control"),
+		Mode:       "Control",
 		Period:     soloTime,
 	}
 
-	makePerf := func(kills float64) api.InstancePerformance {
-		return api.InstancePerformance{
-			PlayerStats: api.PlayerStats{
+	makePerf := func(kills float64) domain.Performance {
+		return domain.Performance{
+			PlayerStats: domain.PlayerStats{
 				Standing:   statVal(0),
 				Kills:      statVal(kills),
 				Deaths:     statVal(4),
 				Team:       statVal(17),
-				FireTeamID: statVal(424242),
+				FireteamID: statVal(424242),
 			},
-			Weapons: map[string]api.WeaponInstanceMetrics{
+			Weapons: map[string]domain.WeaponMetrics{
 				"1001": weaponMetrics(1001, kills, "Rose", "/img/rose.png"),
 			},
 		}
 	}
 
 	d2Svc := &fakeSessionD2Service{
-		activitiesByChr: map[string][]api.ActivityHistory{
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-1": {sharedActivity, soloActivity},
 			"char-2": {sharedActivity},
 			"char-3": {sharedActivity},
 		},
-		perfsByAct: map[string]map[string]api.InstancePerformance{
+		perfsByAct: map[string]map[string]domain.Performance{
 			"act-shared": {
 				"char-1": makePerf(12),
 				"char-2": makePerf(9),
@@ -2769,8 +2461,8 @@ func TestRunTick_FireteamSharedActivityDeduplicatesPGCRAndStampsParticipantMetad
 		nowFn:           func() time.Time { return now },
 	}
 
-	ctx := clog.NewContext(context.Background())
-	resp, err := svc.RunTick(ctx, TickOptions{SkipSave: true})
+	ctx := clog.NewContext(t.Context())
+	resp, err := svc.Run(ctx, Options{SkipSave: true})
 	if err != nil {
 		t.Fatalf("RunTick failed: %v", err)
 	}
@@ -2824,19 +2516,19 @@ func TestRunTick_FireteamSharedActivityDeduplicatesPGCRAndStampsParticipantMetad
 		if !exists {
 			t.Fatalf("missing SnapshotLink for %s", charID)
 		}
-		if link.SessionID == nil || *link.SessionID != want.sessionID {
+		if link.SessionID == "" || link.SessionID != want.sessionID {
 			t.Errorf("%s: expected SessionID=%q, got %v", charID, want.sessionID, link.SessionID)
 		}
-		if link.UserID == nil || *link.UserID != want.userID {
+		if link.UserID != want.userID {
 			t.Errorf("%s: expected UserID=%q, got %v", charID, want.userID, link.UserID)
 		}
-		if link.DisplayName == nil || *link.DisplayName != want.displayName {
+		if link.DisplayName != want.displayName {
 			t.Errorf("%s: expected DisplayName=%q, got %v", charID, want.displayName, link.DisplayName)
 		}
-		if link.CharacterClass == nil || *link.CharacterClass != want.class {
+		if link.CharacterClass != want.class {
 			t.Errorf("%s: expected CharacterClass=%q, got %v", charID, want.class, link.CharacterClass)
 		}
-		if link.EmblemURL == nil || *link.EmblemURL != want.emblemURL {
+		if link.EmblemURL != want.emblemURL {
 			t.Errorf("%s: expected EmblemURL=%q, got %v", charID, want.emblemURL, link.EmblemURL)
 		}
 	}
@@ -2847,20 +2539,20 @@ func TestRunTick_ParticipantMetadataOmitsEmptyFieldsAndReusesUserReadWithinTick(
 	completedAt := now.Add(-5 * time.Minute)
 
 	store := newMemorySessionStore()
-	store.docs["ses-a"] = &api.Session{
+	store.docs["ses-a"] = &domain.Session{
 		ID:          "ses-a",
 		UserID:      "user-swap",
 		CharacterID: "char-hunter",
 		StartedAt:   now.Add(-30 * time.Minute),
 		CompletedAt: &completedAt,
-		Status:      new(api.SessionComplete),
+		Status:      domain.SessionStatusComplete,
 	}
-	store.docs["ses-b"] = &api.Session{
+	store.docs["ses-b"] = &domain.Session{
 		ID:          "ses-b",
 		UserID:      "user-swap",
 		CharacterID: "char-unlisted",
 		StartedAt:   now.Add(-15 * time.Minute),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
 
 	uSvc := &fakeSessionUserService{
@@ -2878,25 +2570,25 @@ func TestRunTick_ParticipantMetadataOmitsEmptyFieldsAndReusesUserReadWithinTick(
 	}
 
 	d2Svc := &fakeSessionD2Service{
-		activitiesByChr: map[string][]api.ActivityHistory{
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-hunter": {
-				{InstanceID: "act-a", Activity: "Control", Mode: new("Control"), Period: now.Add(-10 * time.Minute)},
+				{InstanceID: "act-a", Activity: "Control", Mode: "Control", Period: now.Add(-10 * time.Minute)},
 			},
 			"char-unlisted": {
-				{InstanceID: "act-b", Activity: "Control", Mode: new("Control"), Period: now.Add(-2 * time.Minute)},
+				{InstanceID: "act-b", Activity: "Control", Mode: "Control", Period: now.Add(-2 * time.Minute)},
 			},
 		},
-		perfsByAct: map[string]map[string]api.InstancePerformance{
+		perfsByAct: map[string]map[string]domain.Performance{
 			"act-a": {
 				"char-hunter": {
-					PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(10), Deaths: statVal(5)},
-					Weapons:     map[string]api.WeaponInstanceMetrics{"1001": weaponMetrics(1001, 10, "Rose", "/img/rose.png")},
+					PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(10), Deaths: statVal(5)},
+					Weapons:     map[string]domain.WeaponMetrics{"1001": weaponMetrics(1001, 10, "Rose", "/img/rose.png")},
 				},
 			},
 			"act-b": {
 				"char-unlisted": {
-					PlayerStats: api.PlayerStats{Standing: statVal(1), Kills: statVal(8), Deaths: statVal(8)},
-					Weapons:     map[string]api.WeaponInstanceMetrics{"1001": weaponMetrics(1001, 8, "Rose", "/img/rose.png")},
+					PlayerStats: domain.PlayerStats{Standing: statVal(1), Kills: statVal(8), Deaths: statVal(8)},
+					Weapons:     map[string]domain.WeaponMetrics{"1001": weaponMetrics(1001, 8, "Rose", "/img/rose.png")},
 				},
 			},
 		},
@@ -2913,7 +2605,7 @@ func TestRunTick_ParticipantMetadataOmitsEmptyFieldsAndReusesUserReadWithinTick(
 		nowFn:           func() time.Time { return now },
 	}
 
-	if _, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true}); err != nil {
+	if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
 		t.Fatalf("RunTick failed: %v", err)
 	}
 
@@ -2922,18 +2614,18 @@ func TestRunTick_ParticipantMetadataOmitsEmptyFieldsAndReusesUserReadWithinTick(
 	}
 
 	linkA := aggSvc.byActivity["act-a"].SnapshotLinks["char-hunter"]
-	if linkA.UserID == nil || *linkA.UserID != "user-swap" ||
-		linkA.DisplayName == nil || *linkA.DisplayName != "Switcher" ||
-		linkA.CharacterClass == nil || *linkA.CharacterClass != "Hunter" ||
-		linkA.EmblemURL == nil || *linkA.EmblemURL != "https://www.bungie.net/hunter.jpg" {
+	if linkA.UserID != "user-swap" ||
+		linkA.DisplayName != "Switcher" ||
+		linkA.CharacterClass != "Hunter" ||
+		linkA.EmblemURL != "https://www.bungie.net/hunter.jpg" {
 		t.Fatalf("unexpected stamped metadata for char-hunter: %+v", linkA)
 	}
 
 	linkB := aggSvc.byActivity["act-b"].SnapshotLinks["char-unlisted"]
-	if linkB.UserID == nil || *linkB.UserID != "user-swap" || linkB.DisplayName == nil || *linkB.DisplayName != "Switcher" {
+	if linkB.UserID != "user-swap" || linkB.DisplayName != "Switcher" {
 		t.Fatalf("expected userId and displayName stamped for char-unlisted, got %+v", linkB)
 	}
-	if linkB.CharacterClass != nil || linkB.EmblemURL != nil {
+	if linkB.CharacterClass != "" || linkB.EmblemURL != "" {
 		t.Fatalf("expected nil CharacterClass and EmblemURL when character missing from user doc, got class=%v emblem=%v", linkB.CharacterClass, linkB.EmblemURL)
 	}
 }
@@ -2942,12 +2634,12 @@ func TestRunTick_PGCRCacheScopedPerTick(t *testing.T) {
 	now := time.Date(2026, 6, 1, 20, 0, 0, 0, time.UTC)
 
 	store := newMemorySessionStore()
-	store.docs["ses-retry"] = &api.Session{
+	store.docs["ses-retry"] = &domain.Session{
 		ID:          "ses-retry",
 		UserID:      "user-1",
 		CharacterID: "char-1",
 		StartedAt:   now.Add(-20 * time.Minute),
-		Status:      new(api.SessionPending),
+		Status:      domain.SessionStatusPending,
 	}
 
 	uSvc := &fakeSessionUserService{
@@ -2963,14 +2655,14 @@ func TestRunTick_PGCRCacheScopedPerTick(t *testing.T) {
 	}
 
 	d2Svc := &fakeSessionD2Service{
-		activitiesByChr: map[string][]api.ActivityHistory{
+		activitiesByChr: map[string][]domain.ActivityInfo{
 			"char-1": {
-				{InstanceID: "act-retry", Activity: "Control", Mode: new("Control"), Period: now.Add(-5 * time.Minute)},
+				{InstanceID: "act-retry", Activity: "Control", Mode: "Control", Period: now.Add(-5 * time.Minute)},
 			},
 		},
-		perfsByAct: map[string]map[string]api.InstancePerformance{
+		perfsByAct: map[string]map[string]domain.Performance{
 			"act-retry": {
-				"char-1": {PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(11), Deaths: statVal(5)}},
+				"char-1": {PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(11), Deaths: statVal(5)}},
 			},
 		},
 	}
@@ -3008,7 +2700,7 @@ func TestRunTick_PGCRCacheScopedPerTick(t *testing.T) {
 		nowFn:           func() time.Time { return now },
 	}
 
-	if _, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true}); err != nil {
+	if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
 		t.Fatalf("Tick 1 failed: %v", err)
 	}
 	if d2Svc.perfCalls.Load() != 1 {
@@ -3016,66 +2708,66 @@ func TestRunTick_PGCRCacheScopedPerTick(t *testing.T) {
 	}
 
 	// Simulate Bungie populating extended weapon stats before Tick 2.
-	d2Svc.perfsByAct["act-retry"]["char-1"] = api.InstancePerformance{
-		PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(11), Deaths: statVal(5)},
-		Weapons:     map[string]api.WeaponInstanceMetrics{"1001": weaponMetrics(1001, 11, "Rose", "/img/rose.png")},
+	d2Svc.perfsByAct["act-retry"]["char-1"] = domain.Performance{
+		PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(11), Deaths: statVal(5)},
+		Weapons:     map[string]domain.WeaponMetrics{"1001": weaponMetrics(1001, 11, "Rose", "/img/rose.png")},
 	}
 	now = now.Add(5 * time.Minute)
 
-	if _, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true}); err != nil {
+	if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
 		t.Fatalf("Tick 2 failed: %v", err)
 	}
 	if d2Svc.perfCalls.Load() != 2 {
 		t.Fatalf("expected Tick 2 to fetch fresh PGCR (not reuse Tick 1 cache), got %d calls", d2Svc.perfCalls.Load())
 	}
 	refreshedLink := aggSvc.byActivity["act-retry"].SnapshotLinks["char-1"]
-	if refreshedLink.SnapshotID == nil || *refreshedLink.SnapshotID != "snap-1" {
+	if refreshedLink.SnapshotID != "snap-1" {
 		t.Fatalf("expected refreshed SnapshotID=snap-1, got %+v", refreshedLink)
 	}
-	if refreshedLink.UserID == nil || *refreshedLink.UserID != "user-1" ||
-		refreshedLink.DisplayName == nil || *refreshedLink.DisplayName != "Weegee" ||
-		refreshedLink.CharacterClass == nil || *refreshedLink.CharacterClass != "Hunter" ||
-		refreshedLink.EmblemURL == nil || *refreshedLink.EmblemURL != "https://www.bungie.net/emblem-1.jpg" {
+	if refreshedLink.UserID != "user-1" ||
+		refreshedLink.DisplayName != "Weegee" ||
+		refreshedLink.CharacterClass != "Hunter" ||
+		refreshedLink.EmblemURL != "https://www.bungie.net/emblem-1.jpg" {
 		t.Fatalf("expected refreshed link to retain stamped participant metadata, got %+v", refreshedLink)
 	}
 }
 
 func TestRunTick_CandidateCharacterIDsExcludesExpiredAndGetUserGuardsAndAliases(t *testing.T) {
 	now := time.Date(2026, 6, 1, 21, 0, 0, 0, time.UTC)
-	staleLastSeen := now.Add(-CutOffDuration - 10*time.Minute)
+	staleLastSeen := now.Add(-cutOffDuration - 10*time.Minute)
 	completedAt := now.Add(-5 * time.Minute)
 
 	t.Run("excludes stale and inactive candidates from GetPerformances filter", func(t *testing.T) {
 		store := newMemorySessionStore()
-		store.docs["ses-active"] = &api.Session{
+		store.docs["ses-active"] = &domain.Session{
 			ID:          "ses-active",
 			UserID:      "user-1",
 			CharacterID: "char-active",
 			StartedAt:   now.Add(-20 * time.Minute),
-			Status:      new(api.SessionPending),
+			Status:      domain.SessionStatusPending,
 		}
-		store.docs["ses-completed-recent"] = &api.Session{
+		store.docs["ses-completed-recent"] = &domain.Session{
 			ID:          "ses-completed-recent",
 			UserID:      "user-2",
 			CharacterID: "char-completed",
 			StartedAt:   now.Add(-25 * time.Minute),
 			CompletedAt: &completedAt,
-			Status:      new(api.SessionComplete),
+			Status:      domain.SessionStatusComplete,
 		}
-		store.docs["ses-stale"] = &api.Session{
+		store.docs["ses-stale"] = &domain.Session{
 			ID:                "ses-stale",
 			UserID:            "user-3",
 			CharacterID:       "char-stale",
 			StartedAt:         now.Add(-3 * time.Hour),
 			LastSeenTimestamp: &staleLastSeen,
-			Status:            new(api.SessionPending),
+			Status:            domain.SessionStatusPending,
 		}
-		store.docs["ses-inactive"] = &api.Session{
+		store.docs["ses-inactive"] = &domain.Session{
 			ID:          "ses-inactive",
 			UserID:      "user-4",
 			CharacterID: "char-inactive",
-			StartedAt:   now.Add(-CutOffDuration - 5*time.Minute),
-			Status:      new(api.SessionPending),
+			StartedAt:   now.Add(-cutOffDuration - 5*time.Minute),
+			Status:      domain.SessionStatusPending,
 		}
 
 		uSvc := &fakeSessionUserService{
@@ -3085,16 +2777,16 @@ func TestRunTick_CandidateCharacterIDsExcludesExpiredAndGetUserGuardsAndAliases(
 			},
 		}
 		d2Svc := &fakeSessionD2Service{
-			activitiesByChr: map[string][]api.ActivityHistory{
+			activitiesByChr: map[string][]domain.ActivityInfo{
 				"char-active": {
-					{InstanceID: "act-1", Activity: "Control", Mode: new("Control"), Period: now.Add(-5 * time.Minute)},
+					{InstanceID: "act-1", Activity: "Control", Mode: "Control", Period: now.Add(-5 * time.Minute)},
 				},
 			},
-			perfsByAct: map[string]map[string]api.InstancePerformance{
+			perfsByAct: map[string]map[string]domain.Performance{
 				"act-1": {
 					"char-active": {
-						PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(10), Deaths: statVal(5)},
-						Weapons:     map[string]api.WeaponInstanceMetrics{"1001": weaponMetrics(1001, 10, "Rose", "/img/rose.png")},
+						PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(10), Deaths: statVal(5)},
+						Weapons:     map[string]domain.WeaponMetrics{"1001": weaponMetrics(1001, 10, "Rose", "/img/rose.png")},
 					},
 				},
 			},
@@ -3110,7 +2802,7 @@ func TestRunTick_CandidateCharacterIDsExcludesExpiredAndGetUserGuardsAndAliases(
 			nowFn:           func() time.Time { return now },
 		}
 
-		if _, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true}); err != nil {
+		if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
 			t.Fatalf("RunTick failed: %v", err)
 		}
 
@@ -3136,20 +2828,20 @@ func TestRunTick_CandidateCharacterIDsExcludesExpiredAndGetUserGuardsAndAliases(
 				"doc-user-1":       canonicalUser,
 			},
 		}
-		runner := newTickRunner(&ticker{userService: uSvc, nowFn: func() time.Time { return now }}, TickOptions{})
+		runner := newTickRunner(&TickWorkflow{users: uSvc, nowFn: func() time.Time { return now }}, Options{})
 
-		if _, err := runner.getUser(context.Background(), ""); !errors.Is(err, user.ErrNotFound) {
-			t.Fatalf("expected user.ErrNotFound for empty userID, got %v", err)
+		if _, err := runner.getUser(t.Context(), ""); !errors.Is(err, domain.ErrUserNotFound) {
+			t.Fatalf("expected domain.ErrUserNotFound for empty userID, got %v", err)
 		}
 		if uSvc.userCalls.Load() != 0 {
 			t.Fatalf("expected 0 GetUser calls for empty userID, got %d", uSvc.userCalls.Load())
 		}
 
-		first, err := runner.getUser(context.Background(), "4611686018400001")
+		first, err := runner.getUser(t.Context(), "4611686018400001")
 		if err != nil || first.ID != "doc-user-1" {
 			t.Fatalf("unexpected first lookup result: user=%+v err=%v", first, err)
 		}
-		second, err := runner.getUser(context.Background(), "doc-user-1")
+		second, err := runner.getUser(t.Context(), "doc-user-1")
 		if err != nil || second.ID != first.ID || second.DisplayName != first.DisplayName {
 			t.Fatalf("expected canonical ID cache hit, got user=%+v err=%v", second, err)
 		}
@@ -3179,30 +2871,30 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 		aggSvc := newFakeSessionAggregateService()
 		aggSvc.nowFn = func() time.Time { return now }
 
-		aggSvc.seed(api.Aggregate{
+		aggSvc.seed(domain.Aggregate{
 			ID:              "agg-seed-comp",
 			ActivityID:      "act-seed-comp",
-			ActivityDetails: api.ActivityHistory{InstanceID: "act-seed-comp", Activity: "Control", Mode: new("Control"), Period: now.Add(-15 * time.Minute)},
-			CharacterIds:    []string{"char-comp-grace"},
-			SessionIds:      []string{"ses-comp-grace"},
-			Performance: map[string]api.InstancePerformance{
-				"char-comp-grace": {PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(12), Deaths: statVal(6)}},
+			ActivityDetails: domain.ActivityInfo{InstanceID: "act-seed-comp", Activity: "Control", Mode: "Control", Period: now.Add(-15 * time.Minute)},
+			CharacterIDs:    []string{"char-comp-grace"},
+			SessionIDs:      []string{"ses-comp-grace"},
+			Performance: map[string]domain.Performance{
+				"char-comp-grace": {PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(12), Deaths: statVal(6)}},
 			},
 		})
-		aggSvc.seed(api.Aggregate{
+		aggSvc.seed(domain.Aggregate{
 			ID:              "agg-seed-stale",
 			ActivityID:      "act-seed-stale",
-			ActivityDetails: api.ActivityHistory{InstanceID: "act-seed-stale", Activity: "Control", Mode: new("Control"), Period: now.Add(-2 * time.Hour)},
-			CharacterIds:    []string{"char-stale"},
-			SessionIds:      []string{"ses-stale-comp"},
-			Performance: map[string]api.InstancePerformance{
-				"char-stale": {PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(9), Deaths: statVal(7)}},
+			ActivityDetails: domain.ActivityInfo{InstanceID: "act-seed-stale", Activity: "Control", Mode: "Control", Period: now.Add(-2 * time.Hour)},
+			CharacterIDs:    []string{"char-stale"},
+			SessionIDs:      []string{"ses-stale-comp"},
+			Performance: map[string]domain.Performance{
+				"char-stale": {PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(9), Deaths: statVal(7)}},
 			},
 		})
 
 		users := make(map[string]*domain.User)
-		activitiesByChr := make(map[string][]api.ActivityHistory)
-		perfsByAct := make(map[string]map[string]api.InstancePerformance)
+		activitiesByChr := make(map[string][]domain.ActivityInfo)
+		perfsByAct := make(map[string]map[string]domain.Performance)
 
 		addUser := func(uid, pmID, charID string) {
 			if existing, ok := users[uid]; ok {
@@ -3220,10 +2912,10 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 			}
 		}
 
-		completePerf := func(kills float64) api.InstancePerformance {
-			return api.InstancePerformance{
-				PlayerStats: api.PlayerStats{Standing: statVal(0), Kills: statVal(kills), Assists: statVal(4), Deaths: statVal(5)},
-				Weapons:     map[string]api.WeaponInstanceMetrics{"1001": weaponMetrics(1001, kills, "Rose", "/img/rose.png")},
+		completePerf := func(kills float64) domain.Performance {
+			return domain.Performance{
+				PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(kills), Assists: statVal(4), Deaths: statVal(5)},
+				Weapons:     map[string]domain.WeaponMetrics{"1001": weaponMetrics(1001, kills, "Rose", "/img/rose.png")},
 			}
 		}
 
@@ -3234,37 +2926,37 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 			aid := fmt.Sprintf("act-solo-%02d", i)
 			pmID := strconv.Itoa(7000 + i)
 
-			store.docs[sid] = &api.Session{
+			store.docs[sid] = &domain.Session{
 				ID:          sid,
 				UserID:      uid,
 				CharacterID: cid,
 				StartedAt:   now.Add(-30 * time.Minute),
-				Status:      new(api.SessionPending),
+				Status:      domain.SessionStatusPending,
 			}
 			addUser(uid, pmID, cid)
-			activitiesByChr[cid] = []api.ActivityHistory{
-				{InstanceID: aid, Activity: "Control", Mode: new("Control"), Period: now.Add(-5 * time.Minute)},
+			activitiesByChr[cid] = []domain.ActivityInfo{
+				{InstanceID: aid, Activity: "Control", Mode: "Control", Period: now.Add(-5 * time.Minute)},
 			}
-			perfsByAct[aid] = map[string]api.InstancePerformance{cid: completePerf(float64(10 + i))}
+			perfsByAct[aid] = map[string]domain.Performance{cid: completePerf(float64(10 + i))}
 		}
 
-		perfsByAct["act-fireteam"] = make(map[string]api.InstancePerformance, 3)
+		perfsByAct["act-fireteam"] = make(map[string]domain.Performance, 3)
 		for i := 1; i <= 3; i++ {
 			sid := fmt.Sprintf("ses-ft-%d", i)
 			uid := fmt.Sprintf("user-ft-%d", i)
 			cid := fmt.Sprintf("char-ft-%d", i)
 			pmID := strconv.Itoa(8000 + i)
 
-			store.docs[sid] = &api.Session{
+			store.docs[sid] = &domain.Session{
 				ID:          sid,
 				UserID:      uid,
 				CharacterID: cid,
 				StartedAt:   now.Add(-25 * time.Minute),
-				Status:      new(api.SessionPending),
+				Status:      domain.SessionStatusPending,
 			}
 			addUser(uid, pmID, cid)
-			activitiesByChr[cid] = []api.ActivityHistory{
-				{InstanceID: "act-fireteam", Activity: "Trials", Mode: new("TrialsOfOsiris"), Period: now.Add(-4 * time.Minute)},
+			activitiesByChr[cid] = []domain.ActivityInfo{
+				{InstanceID: "act-fireteam", Activity: "Trials", Mode: "TrialsOfOsiris", Period: now.Add(-4 * time.Minute)},
 			}
 			perfsByAct["act-fireteam"][cid] = completePerf(float64(8 + i))
 		}
@@ -3274,80 +2966,80 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 			cid := fmt.Sprintf("char-multi-%d", i)
 			aid := fmt.Sprintf("act-multi-%d", i)
 
-			store.docs[sid] = &api.Session{
+			store.docs[sid] = &domain.Session{
 				ID:          sid,
 				UserID:      "user-shared",
 				CharacterID: cid,
 				StartedAt:   now.Add(-20 * time.Minute),
-				Status:      new(api.SessionPending),
+				Status:      domain.SessionStatusPending,
 			}
 			addUser("user-shared", "9001", cid)
-			activitiesByChr[cid] = []api.ActivityHistory{
-				{InstanceID: aid, Activity: "Rumble", Mode: new("Rumble"), Period: now.Add(-3 * time.Minute)},
+			activitiesByChr[cid] = []domain.ActivityInfo{
+				{InstanceID: aid, Activity: "Rumble", Mode: "Rumble", Period: now.Add(-3 * time.Minute)},
 			}
-			perfsByAct[aid] = map[string]api.InstancePerformance{cid: completePerf(float64(15 + i))}
+			perfsByAct[aid] = map[string]domain.Performance{cid: completePerf(float64(15 + i))}
 		}
 
-		store.docs["ses-warn"] = &api.Session{
+		store.docs["ses-warn"] = &domain.Session{
 			ID:          "ses-warn",
 			UserID:      "user-warn",
 			CharacterID: "char-warn",
 			StartedAt:   now.Add(-20 * time.Minute),
-			Status:      new(api.SessionPending),
+			Status:      domain.SessionStatusPending,
 		}
 		addUser("user-warn", "9101", "char-warn")
-		activitiesByChr["char-warn"] = []api.ActivityHistory{
-			{InstanceID: "act-warn", Activity: "Control", Mode: new("Control"), Period: now.Add(-2 * time.Minute)},
+		activitiesByChr["char-warn"] = []domain.ActivityInfo{
+			{InstanceID: "act-warn", Activity: "Control", Mode: "Control", Period: now.Add(-2 * time.Minute)},
 		}
-		perfsByAct["act-warn"] = map[string]api.InstancePerformance{}
+		perfsByAct["act-warn"] = map[string]domain.Performance{}
 
-		store.docs["ses-err"] = &api.Session{
+		store.docs["ses-err"] = &domain.Session{
 			ID:          "ses-err",
 			UserID:      "user-err",
 			CharacterID: "char-err",
 			StartedAt:   now.Add(-20 * time.Minute),
-			Status:      new(api.SessionPending),
+			Status:      domain.SessionStatusPending,
 		}
 		addUser("user-err", "9201", "char-err")
 
 		completedAt := now.Add(-3 * time.Minute)
-		store.docs["ses-comp-grace"] = &api.Session{
+		store.docs["ses-comp-grace"] = &domain.Session{
 			ID:           "ses-comp-grace",
 			UserID:       "user-comp-grace",
 			CharacterID:  "char-comp-grace",
 			StartedAt:    now.Add(-40 * time.Minute),
 			CompletedAt:  &completedAt,
-			Status:       new(api.SessionComplete),
+			Status:       domain.SessionStatusComplete,
 			AggregateIDs: []string{"agg-seed-comp"},
-			CompTracking: &api.CompTracking{
+			CompTracking: &domain.CompTracking{
 				Enabled: true,
-				Start:   &api.CompRankSnapshot{Points: 5000},
+				Start:   &domain.CompRankSnapshot{Points: 5000},
 			},
 		}
 		addUser("user-comp-grace", "9301", "char-comp-grace")
 
-		staleSeen := now.Add(-CutOffDuration - 10*time.Minute)
-		store.docs["ses-stale-comp"] = &api.Session{
+		staleSeen := now.Add(-cutOffDuration - 10*time.Minute)
+		store.docs["ses-stale-comp"] = &domain.Session{
 			ID:                "ses-stale-comp",
 			UserID:            "user-stale",
 			CharacterID:       "char-stale",
 			StartedAt:         now.Add(-3 * time.Hour),
 			LastSeenTimestamp: &staleSeen,
-			Status:            new(api.SessionPending),
+			Status:            domain.SessionStatusPending,
 			AggregateIDs:      []string{"agg-seed-stale"},
-			CompTracking: &api.CompTracking{
+			CompTracking: &domain.CompTracking{
 				Enabled: true,
-				Start:   &api.CompRankSnapshot{Points: 4200},
+				Start:   &domain.CompRankSnapshot{Points: 4200},
 			},
 		}
 		addUser("user-stale", "9401", "char-stale")
 
-		store.docs["ses-inactive"] = &api.Session{
+		store.docs["ses-inactive"] = &domain.Session{
 			ID:          "ses-inactive",
 			UserID:      "user-inactive",
 			CharacterID: "char-inactive",
-			StartedAt:   now.Add(-CutOffDuration - 5*time.Minute),
-			Status:      new(api.SessionPending),
+			StartedAt:   now.Add(-cutOffDuration - 5*time.Minute),
+			Status:      domain.SessionStatusPending,
 		}
 		addUser("user-inactive", "9501", "char-inactive")
 
@@ -3358,18 +3050,18 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 			getPrimaryMembershipFn: func(_ context.Context, userID string) (int64, int64, error) {
 				u, ok := users[userID]
 				if !ok {
-					return 0, 0, user.ErrNotFound
+					return 0, 0, domain.ErrUserNotFound
 				}
 				return u.PrimaryMembership()
 			},
 		}
 
 		snapSvc := &fakeSessionSnapshotService{
-			checkInCtxFn: func(_ context.Context, _, _, characterID string, _ snapshot.SessionCheckInOptions) (snapshot.SessionCheckInResult, error) {
+			checkInCtxFn: func(_ context.Context, _, _, characterID string, _ domain.SessionCheckInOptions) (domain.SessionCheckInResult, error) {
 				done := recordPeak(&inFlight, &peakInFlight)
 				defer done()
 				time.Sleep(callLatency)
-				return snapshot.SessionCheckInResult{
+				return domain.SessionCheckInResult{
 					SnapshotID:      "snap-" + characterID,
 					SnapshotHash:    "hash-" + characterID,
 					HistoryRecorded: true,
@@ -3379,7 +3071,7 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 		}
 
 		d2Svc := &fakeSessionD2Service{
-			getActivityFn: func(_ context.Context, _ string, _ int64, characterID string) ([]api.ActivityHistory, error) {
+			getActivityFn: func(_ context.Context, _ string, _ int64, characterID string) ([]domain.ActivityInfo, error) {
 				done := recordPeak(&inFlight, &peakInFlight)
 				defer done()
 				time.Sleep(callLatency)
@@ -3388,12 +3080,12 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 				}
 				return activitiesByChr[characterID], nil
 			},
-			getPerformancesFn: func(_ context.Context, activityID string, characterIDs []string) (map[string]api.InstancePerformance, error) {
+			getPerformancesFn: func(_ context.Context, activityID string, characterIDs []string) (map[string]domain.Performance, error) {
 				done := recordPeak(&inFlight, &peakInFlight)
 				defer done()
 				time.Sleep(callLatency)
 				all := perfsByAct[activityID]
-				filtered := make(map[string]api.InstancePerformance, len(characterIDs))
+				filtered := make(map[string]domain.Performance, len(characterIDs))
 				for _, cid := range characterIDs {
 					if perf, ok := all[cid]; ok {
 						filtered[cid] = perf
@@ -3401,8 +3093,8 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 				}
 				return filtered, nil
 			},
-			getCompRankFn: func(_ context.Context, _ int64, _ int64, _ string) (*api.CompRankSnapshot, error) {
-				return &api.CompRankSnapshot{Points: 5150}, nil
+			getCompRankFn: func(_ context.Context, _ int64, _ int64, _ string) (*domain.CompRankSnapshot, error) {
+				return &domain.CompRankSnapshot{Points: 5150}, nil
 			},
 		}
 
@@ -3418,9 +3110,9 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 			nowFn:            func() time.Time { return now },
 		}
 
-		ctx := clog.NewContext(context.Background())
+		ctx := clog.NewContext(t.Context())
 		start := time.Now()
-		resp, err := svc.RunTick(ctx, TickOptions{})
+		resp, err := svc.Run(ctx, Options{})
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatalf("RunTick failed: %v", err)
@@ -3468,7 +3160,7 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 		if got := d2Svc.perfCallsByAct["act-fireteam"]; got != 1 {
 			t.Fatalf("expected 1 GetPerformances call for shared fireteam match, got %d", got)
 		}
-		ftAggs, err := aggSvc.GetByActivityIDs(context.Background(), []string{"act-fireteam"})
+		ftAggs, err := aggSvc.GetByActivityIDs(t.Context(), []string{"act-fireteam"})
 		if err != nil || len(ftAggs) != 1 {
 			t.Fatalf("expected 1 shared fireteam aggregate, got len=%d err=%v", len(ftAggs), err)
 		}
@@ -3512,12 +3204,12 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 			uid := fmt.Sprintf("user-cap-%02d", i)
 			cid := fmt.Sprintf("char-cap-%02d", i)
 			pmID := strconv.Itoa(6000 + i)
-			store.docs[sid] = &api.Session{
+			store.docs[sid] = &domain.Session{
 				ID:          sid,
 				UserID:      uid,
 				CharacterID: cid,
 				StartedAt:   now.Add(-15 * time.Minute),
-				Status:      new(api.SessionPending),
+				Status:      domain.SessionStatusPending,
 			}
 			users[uid] = &domain.User{
 				ID:                  uid,
@@ -3528,7 +3220,7 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 
 		var inFlight, peakInFlight atomic.Int32
 		d2Svc := &fakeSessionD2Service{
-			getActivityFn: func(_ context.Context, _ string, _ int64, _ string) ([]api.ActivityHistory, error) {
+			getActivityFn: func(_ context.Context, _ string, _ int64, _ string) ([]domain.ActivityInfo, error) {
 				done := recordPeak(&inFlight, &peakInFlight)
 				defer done()
 				time.Sleep(20 * time.Millisecond)
@@ -3547,7 +3239,7 @@ func TestRunTick_ConcurrentCandidateProcessingBoundedWallClockAndRaceSafety(t *t
 			nowFn:            func() time.Time { return now },
 		}
 
-		if _, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true, MaxConcurrency: 3}); err != nil {
+		if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true, MaxConcurrency: 3}); err != nil {
 			t.Fatalf("RunTick failed: %v", err)
 		}
 		if gotPeak := peakInFlight.Load(); gotPeak < 2 || gotPeak > 3 {

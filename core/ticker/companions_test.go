@@ -1,8 +1,6 @@
-package session
+package ticker
 
 import (
-	"context"
-	"oneTrick/api"
 	"oneTrick/core/domain"
 	"testing"
 	"time"
@@ -10,16 +8,12 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
-func statPair(val float64, display string) *api.StatsValuePair {
-	p := &api.StatsValuePair{Value: new(val)}
-	if display != "" {
-		p.DisplayValue = new(display)
-	}
-	return p
+func statPair(val float64, display string) domain.StatValuePair {
+	return domain.StatValuePair{Value: val, DisplayValue: display, Present: true}
 }
 
-func makeCompanionPerf(standing, team, fireteamID float64, fireteamDisplay string) api.InstancePerformance {
-	ps := api.PlayerStats{
+func makeCompanionPerf(standing, team, fireteamID float64, fireteamDisplay string) domain.Performance {
+	ps := domain.PlayerStats{
 		Standing: statVal(standing),
 		Kills:    statVal(10),
 		Deaths:   statVal(5),
@@ -29,11 +23,11 @@ func makeCompanionPerf(standing, team, fireteamID float64, fireteamDisplay strin
 		ps.Team = statVal(team)
 	}
 	if fireteamID >= 0 {
-		ps.FireTeamID = statPair(fireteamID, fireteamDisplay)
+		ps.FireteamID = statPair(fireteamID, fireteamDisplay)
 	}
-	return api.InstancePerformance{
+	return domain.Performance{
 		PlayerStats: ps,
-		Weapons: map[string]api.WeaponInstanceMetrics{
+		Weapons: map[string]domain.WeaponMetrics{
 			"1001": weaponMetrics(1001, 5, "Rose", "/img/rose.png"),
 		},
 	}
@@ -45,19 +39,19 @@ func TestRunTick_TwoPhaseCompanionSync(t *testing.T) {
 	newTwoStackFixture := func(order []string) (*service, *memorySessionStore, *fakeSessionUserService, *fakeSessionD2Service, *fakeSessionAggregateService) {
 		store := newMemorySessionStore()
 		store.candidateOrder = order
-		store.docs["ses-A"] = &api.Session{
+		store.docs["ses-A"] = &domain.Session{
 			ID:          "ses-A",
 			UserID:      "user-A",
 			CharacterID: "char-A",
 			StartedAt:   now.Add(-30 * time.Minute),
-			Status:      new(api.SessionPending),
+			Status:      domain.SessionStatusPending,
 		}
-		store.docs["ses-B"] = &api.Session{
+		store.docs["ses-B"] = &domain.Session{
 			ID:          "ses-B",
 			UserID:      "user-B",
 			CharacterID: "char-B",
 			StartedAt:   now.Add(-30 * time.Minute),
-			Status:      new(api.SessionPending),
+			Status:      domain.SessionStatusPending,
 		}
 
 		uSvc := &fakeSessionUserService{
@@ -81,19 +75,19 @@ func TestRunTick_TwoPhaseCompanionSync(t *testing.T) {
 			},
 		}
 
-		sharedMatch := api.ActivityHistory{
+		sharedMatch := domain.ActivityInfo{
 			InstanceID: "act-shared-1",
 			Activity:   "Control",
-			Mode:       new("Control"),
-			IsPrivate:  new(false),
-			Period:     now.Add(-5 * time.Minute),
+			Mode:       "Control",
+			IsPrivate:  false, HasIsPrivate: true,
+			Period: now.Add(-5 * time.Minute),
 		}
 		d2Svc := &fakeSessionD2Service{
-			activitiesByChr: map[string][]api.ActivityHistory{
+			activitiesByChr: map[string][]domain.ActivityInfo{
 				"char-A": {sharedMatch},
 				"char-B": {sharedMatch},
 			},
-			perfsByAct: map[string]map[string]api.InstancePerformance{
+			perfsByAct: map[string]map[string]domain.Performance{
 				"act-shared-1": {
 					"char-A": makeCompanionPerf(0, 17, 4242, "4242"),
 					"char-B": makeCompanionPerf(0, 17, 4242, "4242"),
@@ -116,12 +110,12 @@ func TestRunTick_TwoPhaseCompanionSync(t *testing.T) {
 		return svc, store, uSvc, d2Svc, aggSvc
 	}
 
-	assertSingleCompanion := func(t *testing.T, ses *api.Session, wantUserID, wantDisplay, wantSessionID, wantCharID, wantClass, wantEmblem string) {
+	assertSingleCompanion := func(t *testing.T, ses *domain.Session, wantUserID, wantDisplay, wantSessionID, wantCharID, wantClass, wantEmblem string) {
 		t.Helper()
 		if ses.Summary == nil || ses.Summary.Companions == nil {
 			t.Fatalf("session %s missing Summary.Companions: %+v", ses.ID, ses.Summary)
 		}
-		comps := *ses.Summary.Companions
+		comps := ses.Summary.Companions
 		if len(comps) != 1 {
 			t.Fatalf("session %s expected 1 companion, got %+v", ses.ID, comps)
 		}
@@ -134,7 +128,7 @@ func TestRunTick_TwoPhaseCompanionSync(t *testing.T) {
 		}
 		cs := c.Sessions[0]
 		if cs.SessionID != wantSessionID || cs.CharacterID != wantCharID || cs.SharedMatches != 1 ||
-			cs.Class == nil || *cs.Class != wantClass || cs.EmblemURL == nil || *cs.EmblemURL != wantEmblem {
+			cs.Class != wantClass || cs.EmblemURL != wantEmblem {
 			t.Fatalf("session %s unexpected companion session entry: %+v", ses.ID, cs)
 		}
 	}
@@ -149,7 +143,7 @@ func TestRunTick_TwoPhaseCompanionSync(t *testing.T) {
 		t.Run("symmetric companions in single tick "+tc.name, func(t *testing.T) {
 			svc, store, uSvc, _, _ := newTwoStackFixture(tc.order)
 
-			if _, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true}); err != nil {
+			if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
 				t.Fatalf("RunTick failed: %v", err)
 			}
 
@@ -169,16 +163,16 @@ func TestRunTick_TwoPhaseCompanionSync(t *testing.T) {
 		sharedMatch := d2Svc.activitiesByChr["char-A"][0]
 		d2Svc.activitiesByChr["char-B"] = nil
 
-		if _, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true}); err != nil {
+		if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
 			t.Fatalf("Tick 1 failed: %v", err)
 		}
-		if store.docs["ses-A"].Summary == nil || store.docs["ses-A"].Summary.Companions == nil || len(*store.docs["ses-A"].Summary.Companions) != 0 {
+		if store.docs["ses-A"].Summary == nil || store.docs["ses-A"].Summary.Companions == nil || len(store.docs["ses-A"].Summary.Companions) != 0 {
 			t.Fatalf("expected 0 companions on ses-A after tick 1, got %+v", store.docs["ses-A"].Summary)
 		}
 
 		// Tick 2: Player A already saw act-shared-1 (skipped in Phase 1), Player B links it -> Phase 2 refreshes BOTH.
-		d2Svc.activitiesByChr["char-B"] = []api.ActivityHistory{sharedMatch}
-		if _, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true}); err != nil {
+		d2Svc.activitiesByChr["char-B"] = []domain.ActivityInfo{sharedMatch}
+		if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
 			t.Fatalf("Tick 2 failed: %v", err)
 		}
 
@@ -191,40 +185,40 @@ func TestRunTick_TwoPhaseCompanionSync(t *testing.T) {
 
 		// Player A completed their session outside completedGracePeriod so it is NOT in GetTickCandidates.
 		completedAt := now.Add(-completedGracePeriod - 30*time.Minute)
-		store.docs["ses-A"].Status = new(api.SessionComplete)
+		store.docs["ses-A"].Status = domain.SessionStatusComplete
 		store.docs["ses-A"].CompletedAt = &completedAt
 		store.docs["ses-A"].AggregateIDs = []string{"agg-existing"}
 		store.candidateOrder = nil
 
-		aggSvc.seed(api.Aggregate{
+		aggSvc.seed(domain.Aggregate{
 			ID:         "agg-existing",
 			ActivityID: "act-shared-1",
-			ActivityDetails: api.ActivityHistory{
+			ActivityDetails: domain.ActivityInfo{
 				InstanceID: "act-shared-1",
 				Activity:   "Control",
-				Mode:       new("Control"),
-				IsPrivate:  new(false),
-				Period:     now.Add(-5 * time.Minute),
+				Mode:       "Control",
+				IsPrivate:  false, HasIsPrivate: true,
+				Period: now.Add(-5 * time.Minute),
 			},
-			CharacterIds: []string{"char-A"},
-			SessionIds:   []string{"ses-A"},
-			SnapshotLinks: map[string]api.SnapshotLink{
+			CharacterIDs: []string{"char-A"},
+			SessionIDs:   []string{"ses-A"},
+			SnapshotLinks: map[string]domain.SnapshotLink{
 				"char-A": {
 					CharacterID:    "char-A",
-					SessionID:      new("ses-A"),
-					UserID:         new("user-A"),
-					DisplayName:    new("Alpha#1111"),
-					CharacterClass: new("Hunter"),
-					EmblemURL:      new("/emblem/a.jpg"),
+					SessionID:      "ses-A",
+					UserID:         "user-A",
+					DisplayName:    "Alpha#1111",
+					CharacterClass: "Hunter",
+					EmblemURL:      "/emblem/a.jpg",
 				},
 			},
-			Performance: map[string]api.InstancePerformance{
+			Performance: map[string]domain.Performance{
 				"char-A": makeCompanionPerf(0, 17, 4242, "4242"),
 			},
 		})
 		d2Svc.activitiesByChr["char-A"] = nil
 
-		resp, err := svc.RunTick(clog.NewContext(context.Background()), TickOptions{SkipSave: true})
+		resp, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true})
 		if err != nil {
 			t.Fatalf("RunTick failed: %v", err)
 		}

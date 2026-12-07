@@ -15,8 +15,8 @@ import (
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
+	"oneTrick/core/ticker"
 	"oneTrick/core/user"
-	legacysession "oneTrick/services/session"
 	"oneTrick/services/stats"
 	"oneTrick/utils"
 	"slices"
@@ -29,6 +29,10 @@ import (
 // ensure that we've conformed to the `ServerInterface` with a compile-time check
 var _ api.StrictServerInterface = (*Server)(nil)
 
+type sessionTickRunner interface {
+	Run(context.Context, ticker.Options) (ticker.Result, error)
+}
+
 type Server struct {
 	AuthWorkflow               auth.LoginWorkflow
 	UserService                user.Service
@@ -38,7 +42,7 @@ type Server struct {
 	SessionCompletionWorkflow  coresession.CompletionWorkflow
 	CompFinalizationWorkflow   coresession.CompFinalizationWorkflow
 	SessionMaintenanceWorkflow coresession.MaintenanceWorkflow
-	SessionTicker              legacysession.Ticker
+	SessionTicker              sessionTickRunner
 	FireteamService            fireteam.Service
 	StatsService               stats.Service
 	TelemetryService           telemetry.Service
@@ -55,7 +59,7 @@ func NewServer(
 	sessionCompletionWorkflow coresession.CompletionWorkflow,
 	compFinalizationWorkflow coresession.CompFinalizationWorkflow,
 	sessionMaintenanceWorkflow coresession.MaintenanceWorkflow,
-	sessionTicker legacysession.Ticker,
+	sessionTicker sessionTickRunner,
 	fireteamService fireteam.Service,
 	statsService stats.Service,
 	telemetrySvc telemetry.Service,
@@ -465,29 +469,18 @@ func (s Server) RunSessionTick(ctx context.Context, request api.RunSessionTickRe
 		return api.RunSessionTick401JSONResponse{Message: "unauthorized"}, nil
 	}
 
-	opts := legacysession.TickOptions{}
-	if request.Body != nil {
-		if request.Body.DryRun != nil {
-			opts.DryRun = *request.Body.DryRun
-		}
-		if request.Body.SkipSave != nil {
-			opts.SkipSave = *request.Body.SkipSave
-		}
-	}
+	opts := httpadapter.ToSessionTickOptions(request.Body)
 
 	clog.WithGroupFields(ctx, "request", clog.Fields{
 		"dryRun":   opts.DryRun,
 		"skipSave": opts.SkipSave,
 	})
 
-	result, err := s.SessionTicker.RunTick(ctx, opts)
+	result, err := s.SessionTicker.Run(ctx, opts)
 	if err != nil {
 		return api.RunSessionTick500JSONResponse{Message: err.Error()}, nil
 	}
-	if result == nil {
-		return api.RunSessionTick200JSONResponse{DryRun: opts.DryRun}, nil
-	}
-	return api.RunSessionTick200JSONResponse(*result), nil
+	return httpadapter.ToAPISessionTickResponse(result), nil
 }
 
 func (s Server) UpdateSession(ctx context.Context, request api.UpdateSessionRequestObject) (api.UpdateSessionResponseObject, error) {
