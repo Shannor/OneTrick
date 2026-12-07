@@ -434,7 +434,7 @@ func TestGetSessionsZeroIndexedPageOffset(t *testing.T) {
 }
 
 type mockStatsService struct {
-	statsService
+	stats.Queries
 	capturedCount         int
 	capturedOffset        int
 	capturedGameMode      string
@@ -3419,7 +3419,7 @@ func (m *mockAggregateService) BackfillAggregateData(_ context.Context) (aggrega
 }
 
 type mockStatsForAggregatesService struct {
-	statsService
+	stats.Queries
 	aggs []domain.Aggregate
 	err  error
 }

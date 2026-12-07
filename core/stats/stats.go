@@ -14,6 +14,31 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+const (
+	DefaultSnapshotPageSize = 10
+	minimumRankedBatchSize  = 10
+	ratioDisplayPrecision   = 2
+
+	SortCreatedAt     = "created_at"
+	sortWinRate       = "win_rate"
+	sortKDRatio       = "kd_ratio"
+	sortMatchesPlayed = "matches_played"
+)
+
+var (
+	errCharacterIDRequired = errors.New("characterID is required")
+	errStatsStoreMissing   = errors.New("stats store is not configured")
+)
+
+// Queries is the driving port for snapshot and loadout statistics.
+type Queries interface {
+	GetAggregatesForSnapshot(ctx context.Context, snapshotID, gameMode string) ([]domain.Aggregate, error)
+	GetBestPerformingLoadouts(ctx context.Context, characterID, gameMode string, limit, minimumGames int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error)
+	GetFeaturedLoadouts(ctx context.Context, count int, gameMode string) ([]FeaturedLoadout, error)
+	GetSnapshotsWithMetrics(ctx context.Context, userID, characterID, gameMode string, minimumGames int, sortBy string, includeStats bool, count, offset int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error)
+	GetSimilarSnapshots(ctx context.Context, params SimilarSnapshotsParams) (domain.CharacterSnapshot, []SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error)
+}
+
 type ItemManifestReader interface {
 	GetItemsByIDs(ctx context.Context, ids []int64) (map[int64]domain.ItemManifest, error)
 }
@@ -84,7 +109,7 @@ func buildPlayerStats(st aggStatSummary, count int) domain.PlayerStats {
 		return domain.StatValuePair{Value: float64(value), DisplayValue: strconv.Itoa(value), Present: true}
 	}
 	ratioStat := func(value float64) domain.StatValuePair {
-		return domain.StatValuePair{Value: value, DisplayValue: strconv.FormatFloat(value, 'f', 2, 64), Present: true}
+		return domain.StatValuePair{Value: value, DisplayValue: strconv.FormatFloat(value, 'f', ratioDisplayPrecision, 64), Present: true}
 	}
 	return domain.PlayerStats{
 		Assists:  countStat(st.Assists),
@@ -153,7 +178,7 @@ func paginateSlice[T any](snapshots []T, count int, offset int) []T {
 		}
 		snapshots = snapshots[offset:]
 	}
-	limit := 10
+	limit := DefaultSnapshotPageSize
 	if count > 0 {
 		limit = count
 	}
@@ -198,11 +223,12 @@ func (s *Service) GetSnapshotsWithMetrics(
 	offset int,
 ) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error) {
 	if characterID == "" {
-		return nil, nil, nil, nil, errors.New("characterID is required")
+		return nil, nil, nil, nil, errCharacterIDRequired
 	}
 
 	gameModeActive := hasGameModeFilter(gameMode)
-	needsAggs := includeStats || sortBy == "win_rate" || sortBy == "kd_ratio" || sortBy == "matches_played" || gameModeActive || minimumGames > 0
+	withMetrics := includeStats || sortBy == sortWinRate || sortBy == sortKDRatio || sortBy == sortMatchesPlayed
+	needsAggs := withMetrics || gameModeActive || minimumGames > 0
 
 	clog.WithGroupFields(ctx, "statsService.getSnapshotsWithMetrics", clog.Fields{
 		"userId":       userID,
@@ -212,7 +238,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 		"includeStats": includeStats,
 		"count":        count,
 		"offset":       offset,
-		"fastPath":     !needsAggs && sortBy == "created_at",
+		"fastPath":     !needsAggs && sortBy == SortCreatedAt,
 	})
 	if gameMode != "" {
 		clog.WithGroupField(ctx, "statsService.getSnapshotsWithMetrics", "gameMode", gameMode)
@@ -220,7 +246,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 
 	// Always load all active character snapshots upfront so similarCounts is computed across
 	// the full active character pool BEFORE applying minimumGames or gameMode filters.
-	if !needsAggs && sortBy == "created_at" {
+	if !needsAggs && sortBy == SortCreatedAt {
 		domainSnaps, err := s.snapshots.ListByCharacter(ctx, userID, characterID)
 		if err != nil {
 			return nil, nil, nil, nil, err
@@ -236,7 +262,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 	}
 
 	if s.store == nil {
-		return nil, nil, nil, nil, errors.New("stats store is not configured")
+		return nil, nil, nil, nil, errStatsStoreMissing
 	}
 
 	var (
@@ -275,7 +301,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 
 	slices.SortFunc(filteredDomain, func(a, b domain.CharacterSnapshot) int {
 		switch sortBy {
-		case "win_rate":
+		case sortWinRate:
 			ca, cb := counts[a.ID], counts[b.ID]
 			wra := getKD(stats[a.ID].Wins, ca)
 			wrb := getKD(stats[b.ID].Wins, cb)
@@ -286,7 +312,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 				return 1
 			}
 			return -1
-		case "kd_ratio":
+		case sortKDRatio:
 			sa, sb := stats[a.ID], stats[b.ID]
 			kda := getKD(sa.Kills, sa.Deaths)
 			kdb := getKD(sb.Kills, sb.Deaths)
@@ -297,13 +323,13 @@ func (s *Service) GetSnapshotsWithMetrics(
 				return 1
 			}
 			return -1
-		case "matches_played":
+		case sortMatchesPlayed:
 			ca, cb := counts[a.ID], counts[b.ID]
 			if ca == cb {
 				return b.CreatedAt.Compare(a.CreatedAt)
 			}
 			return cb - ca
-		case "created_at":
+		case SortCreatedAt:
 			fallthrough
 		default:
 			return b.CreatedAt.Compare(a.CreatedAt)
@@ -328,7 +354,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 	var finalPlayerStats map[string]domain.PlayerStats
 	var finalCounts map[string]int
 
-	if includeStats || sortBy == "win_rate" || sortBy == "kd_ratio" || sortBy == "matches_played" {
+	if withMetrics {
 		psMap := make(map[string]domain.PlayerStats, len(filteredSnapshots))
 		cMap := make(map[string]int, len(filteredSnapshots))
 		for _, snap := range filteredSnapshots {
@@ -352,7 +378,7 @@ func (s *Service) GetSimilarSnapshots(
 		return domain.CharacterSnapshot{}, nil, nil, nil, domain.ErrSnapshotNotFound
 	}
 	if params.IncludeStats && s.store == nil {
-		return domain.CharacterSnapshot{}, nil, nil, nil, errors.New("stats store is not configured")
+		return domain.CharacterSnapshot{}, nil, nil, nil, errStatsStoreMissing
 	}
 
 	gameMode := normalizeGameMode(params.GameMode)
@@ -524,10 +550,10 @@ func (s *Service) batchResolveItemTiers(
 
 func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID string, gameMode string, limit int, minimumGames int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error) {
 	if characterID == "" {
-		return nil, nil, nil, errors.New("characterID is required")
+		return nil, nil, nil, errCharacterIDRequired
 	}
 	if s.store == nil {
-		return nil, nil, nil, errors.New("stats store is not configured")
+		return nil, nil, nil, errStatsStoreMissing
 	}
 
 	matchStats, err := s.store.ListCharacterMatchStats(ctx, characterID, normalizeGameMode(gameMode))
@@ -587,7 +613,7 @@ func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID str
 	finalCount := make(map[string]int, capHint)
 
 	// Walk ranked candidates in batches so archived or deleted snapshots don't under-fill limit or orphan map keys.
-	batchSize := max(limit, 10)
+	batchSize := max(limit, minimumRankedBatchSize)
 	for start := 0; start < len(pairs) && len(loadouts) < limit; start += batchSize {
 		end := min(start+batchSize, len(pairs))
 		batch := pairs[start:end]

@@ -24,9 +24,14 @@ type SimilarSnapshotsParams struct {
 }
 
 const (
-	exoticTierType   int32 = 6
-	legendaryTierTyp int32 = 5
-	powerStatHash          = "1935470627"
+	exoticTierType    int32 = 6
+	legendaryTierType int32 = 5
+	powerStatHash           = "1935470627"
+
+	exoticTierName    = "exotic"
+	legendaryTierName = "legendary"
+	powerStatLabel    = "Power"
+	legacyPowerLabel  = "Light"
 )
 
 // ComputeDomainSimilarCounts groups all active (non-archived) snapshots by their BaseIdentityKey
@@ -128,11 +133,11 @@ func resolveInlineItemTierType(item domain.ItemSnapshot) int32 {
 	tierName := strings.TrimSpace(item.Details.BaseInfo.TierTypeName)
 	displayTypeAndTier := strings.ToLower(strings.TrimSpace(item.Details.BaseInfo.ItemTypeAndTierDisplayName))
 
-	if strings.EqualFold(tierName, "Exotic") || strings.HasPrefix(displayTypeAndTier, "exotic ") {
+	if strings.EqualFold(tierName, exoticTierName) || strings.HasPrefix(displayTypeAndTier, exoticTierName+" ") {
 		return exoticTierType
 	}
-	if strings.EqualFold(tierName, "Legendary") || strings.HasPrefix(displayTypeAndTier, "legendary ") {
-		return legendaryTierTyp
+	if strings.EqualFold(tierName, legendaryTierName) || strings.HasPrefix(displayTypeAndTier, legendaryTierName+" ") {
+		return legendaryTierType
 	}
 	return 0
 }
@@ -326,7 +331,7 @@ func computeStatDiffs(target, candidate *domain.CharacterSnapshot) map[string]in
 			label = strings.TrimSpace(cStat.Name)
 		}
 
-		if strings.EqualFold(label, "Power") || strings.EqualFold(label, "Light") {
+		if strings.EqualFold(label, powerStatLabel) || strings.EqualFold(label, legacyPowerLabel) {
 			continue
 		}
 
@@ -347,18 +352,18 @@ type unlockedSetPerkKey struct {
 	perkHash int64
 }
 
-func unlockedArmorSetPerks(snap *domain.CharacterSnapshot) map[unlockedSetPerkKey]struct{} {
-	if snap == nil || len(snap.ArmorSetBonuses) == 0 {
+func unlockedArmorSetPerks(snap *domain.CharacterSnapshot) *set.Set[unlockedSetPerkKey] {
+	var unlocked *set.Set[unlockedSetPerkKey]
+	if snap == nil {
 		return nil
 	}
-	unlocked := make(map[unlockedSetPerkKey]struct{})
 	for _, bonus := range snap.ArmorSetBonuses {
 		for _, perk := range bonus.ActivePerks {
-			unlocked[unlockedSetPerkKey{setHash: bonus.SetHash, perkHash: perk.Hash}] = struct{}{}
+			if unlocked == nil {
+				unlocked = set.New[unlockedSetPerkKey]()
+			}
+			unlocked.Add(unlockedSetPerkKey{setHash: bonus.SetHash, perkHash: perk.Hash})
 		}
-	}
-	if len(unlocked) == 0 {
-		return nil
 	}
 	return unlocked
 }
@@ -366,11 +371,14 @@ func unlockedArmorSetPerks(snap *domain.CharacterSnapshot) map[unlockedSetPerkKe
 func armorSetBonusesMatch(target, candidate *domain.CharacterSnapshot) bool {
 	tUnlocked := unlockedArmorSetPerks(target)
 	cUnlocked := unlockedArmorSetPerks(candidate)
-	if len(tUnlocked) != len(cUnlocked) {
+	if tUnlocked == nil || cUnlocked == nil {
+		return tUnlocked == cUnlocked
+	}
+	if tUnlocked.Size() != cUnlocked.Size() {
 		return false
 	}
-	for key := range tUnlocked {
-		if _, ok := cUnlocked[key]; !ok {
+	for key := range tUnlocked.All() {
+		if !cUnlocked.Contains(key) {
 			return false
 		}
 	}

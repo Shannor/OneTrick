@@ -29,14 +29,6 @@ import (
 // ensure that we've conformed to the `ServerInterface` with a compile-time check
 var _ api.StrictServerInterface = (*Server)(nil)
 
-type statsService interface {
-	GetAggregatesForSnapshot(context.Context, string, string) ([]domain.Aggregate, error)
-	GetBestPerformingLoadouts(context.Context, string, string, int, int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error)
-	GetFeaturedLoadouts(context.Context, int, string) ([]stats.FeaturedLoadout, error)
-	GetSnapshotsWithMetrics(context.Context, string, string, string, int, string, bool, int, int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error)
-	GetSimilarSnapshots(context.Context, stats.SimilarSnapshotsParams) (domain.CharacterSnapshot, []stats.SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error)
-}
-
 type Server struct {
 	AuthWorkflow               auth.LoginWorkflow
 	UserService                user.Service
@@ -48,7 +40,7 @@ type Server struct {
 	SessionMaintenanceWorkflow coresession.MaintenanceWorkflow
 	SessionTicker              ticker.Runner
 	FireteamService            fireteam.Service
-	StatsService               statsService
+	StatsService               stats.Queries
 	TelemetryService           telemetry.Service
 	ActivityService            activity.Service
 	InternalAPIKey             string
@@ -65,7 +57,7 @@ func NewServer(
 	sessionMaintenanceWorkflow coresession.MaintenanceWorkflow,
 	sessionTicker ticker.Runner,
 	fireteamService fireteam.Service,
-	statsService statsService,
+	statsService stats.Queries,
 	telemetrySvc telemetry.Service,
 	activitySvc activity.Service,
 	internalAPIKey string,
@@ -272,7 +264,7 @@ func (s Server) GetBestPerformingLoadouts(ctx context.Context, request api.GetBe
 }
 
 func (s Server) GetFeaturedLoadouts(ctx context.Context, request api.GetFeaturedLoadoutsRequestObject) (api.GetFeaturedLoadoutsResponseObject, error) {
-	count := 5
+	count := stats.DefaultFeaturedCount
 	if request.Params.Count != nil && *request.Params.Count > 0 {
 		count = *request.Params.Count
 	}
@@ -590,7 +582,7 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 	userID := request.Params.UserID
 	characterID := request.Params.CharacterID
 
-	count := 10
+	count := stats.DefaultSnapshotPageSize
 	if request.Params.Count != nil && *request.Params.Count > 0 {
 		count = *request.Params.Count
 	}
@@ -607,7 +599,7 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 	if request.Params.IncludeStats != nil {
 		includeStats = *request.Params.IncludeStats
 	}
-	sortBy := "created_at"
+	sortBy := stats.SortCreatedAt
 	if request.Params.SortBy != nil {
 		sortBy = string(*request.Params.SortBy)
 	}

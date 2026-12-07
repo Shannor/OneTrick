@@ -1650,3 +1650,22 @@ func TestGetFeaturedLoadoutsHonorsCountDuringClassSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestFeaturedClassUsesSubclassFallback(t *testing.T) {
+	tests := []struct {
+		class    string
+		subclass string
+		want     string
+	}{
+		{subclass: "Arcstrider", want: featuredClassHunter},
+		{subclass: "Sunbreaker", want: featuredClassTitan},
+		{subclass: "Shadebinder", want: featuredClassWarlock},
+		{class: "WARLOCK", subclass: "Prismatic", want: featuredClassWarlock},
+		{subclass: "Prismatic", want: featuredClassOther},
+	}
+	for _, test := range tests {
+		if got := determineClass(test.class, test.subclass); got != test.want {
+			t.Errorf("determineClass(%q, %q) = %q, want %q", test.class, test.subclass, got, test.want)
+		}
+	}
+}

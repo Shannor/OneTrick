@@ -15,6 +15,35 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
+const (
+	DefaultFeaturedCount         = 5
+	featuredAggregateLimit       = 500
+	featuredActivityThreshold    = 5
+	featuredRecentPoolMultiplier = 5
+	featuredRecentUsageCount     = 1
+	featuredRotationDaysPerYear  = 365
+
+	featuredClassTitan   = "Titan"
+	featuredClassHunter  = "Hunter"
+	featuredClassWarlock = "Warlock"
+	featuredClassOther   = "Other"
+
+	featuredDefaultCategory = "PvP"
+	featuredChoiceFormat    = "Featured %s Choice"
+	featuredTopFormat       = "Top %s PvP Loadout of the Day"
+	featuredActiveFormat    = "Most Active %s Community Loadout (>%d Games)"
+)
+
+var featuredClassRules = [...]struct {
+	name           string
+	characterToken string
+	subclassTokens []string
+}{
+	{featuredClassTitan, "titan", []string{"striker", "sunbreaker", "sentinel", "behemoth", "berserker"}},
+	{featuredClassHunter, "hunter", []string{"gunslinger", "nightstalker", "arcstrider", "revenant", "threadrunner"}},
+	{featuredClassWarlock, "warlock", []string{"voidwalker", "dawnblade", "stormcaller", "shadebinder", "broodweaver"}},
+}
+
 type FeaturedLoadout struct {
 	Snapshot       domain.CharacterSnapshot
 	User           domain.User
@@ -30,13 +59,13 @@ type snapStats struct {
 
 func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode string) ([]FeaturedLoadout, error) {
 	if count <= 0 {
-		count = 5
+		count = DefaultFeaturedCount
 	}
 	clog.WithGroupField(ctx, "statsService.getFeaturedLoadouts", "requestedCount", count)
 
 	statsMap := make(map[string]snapStats)
 	if s.aggregates != nil {
-		aggs, err := s.aggregates.ListByGameMode(ctx, normalizeGameMode(gameMode), 500)
+		aggs, err := s.aggregates.ListByGameMode(ctx, normalizeGameMode(gameMode), featuredAggregateLimit)
 		if err != nil {
 			clog.WithGroupField(ctx, "statsService.getFeaturedLoadouts", "warning", "failed fetching aggregates for featured loadouts")
 		} else {
@@ -106,7 +135,7 @@ func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode s
 
 		var primaryIDs, fallbackIDs []string
 		for id, st := range statsMap {
-			if st.GamesCount > 5 {
+			if st.GamesCount > featuredActivityThreshold {
 				primaryIDs = append(primaryIDs, id)
 			} else {
 				fallbackIDs = append(fallbackIDs, id)
@@ -156,15 +185,10 @@ func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode s
 	})
 
 	now := time.Now()
-	daySeed := now.YearDay() + now.Year()*365
+	daySeed := now.YearDay() + now.Year()*featuredRotationDaysPerYear
 
 	// Partition candidates by class for mandatory class representation (Titan, Hunter, Warlock)
-	classBuckets := map[string][]snapCandidate{
-		"Titan":   {},
-		"Hunter":  {},
-		"Warlock": {},
-		"Other":   {},
-	}
+	classBuckets := make(map[string][]snapCandidate, len(featuredClassRules)+1)
 	for _, c := range candidates {
 		classBuckets[c.class] = append(classBuckets[c.class], c)
 	}
@@ -182,10 +206,9 @@ func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode s
 		return rotated
 	}
 
-	classBuckets["Titan"] = rotateBucket(classBuckets["Titan"])
-	classBuckets["Hunter"] = rotateBucket(classBuckets["Hunter"])
-	classBuckets["Warlock"] = rotateBucket(classBuckets["Warlock"])
-	classBuckets["Other"] = rotateBucket(classBuckets["Other"])
+	for class, bucket := range classBuckets {
+		classBuckets[class] = rotateBucket(bucket)
+	}
 
 	var featured []FeaturedLoadout
 	seenSnapIDs := set.New[string]()
@@ -213,22 +236,23 @@ func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode s
 	}
 
 	// Prefer one of each class when the requested count allows it.
-	for _, cls := range []string{"Titan", "Hunter", "Warlock"} {
+	for _, rule := range featuredClassRules {
 		if len(featured) >= count {
 			break
 		}
-		for _, cand := range classBuckets[cls] {
+		for _, cand := range classBuckets[rule.name] {
 			if addCandidate(cand) {
 				break
 			}
 		}
 	}
 
-	// Fill remaining slots up to count (default 5) from all remaining candidates
-	remainingPool := append([]snapCandidate{}, classBuckets["Titan"]...)
-	remainingPool = append(remainingPool, classBuckets["Hunter"]...)
-	remainingPool = append(remainingPool, classBuckets["Warlock"]...)
-	remainingPool = append(remainingPool, classBuckets["Other"]...)
+	// Fill remaining slots from all remaining candidates.
+	remainingPool := make([]snapCandidate, 0, len(candidates))
+	for _, rule := range featuredClassRules {
+		remainingPool = append(remainingPool, classBuckets[rule.name]...)
+	}
+	remainingPool = append(remainingPool, classBuckets[featuredClassOther]...)
 	remainingPool = rotateBucket(remainingPool)
 
 	for _, cand := range remainingPool {
@@ -239,7 +263,7 @@ func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode s
 	}
 
 	if len(featured) < count && s.snapshots != nil {
-		recentSnaps, err := s.snapshots.ListRecent(ctx, count*5)
+		recentSnaps, err := s.snapshots.ListRecent(ctx, count*featuredRecentPoolMultiplier)
 		if err == nil {
 			if len(recentSnaps) > count {
 				offset := daySeed % len(recentSnaps)
@@ -274,7 +298,7 @@ func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode s
 			}
 			loadUsers(fallback)
 			for _, snap := range fallback {
-				featured = append(featured, FeaturedLoadout{Snapshot: snap, UsageCount: 1})
+				featured = append(featured, FeaturedLoadout{Snapshot: snap, UsageCount: featuredRecentUsageCount})
 			}
 		}
 	}
@@ -283,13 +307,13 @@ func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode s
 	for i := range featured {
 		featured[i].User = usersByID[strings.TrimSpace(featured[i].Snapshot.UserID)]
 		subclass := featured[i].Snapshot.Loadout[inventory.SubClassKey].Details.BaseInfo.Name
-		classType := cmp.Or(subclass, "PvP")
+		classType := cmp.Or(subclass, featuredDefaultCategory)
 
-		reason := fmt.Sprintf("Featured %s Choice", classType)
+		reason := fmt.Sprintf(featuredChoiceFormat, classType)
 		if i == 0 {
-			reason = fmt.Sprintf("Top %s PvP Loadout of the Day", classType)
-		} else if featured[i].UsageCount > 5 {
-			reason = fmt.Sprintf("Most Active %s Community Loadout (>5 Games)", classType)
+			reason = fmt.Sprintf(featuredTopFormat, classType)
+		} else if featured[i].UsageCount > featuredActivityThreshold {
+			reason = fmt.Sprintf(featuredActiveFormat, classType, featuredActivityThreshold)
 		}
 		featured[i].FeaturedReason = reason
 	}
@@ -305,14 +329,15 @@ func determineClass(charClass string, subclassName string) string {
 	c := strings.ToLower(charClass)
 	sub := strings.ToLower(subclassName)
 
-	if strings.Contains(c, "titan") || strings.Contains(sub, "striker") || strings.Contains(sub, "sunbreaker") || strings.Contains(sub, "sentinel") || strings.Contains(sub, "behemoth") || strings.Contains(sub, "berserker") {
-		return "Titan"
+	for _, rule := range featuredClassRules {
+		if strings.Contains(c, rule.characterToken) {
+			return rule.name
+		}
+		for _, token := range rule.subclassTokens {
+			if strings.Contains(sub, token) {
+				return rule.name
+			}
+		}
 	}
-	if strings.Contains(c, "hunter") || strings.Contains(sub, "gunslinger") || strings.Contains(sub, "nightstalker") || strings.Contains(sub, "arcstrider") || strings.Contains(sub, "revenant") || strings.Contains(sub, "threadrunner") {
-		return "Hunter"
-	}
-	if strings.Contains(c, "warlock") || strings.Contains(sub, "voidwalker") || strings.Contains(sub, "dawnblade") || strings.Contains(sub, "stormcaller") || strings.Contains(sub, "shadebinder") || strings.Contains(sub, "broodweaver") {
-		return "Warlock"
-	}
-	return "Other"
+	return featuredClassOther
 }
