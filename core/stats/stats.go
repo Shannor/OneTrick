@@ -26,7 +26,7 @@ const (
 )
 
 var (
-	errCharacterIDRequired = errors.New("characterID is required")
+	ErrCharacterIDRequired = errors.New("characterID is required")
 	errStatsStoreMissing   = errors.New("stats store is not configured")
 )
 
@@ -223,7 +223,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 	offset int,
 ) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error) {
 	if characterID == "" {
-		return nil, nil, nil, nil, errCharacterIDRequired
+		return nil, nil, nil, nil, ErrCharacterIDRequired
 	}
 
 	gameModeActive := hasGameModeFilter(gameMode)
@@ -550,7 +550,7 @@ func (s *Service) batchResolveItemTiers(
 
 func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID string, gameMode string, limit int, minimumGames int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error) {
 	if characterID == "" {
-		return nil, nil, nil, errCharacterIDRequired
+		return nil, nil, nil, ErrCharacterIDRequired
 	}
 	if s.store == nil {
 		return nil, nil, nil, errStatsStoreMissing

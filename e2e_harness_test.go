@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	firestoredriven "oneTrick/adapters/driven/firestore"
 	"oneTrick/api"
+	"oneTrick/clients/gcp"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
 	"os"
@@ -15,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"cloud.google.com/go/firestore"
 	"github.com/gin-gonic/gin"
 )
 
@@ -28,13 +28,15 @@ func init() {
 }
 
 type e2eEnv struct {
-	t         *testing.T
-	ctx       context.Context
-	projectID string
-	db        *firestore.Client
-	bungie    *fakeBungieServer
-	server    *httptest.Server
-	client    *api.ClientWithResponses
+	t           *testing.T
+	ctx         context.Context
+	sessions    *firestoredriven.SessionStore
+	snapshots   *firestoredriven.SnapshotStore
+	aggregates  *firestoredriven.AggregateStore
+	setDocument func(collection, id string, data map[string]any) error
+	bungie      *fakeBungieServer
+	server      *httptest.Server
+	client      *api.ClientWithResponses
 }
 
 func newE2EEnv(t *testing.T) *e2eEnv {
@@ -45,9 +47,9 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		t.Skip("FIRESTORE_EMULATOR_HOST not set; skipping E2E test (start emulator and run `make test-e2e`)")
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	projectID := fmt.Sprintf("onetrick-e2e-%d-%d", time.Now().UnixNano(), e2eProjectSeq.Add(1))
-	db, err := firestore.NewClient(ctx, projectID)
+	db, err := gcp.NewFirestoreClient(ctx, projectID, "")
 	if err != nil {
 		t.Fatalf("create emulator firestore client: %v", err)
 	}
@@ -89,13 +91,18 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	})
 
 	return &e2eEnv{
-		t:         t,
-		ctx:       ctx,
-		projectID: projectID,
-		db:        db,
-		bungie:    bungieStub,
-		server:    ts,
-		client:    cli,
+		t:          t,
+		ctx:        ctx,
+		sessions:   firestoredriven.NewSessionStore(db),
+		snapshots:  firestoredriven.NewSnapshotStore(db),
+		aggregates: firestoredriven.NewAggregateStore(db),
+		setDocument: func(collection, id string, data map[string]any) error {
+			_, err := db.Collection(collection).Doc(id).Set(ctx, data)
+			return err
+		},
+		bungie: bungieStub,
+		server: ts,
+		client: cli,
 	}
 }
 
@@ -217,7 +224,7 @@ func (e *e2eEnv) seedUser(u e2eSeedUser) {
 		"characters":   chars,
 	}
 
-	if _, err := e.db.Collection("users").Doc(u.ID).Set(e.ctx, doc); err != nil {
+	if err := e.setDocument("users", u.ID, doc); err != nil {
 		e.t.Fatalf("seed user %s: %v", u.ID, err)
 	}
 }
@@ -234,7 +241,6 @@ func lowercaseASCII(s string) string {
 
 func (e *e2eEnv) seedSnapshot(snap domain.CharacterSnapshot) {
 	e.t.Helper()
-	store := firestoredriven.NewSnapshotStore(e.db)
 	if snap.Hash == "" {
 		h, err := snap.Loadout.Hash()
 		if err != nil {
@@ -242,7 +248,7 @@ func (e *e2eEnv) seedSnapshot(snap domain.CharacterSnapshot) {
 		}
 		snap.Hash = h
 	}
-	if _, err := store.Create(e.ctx, snap); err != nil {
+	if _, err := e.snapshots.Create(e.ctx, snap); err != nil {
 		e.t.Fatalf("seed snapshot %s: %v", snap.ID, err)
 	}
 	hist := domain.HistoryEntry{
@@ -252,24 +258,28 @@ func (e *e2eEnv) seedSnapshot(snap domain.CharacterSnapshot) {
 		Timestamp:   snap.CreatedAt.Add(5 * time.Minute),
 		Meta:        snap.Loadout.HistoryMeta(),
 	}
-	if _, err := store.CreateHistory(e.ctx, hist, snap.UpdatedAt); err != nil {
+	if _, err := e.snapshots.CreateHistory(e.ctx, hist, snap.UpdatedAt); err != nil {
 		e.t.Fatalf("seed snapshot history %s: %v", snap.ID, err)
 	}
 }
 
 func (e *e2eEnv) seedAggregate(agg domain.Aggregate) {
 	e.t.Helper()
-	store := firestoredriven.NewAggregateStore(e.db)
-	if _, err := store.Create(e.ctx, agg); err != nil {
+	if _, err := e.aggregates.Create(e.ctx, agg); err != nil {
 		e.t.Fatalf("seed aggregate %s: %v", agg.ID, err)
 	}
 }
 
-func (e *e2eEnv) seedSession(ses api.Session) {
+func (e *e2eEnv) seedSession(ses domain.Session) string {
 	e.t.Helper()
-	if _, err := e.db.Collection("sessions").Doc(ses.ID).Set(e.ctx, ses); err != nil {
-		e.t.Fatalf("seed session %s: %v", ses.ID, err)
+	result, err := e.sessions.CreateSessionsIfInactive(e.ctx, []domain.Session{ses})
+	if err != nil {
+		e.t.Fatalf("seed session: %v", err)
 	}
+	if len(result) != 1 || !result[0].Created {
+		e.t.Fatalf("expected one newly seeded session, got %+v", result)
+	}
+	return result[0].Session.ID
 }
 
 func buildE2ELoadout(

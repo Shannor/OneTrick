@@ -473,7 +473,7 @@ func (s *service) generateSnapshot(ctx context.Context, userID, membershipID, ch
 
 	memID, err := strconv.ParseInt(membershipID, 10, 64)
 	if err != nil {
-		return domain.CharacterSnapshot{}, fmt.Errorf("invalid membership id: %w", err)
+		return domain.CharacterSnapshot{}, fmt.Errorf("%w: %w", ErrInvalidMembershipID, err)
 	}
 
 	if s.liveLoadout == nil {

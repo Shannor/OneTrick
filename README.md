@@ -10,7 +10,7 @@ The project follows a clean architecture approach with a focus on separation of 
 - **`clients/`**: Contains generated clients for external services, specifically the Bungie Destiny 2 API (`clients/bungie/`).
 - **`services/`**: Contains the business logic of the application. Each service (e.g., `user`, `session`, `snapshot`) has its own directory.
 - **`main.go`**: The entry point of the application.
-- **`impl.go`**: Implementation of the generated server interface.
+- **`impl.go` and `handlers_*.go`** hold the server dependencies and resource-specific HTTP handlers.
 - **`generator/`**: Tools for code generation.
 - **`validator/`**: Validation logic.
 

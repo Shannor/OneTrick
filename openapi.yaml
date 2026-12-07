@@ -62,6 +62,12 @@ paths:
                   failed:
                     type: integer
                     format: int32
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /admin/backfill-aggregate-data:
     post:
       operationId: BackfillAggregateData
@@ -82,6 +88,12 @@ paths:
                   failed:
                     type: integer
                     format: int32
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /admin/backfill-session-summaries:
     post:
       operationId: BackfillSessionSummaries
@@ -226,8 +238,20 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/FireteamMember'
+        '403':
+          description: Destiny 2 fireteam is private
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
         '404':
           description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
           content:
             application/json:
               schema:
@@ -576,6 +600,12 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Session'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /users/{userId}/characters/{characterId}/telemetry:
     get:
       operationId: GetCharacterTelemetry
@@ -683,6 +713,36 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CharacterSnapshot'
+        '400':
+          description: Invalid snapshot request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Destiny 2 profile is private
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '503':
+          description: Destiny 2 API unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
     get:
       operationId: GetSnapshots
       description: Returns a paginated list of snapshots in the system for a user and character, with optional metrics, sorting, and gameMode filtering
@@ -779,6 +839,18 @@ paths:
                     description: Map of snapshot ID to count of active similar loadouts on this character
                     additionalProperties:
                       type: integer
+        '400':
+          description: Invalid snapshot query
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /snapshots/{snapshotId}:
     get:
       operationId: GetSnapshot
@@ -798,6 +870,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CharacterSnapshot'
+        '404':
+          description: Snapshot not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
     put:
       operationId: UpdateSnapshot
       description: Updates a snapshot in the system
@@ -1063,6 +1147,18 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Aggregate'
+        '404':
+          description: Snapshot not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /activities:
     get:
       parameters:
@@ -1326,6 +1422,12 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Session'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /sessions/{sessionId}:
     get:
       parameters:
@@ -1389,6 +1491,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Session'
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
     delete:
       parameters:
         - $ref: '#/components/parameters/X-User-ID'
@@ -1464,6 +1584,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Session'
+        '404':
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /sessions/{sessionId}/aggregates:
     get:
       operationId: GetSessionAggregates
@@ -1676,6 +1808,18 @@ paths:
                     type: object
                     additionalProperties:
                       type: integer
+        '400':
+          description: Invalid loadout query
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /metrics/featured-loadouts:
     get:
       operationId: GetFeaturedLoadouts
@@ -1768,8 +1912,6 @@ components:
         status:
           $ref: '#/components/schemas/InternalError'
     Color:
-      x-oapi-codegen-extra-tags:
-        firestore: color
       type: object
       required:
         - red
@@ -1780,27 +1922,17 @@ components:
         red:
           type: integer
           format: int
-          x-oapi-codegen-extra-tags:
-            firestore: red
         green:
           type: integer
           format: int
-          x-oapi-codegen-extra-tags:
-            firestore: green
         blue:
           type: integer
           format: int
-          x-oapi-codegen-extra-tags:
-            firestore: blue
         alpha:
           type: integer
           format: int
-          x-oapi-codegen-extra-tags:
-            firestore: alpha
     ClassStat:
       type: object
-      x-oapi-codegen-extra-tags:
-        firestore: classStat
       required:
         - name
         - description
@@ -1812,36 +1944,20 @@ components:
       properties:
         name:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: name
         icon:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: icon
         hasIcon:
           type: boolean
-          x-oapi-codegen-extra-tags:
-            firestore: hasIcon
         description:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: description
         statCategory:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: description
         aggregationType:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: description
         value:
           type: integer
           format: int32
-          x-oapi-codegen-extra-tags:
-            firestore: value
     Character:
-      x-oapi-codegen-extra-tags:
-        firestore: character
       type: object
       required:
         - id
@@ -1855,43 +1971,27 @@ components:
       properties:
         id:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: id
         light:
           type: integer
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: light
         emblemURL:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: emblemURL
         emblemBackgroundURL:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: emblemBackgroundURL
         currentTitle:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: currentTitle
         emblemColor:
           $ref: '#/components/schemas/Color'
         race:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: race
         class:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: class
         stats:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/ClassStat'
     SearchUserResult:
       type: object
-      x-oapi-codegen-extra-tags:
-        firestore: searchUserResult
       required:
         - isRecorded
         - displayName
@@ -2017,30 +2117,18 @@ components:
       properties:
         id:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: id
           x-go-name: ID
         username:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: username
     SessionWeaponSummary:
       type: object
-      x-oapi-codegen-extra-tags:
-        firestore: sessionWeaponSummary
       properties:
         name:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: name
         icon:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: icon
         kills:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: kills
     CompanionInstance:
       type: object
       required:
@@ -2051,26 +2139,16 @@ components:
         sessionId:
           type: string
           x-go-name: SessionID
-          x-oapi-codegen-extra-tags:
-            firestore: sessionId
         characterId:
           type: string
           x-go-name: CharacterID
-          x-oapi-codegen-extra-tags:
-            firestore: characterId
         class:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: class,omitempty
         emblemUrl:
           type: string
           x-go-name: EmblemURL
-          x-oapi-codegen-extra-tags:
-            firestore: emblemUrl,omitempty
         sharedMatches:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: sharedMatches
     SessionCompanion:
       type: object
       required:
@@ -2084,94 +2162,56 @@ components:
         userId:
           type: string
           x-go-name: UserID
-          x-oapi-codegen-extra-tags:
-            firestore: userId
         displayName:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: displayName
         sharedMatches:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: sharedMatches
         wins:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: wins
         losses:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: losses
         sessions:
           type: array
           items:
             $ref: '#/components/schemas/CompanionInstance'
-          x-oapi-codegen-extra-tags:
-            firestore: sessions
     SessionSummary:
       type: object
-      x-oapi-codegen-extra-tags:
-        firestore: sessionSummary
       properties:
         totalMatches:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: totalMatches
         wins:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: wins
         losses:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: losses
         winRate:
           type: number
           format: double
-          x-oapi-codegen-extra-tags:
-            firestore: winRate
         kills:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: kills
         deaths:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: deaths
         assists:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: assists
         kdRatio:
           type: number
           format: double
           x-go-name: KDRatio
-          x-oapi-codegen-extra-tags:
-            firestore: kdRatio
         kdaRatio:
           type: number
           format: double
           x-go-name: KDARatio
-          x-oapi-codegen-extra-tags:
-            firestore: kdaRatio
         modesPlayed:
           type: array
           items:
             type: string
-          x-oapi-codegen-extra-tags:
-            firestore: modesPlayed
         topWeapons:
           type: array
           items:
             $ref: '#/components/schemas/SessionWeaponSummary'
-          x-oapi-codegen-extra-tags:
-            firestore: topWeapons
         companions:
           type: array
           items:
             $ref: '#/components/schemas/SessionCompanion'
-          x-oapi-codegen-extra-tags:
-            firestore: companions
     CompRankSnapshot:
       type: object
       required:
@@ -2179,53 +2219,31 @@ components:
       properties:
         points:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: points
         stepIndex:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: stepIndex
         divisionName:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: divisionName
         icon:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: icon
         recordedAt:
           type: string
           format: date-time
-          x-oapi-codegen-extra-tags:
-            firestore: recordedAt
     CompTracking:
-      x-oapi-codegen-extra-tags:
-        firestore: compTracking
       type: object
       required:
         - enabled
       properties:
         enabled:
           type: boolean
-          x-oapi-codegen-extra-tags:
-            firestore: enabled
         start:
           allOf:
             - $ref: '#/components/schemas/CompRankSnapshot'
-          x-oapi-codegen-extra-tags:
-            firestore: start
         end:
           allOf:
             - $ref: '#/components/schemas/CompRankSnapshot'
-          x-oapi-codegen-extra-tags:
-            firestore: end
         pointDelta:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: pointDelta
     Session:
-      x-oapi-codegen-extra-tags:
-        firestore: session
       type: object
       required:
         - id
@@ -2237,48 +2255,30 @@ components:
         id:
           type: string
           x-go-name: ID
-          x-oapi-codegen-extra-tags:
-            firestore: id
         startedAt:
           type: string
           format: date-time
-          x-oapi-codegen-extra-tags:
-            firestore: startedAt
         completedAt:
           type: string
           format: date-time
-          x-oapi-codegen-extra-tags:
-            firestore: completedAt
         userId:
           type: string
           x-go-name: userID
-          x-oapi-codegen-extra-tags:
-            firestore: userId
         characterId:
           type: string
           x-go-name: characterID
-          x-oapi-codegen-extra-tags:
-            firestore: characterId
         name:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: name
         description:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: description
         startedBy:
           type: object
           allOf:
             - $ref: '#/components/schemas/AuditField'
-          x-oapi-codegen-extra-tags:
-            firestore: startedBy
         completedBy:
           type: object
           allOf:
             - $ref: '#/components/schemas/AuditField'
-          x-oapi-codegen-extra-tags:
-            firestore: completedBy
         status:
           type: string
           enum:
@@ -2287,13 +2287,9 @@ components:
           x-enum-varnames:
             - SessionPending
             - SessionComplete
-          x-oapi-codegen-extra-tags:
-            firestore: status
         aggregateIds:
           type: array
           x-go-name: aggregateIDs
-          x-oapi-codegen-extra-tags:
-            firestore: aggregateIds
           description: List of aggregates linked to this session
           items:
             type: string
@@ -2301,22 +2297,14 @@ components:
           type: string
           x-go-name: lastSeenActivityID
           writeOnly: true
-          x-oapi-codegen-extra-tags:
-            firestore: lastSeenActivityId
         lastSeenTimestamp:
           type: string
           format: date-time
           writeOnly: true
-          x-oapi-codegen-extra-tags:
-            firestore: lastSeenTimestamp
         summary:
           $ref: '#/components/schemas/SessionSummary'
-          x-oapi-codegen-extra-tags:
-            firestore: summary
         compTracking:
           $ref: '#/components/schemas/CompTracking'
-          x-oapi-codegen-extra-tags:
-            firestore: compTracking
     FireteamSessionResult:
       type: object
       required:
@@ -2418,8 +2406,6 @@ components:
         - GameModeCompetitive
         - GameModeTrials
         - GameModeIronBanner
-      x-oapi-codegen-extra-tags:
-        firestore: estimatedGameMode,omitempty
     ConfidenceLevel:
       type: string
       enum:
@@ -2434,8 +2420,6 @@ components:
         - LowConfidenceLevel
         - MediumConfidenceLevel
         - HighConfidenceLevel
-      x-oapi-codegen-extra-tags:
-        firestore: confidenceLevel
     TelemetryMatch:
       type: object
       description: Slim per-match telemetry record for a single character
@@ -2513,8 +2497,6 @@ components:
         truncated:
           type: boolean
     BaseItemInfo:
-      x-oapi-codegen-extra-tags:
-        firestore: baseItemInfo
       type: object
       required:
         - name
@@ -2528,59 +2510,35 @@ components:
       properties:
         name:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: name
         icon:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: icon
         itemHash:
           type: integer
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: itemHash
         instanceId:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: instanceId
         bucketHash:
           type: integer
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: bucketHash
         itemTypeAndTierDisplayName:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: itemTypeAndTierDisplayName
         itemTypeDisplayName:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: itemTypeDisplayName
         tierTypeName:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: tierTypeName
         tierType:
           type: integer
           format: int32
-          x-oapi-codegen-extra-tags:
-            firestore: tierType
         styleBasicInfo:
           type: object
           allOf:
             - $ref: '#/components/schemas/BaseItemInfo'
-          x-oapi-codegen-extra-tags:
-            firestore: styleBasicInfo
         damage:
           $ref: '#/components/schemas/DamageInfo'
         equipableItemSetHash:
           type: integer
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: equipableItemSetHash,omitempty
     DamageInfo:
-      x-oapi-codegen-extra-tags:
-        firestore: damageInfo
       type: object
       required:
         - damageType
@@ -2590,21 +2548,13 @@ components:
       properties:
         damageType:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: damageType
         damageIcon:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: damageIcon
         transparentIcon:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: transparentIcon
         color:
           $ref: '#/components/schemas/Color'
     Perk:
-      x-oapi-codegen-extra-tags:
-        firestore: perks
       type: object
       required:
         - name
@@ -2612,26 +2562,16 @@ components:
       properties:
         name:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: name
         description:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: description
         hash:
           type: integer
           description: The hash ID of the perk
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: hash
         iconPath:
           type: string
           description: link to icon
-          x-oapi-codegen-extra-tags:
-            firestore: iconPath
     GunStat:
-      x-oapi-codegen-extra-tags:
-        firestore: gunStat
       type: object
       required:
         - name
@@ -2643,33 +2583,21 @@ components:
           type: integer
           description: The hash ID of the stat.
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: hash
         value:
           type: integer
           description: The value of the stat.
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: value
         name:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: name
         description:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: description
     Stats:
-      x-oapi-codegen-extra-tags:
-        firestore: stats
       type: object
       additionalProperties:
         $ref: '#/components/schemas/GunStat'
       x-dictionary-key:
         type: string
     Socket:
-      x-oapi-codegen-extra-tags:
-        firestore: socket
       type: object
       required:
         - plugHash
@@ -2679,43 +2607,25 @@ components:
         plugHash:
           type: integer
           description: The hash ID of the socket plug.
-          x-oapi-codegen-extra-tags:
-            firestore: plugHash
         isEnabled:
           type: boolean
           description: Whether the socket plug is enabled or not.
-          x-oapi-codegen-extra-tags:
-            firestore: isEnabled
         isVisible:
           type: boolean
           description: Whether the socket plug is visible or not.
-          x-oapi-codegen-extra-tags:
-            firestore: isVisible
         name:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: name
         description:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: description
         icon:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: icon
         itemTypeDisplayName:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: itemTypeDisplayName
         itemTypeTieredDisplayName:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: itemTypeTieredDisplayName
     ItemProperties:
       type: object
       x-go-name: ItemProperties
-      x-oapi-codegen-extra-tags:
-        firestore: itemProperties
       required:
         - perks
         - stats
@@ -2725,8 +2635,6 @@ components:
           type: string
           description: If the item is on a character, this will return the ID of the character that is holding the item.
           nullable: true
-          x-oapi-codegen-extra-tags:
-            firestore: characterId
         baseInfo:
           $ref: '#/components/schemas/BaseItemInfo'
         perks:
@@ -2734,19 +2642,13 @@ components:
           items:
             $ref: '#/components/schemas/Perk'
           description: 'Information specifically about the perks currently active on the item. COMPONENT TYPE: ItemPerks'
-          x-oapi-codegen-extra-tags:
-            firestore: perks
         stats:
           type: object
           allOf:
             - $ref: '#/components/schemas/Stats'
           description: 'Information about the computed stats of the item: power, defense, etc... COMPONENT TYPE: ItemStats'
-          x-oapi-codegen-extra-tags:
-            firestore: stats
         sockets:
           type: array
-          x-oapi-codegen-extra-tags:
-            firestore: sockets
           items:
             $ref: '#/components/schemas/Socket'
           description: 'Information about the sockets of the item: which are currently active, what potential sockets you could have and the stats/abilities/perks you can gain from them. COMPONENT TYPE: ItemSockets'
@@ -2763,25 +2665,17 @@ components:
           x-go-name: instanceID
           type: string
           description: Specific instance id for the item
-          x-oapi-codegen-extra-tags:
-            firestore: instanceId
         name:
           type: string
           description: Name of the particular item
-          x-oapi-codegen-extra-tags:
-            firestore: name
         itemHash:
           type: integer
           description: Id used to find the definition of the item
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: itemHash
         bucketHash:
           type: integer
           description: Hash of which bucket this item can be equipped in
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: bucketHash
         details:
           $ref: '#/components/schemas/ItemProperties'
     Loadout:
@@ -2789,8 +2683,6 @@ components:
       type: object
       additionalProperties:
         $ref: '#/components/schemas/ItemSnapshot'
-      x-oapi-codegen-extra-tags:
-        firestore: loadout
     ArmorSetBonusPerk:
       type: object
       required:
@@ -2800,25 +2692,15 @@ components:
       properties:
         requiredSetCount:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: requiredSetCount
         hash:
           type: integer
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: hash
         name:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: name
         description:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: description,omitempty
         iconPath:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: iconPath,omitempty
     ArmorSetBonus:
       type: object
       required:
@@ -2830,25 +2712,15 @@ components:
         setHash:
           type: integer
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: setHash
         setName:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: setName
         activeCount:
           type: integer
-          x-oapi-codegen-extra-tags:
-            firestore: activeCount
         activePerks:
           type: array
           items:
             $ref: '#/components/schemas/ArmorSetBonusPerk'
-          x-oapi-codegen-extra-tags:
-            firestore: activePerks
     CharacterSnapshot:
-      x-oapi-codegen-extra-tags:
-        firestore: characterSnapshot
       type: object
       required:
         - loadout
@@ -2864,103 +2736,69 @@ components:
           type: string
           x-go-name: ID
           description: Id of the snapshot
-          x-oapi-codegen-extra-tags:
-            firestore: id
         name:
           type: string
           x-go-name: name
           description: Name of the snapshot, will probably be generated by default by the system but can be changed by a user
-          x-oapi-codegen-extra-tags:
-            firestore: name
         description:
           type: string
           description: Description of the snapshot. Will be empty by default and added by the user later.
-          x-oapi-codegen-extra-tags:
-            firestore: description
         userId:
           type: string
           x-go-name: userID
           description: Id of the user it belongs to
-          x-oapi-codegen-extra-tags:
-            firestore: userId
         hash:
           type: string
           description: Hash of all the items to give us a unique key
-          x-oapi-codegen-extra-tags:
-            firestore: hash
         characterId:
           type: string
           x-go-name: characterID
           description: Id of the character being recorded
-          x-oapi-codegen-extra-tags:
-            firestore: characterId
         stats:
           type: object
-          x-oapi-codegen-extra-tags:
-            firestore: stats
           additionalProperties:
             $ref: '#/components/schemas/ClassStat'
         createdAt:
           type: string
           format: date-time
           description: Timestamp for when the snapshot was first created
-          x-oapi-codegen-extra-tags:
-            firestore: createdAt
         updatedAt:
           type: string
           format: date-time
           description: Timestamp for when the snapshot was last updated or when a history entry was made for it.
-          x-oapi-codegen-extra-tags:
-            firestore: updatedAt
         loadout:
           $ref: '#/components/schemas/Loadout'
         mergedIntoId:
           type: string
           x-go-name: MergedIntoID
           description: If this snapshot was soft-merged into another snapshot, stores the target snapshot ID. Excluded from active loadout lists by default.
-          x-oapi-codegen-extra-tags:
-            firestore: mergedIntoId,omitempty
         mergedAt:
           type: string
           format: date-time
           x-go-name: MergedAt
           description: Timestamp for when this snapshot was merged into mergedIntoId
-          x-oapi-codegen-extra-tags:
-            firestore: mergedAt,omitempty
         mergedFromIds:
           type: array
           x-go-name: MergedFromIDs
           description: List of source snapshot IDs that have been merged into this snapshot
           items:
             type: string
-          x-oapi-codegen-extra-tags:
-            firestore: mergedFromIds,omitempty
         armorSetBonuses:
           type: array
           description: Active Destiny 2 Armor 3.0 set bonuses unlocked by equipped armor pieces
           items:
             $ref: '#/components/schemas/ArmorSetBonus'
-          x-oapi-codegen-extra-tags:
-            firestore: armorSetBonuses,omitempty
     StatsValuePair:
       type: object
-      x-oapi-codegen-extra-tags:
-        firestore: statsValuePair
       properties:
         value:
           type: number
           description: Raw value of the statistic
           format: double
-          x-oapi-codegen-extra-tags:
-            firestore: value
         displayValue:
           type: string
           description: Localized formatted version of the value.
-          x-oapi-codegen-extra-tags:
-            firestore: displayValue
     PlayerStats:
-      x-oapi-codegen-extra-tags:
-        firestore: playerStats
       type: object
       description: All Player Stats from a match that we currently care about
       properties:
@@ -2969,65 +2807,47 @@ components:
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: Number of kills done in the match
-          x-oapi-codegen-extra-tags:
-            firestore: kills
         assists:
           type: object
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: Number of assists done in the match
-          x-oapi-codegen-extra-tags:
-            firestore: assists
         deaths:
           type: object
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: Number of deaths done in the match
-          x-oapi-codegen-extra-tags:
-            firestore: deaths
         kd:
           type: object
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: ratio of kill / deaths in the match
-          x-oapi-codegen-extra-tags:
-            firestore: kd
         kda:
           type: object
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: ratio of kills + assists/ deaths in the match
-          x-oapi-codegen-extra-tags:
-            firestore: kda
         standing:
           type: object
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: Win or lose in the match
-          x-oapi-codegen-extra-tags:
-            firestore: standing
         team:
           type: object
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: Id for the team the player was on this match
-          x-oapi-codegen-extra-tags:
-            firestore: team
         fireTeamId:
           type: object
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: ID for the fireteam player was on. If the same as another player then they were together
-          x-oapi-codegen-extra-tags:
-            firestore: fireTeamId
           x-go-name: fireTeamID
         timePlayed:
           type: object
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: Time in seconds the player was in the match
-          x-oapi-codegen-extra-tags:
-            firestore: timePlayed
     SimilarityTier:
       type: string
       description: Similarity tier relative to a target snapshot. 'high' requires matching Kinetic + Energy + Subclass + Exotic Armor; 'base' requires matching Kinetic + Energy + Subclass with differing Exotic Armor.
@@ -3067,8 +2887,6 @@ components:
             type: integer
     ActivityHistory:
       type: object
-      x-oapi-codegen-extra-tags:
-        firestore: activityHistory
       required:
         - referenceId
         - activityHash
@@ -3082,70 +2900,44 @@ components:
       properties:
         location:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: location
         activity:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: activity
         description:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: description
         period:
           type: string
           format: date-time
-          x-oapi-codegen-extra-tags:
-            firestore: period
         referenceId:
           x-go-name: referenceID
           type: integer
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: referenceId
         activityHash:
           type: integer
           format: int64
           description: 'Hash id of the type of activity: Strike, Competitive, QuickPlay, etc. '
-          x-oapi-codegen-extra-tags:
-            firestore: activityHash
         activityIcon:
           type: string
           description: URL to the icon for the type of activity, IB, Crucible, etc.
-          x-oapi-codegen-extra-tags:
-            firestore: activityIcon
         instanceId:
           x-go-name: instanceID
           type: string
           description: Id to get more details about the particular game
-          x-oapi-codegen-extra-tags:
-            firestore: instanceId
         isPrivate:
           type: boolean
-          x-oapi-codegen-extra-tags:
-            firestore: isPrivate
         imageUrl:
           type: string
           x-go-name: imageURL
           description: URL for the image of the destination activity
-          x-oapi-codegen-extra-tags:
-            firestore: imageUrl
         mode:
           type: string
           description: Name
-          x-oapi-codegen-extra-tags:
-            firestore: mode
         estimatedGameMode:
           $ref: '#/components/schemas/GameMode'
-          x-oapi-codegen-extra-tags:
-            firestore: estimatedGameMode,omitempty
     ConfidenceSource:
       type: string
       enum:
         - system
         - user
-      x-oapi-codegen-extra-tags:
-        firestore: confidenceSource
       x-enum-varnames:
         - SystemConfidenceSource
         - UserConfidenceSource
@@ -3160,25 +2952,17 @@ components:
         characterId:
           x-go-name: characterID
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: characterId
         snapshotId:
           x-go-name: snapshotID
           description: ID of the snapshot for the user. Can be updated by the user during a merge
-          x-oapi-codegen-extra-tags:
-            firestore: snapshotId
           type: string
         originalSnapshotId:
           x-go-name: originalSnapshotID
           description: ID of the snapshot that was used to create this link
-          x-oapi-codegen-extra-tags:
-            firestore: originalSnapshotId
           type: string
         sessionId:
           x-go-name: sessionID
           description: Optional ID of a session if this Snapshot link was added by a session check-in. Will be null in the case, where the link is added after the fact
-          x-oapi-codegen-extra-tags:
-            firestore: sessionId
           type: string
         confidenceLevel:
           $ref: '#/components/schemas/ConfidenceLevel'
@@ -3187,33 +2971,21 @@ components:
         createdAt:
           type: string
           format: date-time
-          x-oapi-codegen-extra-tags:
-            firestore: createdAt
         userId:
           x-go-name: UserID
           description: Owner user ID stamped at write time for zero-read participant resolution
-          x-oapi-codegen-extra-tags:
-            firestore: userId,omitempty
           type: string
         displayName:
           description: Owner display name stamped at write time
-          x-oapi-codegen-extra-tags:
-            firestore: displayName,omitempty
           type: string
         characterClass:
           description: Character class name stamped at write time
-          x-oapi-codegen-extra-tags:
-            firestore: characterClass,omitempty
           type: string
         emblemUrl:
           x-go-name: EmblemURL
           description: Character emblem URL stamped at write time
-          x-oapi-codegen-extra-tags:
-            firestore: emblemUrl,omitempty
           type: string
     Display:
-      x-oapi-codegen-extra-tags:
-        firestore: display
       type: object
       required:
         - name
@@ -3223,23 +2995,15 @@ components:
         name:
           type: string
           x-go-name: name
-          x-oapi-codegen-extra-tags:
-            firestore: name
         hasIcon:
           type: boolean
           x-go-name: hasIcon
-          x-oapi-codegen-extra-tags:
-            firestore: hasIcon
         description:
           type: string
           x-go-name: description
-          x-oapi-codegen-extra-tags:
-            firestore: description
         icon:
           type: string
           x-go-name: icon
-          x-oapi-codegen-extra-tags:
-            firestore: icon
     UniqueStatValue:
       type: object
       required:
@@ -3247,74 +3011,52 @@ components:
       properties:
         name:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: name
         basic:
           type: object
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: Basic stat value.
-          x-oapi-codegen-extra-tags:
-            firestore: basic
         pga:
           type: object
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: Per game average for the statistic, if applicable
-          x-oapi-codegen-extra-tags:
-            firestore: pga
         weighted:
           type: object
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: Weighted value of the stat if a weight greater than 1 has been assigned.
-          x-oapi-codegen-extra-tags:
-            firestore: weighted
         activityId:
           type: integer
           description: When a stat represents the best, most, longest, fastest or some other personal best, the actual activity ID where that personal best was established is available on this property.
           format: int64
           nullable: true
           x-go-name: activityID
-          x-oapi-codegen-extra-tags:
-            firestore: activityId
     WeaponInstanceMetrics:
       type: object
-      x-oapi-codegen-extra-tags:
-        firestore: weaponInstanceMetrics
       properties:
         referenceId:
           type: integer
           description: The hash ID of the item definition that describes the weapon.
           format: int64
           x-go-name: referenceID
-          x-oapi-codegen-extra-tags:
-            firestore: referenceId
         display:
           $ref: '#/components/schemas/Display'
         bucketHash:
           type: integer
           format: int64
           description: Equipment slot bucket hash (e.g., Kinetic, Energy, Power) resolved from the Manifest.
-          x-oapi-codegen-extra-tags:
-            firestore: bucketHash,omitempty
         itemTypeDisplayName:
           type: string
           description: Weapon archetype display name (e.g., Hand Cannon, Shotgun) resolved from the Manifest.
-          x-oapi-codegen-extra-tags:
-            firestore: itemTypeDisplayName,omitempty
         properties:
           $ref: '#/components/schemas/ItemProperties'
         stats:
-          x-oapi-codegen-extra-tags:
-            firestore: stats
           type: object
           additionalProperties:
             $ref: '#/components/schemas/UniqueStatValue'
     InstancePerformance:
       type: object
-      x-oapi-codegen-extra-tags:
-        firestore: instancePerformance
       required:
         - playerStats
         - weapons
@@ -3325,12 +3067,8 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/WeaponInstanceMetrics'
-          x-oapi-codegen-extra-tags:
-            firestore: weapons
         extra:
           type: object
-          x-oapi-codegen-extra-tags:
-            firestore: extra
           additionalProperties:
             $ref: '#/components/schemas/UniqueStatValue'
     Aggregate:
@@ -3349,50 +3087,34 @@ components:
         id:
           type: string
           x-go-name: ID
-          x-oapi-codegen-extra-tags:
-            firestore: id
         activityId:
           type: string
           x-go-name: activityID
-          x-oapi-codegen-extra-tags:
-            firestore: activityId
         sessionIds:
           type: array
           items:
             type: string
-          x-oapi-codegen-extra-tags:
-            firestore: sessionIds
         characterIds:
           type: array
           items:
             type: string
-          x-oapi-codegen-extra-tags:
-            firestore: characterIds
         snapshotIds:
           type: array
           items:
             type: string
-          x-oapi-codegen-extra-tags:
-            firestore: snapshotIds
         activityDetails:
           $ref: '#/components/schemas/ActivityHistory'
         snapshotLinks:
           type: object
-          x-oapi-codegen-extra-tags:
-            firestore: snapshotLinks
           additionalProperties:
             $ref: '#/components/schemas/SnapshotLink'
         performance:
           type: object
-          x-oapi-codegen-extra-tags:
-            firestore: performance
           additionalProperties:
             $ref: '#/components/schemas/InstancePerformance'
         createdAt:
           type: string
           format: date-time
-          x-oapi-codegen-extra-tags:
-            firestore: createdAt
     ActivityMode:
       type: string
       enum:
@@ -3415,8 +3137,6 @@ components:
         aggregate:
           $ref: '#/components/schemas/Aggregate'
     Team:
-      x-oapi-codegen-extra-tags:
-        firestore: team
       type: object
       required:
         - id
@@ -3517,17 +3237,11 @@ components:
         id:
           type: string
           x-go-name: ID
-          x-oapi-codegen-extra-tags:
-            firestore: id
         type:
           type: integer
           format: int64
-          x-oapi-codegen-extra-tags:
-            firestore: type
         displayName:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: displayName
     User:
       type: object
       required:
@@ -3542,27 +3256,17 @@ components:
       properties:
         id:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: id
           x-go-name: ID
         memberId:
           type: string
           x-go-name: memberID
-          x-oapi-codegen-extra-tags:
-            firestore: memberId
         primaryMembershipId:
           type: string
           x-go-name: primaryMembershipID
-          x-oapi-codegen-extra-tags:
-            firestore: primaryMembershipId
         uniqueName:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: uniqueName
         displayName:
           type: string
-          x-oapi-codegen-extra-tags:
-            firestore: displayName
         memberships:
           type: array
           items:
@@ -3570,14 +3274,10 @@ components:
         createdAt:
           type: string
           format: date-time
-          x-oapi-codegen-extra-tags:
-            firestore: createdAt
         characterIds:
           type: array
           items:
             type: string
-          x-oapi-codegen-extra-tags:
-            firestore: characterIds
           x-go-name: characterIDs
     SessionParticipant:
       type: object

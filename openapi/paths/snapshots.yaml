@@ -24,6 +24,36 @@ post:
         application/json:
           schema:
             $ref: ../components/schemas/CharacterSnapshot.yaml
+    '400':
+      description: Invalid snapshot request
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: Destiny 2 profile is private
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: User not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '503':
+      description: Destiny 2 API unavailable
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
 get:
   operationId: GetSnapshots
   description: Returns a paginated list of snapshots in the system for a user and character, with optional metrics, sorting, and gameMode filtering
@@ -120,3 +150,15 @@ get:
                 description: Map of snapshot ID to count of active similar loadouts on this character
                 additionalProperties:
                   type: integer
+    '400':
+      description: Invalid snapshot query
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

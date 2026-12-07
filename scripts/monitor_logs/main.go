@@ -55,51 +55,51 @@ type SourceLocation struct {
 
 // SampleCall holds details of an individual anomalous request or background task.
 type SampleCall struct {
-	Timestamp     string                 `json:"timestamp"`
-	InsertID      string                 `json:"insertId"`
-	Severity      string                 `json:"severity"`
-	Status        int                    `json:"status,omitempty"`
-	Method        string                 `json:"method,omitempty"`
-	Path          string                 `json:"path,omitempty"`
-	Latency       string                 `json:"latency,omitempty"`
-	LatencyMs     float64                `json:"latencyMs,omitempty"`
-	ErrorMsg      string                 `json:"errorMsg,omitempty"`
-	StackTrace    string                 `json:"stackTrace,omitempty"`
-	Revision      string                 `json:"revision,omitempty"`
-	CommitSHA     string                 `json:"commitSha,omitempty"`
-	RequestFields map[string]any         `json:"requestFields,omitempty"`
-	ActorFields   map[string]any         `json:"actorFields,omitempty"`
-	ServiceGroups map[string]any         `json:"serviceGroups,omitempty"`
-	ParentFields  map[string]any         `json:"parentFields,omitempty"`
-	Warnings      []string               `json:"warnings,omitempty"`
-	RawExtra      map[string]any         `json:"rawExtra,omitempty"`
+	Timestamp     string         `json:"timestamp"`
+	InsertID      string         `json:"insertId"`
+	Severity      string         `json:"severity"`
+	Status        int            `json:"status,omitempty"`
+	Method        string         `json:"method,omitempty"`
+	Path          string         `json:"path,omitempty"`
+	Latency       string         `json:"latency,omitempty"`
+	LatencyMs     float64        `json:"latencyMs,omitempty"`
+	ErrorMsg      string         `json:"errorMsg,omitempty"`
+	StackTrace    string         `json:"stackTrace,omitempty"`
+	Revision      string         `json:"revision,omitempty"`
+	CommitSHA     string         `json:"commitSha,omitempty"`
+	RequestFields map[string]any `json:"requestFields,omitempty"`
+	ActorFields   map[string]any `json:"actorFields,omitempty"`
+	ServiceGroups map[string]any `json:"serviceGroups,omitempty"`
+	ParentFields  map[string]any `json:"parentFields,omitempty"`
+	Warnings      []string       `json:"warnings,omitempty"`
+	RawExtra      map[string]any `json:"rawExtra,omitempty"`
 }
 
 // IssueGroup aggregates occurrences of the same error or slow operation.
 type IssueGroup struct {
-	Signature       string           `json:"signature"`
-	Category        string           `json:"category"` // "ERROR", "SLOW", or "ERROR+SLOW"
-	Event           string           `json:"event"`
-	OperationID     string           `json:"operationId,omitempty"`
-	JobName         string           `json:"jobName,omitempty"`
-	Method          string           `json:"method,omitempty"`
-	RoutePattern    string           `json:"routePattern,omitempty"`
-	Status          int              `json:"status,omitempty"`
-	ErrorMessage    string           `json:"errorMessage,omitempty"`
-	Count           int              `json:"count"`
-	ErrorCount      int              `json:"errorCount"`
-	SlowCount       int              `json:"slowCount"`
-	FirstSeen       string           `json:"firstSeen"`
-	LastSeen        string           `json:"lastSeen"`
-	MinLatencyMs    float64          `json:"minLatencyMs"`
-	AvgLatencyMs    float64          `json:"avgLatencyMs"`
-	P95LatencyMs    float64          `json:"p95LatencyMs"`
-	MaxLatencyMs    float64          `json:"maxLatencyMs"`
-	HandlerLocation *SourceLocation  `json:"handlerLocation,omitempty"`
+	Signature        string           `json:"signature"`
+	Category         string           `json:"category"` // "ERROR", "SLOW", or "ERROR+SLOW"
+	Event            string           `json:"event"`
+	OperationID      string           `json:"operationId,omitempty"`
+	JobName          string           `json:"jobName,omitempty"`
+	Method           string           `json:"method,omitempty"`
+	RoutePattern     string           `json:"routePattern,omitempty"`
+	Status           int              `json:"status,omitempty"`
+	ErrorMessage     string           `json:"errorMessage,omitempty"`
+	Count            int              `json:"count"`
+	ErrorCount       int              `json:"errorCount"`
+	SlowCount        int              `json:"slowCount"`
+	FirstSeen        string           `json:"firstSeen"`
+	LastSeen         string           `json:"lastSeen"`
+	MinLatencyMs     float64          `json:"minLatencyMs"`
+	AvgLatencyMs     float64          `json:"avgLatencyMs"`
+	P95LatencyMs     float64          `json:"p95LatencyMs"`
+	MaxLatencyMs     float64          `json:"maxLatencyMs"`
+	HandlerLocation  *SourceLocation  `json:"handlerLocation,omitempty"`
 	ServiceLocations []SourceLocation `json:"serviceLocations,omitempty"`
-	Revisions       []string         `json:"revisions,omitempty"`
-	CommitSHAs      []string         `json:"commitShas,omitempty"`
-	Samples         []SampleCall     `json:"samples"`
+	Revisions        []string         `json:"revisions,omitempty"`
+	CommitSHAs       []string         `json:"commitShas,omitempty"`
+	Samples          []SampleCall     `json:"samples"`
 
 	latencies []float64
 }
@@ -294,21 +294,21 @@ func fetchGCPLogs(ctx context.Context, projectID, filter string, limit int) ([]G
 }
 
 var reservedPayloadKeys = map[string]bool{
-	"ip":                           true,
-	"latency":                      true,
-	"duration":                     true,
-	"message":                      true,
-	"method":                       true,
-	"path":                         true,
-	"status":                       true,
-	"user-agent":                   true,
-	"job":                          true,
-	"time":                         true,
-	"severity":                     true,
-	"request":                      true,
-	"actor":                        true,
-	"error":                        true,
-	"parent":                       true,
+	"ip":                            true,
+	"latency":                       true,
+	"duration":                      true,
+	"message":                       true,
+	"method":                        true,
+	"path":                          true,
+	"status":                        true,
+	"user-agent":                    true,
+	"job":                           true,
+	"time":                          true,
+	"severity":                      true,
+	"request":                       true,
+	"actor":                         true,
+	"error":                         true,
+	"parent":                        true,
 	"logging.googleapis.com/labels": true,
 }
 
@@ -646,7 +646,7 @@ func containsLocation(list []SourceLocation, target SourceLocation) bool {
 	return false
 }
 
-// buildSourceIndex scans impl.go and core/adapters/services Go files to map clog events and service groups to files and line numbers.
+// buildSourceIndex maps handlers, background jobs, and service groups to their source locations.
 func buildSourceIndex(repoRoot string) sourceIndex {
 	idx := sourceIndex{
 		handlersByEvent: make(map[string]SourceLocation),
@@ -654,8 +654,13 @@ func buildSourceIndex(repoRoot string) sourceIndex {
 		serviceGroups:   make(map[string]SourceLocation),
 	}
 
-	implPath := filepath.Join(repoRoot, "impl.go")
-	scanFileForSourceIndex(implPath, "impl.go", &idx)
+	rootFiles, _ := os.ReadDir(repoRoot)
+	for _, entry := range rootFiles {
+		name := entry.Name()
+		if !entry.IsDir() && strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+			scanFileForSourceIndex(filepath.Join(repoRoot, name), name, &idx)
+		}
+	}
 
 	for _, dir := range []string{"core", "adapters", "services"} {
 		scanDir := filepath.Join(repoRoot, dir)

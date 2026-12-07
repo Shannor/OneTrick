@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,6 +91,69 @@ type listedPackage struct {
 	DepsErrors []struct {
 		Err string `json:"Err"`
 	} `json:"DepsErrors"`
+}
+
+func TestGeneratedAPIHasNoFirestoreTags(t *testing.T) {
+	const filename = "api/api.gen.go"
+	files := token.NewFileSet()
+	generated, err := parser.ParseFile(files, filename, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ast.Inspect(generated, func(node ast.Node) bool {
+		field, ok := node.(*ast.Field)
+		if !ok || field.Tag == nil {
+			return true
+		}
+		tag, err := strconv.Unquote(field.Tag.Value)
+		if err != nil {
+			t.Fatalf("%s: invalid struct tag: %v", files.Position(field.Tag.Pos()), err)
+		}
+		if _, ok := reflect.StructTag(tag).Lookup("firestore"); ok {
+			t.Errorf("%s: generated API field has a Firestore tag", files.Position(field.Tag.Pos()))
+		}
+		return true
+	})
+}
+
+func TestFirestoreImportsConfinedToAdaptersAndWiring(t *testing.T) {
+	files := token.NewFileSet()
+	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			switch path {
+			case "adapters/driven/firestore", "clients/gcp", "scripts", "vendor":
+				return fs.SkipDir
+			}
+			if path != "." && strings.HasPrefix(entry.Name(), ".") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if path == "main.go" || filepath.Ext(path) != ".go" {
+			return nil
+		}
+		source, err := parser.ParseFile(files, path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, imported := range source.Imports {
+			pkg, err := strconv.Unquote(imported.Path.Value)
+			if err != nil {
+				return err
+			}
+			if matchesPackageOrSubpackage(pkg, "cloud.google.com/go/firestore") {
+				t.Errorf("%s: Firestore import %s belongs in an adapter or composition root", files.Position(imported.Pos()), pkg)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestCoreHexagonalArchitectureBoundaries(t *testing.T) {

@@ -11,5 +11,3 @@ x-enum-varnames:
   - LowConfidenceLevel
   - MediumConfidenceLevel
   - HighConfidenceLevel
-x-oapi-codegen-extra-tags:
-  firestore: confidenceLevel

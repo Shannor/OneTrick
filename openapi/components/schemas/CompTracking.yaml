@@ -1,24 +1,14 @@
-x-oapi-codegen-extra-tags:
-  firestore: compTracking
 type: object
 required:
   - enabled
 properties:
   enabled:
     type: boolean
-    x-oapi-codegen-extra-tags:
-      firestore: enabled
   start:
     allOf:
       - $ref: ./CompRankSnapshot.yaml
-    x-oapi-codegen-extra-tags:
-      firestore: start
   end:
     allOf:
       - $ref: ./CompRankSnapshot.yaml
-    x-oapi-codegen-extra-tags:
-      firestore: end
   pointDelta:
     type: integer
-    x-oapi-codegen-extra-tags:
-      firestore: pointDelta

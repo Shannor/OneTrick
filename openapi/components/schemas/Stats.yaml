@@ -1,5 +1,3 @@
-x-oapi-codegen-extra-tags:
-  firestore: stats
 type: object
 additionalProperties:
   $ref: ./GunStat.yaml

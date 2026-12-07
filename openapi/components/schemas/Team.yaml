@@ -1,5 +1,3 @@
-x-oapi-codegen-extra-tags:
-  firestore: team
 type: object
 required:
   - id

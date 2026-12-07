@@ -1,5 +1,3 @@
-x-oapi-codegen-extra-tags:
-  firestore: gunStat
 type: object
 required:
   - name
@@ -11,19 +9,11 @@ properties:
     type: integer
     description: The hash ID of the stat.
     format: int64
-    x-oapi-codegen-extra-tags:
-      firestore: hash
   value:
     type: integer
     description: The value of the stat.
     format: int64
-    x-oapi-codegen-extra-tags:
-      firestore: value
   name:
     type: string
-    x-oapi-codegen-extra-tags:
-      firestore: name
   description:
     type: string
-    x-oapi-codegen-extra-tags:
-      firestore: description

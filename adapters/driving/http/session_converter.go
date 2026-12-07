@@ -179,6 +179,24 @@ func ToAPIGetSessionError(err error) api.GetSessionResponseObject {
 	}
 }
 
+func ToAPICompleteSessionError(err error) api.CompleteSessionResponseObject {
+	if errors.Is(err, coresession.ErrNotFound) {
+		return api.CompleteSession404JSONResponse{Message: "session not found", Status: api.ErrUnknownError}
+	}
+	return api.CompleteSession500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
+}
+
+func ToAPIUpdateSessionError(err error) api.UpdateSessionResponseObject {
+	switch {
+	case errors.Is(err, coresession.ErrInvalidRequest):
+		return api.UpdateSession400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	case errors.Is(err, coresession.ErrNotFound):
+		return api.UpdateSession404JSONResponse{Message: "session not found", Status: api.ErrUnknownError}
+	default:
+		return api.UpdateSession500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
+	}
+}
+
 func ToAPISessionAggregatesError(err error) api.GetSessionAggregatesResponseObject {
 	if errors.Is(err, coresession.ErrNotFound) {
 		return api.GetSessionAggregates404JSONResponse{
@@ -195,19 +213,40 @@ func ToAPISessionAggregatesError(err error) api.GetSessionAggregatesResponseObje
 func ToAPIDeleteSessionError(err error) api.DeleteSessionResponseObject {
 	switch {
 	case errors.Is(err, coresession.ErrNotFound):
-		return api.DeleteSession404JSONResponse{Message: "session not found"}
+		return api.DeleteSession404JSONResponse{Message: "session not found", Status: api.ErrUnknownError}
 	case errors.Is(err, coresession.ErrUnauthorized):
-		return api.DeleteSession401JSONResponse{Message: "unauthorized"}
+		return api.DeleteSession401JSONResponse{Message: "unauthorized", Status: api.ErrUnknownError}
 	default:
-		return api.DeleteSession500JSONResponse{Message: err.Error()}
+		return api.DeleteSession500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
 	}
 }
 
 func ToAPIFinalizeSessionsCompError(err error) api.FinalizeSessionsCompResponseObject {
-	if errors.Is(err, coresession.ErrInvalidRequest) {
-		return api.FinalizeSessionsComp400JSONResponse{Message: err.Error()}
+	switch {
+	case allFinalizationErrorsMatch(err, coresession.ErrNotFound):
+		return api.FinalizeSessionsComp404JSONResponse{Message: "session not found", Status: api.ErrUnknownError}
+	case allFinalizationErrorsMatch(err, coresession.ErrSessionNotCompleted),
+		allFinalizationErrorsMatch(err, coresession.ErrInvalidRequest):
+		return api.FinalizeSessionsComp400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	default:
+		return api.FinalizeSessionsComp500JSONResponse{
+			Message: "failed to finalize one or more sessions",
+			Status:  api.ErrInternalSystemDown,
+		}
 	}
-	return api.FinalizeSessionsComp500JSONResponse{Message: "failed to finalize one or more sessions"}
+}
+
+// Comp finalization joins failures from each session in the batch.
+func allFinalizationErrorsMatch(err, target error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, cause := range joined.Unwrap() {
+			if !allFinalizationErrorsMatch(cause, target) {
+				return false
+			}
+		}
+		return true
+	}
+	return errors.Is(err, target)
 }
 
 func ToAPIBackfillSessionSummariesResponse(res coresession.BackfillSessionSummariesResult) api.BackfillSessionSummaries200JSONResponse {

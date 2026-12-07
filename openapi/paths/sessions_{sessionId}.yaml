@@ -60,6 +60,24 @@ put:
         application/json:
           schema:
             $ref: ../components/schemas/Session.yaml
+    '400':
+      description: Invalid request body
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: Session not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
 delete:
   parameters:
     - $ref: ../components/parameters/X-User-ID.yaml

@@ -10,8 +10,8 @@ func TestAnalyzeEntriesAndSourceIndex(t *testing.T) {
 	repoRoot := filepath.Join("..", "..")
 	idx := buildSourceIndex(repoRoot)
 
-	if _, ok := idx.handlersByEvent["get-best-performing-loadouts"]; !ok {
-		t.Errorf("Expected GetBestPerformingLoadouts handler in sourceIndex, got none")
+	if got := idx.handlersByEvent["get-best-performing-loadouts"]; got.File != "handlers_stats.go" || got.Line < 1 {
+		t.Errorf("expected GetBestPerformingLoadouts location in handlers_stats.go, got %+v", got)
 	}
 	if _, ok := idx.jobsByName["update-user-characters-bg"]; !ok {
 		t.Errorf("Expected update-user-characters-bg job in sourceIndex, got none")

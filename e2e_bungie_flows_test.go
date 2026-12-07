@@ -12,7 +12,7 @@ import (
 func TestE2E_AuthLoginAndRefreshFlow(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
-	seedE2EManifest(t, env.ctx, env.db)
+	env.seedManifest()
 
 	badLogin, err := env.client.LoginWithResponse(env.ctx, api.LoginJSONRequestBody{
 		Code: "bad-oauth-code",
@@ -57,7 +57,7 @@ func TestE2E_AuthLoginAndRefreshFlow(t *testing.T) {
 func TestE2E_LiveSnapshotAndActivityFlows(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
-	seedE2EManifest(t, env.ctx, env.db)
+	env.seedManifest()
 
 	now := time.Now().UTC()
 	const (
@@ -154,7 +154,7 @@ func TestE2E_LiveSnapshotAndActivityFlows(t *testing.T) {
 func TestE2E_LiveFireteamAndCompSessionTickFlow(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
-	seedE2EManifest(t, env.ctx, env.db)
+	env.seedManifest()
 
 	now := time.Now().UTC()
 	const (

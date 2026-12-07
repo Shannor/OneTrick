@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,10 +8,7 @@ import (
 	"oneTrick/core/inventory"
 	"strings"
 	"sync"
-	"testing"
 	"time"
-
-	"cloud.google.com/go/firestore"
 )
 
 const (
@@ -547,13 +543,13 @@ func standingText(standing float64) string {
 	return "Defeat"
 }
 
-func seedE2EManifest(t *testing.T, ctx context.Context, db *firestore.Client) {
-	t.Helper()
+func (e *e2eEnv) seedManifest() {
+	e.t.Helper()
 
 	mustSet := func(col, docID string, data map[string]any) {
-		t.Helper()
-		if _, err := db.Collection(col).Doc(docID).Set(ctx, data); err != nil {
-			t.Fatalf("seed manifest %s/%s: %v", col, docID, err)
+		e.t.Helper()
+		if err := e.setDocument(col, docID, data); err != nil {
+			e.t.Fatalf("seed manifest %s/%s: %v", col, docID, err)
 		}
 	}
 
