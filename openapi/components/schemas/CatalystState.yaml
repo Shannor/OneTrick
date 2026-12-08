@@ -1,0 +1,9 @@
+type: string
+enum:
+  - none
+  - empty
+  - active
+x-enum-varnames:
+  - CatalystStateNone
+  - CatalystStateEmpty
+  - CatalystStateActive

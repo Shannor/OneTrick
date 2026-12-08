@@ -176,6 +176,9 @@ type ClientInterface interface {
 
 	CompleteSession(ctx context.Context, sessionId string, params *CompleteSessionParams, body CompleteSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetSessionDetail request
+	GetSessionDetail(ctx context.Context, sessionID string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetSnapshots request
 	GetSnapshots(ctx context.Context, params *GetSnapshotsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -595,6 +598,18 @@ func (c *Client) CompleteSessionWithBody(ctx context.Context, sessionId string, 
 
 func (c *Client) CompleteSession(ctx context.Context, sessionId string, params *CompleteSessionParams, body CompleteSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCompleteSessionRequest(c.Server, sessionId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetSessionDetail(ctx context.Context, sessionID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetSessionDetailRequest(c.Server, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -2063,6 +2078,40 @@ func NewCompleteSessionRequestWithBody(server string, sessionId string, params *
 	return req, nil
 }
 
+// NewGetSessionDetailRequest generates requests for GetSessionDetail
+func NewGetSessionDetailRequest(server string, sessionID string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "sessionId", runtime.ParamLocationPath, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/sessions/%s/detail", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetSnapshotsRequest generates requests for GetSnapshots
 func NewGetSnapshotsRequest(server string, params *GetSnapshotsParams) (*http.Request, error) {
 	var err error
@@ -3075,6 +3124,9 @@ type ClientWithResponsesInterface interface {
 
 	CompleteSessionWithResponse(ctx context.Context, sessionId string, params *CompleteSessionParams, body CompleteSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*CompleteSessionClientResponse, error)
 
+	// GetSessionDetailWithResponse request
+	GetSessionDetailWithResponse(ctx context.Context, sessionID string, reqEditors ...RequestEditorFn) (*GetSessionDetailClientResponse, error)
+
 	// GetSnapshotsWithResponse request
 	GetSnapshotsWithResponse(ctx context.Context, params *GetSnapshotsParams, reqEditors ...RequestEditorFn) (*GetSnapshotsClientResponse, error)
 
@@ -3740,6 +3792,31 @@ func (r CompleteSessionClientResponse) StatusCode() int {
 	return 0
 }
 
+type GetSessionDetailClientResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *SessionDetailResponse
+	JSON400      *OneTrickError
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetSessionDetailClientResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetSessionDetailClientResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type GetSnapshotsClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4342,6 +4419,15 @@ func (c *ClientWithResponses) CompleteSessionWithResponse(ctx context.Context, s
 		return nil, err
 	}
 	return ParseCompleteSessionClientResponse(rsp)
+}
+
+// GetSessionDetailWithResponse request returning *GetSessionDetailClientResponse
+func (c *ClientWithResponses) GetSessionDetailWithResponse(ctx context.Context, sessionID string, reqEditors ...RequestEditorFn) (*GetSessionDetailClientResponse, error) {
+	rsp, err := c.GetSessionDetail(ctx, sessionID, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetSessionDetailClientResponse(rsp)
 }
 
 // GetSnapshotsWithResponse request returning *GetSnapshotsClientResponse
@@ -5584,6 +5670,53 @@ func ParseCompleteSessionClientResponse(rsp *http.Response) (*CompleteSessionCli
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetSessionDetailClientResponse parses an HTTP response from a GetSessionDetailWithResponse call
+func ParseGetSessionDetailClientResponse(rsp *http.Response) (*GetSessionDetailClientResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetSessionDetailClientResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SessionDetailResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest OneTrickError

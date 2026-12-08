@@ -183,6 +183,15 @@ func (s Server) DeleteSession(ctx context.Context, request api.DeleteSessionRequ
 	return api.DeleteSession204Response{}, nil
 }
 
+func (s Server) GetSessionDetail(ctx context.Context, request api.GetSessionDetailRequestObject) (api.GetSessionDetailResponseObject, error) {
+	clog.WithGroupField(ctx, "request", "sessionId", request.SessionID)
+	result, err := s.SessionService.GetSessionDetail(ctx, request.SessionID)
+	if err != nil {
+		return httpadapter.ToAPISessionDetailError(err), nil
+	}
+	return httpadapter.ToAPISessionDetailResponse(result), nil
+}
+
 func (s Server) GetSessionAggregates(ctx context.Context, request api.GetSessionAggregatesRequestObject) (api.GetSessionAggregatesResponseObject, error) {
 	clog.WithGroupField(ctx, "request", "sessionId", request.SessionId)
 	result, err := s.SessionService.GetSessionAggregates(ctx, request.SessionId)

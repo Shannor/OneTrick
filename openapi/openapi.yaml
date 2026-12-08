@@ -55,6 +55,8 @@ paths:
     $ref: paths/sessions_{sessionId}_complete.yaml
   /sessions/{sessionId}/aggregates:
     $ref: paths/sessions_{sessionId}_aggregates.yaml
+  /sessions/{sessionId}/detail:
+    $ref: paths/sessions_{sessionId}_detail.yaml
   /internal/sessions/finalize-comp:
     $ref: paths/internal_sessions_finalize-comp.yaml
   /internal/sessions/tick:
