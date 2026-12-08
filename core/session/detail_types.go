@@ -5,14 +5,6 @@ import (
 	"time"
 )
 
-type CatalystState string
-
-const (
-	CatalystStateNone   CatalystState = "none"
-	CatalystStateEmpty  CatalystState = "empty"
-	CatalystStateActive CatalystState = "active"
-)
-
 type SessionSubclass struct {
 	ItemHash int64
 	Name     string
@@ -34,7 +26,7 @@ type SessionLoadoutWeapon struct {
 	TierType            int32
 	TierTypeName        string
 	IsEnhanced          bool
-	CatalystState       CatalystState
+	CatalystState       domain.CatalystState
 	Sockets             []domain.Socket
 }
 
@@ -44,7 +36,7 @@ func (w SessionLoadoutWeapon) preview() SessionWeaponPreview {
 		Name:              w.Name,
 		Icon:              w.Icon,
 		IsEnhanced:        w.IsEnhanced,
-		HasActiveCatalyst: w.CatalystState == CatalystStateActive,
+		HasActiveCatalyst: w.CatalystState == domain.CatalystStateActive,
 	}
 }
 

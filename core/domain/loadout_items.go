@@ -1,0 +1,177 @@
+package domain
+
+import (
+	"cmp"
+	"oneTrick/core/inventory"
+	"oneTrick/ptr"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+type CatalystState string
+
+const (
+	CatalystStateNone   CatalystState = "none"
+	CatalystStateEmpty  CatalystState = "empty"
+	CatalystStateActive CatalystState = "active"
+)
+
+const (
+	ornamentSocketType = "ornament"
+	superSocketType    = "super"
+	exoticTierName     = "exotic"
+	exoticTierType     = 6
+
+	emptyEnhancementSocketHash     = 253922071
+	emptyGearTierUpgradeSocketHash = 780815822
+	emptyCatalystSocketHash        = 1498917124
+	emptyCraftedCatalystSocketHash = 1649663920
+	enhancement1PlugHash           = 2728416798
+	enhancement2PlugHash           = 2728416797
+	enhancement3PlugHash           = 2728416796
+)
+
+var (
+	enhancedType         = regexp.MustCompile(`(?i)\benhanced\b`)
+	enhancementLevelName = regexp.MustCompile(`(?i)^enhancement\s+[1-3]\b`)
+	tierUpgradeName      = regexp.MustCompile(`(?i)^tier\s+[2-5]\s+upgrade\b`)
+	emptyCatalystName    = regexp.MustCompile(`(?i)^empty\s+catalyst\b`)
+	catalystName         = regexp.MustCompile(`(?i)\bcatalyst\b`)
+	exoticRefitName      = regexp.MustCompile(`(?i)\brefit$`)
+	exoticMasterworkName = regexp.MustCompile(`(?i)^(?:upgrade\s+|upgraded\s+|exotic\s+)?masterwork(?:ed)?$`)
+)
+
+func (i ItemSnapshot) DisplayName() string {
+	return cmp.Or(strings.TrimSpace(i.Details.BaseInfo.Name), strings.TrimSpace(i.Name))
+}
+
+func (i ItemSnapshot) EffectiveItemHash() int64 {
+	return cmp.Or(i.ItemHash, i.Details.BaseInfo.ItemHash)
+}
+
+func (i ItemSnapshot) EffectiveBucketHash() int64 {
+	return cmp.Or(i.Details.BaseInfo.BucketHash, ptr.Deref(i.BucketHash))
+}
+
+// IsNonWeapon reports whether the item's recorded bucket identifies armor or a subclass.
+func (i ItemSnapshot) IsNonWeapon() bool {
+	bucket := i.EffectiveBucketHash()
+	return bucket == inventory.SubClass || inventory.IsArmorBucket(bucket)
+}
+
+func (i ItemSnapshot) IsEnhancedWeapon() bool {
+	return !i.IsNonWeapon() && slices.ContainsFunc(i.Details.Sockets, Socket.IsEnhancement)
+}
+
+func (i ItemSnapshot) CatalystState() CatalystState {
+	if i.IsNonWeapon() || !i.Details.BaseInfo.IsExotic() {
+		return CatalystStateNone
+	}
+	state := CatalystStateNone
+	for _, socket := range i.Details.Sockets {
+		switch socket.CatalystState() {
+		case CatalystStateEmpty:
+			state = CatalystStateEmpty
+		case CatalystStateActive:
+			return CatalystStateActive
+		}
+	}
+	return state
+}
+
+func (info BaseItemInfo) IsExotic() bool {
+	return info.TierType == exoticTierType || strings.EqualFold(info.TierTypeName, exoticTierName)
+}
+
+func (info BaseItemInfo) IconPath() string {
+	return cleanAssetPath(info.Icon)
+}
+
+func (props ItemProperties) DisplayIcon() string {
+	base := props.BaseInfo
+	if base.StyleBasicInfo != nil {
+		if icon := base.StyleBasicInfo.IconPath(); icon != "" {
+			return icon
+		}
+	}
+	for _, socket := range props.Sockets {
+		if socket.IsVisibleAndEnabled() && socket.IsOrnamentFor(base) {
+			if icon := socket.IconPath(); icon != "" {
+				return icon
+			}
+		}
+	}
+	return base.IconPath()
+}
+
+func (props ItemProperties) SuperSocket() *Socket {
+	for _, socket := range props.Sockets {
+		if socket.IsVisibleAndEnabled() && socket.IsSuper() {
+			socket.Icon = socket.IconPath()
+			return new(socket)
+		}
+	}
+	return nil
+}
+
+func (socket Socket) IconPath() string {
+	return cleanAssetPath(socket.Icon)
+}
+
+func cleanAssetPath(raw string) string {
+	path := strings.TrimSpace(raw)
+	if path == bungieAssetBaseURL {
+		return ""
+	}
+	return path
+}
+
+func (socket Socket) IsVisibleAndEnabled() bool {
+	return ptr.Deref(socket.IsEnabled) && ptr.Deref(socket.IsVisible)
+}
+
+// IsOrnamentFor also recognizes older ornaments stored under the base item's type.
+func (socket Socket) IsOrnamentFor(base BaseItemInfo) bool {
+	kind := socket.ItemTypeDisplayName
+	return strings.Contains(strings.ToLower(kind), ornamentSocketType) ||
+		(kind != "" && kind == base.ItemTypeDisplayName)
+}
+
+func (socket Socket) IsSuper() bool {
+	return strings.Contains(strings.ToLower(socket.ItemTypeDisplayName), superSocketType)
+}
+
+func (socket Socket) IsEnhancement() bool {
+	if !ptr.Deref(socket.IsEnabled) {
+		return false
+	}
+	switch uint32(socket.PlugHash) {
+	case emptyEnhancementSocketHash, emptyGearTierUpgradeSocketHash:
+		return false
+	case enhancement1PlugHash, enhancement2PlugHash, enhancement3PlugHash:
+		return true
+	}
+	name := strings.TrimSpace(socket.Name)
+	return enhancedType.MatchString(socket.ItemTypeDisplayName) ||
+		enhancedType.MatchString(socket.ItemTypeTieredDisplayName) ||
+		enhancementLevelName.MatchString(name) || tierUpgradeName.MatchString(name)
+}
+
+// CatalystState classifies a socket on an exotic weapon.
+func (socket Socket) CatalystState() CatalystState {
+	if !ptr.Deref(socket.IsEnabled) {
+		return CatalystStateNone
+	}
+	name := strings.TrimSpace(socket.Name)
+	if socket.PlugHash == emptyCatalystSocketHash || socket.PlugHash == emptyCraftedCatalystSocketHash ||
+		emptyCatalystName.MatchString(name) {
+		return CatalystStateEmpty
+	}
+	if catalystName.MatchString(socket.ItemTypeDisplayName) ||
+		catalystName.MatchString(socket.ItemTypeTieredDisplayName) ||
+		catalystName.MatchString(name) || exoticMasterworkName.MatchString(name) || exoticRefitName.MatchString(name) {
+		return CatalystStateActive
+	}
+	return CatalystStateNone
+}
