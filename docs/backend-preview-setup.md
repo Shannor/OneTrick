@@ -113,7 +113,13 @@ Grant `roles/run.invoker` on the preview service to the operators who smoke-test
 2. Inspect the built commit SHA in the build job summary and approve only after reviewing that exact source revision. After approval, a PR deployment checks that the PR is open, still has the label, and still points to the approved commit. The deploy job verifies the rules and indexes, seeds the sandbox with a retry marker, and deploys the digest reported by its image push. The service scales to zero and is capped at two instances.
 3. Use an authenticated operator identity to proxy the private Cloud Run service, call a known read-only backend endpoint, and confirm the latest revision is ready and logs show the expected sandbox database. Do not make the service public for smoke testing.
 
-After Cloud Run passes its access checks, the workflow summary lists the private API URL, service, Firestore database, and commit. For a labeled PR, each successful deployment updates the same PR comment with those details. UI pairing initiated by backend deployments and automatic cleanup are tracked in OT-77.
+After Cloud Run passes its access checks, the workflow summary lists the private API URL, service, Firestore database, and commit. For a labeled PR, each successful deployment updates the same PR comment with those details.
+
+### Request a paired UI preview
+
+Once OneTrickUI's `preview.yml` accepts `pair_backend`, install a dedicated GitHub App on `Shannor/OneTrickUI` with Actions write access. In the backend's `preview-deploy` environment, set the `PREVIEW_UI_APP_ID` variable and the `PREVIEW_UI_APP_PRIVATE_KEY` secret. Add the variable after setting the secret to enable dispatch.
+
+Provision the branch's UI service and runtime account using the UI preview runbook. Grant that runtime account Cloud Run Invoker on the matching backend. After a verified backend deployment, the summary and PR comment link to the requested UI workflow. Approve the UI candidate separately and open the IAP sign-in link from its workflow summary. A UI dispatch failure is reported in the backend summary and leaves the verified backend available.
 
 The service name is `onetrick-<slug>` and its Firestore database is `sbx-<slug>`. The slug uses a bounded normalized branch name plus a stable hash, so long names are limited and similarly named branches do not share resources.
 
