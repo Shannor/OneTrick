@@ -104,6 +104,7 @@ jobs:
       service: ${{ steps.deploy.outputs.service }}
       database: ${{ steps.deploy.outputs.database }}
       sha: ${{ needs.build.outputs.image_tag }}
+      ui_run_url: ${{ steps.ui_dispatch.outputs.run_url }}
     steps:
       - name: Check that the approved PR commit still requests a preview
         if: github.event_name == 'pull_request_target'
@@ -202,6 +203,46 @@ jobs:
             --d2-client-id-secret "$D2_CLIENT_ID_SECRET" \
             --d2-client-secret-secret "$D2_CLIENT_SECRET_SECRET"
 
+      - name: Authenticate to the UI repository
+        if: vars.PREVIEW_UI_APP_ID != ''
+        id: ui_token
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.PREVIEW_UI_APP_ID }}
+          private-key: ${{ secrets.PREVIEW_UI_APP_PRIVATE_KEY }}
+          owner: Shannor
+          repositories: OneTrickUI
+          permission-actions: write
+
+      - name: Request a paired UI preview
+        if: steps.ui_token.outcome == 'success'
+        id: ui_dispatch
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ steps.ui_token.outputs.token }}
+          script: |
+            const { data } = await github.rest.actions.createWorkflowDispatch({
+              owner: 'Shannor',
+              repo: 'OneTrickUI',
+              workflow_id: 'preview.yml',
+              ref: 'main',
+              inputs: { branch: process.env.BRANCH, pair_backend: 'true' },
+              headers: { 'X-GitHub-Api-Version': '2026-03-10' },
+            });
+            const runID = data?.workflow_run_id;
+            const path = Number.isSafeInteger(runID) ? `runs/${runID}` : 'workflows/preview.yml';
+            const url = `https://github.com/Shannor/OneTrickUI/actions/${path}`;
+            core.setOutput('run_url', url);
+            await core.summary.addRaw(`[UI preview deployment requested](${url})\n`).write();
+
+      - name: Report a failed UI preview request
+        if: steps.ui_token.outcome == 'failure' || steps.ui_dispatch.outcome == 'failure'
+        run: |
+          echo "::warning::The backend deployed, but the paired UI workflow could not be requested."
+          echo 'The paired UI workflow could not be requested. See the UI dispatch steps for details.' >> "$GITHUB_STEP_SUMMARY"
+
   comment:
     if: github.event_name == 'pull_request_target'
     needs: deploy
@@ -214,6 +255,7 @@ jobs:
           PREVIEW_URL: ${{ needs.deploy.outputs.url }}
           PREVIEW_SERVICE: ${{ needs.deploy.outputs.service }}
           PREVIEW_DATABASE: ${{ needs.deploy.outputs.database }}
+          UI_RUN_URL: ${{ needs.deploy.outputs.ui_run_url }}
           SHA: ${{ needs.deploy.outputs.sha }}
         with:
           script: |
@@ -225,7 +267,7 @@ jobs:
 
             const marker = '<!-- onetrick-backend-preview -->';
             const issue = { ...context.repo, issue_number: context.issue.number };
-            const body = [
+            const lines = [
               marker,
               '### Backend preview',
               '',
@@ -233,7 +275,11 @@ jobs:
               `- Service: \`${process.env.PREVIEW_SERVICE}\``,
               `- Firestore: \`${process.env.PREVIEW_DATABASE}\``,
               `- Commit: \`${process.env.SHA}\``,
-            ].join('\n');
+            ];
+            if (process.env.UI_RUN_URL) {
+              lines.push(`- [UI preview deployment](${process.env.UI_RUN_URL})`);
+            }
+            const body = lines.join('\n');
             const comments = await github.paginate(github.rest.issues.listComments, issue);
             const existing = comments.find(comment =>
               comment.user.login === 'github-actions[bot]' && comment.body.startsWith(marker)
