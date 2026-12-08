@@ -69,14 +69,14 @@ func TestDatabaseExists(t *testing.T) {
 	}
 }
 
-func TestDeployCreatesNamedDBAndPrivateScaleToZeroService(t *testing.T) {
+func TestDeployUsesPreparedDBAndPrivateScaleToZeroService(t *testing.T) {
 	t.Chdir("../..")
 	config := validTestDeployConfig()
 	names, err := validateDeployConfig(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := &fakeRunner{databaseList: `[{"name":"projects/preview/databases/(default)"},{"name":"projects/preview/databases/shared-manifest"}]`}
+	runner := &fakeRunner{databaseList: `[{"name":"projects/preview/databases/shared-manifest"},{"name":"projects/preview/databases/` + names.databaseID + `"}]`}
 	url, err := deploy(t.Context(), config, names, runner)
 	if err != nil {
 		t.Fatal(err)
@@ -84,24 +84,8 @@ func TestDeployCreatesNamedDBAndPrivateScaleToZeroService(t *testing.T) {
 	if url != "https://onetrick-preview.run.app" {
 		t.Fatalf("deploy() URL = %q", url)
 	}
-	if !runner.hasCall("gcloud", "firestore", "databases", "create") {
-		t.Fatal("expected creation of a new named Firestore database")
-	}
-	if !runner.hasCallWith("--delete-protection") {
-		t.Fatal("expected database deletion protection")
-	}
-	if !runner.hasCall("npx", "--yes", "firebase-tools", "deploy") {
-		t.Fatal("expected named database rules and indexes deployment")
-	}
-	var firebaseConfigFile firebaseConfig
-	if err := json.Unmarshal(runner.firebaseConfig, &firebaseConfigFile); err != nil {
-		t.Fatalf("failed to parse generated Firebase config: %v", err)
-	}
-	if len(firebaseConfigFile.Firestore) != 1 || firebaseConfigFile.Firestore[0].Database != names.databaseID {
-		t.Fatalf("Firebase config does not target only the branch database: %+v", firebaseConfigFile)
-	}
-	if firebaseConfigFile.Firestore[0].Rules != "firestore.rules" || firebaseConfigFile.Firestore[0].Indexes != "firestore.indexes.json" {
-		t.Fatalf("Firebase config has unexpected rules/index paths: %+v", firebaseConfigFile.Firestore[0])
+	if runner.hasCall("gcloud", "firestore", "databases", "create") || runner.hasCall("npx", "--yes", "firebase-tools", "deploy") {
+		t.Fatal("deployment must leave database and rules provisioning to the operator")
 	}
 	if !runner.hasCall("go", "run", "./scripts/sync_db/main.go") {
 		t.Fatal("expected curated database seeding")
@@ -126,44 +110,22 @@ func TestDeployCreatesNamedDBAndPrivateScaleToZeroService(t *testing.T) {
 	if !runner.hasCallArgContaining("FIRESTORE_DATABASE_ID="+names.databaseID) || !runner.hasCallArgContaining("MANIFEST_DATABASE_ID=shared-manifest") {
 		t.Fatal("expected separate sandbox and manifest database IDs")
 	}
-	for _, call := range runner.calls {
-		for _, arg := range call.args {
-			if strings.HasPrefix(arg, "--config=") {
-				if _, err := os.Stat(strings.TrimPrefix(arg, "--config=")); !os.IsNotExist(err) {
-					t.Fatalf("temporary Firebase config was not removed: %v", err)
-				}
-			}
-		}
-	}
 }
 
-func TestDeployReusesExistingNamedDBAndFailsClosedOnCreateFailure(t *testing.T) {
-	t.Chdir("../..")
+func TestDeployRequiresExistingSandboxBeforePublishingImage(t *testing.T) {
 	config := validTestDeployConfig()
 	names, err := validateDeployConfig(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := &fakeRunner{databaseList: `[{"name":"projects/preview/databases/shared-manifest"},{"name":"projects/preview/databases/` + names.databaseID + `"}]`}
-	if _, err := deploy(t.Context(), config, names, runner); err != nil {
-		t.Fatal(err)
-	}
-	if runner.hasCall("gcloud", "firestore", "databases", "create") {
-		t.Fatal("existing named database must not be recreated")
-	}
-	if !runner.hasCall("go", "run", "./scripts/sync_db/main.go") {
-		t.Fatal("existing database must still run the marker-aware seeder for partial-seed retry")
-	}
-
-	failingRunner := &fakeRunner{
+	runner := &fakeRunner{
 		databaseList: `[{"name":"projects/preview/databases/shared-manifest"}]`,
-		failCommand:  "gcloud firestore databases create",
 	}
-	if _, err := deploy(t.Context(), config, names, failingRunner); err == nil {
-		t.Fatal("deploy() unexpectedly succeeded after database creation failed")
+	if _, err := deploy(t.Context(), config, names, runner); err == nil || !strings.Contains(err.Error(), "must be provisioned") {
+		t.Fatalf("deploy() error = %v, want missing sandbox error", err)
 	}
-	if failingRunner.hasCall("gcloud", "run", "deploy") {
-		t.Fatal("service deployment continued after database creation failed")
+	if runner.hasCall("docker", "push") || runner.hasCall("gcloud", "run", "deploy") {
+		t.Fatal("deployment continued without a prepared sandbox")
 	}
 }
 
@@ -229,7 +191,6 @@ type fakeRunner struct {
 	calls            []fakeCall
 	databaseList     string
 	failCommand      string
-	firebaseConfig   []byte
 	dockerPushOutput string
 	cloudRunService  string
 	cloudRunPolicy   string
@@ -275,18 +236,6 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 		}
 		_, tag, _ := strings.Cut(args[1], ":")
 		return fmt.Appendf(nil, "%s: digest: %s size: 123\n", tag, testImageDigest), nil
-	}
-	if name == "npx" && slices.Contains(args, "deploy") {
-		for _, arg := range args {
-			if strings.HasPrefix(arg, "--config=") {
-				configPath := strings.TrimPrefix(arg, "--config=")
-				config, err := os.ReadFile(configPath)
-				if err != nil {
-					return nil, err
-				}
-				r.firebaseConfig = config
-			}
-		}
 	}
 	return nil, nil
 }
@@ -395,7 +344,7 @@ func TestDeployDoesNotPublishURLWhenAccessChecksFail(t *testing.T) {
 				t.Fatal(err)
 			}
 			runner := &fakeRunner{
-				databaseList:    `[{"name":"projects/preview/databases/shared-manifest"}]`,
+				databaseList:    `[{"name":"projects/preview/databases/shared-manifest"},{"name":"projects/preview/databases/` + names.databaseID + `"}]`,
 				cloudRunService: test.service,
 				cloudRunPolicy:  test.policy,
 			}
@@ -413,7 +362,7 @@ func TestDeployStopsBeforePublishingIfRuntimeAccountIsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &fakeRunner{
-		databaseList: `[{"name":"projects/preview/databases/shared-manifest"}]`,
+		databaseList: `[{"name":"projects/preview/databases/shared-manifest"},{"name":"projects/preview/databases/` + names.databaseID + `"}]`,
 		failCommand:  "gcloud iam service-accounts describe",
 	}
 	if url, err := deploy(t.Context(), config, names, runner); url != "" || err == nil || !strings.Contains(err.Error(), names.runtimeAccountID) {
@@ -491,7 +440,7 @@ func TestDeployStopsBeforeCloudRunWhenIndexBuildFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &fakeRunner{
-		databaseList: `[{"name":"projects/preview/databases/shared-manifest"}]`,
+		databaseList: `[{"name":"projects/preview/databases/shared-manifest"},{"name":"projects/preview/databases/` + names.databaseID + `"}]`,
 		indexLists:   []string{strings.Replace(string(indexes), "READY", "NEEDS_REPAIR", 1)},
 	}
 	if url, err := deploy(t.Context(), config, names, runner); url != "" || err == nil || !strings.Contains(err.Error(), "needs repair") {

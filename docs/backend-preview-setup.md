@@ -41,7 +41,32 @@ gcloud artifacts repositories create "$PREVIEW_ARTIFACT_REPOSITORY" \
 
 ## IAM boundaries
 
-Use a custom deploy role and narrowly scoped predefined roles. The workflow identity needs to push to the preview Artifact Registry repository, create and describe preview services and named databases, list composite indexes, deploy Firestore rules and indexes, and read and update each preview service's IAM policy. It needs read-only access to the exact curated seed database and write access to branch sandbox databases for the seeder. Where the required API permissions cannot be scoped to preview resources, use a dedicated preview project. The workflow never provisions runtime accounts or grants project IAM roles.
+Use a custom deploy role and narrowly scoped predefined roles. Grant the workflow writer access to its preview Artifact Registry repository, read-only access to the curated seed database, and read/write access to its branch sandbox. It needs project metadata reads for discovery, Firebase Rules release and ruleset reads for verification, sandbox index reads, and update and IAM access on the exact pre-created Cloud Run service. Provision preview services, databases, rules, and indexes as an operator so the workflow can use scoped access in a shared project.
+
+### Prepare the named sandbox
+
+From a trusted checkout of `main`, create the branch's dedicated database and publish the checked-in rules and indexes. Use the same full branch name that you will pass to the workflow. Run the create command only when provisioning a new sandbox.
+
+```bash
+slug="$(go run ./scripts/preview name --branch "$BRANCH")"
+sandbox_db="sbx-$slug"
+gcloud firestore databases create --project="$PREVIEW_PROJECT_ID" \
+  --database="$sandbox_db" --location="$PREVIEW_REGION" \
+  --type=firestore-native --delete-protection
+
+config_dir="$(mktemp -d)"
+cp firestore.rules firestore.indexes.json "$config_dir/"
+jq -n --arg db "$sandbox_db" \
+  '{firestore: [{database: $db, rules: "firestore.rules", indexes: "firestore.indexes.json"}]}' \
+  > "$config_dir/firebase.json"
+(
+  cd "$config_dir"
+  npx --yes firebase-tools deploy --only firestore \
+    --project "$PREVIEW_PROJECT_ID" --non-interactive --config firebase.json
+)
+```
+
+Confirm the release name ends in `/releases/cloud.firestore/$sandbox_db`. Repeat the Firebase deploy whenever the checked-in rules or indexes change.
 
 ### Provision each branch's runtime account
 
@@ -85,7 +110,7 @@ Grant `roles/run.invoker` on the preview service to the operators who smoke-test
 ## Run and verify
 
 1. From the Actions tab, select **Backend preview**, choose `main` as the workflow ref, and provide an existing backend branch as the `branch` input.
-2. Inspect the built commit SHA in the build job summary and approve only after reviewing that exact source revision. The approved job deploys the digest reported by its own image push. It applies Firestore rules and indexes to the named sandbox, seeds app collections with a retry marker, and waits up to 15 minutes for all configured composite indexes to reach `READY`. The job publishes the URL only after Cloud Run passes the access checks. The service scales to zero and is capped at two instances.
+2. Inspect the built commit SHA in the build job summary and approve only after reviewing that exact source revision. The approved job deploys the digest reported by its own image push. It verifies the published rules against the checked-in rules, waits up to 15 minutes for all configured composite indexes to reach `READY`, and seeds app collections with a retry marker. The job publishes the URL only after Cloud Run passes the access checks. The service scales to zero and is capped at two instances.
 3. Use an authenticated operator identity to proxy the private Cloud Run service, call a known read-only backend endpoint, and confirm the latest revision is ready and logs show the expected sandbox database. Do not make the service public for smoke testing.
 
 The service name is `onetrick-<slug>` and its Firestore database is `sbx-<slug>`. The slug uses a bounded normalized branch name plus a stable hash, so long names are limited and similarly named branches do not share resources.
@@ -102,4 +127,4 @@ To remove one preview, derive its exact service/database names from the deploy j
 4. Remove the exact sandbox and manifest grants, the secret grants, and the branch runtime service account.
 5. Remove the branch image only after confirming that no other preview uses its digest.
 
-The Cloud Firestore database deletion protection is enabled when the workflow creates a sandbox. Keep that protection until the explicit cleanup step.
+The sandbox provisioning command enables Firestore database deletion protection. Keep that protection until the explicit cleanup step.
