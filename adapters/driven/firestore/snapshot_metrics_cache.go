@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"oneTrick/adapters/driven/firestore/snapshotmetrics"
 	"oneTrick/core/stats"
-	"time"
 
 	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
@@ -18,7 +18,6 @@ import (
 )
 
 const (
-	SnapshotMetricsCollection = "characterSnapshotMetrics"
 	// A shared match can update two leaves per character. Keep each leaf small
 	// so an aggregate transaction has room for all participants and any splits.
 	maxSnapshotMetricsBytes = 64 * 1024
@@ -52,36 +51,7 @@ func snapshotMetricsRef(db *firestore.Client, characterID string) *firestore.Doc
 
 func snapshotMetricsRefForEpoch(db *firestore.Client, characterID, epoch string) *firestore.DocumentRef {
 	key := sha256.Sum256([]byte(cmp.Or(epoch, "v1") + "\x00" + characterID))
-	return db.Collection(SnapshotMetricsCollection).Doc(hex.EncodeToString(key[:]))
-}
-
-func snapshotMetricsSyncRef(db *firestore.Client) *firestore.DocumentRef {
-	return db.Collection(SnapshotMetricsCollection).Doc("_sync")
-}
-
-// SetSnapshotMetricsSyncing fences derived totals while an import replaces
-// aggregate documents outside the aggregate store.
-func SetSnapshotMetricsSyncing(ctx context.Context, db *firestore.Client, syncing bool) error {
-	_, err := snapshotMetricsSyncRef(db).Set(ctx, map[string]any{
-		"syncing": syncing, "changedAt": firestore.ServerTimestamp,
-	})
-	return err
-}
-
-func snapshotMetricsSyncEpoch(doc *firestore.DocumentSnapshot, err error) (string, bool, error) {
-	if status.Code(err) == codes.NotFound {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("read snapshot metrics sync state: %w", err)
-	}
-	var state struct {
-		Syncing bool `firestore:"syncing"`
-	}
-	if err := doc.DataTo(&state); err != nil {
-		return "", false, fmt.Errorf("decode snapshot metrics sync state: %w", err)
-	}
-	return doc.UpdateTime.UTC().Format(time.RFC3339Nano), state.Syncing, nil
+	return db.Collection(snapshotmetrics.Collection).Doc(hex.EncodeToString(key[:]))
 }
 
 func snapshotMetricsEpoch(epoch, syncEpoch string) string {
@@ -134,7 +104,7 @@ func (f *StatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, ga
 	syncing := f.snapshotMetrics.DisableReads
 	if !syncing {
 		var err error
-		syncEpoch, syncing, err = snapshotMetricsSyncEpoch(snapshotMetricsSyncRef(f.db).Get(ctx))
+		syncEpoch, syncing, err = snapshotmetrics.SyncEpoch(snapshotmetrics.SyncRef(f.db).Get(ctx))
 		if err != nil {
 			return nil, err
 		}

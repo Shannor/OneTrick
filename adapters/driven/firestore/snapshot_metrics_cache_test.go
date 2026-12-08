@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"oneTrick/adapters/driven/firestore/snapshotmetrics"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
 	"oneTrick/core/stats"
@@ -36,10 +37,10 @@ func TestFirestoreEmulatorSnapshotMetricsAfterSync(t *testing.T) {
 	root := snapshotMetricsRef(db, characterID)
 	t.Cleanup(func() {
 		cleanup := context.Background()
-		if epoch, _, err := snapshotMetricsSyncEpoch(snapshotMetricsSyncRef(db).Get(cleanup)); err == nil {
+		if epoch, _, err := snapshotmetrics.SyncEpoch(snapshotmetrics.SyncRef(db).Get(cleanup)); err == nil {
 			_, _ = snapshotMetricsRefForEpoch(db, characterID, snapshotMetricsEpoch("", epoch)).Delete(cleanup)
 		}
-		_, _ = snapshotMetricsSyncRef(db).Delete(cleanup)
+		_, _ = snapshotmetrics.SyncRef(db).Delete(cleanup)
 		_, _ = root.Delete(cleanup)
 		_, _ = ref.Delete(cleanup)
 	})
@@ -47,7 +48,7 @@ func TestFirestoreEmulatorSnapshotMetricsAfterSync(t *testing.T) {
 	if _, err := root.Set(ctx, snapshotMetricsDoc{Generation: "missing"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetSnapshotMetricsSyncing(ctx, db, true); err != nil {
+	if err := snapshotmetrics.SetSyncing(ctx, db, true); err != nil {
 		t.Fatal(err)
 	}
 	agg := domain.Aggregate{
@@ -71,7 +72,7 @@ func TestFirestoreEmulatorSnapshotMetricsAfterSync(t *testing.T) {
 	if _, err := writer.Create(ctx, agg); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetSnapshotMetricsSyncing(ctx, db, false); err != nil {
+	if err := snapshotmetrics.SetSyncing(ctx, db, false); err != nil {
 		t.Fatal(err)
 	}
 	assertSnapshot("during-sync")

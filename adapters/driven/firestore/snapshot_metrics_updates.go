@@ -3,6 +3,7 @@ package firestore
 import (
 	"fmt"
 	"maps"
+	"oneTrick/adapters/driven/firestore/snapshotmetrics"
 	"oneTrick/core/stats"
 	"oneTrick/ptr"
 	"oneTrick/utils"
@@ -100,7 +101,7 @@ func (s *AggregateStore) writeSnapshotMetricDeltas(tx *firestore.Transaction, be
 	if len(changed) == 0 {
 		return nil
 	}
-	syncEpoch, syncing, err := snapshotMetricsSyncEpoch(tx.Get(snapshotMetricsSyncRef(s.db)))
+	syncEpoch, syncing, err := snapshotmetrics.SyncEpoch(tx.Get(snapshotmetrics.SyncRef(s.db)))
 	if err != nil || syncing {
 		return err
 	}

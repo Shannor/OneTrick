@@ -6,7 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	firestoredriven "oneTrick/adapters/driven/firestore"
+	"oneTrick/adapters/driven/firestore/snapshotmetrics"
 	"oneTrick/utils"
 	"os"
 	"slices"
@@ -310,11 +310,11 @@ func main() {
 		targetCollections = filtered
 	}
 	targetCollections = slices.DeleteFunc(targetCollections, func(name string) bool {
-		return name == firestoredriven.SnapshotMetricsCollection
+		return name == snapshotmetrics.Collection
 	})
 	syncsAggregates := slices.Contains(targetCollections, "aggregates")
 	if syncsAggregates {
-		if err := firestoredriven.SetSnapshotMetricsSyncing(ctx, dstClient, true); err != nil {
+		if err := snapshotmetrics.SetSyncing(ctx, dstClient, true); err != nil {
 			log.Fatalf("Failed to suspend destination snapshot rollups: %v", err)
 		}
 	}
@@ -389,7 +389,7 @@ func main() {
 	// Even a partial sync can change aggregates, so rotate the destination
 	// epoch after all writes finish and before reporting copy failures.
 	if syncsAggregates {
-		if err := firestoredriven.SetSnapshotMetricsSyncing(ctx, dstClient, false); err != nil {
+		if err := snapshotmetrics.SetSyncing(ctx, dstClient, false); err != nil {
 			log.Fatalf("Failed to invalidate destination snapshot rollups: %v", err)
 		}
 	}

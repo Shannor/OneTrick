@@ -24,7 +24,6 @@ import (
 	"oneTrick/logger"
 	"oneTrick/validator"
 	"os"
-	"strings"
 
 	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
@@ -47,7 +46,7 @@ type appConfig struct {
 	disableBungieRetry bool
 	internalAPIKey     string
 	openAPIFilePath    string
-	snapshotMetrics    firestoredriven.SnapshotMetricsConfig
+	snapshotMetrics    envvars.SnapshotMetrics
 }
 
 func buildRouter(cfg appConfig) (*gin.Engine, error) {
@@ -94,7 +93,10 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	activityHistoryGateway := bungiedriven.NewActivityHistoryGateway(bungieClient, manifestCache)
 
 	userStore := firestoredriven.NewUserStore(appDB)
-	aggregateStore, statsStore := firestoredriven.NewSnapshotMetricsStores(appDB, cfg.snapshotMetrics)
+	aggregateStore, statsStore := firestoredriven.NewSnapshotMetricsStores(appDB, firestoredriven.SnapshotMetricsConfig{
+		Epoch:        cfg.snapshotMetrics.Epoch,
+		DisableReads: cfg.snapshotMetrics.DisableReads,
+	})
 	snapshotStore := firestoredriven.NewSnapshotStore(appDB)
 	sessionStore := firestoredriven.NewSessionStore(appDB)
 	userService := user.NewService(userStore, characterGateway, userSearchGateway)
@@ -252,10 +254,6 @@ func main() {
 		defer manifestDB.Close()
 	}
 
-	// Cloud Run can serve old and new revisions concurrently. Keep reads on
-	// match history until every active writer can maintain this rollup epoch.
-	productionDeployment := envvars.IsProd(env) || os.Getenv("K_SERVICE") != ""
-	rollupReads := os.Getenv("SNAPSHOT_METRICS_READS")
 	r, err := buildRouter(appConfig{
 		appDB:              appDB,
 		manifestDB:         manifestDB,
@@ -263,10 +261,7 @@ func main() {
 		bungieClientID:     env.D2ClientID,
 		bungieClientSecret: env.D2ClientSecret,
 		internalAPIKey:     env.InternalAPIKey,
-		snapshotMetrics: firestoredriven.SnapshotMetricsConfig{
-			Epoch:        strings.TrimSpace(os.Getenv("SNAPSHOT_METRICS_EPOCH")),
-			DisableReads: rollupReads != "true" && (productionDeployment || rollupReads != ""),
-		},
+		snapshotMetrics:    env.SnapshotMetrics,
 	})
 	if err != nil {
 		slog.Error("failed to initialize HTTP router", "error", err)
