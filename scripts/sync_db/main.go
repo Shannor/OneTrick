@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"oneTrick/adapters/driven/firestore/snapshotmetrics"
 	"oneTrick/utils"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -299,13 +301,13 @@ func main() {
 
 	if *skipManifestFlag {
 		fmt.Println("Skipping d2* manifest collections (-skip-manifest enabled)...")
-		filtered := make([]string, 0, len(targetCollections))
-		for _, c := range targetCollections {
-			if !strings.HasPrefix(c, "d2") {
-				filtered = append(filtered, c)
-			}
+	}
+	targetCollections = selectSyncCollections(targetCollections, *skipManifestFlag)
+	syncsAggregates := slices.Contains(targetCollections, "aggregates")
+	if syncsAggregates {
+		if err := snapshotmetrics.SetSyncing(ctx, dstClient, true); err != nil {
+			log.Fatalf("Failed to suspend destination snapshot rollups: %v", err)
 		}
-		targetCollections = filtered
 	}
 
 	start := time.Now()
@@ -375,6 +377,14 @@ func main() {
 	close(jobChan)
 	resultWg.Wait()
 
+	// Even a partial sync can change aggregates, so rotate the destination
+	// epoch after all writes finish and before reporting copy failures.
+	if syncsAggregates {
+		if err := snapshotmetrics.SetSyncing(ctx, dstClient, false); err != nil {
+			log.Fatalf("Failed to invalidate destination snapshot rollups: %v", err)
+		}
+	}
+
 	readsFailed := atomic.LoadInt64(&readErrors)
 	writesFailed := atomic.LoadInt64(&failedDocs)
 	succeeded := atomic.LoadInt64(&succeededDocs)
@@ -388,6 +398,17 @@ func main() {
 	}
 
 	fmt.Printf("\nDone! Copied %d total document(s) to %s in %s.\n", succeeded, cfg.targetDescription(), time.Since(start).Round(time.Millisecond))
+}
+
+func selectSyncCollections(candidates []string, skipManifest bool) []string {
+	collections := make([]string, 0, len(candidates))
+	for _, name := range candidates {
+		if name == snapshotmetrics.Collection || (skipManifest && strings.HasPrefix(name, "d2")) {
+			continue
+		}
+		collections = append(collections, name)
+	}
+	return collections
 }
 
 func newSeedMarker(client *firestore.Client, path, sourceProject, sourceDB, version string) (*seedMarker, error) {

@@ -26,7 +26,8 @@ import (
 const aggregateInBatchLimit = 30
 
 type AggregateStore struct {
-	db *firestore.Client
+	db                   *firestore.Client
+	snapshotMetricsEpoch string
 }
 
 var (
@@ -328,7 +329,20 @@ func (s *AggregateStore) Create(ctx context.Context, agg domain.Aggregate) (doma
 		ref = col.NewDoc()
 		agg.ID = ref.ID
 	}
-	if _, err := ref.Set(ctx, toAggregateDoc(agg)); err != nil {
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		doc, err := tx.Get(ref)
+		if err != nil && status.Code(err) != codes.NotFound {
+			return err
+		}
+		raw := toAggregateDoc(agg)
+		if err := s.changeSnapshotMetrics(tx, doc, func(p *projectedStatsAggregateDoc) {
+			*p = projectAggregateMetrics(raw)
+		}); err != nil {
+			return err
+		}
+		return tx.Set(ref, raw)
+	})
+	if err != nil {
 		return domain.Aggregate{}, err
 	}
 	return agg, nil
@@ -346,12 +360,14 @@ func (s *AggregateStore) MergeSessionActivity(
 	if s.db == nil || aggregateID == "" {
 		return nil
 	}
+	linkDoc := toSnapshotLinkDoc(link)
+	perfDoc := toInstancePerformanceDoc(perf)
 	updates := map[string]any{
 		"snapshotLinks": map[string]any{
-			characterID: toSnapshotLinkDoc(link),
+			characterID: linkDoc,
 		},
 		"performance": map[string]any{
-			characterID: toInstancePerformanceDoc(perf),
+			characterID: perfDoc,
 		},
 	}
 	if len(sessionIDs) > 0 {
@@ -368,8 +384,30 @@ func (s *AggregateStore) MergeSessionActivity(
 			"estimatedGameMode": estimatedGameMode,
 		}
 	}
-	_, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Set(ctx, updates, firestore.MergeAll)
-	return err
+	ref := s.db.Collection(aggregatesCollection).Doc(aggregateID)
+	return s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		doc, err := tx.Get(ref)
+		if err != nil && status.Code(err) != codes.NotFound {
+			return err
+		}
+		if err := s.changeSnapshotMetrics(tx, doc, func(p *projectedStatsAggregateDoc) {
+			p.CharacterIDs = utils.UnionNonZero(p.CharacterIDs, characterIDs)
+			if estimatedGameMode != "" {
+				p.Activity.EstimatedGameMode = estimatedGameMode
+			}
+			if p.SnapshotLinks == nil {
+				p.SnapshotLinks = make(map[string]projectedStatsLinkDoc)
+			}
+			p.SnapshotLinks[characterID] = projectedStatsLinkDoc{SnapshotID: ptr.Deref(linkDoc.SnapshotID)}
+			if p.Performance == nil {
+				p.Performance = make(map[string]projectedStatsPerfDoc)
+			}
+			p.Performance[characterID] = projectMetricsPerformance(perfDoc.PlayerStats)
+		}); err != nil {
+			return err
+		}
+		return tx.Set(ref, updates, firestore.MergeAll)
+	})
 }
 
 func (s *AggregateStore) RebindSnapshotLink(
@@ -414,6 +452,11 @@ func (s *AggregateStore) RebindSnapshotLink(
 				FieldPath: firestore.FieldPath{"snapshotLinks", characterID},
 				Value:     toSnapshotLinkDoc(plan.UpdatedLink),
 			},
+		}
+		if err := s.changeSnapshotMetrics(tx, doc, func(p *projectedStatsAggregateDoc) {
+			p.SnapshotLinks[characterID] = projectedStatsLinkDoc{SnapshotID: plan.UpdatedLink.SnapshotID}
+		}); err != nil {
+			return err
 		}
 		if err := tx.Update(docRef, updates); err != nil {
 			return err
@@ -464,7 +507,7 @@ func (s *AggregateStore) DetachSnapshot(
 		return nil
 	}
 	updates := buildDetachSnapshotUpdates(snapshotID, clearSnapshotCharIDs, clearOriginalSnapshotCharIDs)
-	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
+	if err := s.updateAggregateWithMetrics(ctx, aggregateID, updates, clearSnapshotMetricsLinks(clearSnapshotCharIDs)); err != nil {
 		if status.Code(err) == codes.NotFound {
 			return domain.ErrAggregateNotFound
 		}
@@ -526,7 +569,7 @@ func (s *AggregateStore) DetachSession(
 		return nil
 	}
 	updates := buildDetachSessionUpdates(sessionID, clearSessionCharIDs, removeCharIDs)
-	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
+	if err := s.updateAggregateWithMetrics(ctx, aggregateID, updates, clearSnapshotMetricsLinks(removeCharIDs)); err != nil {
 		if status.Code(err) == codes.NotFound {
 			return domain.ErrAggregateNotFound
 		}
@@ -621,7 +664,13 @@ func (s *AggregateStore) BackfillMembershipIDs(
 	if len(updates) == 0 {
 		return nil
 	}
-	if _, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Update(ctx, updates); err != nil {
+	var change func(*projectedStatsAggregateDoc)
+	if len(characterIDs) > 0 {
+		change = func(p *projectedStatsAggregateDoc) {
+			p.CharacterIDs = utils.UnionNonZero(p.CharacterIDs, characterIDs)
+		}
+	}
+	if err := s.updateAggregateWithMetrics(ctx, aggregateID, updates, change); err != nil {
 		if status.Code(err) == codes.NotFound {
 			return domain.ErrAggregateNotFound
 		}
@@ -634,8 +683,17 @@ func (s *AggregateStore) Delete(ctx context.Context, aggregateID string) error {
 	if s.db == nil || aggregateID == "" {
 		return nil
 	}
-	_, err := s.db.Collection(aggregatesCollection).Doc(aggregateID).Delete(ctx)
-	return err
+	ref := s.db.Collection(aggregatesCollection).Doc(aggregateID)
+	return s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		doc, err := tx.Get(ref)
+		if err != nil && status.Code(err) != codes.NotFound {
+			return err
+		}
+		if err := s.changeSnapshotMetrics(tx, doc, clearAllSnapshotMetricsLinks); err != nil {
+			return err
+		}
+		return tx.Delete(ref)
+	})
 }
 
 func (s *AggregateStore) RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
@@ -706,6 +764,9 @@ func (s *AggregateStore) RemoveSnapshotLinks(ctx context.Context, snapshotID str
 				return nil
 			}
 			if plan.Cleaned.IsOrphaned() {
+				if err := s.changeSnapshotMetrics(tx, doc, clearAllSnapshotMetricsLinks); err != nil {
+					return err
+				}
 				if err := tx.Delete(docRef); err != nil {
 					return err
 				}
@@ -713,6 +774,11 @@ func (s *AggregateStore) RemoveSnapshotLinks(ctx context.Context, snapshotID str
 				return nil
 			}
 			updates := buildDetachSnapshotUpdates(snapshotID, plan.ClearSnapshotCharIDs, plan.ClearOriginalSnapshotCharIDs)
+			if change := clearSnapshotMetricsLinks(plan.ClearSnapshotCharIDs); change != nil {
+				if err := s.changeSnapshotMetrics(tx, doc, change); err != nil {
+					return err
+				}
+			}
 			if err := tx.Update(docRef, updates); err != nil {
 				return err
 			}
@@ -775,6 +841,9 @@ func (s *AggregateStore) RemoveSessionLinks(ctx context.Context, sessionID strin
 				return nil
 			}
 			if plan.Cleaned.IsOrphaned() {
+				if err := s.changeSnapshotMetrics(tx, doc, clearAllSnapshotMetricsLinks); err != nil {
+					return err
+				}
 				if err := tx.Delete(docRef); err != nil {
 					return err
 				}
@@ -782,6 +851,11 @@ func (s *AggregateStore) RemoveSessionLinks(ctx context.Context, sessionID strin
 				return nil
 			}
 			updates := buildDetachSessionUpdates(sessionID, plan.ClearSessionCharIDs, plan.RemoveCharIDs)
+			if change := clearSnapshotMetricsLinks(plan.RemoveCharIDs); change != nil {
+				if err := s.changeSnapshotMetrics(tx, doc, change); err != nil {
+					return err
+				}
+			}
 			if err := tx.Update(docRef, updates); err != nil {
 				return err
 			}
@@ -811,6 +885,24 @@ func (s *AggregateStore) RemoveSessionLinks(ctx context.Context, sessionID strin
 		"survivingSiblingSessions": len(siblings),
 	})
 	return siblings, nil
+}
+
+func (s *AggregateStore) updateAggregateWithMetrics(ctx context.Context, aggregateID string, updates []firestore.Update, change func(*projectedStatsAggregateDoc)) error {
+	ref := s.db.Collection(aggregatesCollection).Doc(aggregateID)
+	if change == nil {
+		_, err := ref.Update(ctx, updates)
+		return err
+	}
+	return s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		doc, err := tx.Get(ref)
+		if err != nil {
+			return err
+		}
+		if err := s.changeSnapshotMetrics(tx, doc, change); err != nil {
+			return err
+		}
+		return tx.Update(ref, updates)
+	})
 }
 
 func decodeAggregateDocs(docs []*firestore.DocumentSnapshot) ([]domain.Aggregate, error) {

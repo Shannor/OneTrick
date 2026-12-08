@@ -8,15 +8,17 @@ import (
 )
 
 const (
-	D2ApiKey            = "D2_API_KEY"
-	D2ClientID          = "D2_CLIENT_ID"
-	D2ClientSecret      = "D2_CLIENT_SECRET"
-	D2RedirectURI       = "D2_REDIRECT_URI"
-	Environment         = "ENVIRONMENT"
-	InternalAPIKey      = "INTERNAL_API_KEY"
-	GCPProjectID        = "GCP_PROJECT_ID"
-	FirestoreDatabaseID = "FIRESTORE_DATABASE_ID"
-	ManifestDatabaseID  = "MANIFEST_DATABASE_ID"
+	D2ApiKey             = "D2_API_KEY"
+	D2ClientID           = "D2_CLIENT_ID"
+	D2ClientSecret       = "D2_CLIENT_SECRET"
+	D2RedirectURI        = "D2_REDIRECT_URI"
+	Environment          = "ENVIRONMENT"
+	InternalAPIKey       = "INTERNAL_API_KEY"
+	GCPProjectID         = "GCP_PROJECT_ID"
+	FirestoreDatabaseID  = "FIRESTORE_DATABASE_ID"
+	ManifestDatabaseID   = "MANIFEST_DATABASE_ID"
+	SnapshotMetricsReads = "SNAPSHOT_METRICS_READS"
+	SnapshotMetricsEpoch = "SNAPSHOT_METRICS_EPOCH"
 
 	DefaultGCPProjectID        = "gruntt-destiny"
 	DefaultFirestoreDatabaseID = "(default)"
@@ -32,6 +34,12 @@ type Env struct {
 	GCPProjectID        string
 	FirestoreDatabaseID string
 	ManifestDatabaseID  string
+	SnapshotMetrics     SnapshotMetrics
+}
+
+type SnapshotMetrics struct {
+	Epoch        string
+	DisableReads bool
 }
 
 type EnvironmentKey string
@@ -80,6 +88,10 @@ func GetEvn() Env {
 		manifestDatabaseID = DefaultFirestoreDatabaseID
 	}
 
+	// Cloud Run can serve old and new revisions concurrently. Rollup reads
+	// require an explicit opt-in after the older writers have drained.
+	hosted := EnvironmentKey(environment) == ProductionEnv || os.Getenv("K_SERVICE") != ""
+	reads := os.Getenv(SnapshotMetricsReads)
 	return Env{
 		ApiKey:              apiKey,
 		Environment:         EnvironmentKey(environment),
@@ -89,6 +101,10 @@ func GetEvn() Env {
 		GCPProjectID:        projectID,
 		FirestoreDatabaseID: firestoreDatabaseID,
 		ManifestDatabaseID:  manifestDatabaseID,
+		SnapshotMetrics: SnapshotMetrics{
+			Epoch:        strings.TrimSpace(os.Getenv(SnapshotMetricsEpoch)),
+			DisableReads: reads != "true" && (hosted || reads != ""),
+		},
 	}
 }
 

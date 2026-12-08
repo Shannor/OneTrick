@@ -35,6 +35,7 @@ func TestGetEvn(t *testing.T) {
 			GCPProjectID:        "custom-project",
 			FirestoreDatabaseID: "sbx-ot-75",
 			ManifestDatabaseID:  "(default)",
+			SnapshotMetrics:     SnapshotMetrics{DisableReads: true},
 		}
 
 		if got := GetEvn(); !reflect.DeepEqual(got, expected) {
@@ -83,6 +84,33 @@ func TestGetEvn(t *testing.T) {
 			t.Errorf("Expected ManifestDatabaseID to fall back to %s, got %q", DefaultFirestoreDatabaseID, got.ManifestDatabaseID)
 		}
 	})
+}
+
+func TestSnapshotMetricsRolloutSettings(t *testing.T) {
+	t.Setenv(D2ApiKey, "test")
+	t.Setenv(D2ClientID, "test")
+	t.Setenv(D2ClientSecret, "test")
+	t.Setenv(Environment, string(DevEnv))
+	t.Setenv(SnapshotMetricsEpoch, " v2 ")
+
+	for _, tt := range []struct {
+		name, service, reads string
+		disableReads         bool
+	}{
+		{name: "local default"},
+		{name: "Cloud Run default", service: "onetrick", disableReads: true},
+		{name: "Cloud Run opted in", service: "onetrick", reads: "true"},
+		{name: "local disabled", reads: "false", disableReads: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("K_SERVICE", tt.service)
+			t.Setenv(SnapshotMetricsReads, tt.reads)
+			want := SnapshotMetrics{Epoch: "v2", DisableReads: tt.disableReads}
+			if got := GetEvn().SnapshotMetrics; got != want {
+				t.Fatalf("snapshot metrics settings = %+v, want %+v", got, want)
+			}
+		})
+	}
 }
 
 func TestIsProd(t *testing.T) {

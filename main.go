@@ -46,6 +46,7 @@ type appConfig struct {
 	disableBungieRetry bool
 	internalAPIKey     string
 	openAPIFilePath    string
+	snapshotMetrics    envvars.SnapshotMetrics
 }
 
 func buildRouter(cfg appConfig) (*gin.Engine, error) {
@@ -92,7 +93,10 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	activityHistoryGateway := bungiedriven.NewActivityHistoryGateway(bungieClient, manifestCache)
 
 	userStore := firestoredriven.NewUserStore(appDB)
-	aggregateStore := firestoredriven.NewAggregateStore(appDB)
+	aggregateStore, statsStore := firestoredriven.NewSnapshotMetricsStores(appDB, firestoredriven.SnapshotMetricsConfig{
+		Epoch:        cfg.snapshotMetrics.Epoch,
+		DisableReads: cfg.snapshotMetrics.DisableReads,
+	})
 	snapshotStore := firestoredriven.NewSnapshotStore(appDB)
 	sessionStore := firestoredriven.NewSessionStore(appDB)
 	userService := user.NewService(userStore, characterGateway, userSearchGateway)
@@ -141,7 +145,6 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		sessionStore,
 		compRankGateway,
 	)
-	statsStore := firestoredriven.NewStatsStore(appDB)
 	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userStore, manifestCache)
 	telemetryService := telemetry.NewService(
 		userStore,
@@ -258,6 +261,7 @@ func main() {
 		bungieClientID:     env.D2ClientID,
 		bungieClientSecret: env.D2ClientSecret,
 		internalAPIKey:     env.InternalAPIKey,
+		snapshotMetrics:    env.SnapshotMetrics,
 	})
 	if err != nil {
 		slog.Error("failed to initialize HTTP router", "error", err)

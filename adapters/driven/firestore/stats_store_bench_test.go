@@ -254,6 +254,7 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 		for _, id := range aggIDs {
 			_, _ = bw.Delete(db.Collection("aggregates").Doc(id))
 		}
+		_, _ = bw.Delete(snapshotMetricsRef(db, charID))
 		bw.End()
 	})
 
@@ -348,10 +349,12 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 		}
 	})
 
-	b.Run("GetSnapshotsWithMetrics_after_concurrent_projected", func(b *testing.B) {
+	b.Run("GetSnapshotsWithMetrics_warm_rollups", func(b *testing.B) {
+		if _, err := store.GetSnapshotMatchTotals(ctx, charID, ""); err != nil {
+			b.Fatal(err)
+		}
 		b.ReportAllocs()
-		b.ResetTimer()
-		for i := 0; i < b.N; i++ {
+		for b.Loop() {
 			items, _, _, _, err := statsSvc.GetSnapshotsWithMetrics(ctx, userID, charID, "", 5, "kd_ratio", true, 10, 0)
 			if err != nil || len(items) == 0 {
 				b.Fatalf("expected non-empty items, got %d err=%v", len(items), err)
