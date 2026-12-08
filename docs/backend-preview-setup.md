@@ -1,8 +1,8 @@
 # Backend branch preview setup
 
-This is the first OT-77 backend milestone. It adds a manually dispatched OneTrick preview; it does not yet add PR-label deploys, UI pairing, shared-resource teardown, preview login links, or the orphan reaper.
+OneTrick can deploy a private Cloud Run backend and its named Firestore sandbox on demand. You can start a preview from a PR or from the Actions tab.
 
-The workflow must be dispatched from `main`. Its `branch` input selects a branch in this repository to build. The build job has no Google credentials; after it publishes the exact source commit to the job summary, a required reviewer must approve the `preview-deploy` environment before the image can be pushed or deployed. Review the branch and commit as trusted code. Each service can read the shared manifest-only database and read and write its own sandbox.
+The workflow and deploy tooling run from `main`. The build job has no Google credentials. A required reviewer must approve the `preview-deploy` environment after reviewing the exact commit shown in the build summary. Each service can read the shared manifest-only database and read and write its own sandbox.
 
 ## One-time GitHub setup
 
@@ -109,9 +109,11 @@ Grant `roles/run.invoker` on the preview service to the operators who smoke-test
 
 ## Run and verify
 
-1. From the Actions tab, select **Backend preview**, choose `main` as the workflow ref, and provide an existing backend branch as the `branch` input.
-2. Inspect the built commit SHA in the build job summary and approve only after reviewing that exact source revision. The approved job deploys the digest reported by its own image push. It verifies the published rules against the checked-in rules, waits up to 15 minutes for all configured composite indexes to reach `READY`, and seeds app collections with a retry marker. The job publishes the URL only after Cloud Run passes the access checks. The service scales to zero and is capped at two instances.
+1. Add the `preview` label to a same-repository PR targeting `main`. Each push while the label remains requests a fresh deployment with its own approval. For manual deployment, select **Backend preview** from the Actions tab, choose `main` as the workflow ref, and enter the full branch name.
+2. Inspect the built commit SHA in the build job summary and approve only after reviewing that exact source revision. After approval, a PR deployment checks that the PR is open, still has the label, and still points to the approved commit. The deploy job verifies the rules and indexes, seeds the sandbox with a retry marker, and deploys the digest reported by its image push. The service scales to zero and is capped at two instances.
 3. Use an authenticated operator identity to proxy the private Cloud Run service, call a known read-only backend endpoint, and confirm the latest revision is ready and logs show the expected sandbox database. Do not make the service public for smoke testing.
+
+After Cloud Run passes its access checks, the workflow summary lists the private API URL, service, Firestore database, and commit. For a labeled PR, each successful deployment updates the same PR comment with those details. UI pairing initiated by backend deployments and automatic cleanup are tracked in OT-77.
 
 The service name is `onetrick-<slug>` and its Firestore database is `sbx-<slug>`. The slug uses a bounded normalized branch name plus a stable hash, so long names are limited and similarly named branches do not share resources.
 

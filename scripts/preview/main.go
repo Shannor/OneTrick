@@ -132,21 +132,27 @@ func runDeployCommand(args []string) error {
 	}
 	fmt.Printf("Preview URL: %s\nBranch slug: %s\nFirestore database: %s\n", url, names.slug, names.databaseID)
 	if summaryPath := os.Getenv("GITHUB_STEP_SUMMARY"); summaryPath != "" {
-		if err := appendDeploySummary(summaryPath, url, names); err != nil {
+		summary := fmt.Sprintf("\n### Backend preview deployed\n\n- Service: `%s`\n- URL: %s\n- Firestore database: `%s`\n- Commit: `%s`\n", names.serviceName, url, names.databaseID, config.imageTag)
+		if err := appendToFile(summaryPath, summary); err != nil {
 			return fmt.Errorf("write GitHub step summary: %w", err)
+		}
+	}
+	if outputPath := os.Getenv("GITHUB_OUTPUT"); outputPath != "" {
+		outputs := fmt.Sprintf("url=%s\nservice=%s\ndatabase=%s\n", url, names.serviceName, names.databaseID)
+		if err := appendToFile(outputPath, outputs); err != nil {
+			return fmt.Errorf("write GitHub step outputs: %w", err)
 		}
 	}
 	return nil
 }
 
-func appendDeploySummary(path, url string, names previewNames) error {
+func appendToFile(path, value string) error {
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	_, err = fmt.Fprintf(file, "\n### Backend preview deployed\n\n- Service: `%s`\n- URL: %s\n- Firestore database: `%s`\n", names.serviceName, url, names.databaseID)
-	return err
+	_, err = file.WriteString(value)
+	return errors.Join(err, file.Close())
 }
 
 func fatal(message string) {
