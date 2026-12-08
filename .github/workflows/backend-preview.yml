@@ -119,7 +119,30 @@ jobs:
         with:
           project_id: ${{ vars.PREVIEW_PROJECT_ID }}
 
-      - name: Prepare database, seed fixtures, and deploy private service
+      - name: Verify the operator-applied sandbox rules
+        env:
+          SLUG: ${{ needs.build.outputs.slug }}
+          PROJECT_ID: ${{ vars.PREVIEW_PROJECT_ID }}
+        run: |
+          [[ "$SLUG" =~ ^[a-z0-9-]+-[a-f0-9]{12}$ ]]
+          [[ "$PROJECT_ID" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]
+          token="$(gcloud auth print-access-token)"
+          rules_api="https://firebaserules.googleapis.com/v1"
+          release="projects/$PROJECT_ID/releases/cloud.firestore/sbx-$SLUG"
+          ruleset="$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+            curl --config - --fail-with-body --silent --show-error "$rules_api/$release" |
+            jq -er --arg release "$release" 'select(.name == $release) | .rulesetName')"
+          [[ "$ruleset" == "projects/$PROJECT_ID/rulesets/"* ]]
+          printf 'header = "Authorization: Bearer %s"\n' "$token" |
+            curl --config - --fail-with-body --silent --show-error "$rules_api/$ruleset" |
+            jq -ej '.source.files | select(length == 1 and .[0].name == "firestore.rules") | .[0].content' \
+              > "$RUNNER_TEMP/sandbox-firestore.rules"
+          if ! cmp -s firestore.rules "$RUNNER_TEMP/sandbox-firestore.rules"; then
+            echo "::error::Republish firestore.rules to the named sandbox before deploying."
+            exit 1
+          fi
+
+      - name: Seed prepared sandbox and deploy private service
         env:
           BRANCH: ${{ inputs.branch }}
           IMAGE_TAG: ${{ needs.build.outputs.image_tag }}

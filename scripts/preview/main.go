@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -65,16 +64,6 @@ type previewNames struct {
 
 type firestoreDatabase struct {
 	Name string `json:"name"`
-}
-
-type firebaseFirestoreDatabaseConfig struct {
-	Database string `json:"database"`
-	Rules    string `json:"rules"`
-	Indexes  string `json:"indexes"`
-}
-
-type firebaseConfig struct {
-	Firestore []firebaseFirestoreDatabaseConfig `json:"firestore"`
 }
 
 func main() {
@@ -284,23 +273,22 @@ func deploy(ctx context.Context, config deployConfig, names previewNames, runner
 		return "", err
 	}
 
+	if !branchDatabaseExists {
+		return "", fmt.Errorf("sandbox database %q must be provisioned with Firestore rules and indexes before deployment", names.databaseID)
+	}
+
 	runtimeAccount := names.runtimeAccountID + "@" + config.projectID + ".iam.gserviceaccount.com"
 	if _, err := runner.Run(ctx, "gcloud", "iam", "service-accounts", "describe", runtimeAccount, "--project="+config.projectID); err != nil {
 		return "", fmt.Errorf("check branch runtime account %s (see the preview setup guide): %w", runtimeAccount, err)
+	}
+	if err := waitForFirestoreIndexes(ctx, runner, config.projectID, names.databaseID); err != nil {
+		return "", err
 	}
 	image, err := pushPreviewImage(ctx, runner, config)
 	if err != nil {
 		return "", err
 	}
 
-	if !branchDatabaseExists {
-		if err := run(ctx, runner, "gcloud", "firestore", "databases", "create", "--database="+names.databaseID, "--location="+config.region, "--type=firestore-native", "--delete-protection", "--project="+config.projectID, "--quiet"); err != nil {
-			return "", err
-		}
-	}
-	if err := deployFirestoreConfig(ctx, runner, config.projectID, names.databaseID); err != nil {
-		return "", err
-	}
 	if err := run(ctx, runner, "go", "run", "./scripts/sync_db/main.go",
 		"-project="+config.seedProjectID,
 		"-source-db="+config.seedDatabaseID,
@@ -314,9 +302,6 @@ func deploy(ctx context.Context, config deployConfig, names previewNames, runner
 		return "", err
 	}
 
-	if err := waitForFirestoreIndexes(ctx, runner, config.projectID, names.databaseID); err != nil {
-		return "", err
-	}
 	if _, err := runner.Run(ctx, "gcloud", "run", "deploy", names.serviceName,
 		"--image="+image,
 		"--project="+config.projectID,
@@ -338,37 +323,6 @@ func deploy(ctx context.Context, config deployConfig, names previewNames, runner
 		return "", err
 	}
 	return verifyPrivateService(ctx, runner, config, names.serviceName)
-}
-
-func deployFirestoreConfig(ctx context.Context, runner commandRunner, projectID, databaseID string) error {
-	config := firebaseConfig{
-		Firestore: []firebaseFirestoreDatabaseConfig{{
-			Database: databaseID,
-			Rules:    "firestore.rules",
-			Indexes:  firestoreIndexConfigPath,
-		}},
-	}
-	data, err := json.Marshal(config)
-	if err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(".", ".firebase-preview-*.json")
-	if err != nil {
-		return fmt.Errorf("create temporary Firebase config: %w", err)
-	}
-	configPath := file.Name()
-	defer os.Remove(configPath)
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		return fmt.Errorf("write temporary Firebase config: %w", err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close temporary Firebase config: %w", err)
-	}
-	if err := run(ctx, runner, "npx", "--yes", "firebase-tools", "deploy", "--only=firestore", "--project="+projectID, "--non-interactive", "--config="+filepath.Base(configPath)); err != nil {
-		return err
-	}
-	return nil
 }
 
 func databaseExists(data []byte, databaseID string) (bool, error) {
