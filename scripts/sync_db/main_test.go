@@ -10,6 +10,21 @@ import (
 	"cloud.google.com/go/firestore"
 )
 
+func TestSelectSyncCollectionsExcludesRollups(t *testing.T) {
+	candidates := []string{"snapshots", "characterSnapshotMetrics", "d2Activities", "aggregates"}
+	for _, tt := range []struct {
+		skipManifest bool
+		want         []string
+	}{
+		{false, []string{"snapshots", "d2Activities", "aggregates"}},
+		{true, []string{"snapshots", "aggregates"}},
+	} {
+		if got := selectSyncCollections(candidates, tt.skipManifest); !slices.Equal(got, tt.want) {
+			t.Errorf("selectSyncCollections with skipManifest=%t returned %v, want %v", tt.skipManifest, got, tt.want)
+		}
+	}
+}
+
 func TestResolveSyncConfig(t *testing.T) {
 	tests := []struct {
 		name           string

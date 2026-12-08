@@ -301,17 +301,8 @@ func main() {
 
 	if *skipManifestFlag {
 		fmt.Println("Skipping d2* manifest collections (-skip-manifest enabled)...")
-		filtered := make([]string, 0, len(targetCollections))
-		for _, c := range targetCollections {
-			if !strings.HasPrefix(c, "d2") {
-				filtered = append(filtered, c)
-			}
-		}
-		targetCollections = filtered
 	}
-	targetCollections = slices.DeleteFunc(targetCollections, func(name string) bool {
-		return name == snapshotmetrics.Collection
-	})
+	targetCollections = selectSyncCollections(targetCollections, *skipManifestFlag)
 	syncsAggregates := slices.Contains(targetCollections, "aggregates")
 	if syncsAggregates {
 		if err := snapshotmetrics.SetSyncing(ctx, dstClient, true); err != nil {
@@ -407,6 +398,17 @@ func main() {
 	}
 
 	fmt.Printf("\nDone! Copied %d total document(s) to %s in %s.\n", succeeded, cfg.targetDescription(), time.Since(start).Round(time.Millisecond))
+}
+
+func selectSyncCollections(candidates []string, skipManifest bool) []string {
+	collections := make([]string, 0, len(candidates))
+	for _, name := range candidates {
+		if name == snapshotmetrics.Collection || (skipManifest && strings.HasPrefix(name, "d2")) {
+			continue
+		}
+		collections = append(collections, name)
+	}
+	return collections
 }
 
 func newSeedMarker(client *firestore.Client, path, sourceProject, sourceDB, version string) (*seedMarker, error) {
