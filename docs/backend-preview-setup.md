@@ -4,6 +4,8 @@ OneTrick can deploy a private Cloud Run backend and its named Firestore sandbox 
 
 The workflow and deploy tooling run from `main`. The build job has no Google credentials. A required reviewer must approve the `preview-deploy` environment after reviewing the exact commit shown in the build summary. Each service can read the shared manifest-only database and read and write its own sandbox.
 
+PR events run the credential-free **Preview PR deploy request** or **Preview PR cleanup request** workflow. The receiving workflow on `main` reads the request job and current PR through GitHub's API before proceeding. Forks and skipped requests are ignored. A deployment rechecks the approved commit and label before authenticating to Google Cloud.
+
 ## One-time GitHub setup
 
 1. Create a GitHub Actions environment named `preview-deploy`, require at least one reviewer, and restrict deployments to `main`. Protect `main` and require review for workflow and preview-tool changes.

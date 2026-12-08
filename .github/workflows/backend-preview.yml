@@ -1,5 +1,5 @@
 name: Backend preview
-run-name: Backend preview for ${{ inputs.branch || github.event.pull_request.head.ref }}
+run-name: Backend preview for ${{ inputs.branch || github.event.workflow_run.head_branch }}
 
 on:
   workflow_dispatch:
@@ -8,9 +8,9 @@ on:
         description: Existing OneTrick branch to build and deploy (dispatch this workflow from main)
         required: true
         type: string
-  pull_request_target:
-    branches: [main]
-    types: [labeled, synchronize]
+  workflow_run:
+    workflows: [Preview PR deploy request]
+    types: [completed]
 
 permissions: {}
 
@@ -18,18 +18,52 @@ defaults:
   run:
     shell: bash
 
-env:
-  BRANCH: ${{ inputs.branch || github.event.pull_request.head.ref }}
-
 jobs:
-  build:
-    # For PR events the workflow and its tooling come from the protected base branch.
+  resolve:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-        (github.event.pull_request.head.repo.full_name == github.repository &&
-          ((github.event.action == 'labeled' && github.event.label.name == 'preview') ||
-           (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'preview')))))
+        (github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      branch: ${{ steps.manual.outputs.branch || steps.pr.outputs.branch }}
+      sha: ${{ steps.pr.outputs.sha }}
+      pr: ${{ steps.pr.outputs.number }}
+    steps:
+      - name: Resolve manual request
+        if: github.event_name == 'workflow_dispatch'
+        id: manual
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          git check-ref-format "refs/heads/$BRANCH"
+          printf 'branch=%s\n' "$BRANCH" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: github.event_name == 'workflow_run'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resolve PR request
+        if: github.event_name == 'workflow_run'
+        id: pr
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { resolveRequest } = require('./scripts/preview-pr-request.cjs');
+            const pr = await resolveRequest(github, context, 'deploy');
+            if (!pr) return;
+            core.setOutput('branch', pr.head.ref);
+            core.setOutput('sha', pr.head.sha);
+            core.setOutput('number', pr.number);
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.branch != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -51,6 +85,8 @@ jobs:
 
       - name: Derive bounded preview name
         id: names
+        env:
+          BRANCH: ${{ needs.resolve.outputs.branch }}
         run: |
           slug="$(go run ./scripts/preview name --branch "$BRANCH")"
           printf 'slug=%s\n' "$slug" >> "$GITHUB_OUTPUT"
@@ -58,7 +94,7 @@ jobs:
       - name: Check out requested backend branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || format('refs/heads/{0}', inputs.branch) }}
+          ref: ${{ needs.resolve.outputs.sha || format('refs/heads/{0}', needs.resolve.outputs.branch) }}
           path: source
           persist-credentials: false
 
@@ -89,7 +125,7 @@ jobs:
           retention-days: 1
 
   deploy:
-    needs: build
+    needs: [resolve, build]
     runs-on: ubuntu-latest
     concurrency:
       group: backend-preview-${{ needs.build.outputs.slug }}
@@ -107,24 +143,24 @@ jobs:
       sha: ${{ needs.build.outputs.image_tag }}
       ui_run_url: ${{ steps.ui_dispatch.outputs.run_url }}
     steps:
-      - name: Check that the approved PR commit still requests a preview
-        if: github.event_name == 'pull_request_target'
-        uses: actions/github-script@v7
-        env:
-          SHA: ${{ needs.build.outputs.image_tag }}
-        with:
-          script: |
-            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
-            if (pr.state !== 'open' || pr.base.ref !== 'main' || pr.head.sha !== process.env.SHA ||
-                !pr.labels.some(label => label.name === 'preview')) {
-              core.setFailed('The approved commit no longer requests a preview. Review the current PR run.');
-            }
-
       - name: Check out trusted preview tooling
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Recheck the approved PR candidate
+        if: needs.resolve.outputs.pr != ''
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ needs.resolve.outputs.pr }}
+          SHA: ${{ needs.build.outputs.image_tag }}
+        with:
+          script: |
+            const { verifyDeployment } = require('./scripts/preview-pr-request.cjs');
+            if (!await verifyDeployment(github, context, process.env.PR_NUMBER, process.env.SHA)) {
+              core.setFailed('The approved commit no longer requests a preview. Review the current PR run.');
+            }
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -178,6 +214,7 @@ jobs:
       - name: Seed prepared sandbox and deploy private service
         id: deploy
         env:
+          BRANCH: ${{ needs.resolve.outputs.branch }}
           IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
           PROJECT_ID: ${{ vars.PREVIEW_PROJECT_ID }}
           REGION: ${{ vars.PREVIEW_REGION }}
@@ -219,6 +256,8 @@ jobs:
       - name: Request a paired UI preview
         if: steps.ui_token.outcome == 'success'
         id: ui_dispatch
+        env:
+          BRANCH: ${{ needs.resolve.outputs.branch }}
         continue-on-error: true
         uses: actions/github-script@v7
         with:
@@ -245,14 +284,15 @@ jobs:
           echo 'The paired UI workflow could not be requested. See the UI dispatch steps for details.' >> "$GITHUB_STEP_SUMMARY"
 
   comment:
-    if: github.event_name == 'pull_request_target'
-    needs: deploy
+    if: needs.resolve.outputs.pr != ''
+    needs: [resolve, deploy]
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
     steps:
       - uses: actions/github-script@v7
         env:
+          PR_NUMBER: ${{ needs.resolve.outputs.pr }}
           PREVIEW_URL: ${{ needs.deploy.outputs.url }}
           PREVIEW_SERVICE: ${{ needs.deploy.outputs.service }}
           PREVIEW_DATABASE: ${{ needs.deploy.outputs.database }}
@@ -260,14 +300,14 @@ jobs:
           SHA: ${{ needs.deploy.outputs.sha }}
         with:
           script: |
-            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: Number(process.env.PR_NUMBER) });
             if (pr.state !== 'open' || pr.base.ref !== 'main' || pr.head.sha !== process.env.SHA ||
                 !pr.labels.some(label => label.name === 'preview')) {
               return;
             }
 
             const marker = '<!-- onetrick-backend-preview -->';
-            const issue = { ...context.repo, issue_number: context.issue.number };
+            const issue = { ...context.repo, issue_number: Number(process.env.PR_NUMBER) };
             const lines = [
               marker,
               '### Backend preview',
