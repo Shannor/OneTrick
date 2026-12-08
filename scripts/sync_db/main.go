@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	firestoredriven "oneTrick/adapters/driven/firestore"
 	"oneTrick/utils"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -307,6 +309,15 @@ func main() {
 		}
 		targetCollections = filtered
 	}
+	targetCollections = slices.DeleteFunc(targetCollections, func(name string) bool {
+		return name == firestoredriven.SnapshotMetricsCollection
+	})
+	syncsAggregates := slices.Contains(targetCollections, "aggregates")
+	if syncsAggregates {
+		if err := firestoredriven.SetSnapshotMetricsSyncing(ctx, dstClient, true); err != nil {
+			log.Fatalf("Failed to suspend destination snapshot rollups: %v", err)
+		}
+	}
 
 	start := time.Now()
 	fmt.Printf("Starting parallel data sync to %s (concurrency: %d, limit: %d per collection)...\n\n", cfg.targetDescription(), workers, *limitFlag)
@@ -374,6 +385,14 @@ func main() {
 	bw.End()
 	close(jobChan)
 	resultWg.Wait()
+
+	// Even a partial sync can change aggregates, so rotate the destination
+	// epoch after all writes finish and before reporting copy failures.
+	if syncsAggregates {
+		if err := firestoredriven.SetSnapshotMetricsSyncing(ctx, dstClient, false); err != nil {
+			log.Fatalf("Failed to invalidate destination snapshot rollups: %v", err)
+		}
+	}
 
 	readsFailed := atomic.LoadInt64(&readErrors)
 	writesFailed := atomic.LoadInt64(&failedDocs)

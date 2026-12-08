@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"oneTrick/core/stats"
+	"time"
 
 	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
@@ -17,7 +18,7 @@ import (
 )
 
 const (
-	snapshotMetricsCollection = "characterSnapshotMetrics"
+	SnapshotMetricsCollection = "characterSnapshotMetrics"
 	// A shared match can update two leaves per character. Keep each leaf small
 	// so an aggregate transaction has room for all participants and any splits.
 	maxSnapshotMetricsBytes = 64 * 1024
@@ -51,7 +52,44 @@ func snapshotMetricsRef(db *firestore.Client, characterID string) *firestore.Doc
 
 func snapshotMetricsRefForEpoch(db *firestore.Client, characterID, epoch string) *firestore.DocumentRef {
 	key := sha256.Sum256([]byte(cmp.Or(epoch, "v1") + "\x00" + characterID))
-	return db.Collection(snapshotMetricsCollection).Doc(hex.EncodeToString(key[:]))
+	return db.Collection(SnapshotMetricsCollection).Doc(hex.EncodeToString(key[:]))
+}
+
+func snapshotMetricsSyncRef(db *firestore.Client) *firestore.DocumentRef {
+	return db.Collection(SnapshotMetricsCollection).Doc("_sync")
+}
+
+// SetSnapshotMetricsSyncing fences derived totals while an import replaces
+// aggregate documents outside the aggregate store.
+func SetSnapshotMetricsSyncing(ctx context.Context, db *firestore.Client, syncing bool) error {
+	_, err := snapshotMetricsSyncRef(db).Set(ctx, map[string]any{
+		"syncing": syncing, "changedAt": firestore.ServerTimestamp,
+	})
+	return err
+}
+
+func snapshotMetricsSyncEpoch(doc *firestore.DocumentSnapshot, err error) (string, bool, error) {
+	if status.Code(err) == codes.NotFound {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read snapshot metrics sync state: %w", err)
+	}
+	var state struct {
+		Syncing bool `firestore:"syncing"`
+	}
+	if err := doc.DataTo(&state); err != nil {
+		return "", false, fmt.Errorf("decode snapshot metrics sync state: %w", err)
+	}
+	return doc.UpdateTime.UTC().Format(time.RFC3339Nano), state.Syncing, nil
+}
+
+func snapshotMetricsEpoch(epoch, syncEpoch string) string {
+	epoch = cmp.Or(epoch, "v1")
+	if syncEpoch != "" {
+		epoch += "\x00" + syncEpoch
+	}
+	return epoch
 }
 
 func readSnapshotMetricsDoc(doc *firestore.DocumentSnapshot) (snapshotMetricsDoc, error) {
@@ -92,7 +130,16 @@ func (f *StatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, ga
 		return nil, fmt.Errorf("stats store is not configured")
 	}
 
-	if f.snapshotMetrics.DisableReads {
+	var syncEpoch string
+	syncing := f.snapshotMetrics.DisableReads
+	if !syncing {
+		var err error
+		syncEpoch, syncing, err = snapshotMetricsSyncEpoch(snapshotMetricsSyncRef(f.db).Get(ctx))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if syncing {
 		totals := make(snapshotTotalsByMode)
 		_, err := f.scanCharacterMatchStats(ctx, characterID, gameMode, func(match stats.CharacterMatchStat, _ string) {
 			totals.applyMatchInMode(match, gameMode, true)
@@ -100,7 +147,7 @@ func (f *StatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, ga
 		return totals[gameMode], err
 	}
 
-	ref := snapshotMetricsRefForEpoch(f.db, characterID, f.snapshotMetrics.Epoch)
+	ref := snapshotMetricsRefForEpoch(f.db, characterID, snapshotMetricsEpoch(f.snapshotMetrics.Epoch, syncEpoch))
 	doc, err := ref.Get(ctx)
 	if err != nil && status.Code(err) != codes.NotFound {
 		return nil, fmt.Errorf("read snapshot metrics: %w", err)
@@ -136,7 +183,7 @@ func (f *StatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, ga
 	}
 
 	if err := f.initializeSnapshotMetrics(ctx, ref, doc, totals); err != nil {
-		return nil, err
+		clog.WithGroupField(ctx, "statsStore.getSnapshotMatchTotals", "initializationError", err.Error())
 	}
 	return totals[gameMode], nil
 }

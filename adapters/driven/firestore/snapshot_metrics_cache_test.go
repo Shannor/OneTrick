@@ -14,9 +14,132 @@ import (
 
 	"cloud.google.com/go/firestore"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/api/option"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
+
+func TestFirestoreEmulatorSnapshotMetricsAfterSync(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is required")
+	}
+	ctx := t.Context()
+	db, err := firestore.NewClient(ctx, "ot41-sync-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ref := db.Collection(aggregatesCollection).NewDoc()
+	characterID := ref.ID
+	root := snapshotMetricsRef(db, characterID)
+	t.Cleanup(func() {
+		cleanup := context.Background()
+		if epoch, _, err := snapshotMetricsSyncEpoch(snapshotMetricsSyncRef(db).Get(cleanup)); err == nil {
+			_, _ = snapshotMetricsRefForEpoch(db, characterID, snapshotMetricsEpoch("", epoch)).Delete(cleanup)
+		}
+		_, _ = snapshotMetricsSyncRef(db).Delete(cleanup)
+		_, _ = root.Delete(cleanup)
+		_, _ = ref.Delete(cleanup)
+	})
+	// Simulate a root left behind by an earlier import without its shards.
+	if _, err := root.Set(ctx, snapshotMetricsDoc{Generation: "missing"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSnapshotMetricsSyncing(ctx, db, true); err != nil {
+		t.Fatal(err)
+	}
+	agg := domain.Aggregate{
+		ID: ref.ID, CharacterIDs: []string{characterID},
+		SnapshotLinks: map[string]domain.SnapshotLink{characterID: {SnapshotID: "imported"}},
+		Performance:   map[string]domain.Performance{characterID: {}},
+	}
+	if _, err := ref.Set(ctx, toAggregateDoc(agg)); err != nil {
+		t.Fatal(err)
+	}
+	writer, reader := NewSnapshotMetricsStores(db, SnapshotMetricsConfig{})
+	assertSnapshot := func(id string) {
+		t.Helper()
+		got, err := reader.GetSnapshotMatchTotals(ctx, characterID, "")
+		if err != nil || !maps.Equal(got, map[string]stats.SnapshotMatchTotals{id: {Games: 1}}) {
+			t.Fatalf("totals = %v, %v, want one game for %s", got, err, id)
+		}
+	}
+	assertSnapshot("imported")
+	agg.SnapshotLinks[characterID] = domain.SnapshotLink{SnapshotID: "during-sync"}
+	if _, err := writer.Create(ctx, agg); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSnapshotMetricsSyncing(ctx, db, false); err != nil {
+		t.Fatal(err)
+	}
+	assertSnapshot("during-sync")
+	agg.SnapshotLinks[characterID] = domain.SnapshotLink{SnapshotID: "after-sync"}
+	if _, err := writer.Create(ctx, agg); err != nil {
+		t.Fatal(err)
+	}
+	assertSnapshot("after-sync")
+}
+
+func TestFirestoreEmulatorSnapshotMetricsPublicationFailure(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is required")
+	}
+	ctx := t.Context()
+	const project = "gruntt-destiny-test"
+	db, err := firestore.NewClient(ctx, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ref := db.Collection(aggregatesCollection).NewDoc()
+	root := snapshotMetricsRef(db, ref.ID)
+	t.Cleanup(func() {
+		_, _ = root.Delete(context.Background())
+		_, _ = ref.Delete(context.Background())
+	})
+	if _, err := ref.Set(ctx, toAggregateDoc(domain.Aggregate{
+		CharacterIDs:  []string{ref.ID},
+		SnapshotLinks: map[string]domain.SnapshotLink{ref.ID: {SnapshotID: "legacy"}},
+		Performance:   map[string]domain.Performance{ref.ID: {}},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := grpc.NewClient(os.Getenv("FIRESTORE_EMULATOR_HOST"),
+		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithUnaryInterceptor(
+			func(ctx context.Context, method string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+				if strings.HasSuffix(method, "/Commit") {
+					return status.Error(codes.PermissionDenied, "rollup write rejected by test")
+				}
+				return invoke(ctx, method, req, reply, conn, opts...)
+			},
+		))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	t.Setenv("FIRESTORE_EMULATOR_HOST", "")
+	failingDB, err := firestore.NewClient(ctx, project, option.WithGRPCConn(conn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = failingDB.Close() })
+	want := map[string]stats.SnapshotMatchTotals{"legacy": {Games: 1}}
+	got, err := NewStatsStore(failingDB).GetSnapshotMatchTotals(ctx, ref.ID, "")
+	if err != nil || !maps.Equal(got, want) {
+		t.Fatalf("totals after failed publication = %v, %v, want %v", got, err, want)
+	}
+	if _, err := root.Get(ctx); status.Code(err) != codes.NotFound {
+		t.Fatalf("expected failed publication to leave the root absent, got %v", err)
+	}
+	if _, err := NewStatsStore(db).GetSnapshotMatchTotals(ctx, ref.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Get(ctx); err != nil {
+		t.Fatalf("later publication did not succeed: %v", err)
+	}
+}
 
 func TestFirestoreEmulatorSnapshotMetricsShards(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {

@@ -92,15 +92,22 @@ func (s *AggregateStore) writeSnapshotMetricDeltas(tx *firestore.Transaction, be
 	ids := utils.UnionNonZero(slices.Collect(maps.Keys(before)), slices.Collect(maps.Keys(after)))
 	slices.Sort(ids)
 	changed := make([]string, 0, len(ids))
-	refs := make([]*firestore.DocumentRef, 0, len(ids))
 	for _, id := range ids {
 		if before[id] != after[id] {
 			changed = append(changed, id)
-			refs = append(refs, snapshotMetricsRefForEpoch(s.db, id, s.snapshotMetricsEpoch))
 		}
 	}
-	if len(refs) == 0 {
+	if len(changed) == 0 {
 		return nil
+	}
+	syncEpoch, syncing, err := snapshotMetricsSyncEpoch(tx.Get(snapshotMetricsSyncRef(s.db)))
+	if err != nil || syncing {
+		return err
+	}
+	epoch := snapshotMetricsEpoch(s.snapshotMetricsEpoch, syncEpoch)
+	refs := make([]*firestore.DocumentRef, 0, len(changed))
+	for _, id := range changed {
+		refs = append(refs, snapshotMetricsRefForEpoch(s.db, id, epoch))
 	}
 	docs, err := tx.GetAll(refs)
 	if err != nil {
