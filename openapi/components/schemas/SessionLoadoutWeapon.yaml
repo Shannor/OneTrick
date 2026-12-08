@@ -1,0 +1,39 @@
+type: object
+required:
+  - bucketHash
+  - itemHash
+  - instanceId
+  - name
+  - tierType
+  - isEnhanced
+  - catalystState
+  - sockets
+properties:
+  bucketHash:
+    type: integer
+    format: int64
+  itemHash:
+    type: integer
+    format: int64
+  instanceId:
+    type: string
+    x-go-name: InstanceID
+  name:
+    type: string
+  icon:
+    type: string
+  itemTypeDisplayName:
+    type: string
+  tierType:
+    type: integer
+    format: int32
+  tierTypeName:
+    type: string
+  isEnhanced:
+    type: boolean
+  catalystState:
+    $ref: ./CatalystState.yaml
+  sockets:
+    type: array
+    items:
+      $ref: ./Socket.yaml

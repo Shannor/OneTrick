@@ -15,6 +15,7 @@ type Service interface {
 	GetAll(ctx context.Context, filter ListFilter) ([]domain.Session, error)
 	Update(ctx context.Context, sessionID string, input UpdateInput) (domain.Session, error)
 	Delete(ctx context.Context, sessionID string, userID string) error
+	GetSessionDetail(ctx context.Context, sessionID string) (SessionDetailResult, error)
 	GetSessionAggregates(ctx context.Context, sessionID string) (SessionAggregatesResult, error)
 	ComputeSessionSummary(ctx context.Context, ses domain.Session) (domain.SessionSummary, error)
 	UpdateSessionSummary(ctx context.Context, sessionID string, summary *domain.SessionSummary) error

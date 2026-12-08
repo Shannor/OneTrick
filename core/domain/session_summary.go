@@ -14,7 +14,7 @@ const (
 	sessionTopWeaponsLimit      = 5
 	sessionUniqueWeaponKillsKey = "uniqueWeaponKills"
 	sessionUnknownWeaponLabel   = "Unknown Weapon"
-	sessionBungieAssetBaseURL   = "https://www.bungie.net"
+	bungieAssetBaseURL          = "https://www.bungie.net"
 	httpSchemePrefix            = "http"
 	estimatedCharsPerUser       = 3
 	minRatioDenominator         = 1.0
@@ -656,7 +656,7 @@ func weaponKillCount(metrics WeaponMetrics) int {
 
 func formatBungieIconURL(icon string) string {
 	if icon != "" && !strings.HasPrefix(icon, httpSchemePrefix) {
-		return sessionBungieAssetBaseURL + icon
+		return bungieAssetBaseURL + icon
 	}
 	return icon
 }

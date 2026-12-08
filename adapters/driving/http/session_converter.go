@@ -152,20 +152,10 @@ func ToAPISessionAggregatesResponse(res coresession.SessionAggregatesResult) api
 	for id, snap := range res.Snapshots {
 		snaps[id] = ToAPICharacterSnapshot(snap)
 	}
-	participants := make(map[string]api.SessionParticipant, len(res.Participants))
-	for charID, p := range res.Participants {
-		participants[charID] = api.SessionParticipant{
-			UserID:      p.UserID,
-			DisplayName: p.DisplayName,
-			CharacterID: p.CharacterID,
-			Class:       ptr.NonEmpty(p.CharacterClass),
-			EmblemURL:   ptr.NonEmpty(p.EmblemURL),
-		}
-	}
 	return api.GetSessionAggregates200JSONResponse{
 		Aggregates:   aggs,
 		Snapshots:    snaps,
-		Participants: participants,
+		Participants: toAPISessionParticipants(res.Participants),
 	}
 }
 

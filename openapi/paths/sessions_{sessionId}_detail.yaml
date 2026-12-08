@@ -1,0 +1,38 @@
+get:
+  operationId: GetSessionDetail
+  description: >-
+    Returns a slim, session-scoped read model containing the session metadata,
+    per-match stats and verified fireteam companions, slim owner loadouts,
+    companion loadout previews, and participant metadata.
+  parameters:
+    - name: sessionId
+      in: path
+      required: true
+      x-go-name: SessionID
+      schema:
+        type: string
+  responses:
+    '200':
+      description: Slim session detail payload
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/SessionDetailResponse.yaml
+    '400':
+      description: Invalid session ID
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: Session not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal Server Error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

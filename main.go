@@ -31,6 +31,7 @@ import (
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
+	"github.com/klauspost/compress/gzhttp"
 	"github.com/oapi-codegen/gin-middleware"
 )
 
@@ -214,6 +215,15 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	return r, nil
 }
 
+func compressHTTPHandler(handler http.Handler) (http.Handler, error) {
+	const minCompressionSize = 1024
+	wrap, err := gzhttp.NewWrapper(gzhttp.MinSize(minCompressionSize), gzhttp.EnableZstd(false))
+	if err != nil {
+		return nil, err
+	}
+	return wrap(handler), nil
+}
+
 func main() {
 	_ = godotenv.Load()
 	env := envvars.GetEvn()
@@ -268,12 +278,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	handler, err := compressHTTPHandler(r)
+	if err != nil {
+		slog.Error("failed to initialize HTTP compression", "error", err)
+		os.Exit(1)
+	}
+
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
 	s := &http.Server{
-		Handler: r,
+		Handler: handler,
 		Addr:    "0.0.0.0:" + port,
 	}
 

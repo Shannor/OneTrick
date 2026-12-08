@@ -118,20 +118,24 @@ func ToAPIItemProperties(p domain.ItemProperties) api.ItemProperties {
 	if p.HasSockets {
 		sockets := make([]api.Socket, 0, len(p.Sockets))
 		for _, sk := range p.Sockets {
-			sockets = append(sockets, api.Socket{
-				PlugHash:                  sk.PlugHash,
-				IsEnabled:                 sk.IsEnabled,
-				IsVisible:                 sk.IsVisible,
-				Name:                      sk.Name,
-				Description:               sk.Description,
-				Icon:                      ptr.NonEmpty(sk.Icon),
-				ItemTypeDisplayName:       ptr.NonEmpty(sk.ItemTypeDisplayName),
-				ItemTypeTieredDisplayName: ptr.NonEmpty(sk.ItemTypeTieredDisplayName),
-			})
+			sockets = append(sockets, toAPISocket(sk))
 		}
 		out.Sockets = &sockets
 	}
 	return out
+}
+
+func toAPISocket(sk domain.Socket) api.Socket {
+	return api.Socket{
+		PlugHash:                  sk.PlugHash,
+		IsEnabled:                 sk.IsEnabled,
+		IsVisible:                 sk.IsVisible,
+		Name:                      sk.Name,
+		Description:               sk.Description,
+		Icon:                      ptr.NonEmpty(sk.Icon),
+		ItemTypeDisplayName:       ptr.NonEmpty(sk.ItemTypeDisplayName),
+		ItemTypeTieredDisplayName: ptr.NonEmpty(sk.ItemTypeTieredDisplayName),
+	}
 }
 
 func ToAPIBaseItemInfo(b domain.BaseItemInfo) api.BaseItemInfo {

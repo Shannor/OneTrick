@@ -1,0 +1,60 @@
+type: object
+required:
+  - id
+  - activityId
+  - period
+  - location
+  - activity
+  - imageUrl
+  - activityIcon
+  - isPrivate
+  - hasPerformance
+  - kills
+  - deaths
+  - assists
+  - won
+  - companions
+properties:
+  id:
+    type: string
+    x-go-name: ID
+  activityId:
+    type: string
+    x-go-name: ActivityID
+  period:
+    type: string
+    format: date-time
+  location:
+    type: string
+  activity:
+    type: string
+  mode:
+    type: string
+  estimatedGameMode:
+    $ref: ./GameMode.yaml
+  imageUrl:
+    type: string
+    x-go-name: ImageURL
+  activityIcon:
+    type: string
+  isPrivate:
+    type: boolean
+  hasPerformance:
+    type: boolean
+  kills:
+    type: integer
+  deaths:
+    type: integer
+  assists:
+    type: integer
+  won:
+    type: boolean
+  snapshotId:
+    type: string
+    x-go-name: SnapshotID
+  confidenceLevel:
+    $ref: ./ConfidenceLevel.yaml
+  companions:
+    type: array
+    items:
+      $ref: ./SessionMatchCompanion.yaml
