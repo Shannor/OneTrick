@@ -33,7 +33,6 @@ type service struct {
 	reader        Reader
 	writer        ActivityWriter
 	backfill      BackfillStore
-	nowFn         func() time.Time
 	activityLocks [64]sync.Mutex
 }
 
@@ -48,7 +47,6 @@ func NewService(
 		reader:   reader,
 		writer:   writer,
 		backfill: backfill,
-		nowFn:    time.Now,
 	}
 }
 
@@ -193,7 +191,7 @@ func (s *service) UpsertSessionActivity(
 		SessionIDs:   sessionIDs,
 		SnapshotIDs:  snapshotIDs,
 		CharacterIDs: characterIDs,
-		CreatedAt:    s.nowFn(),
+		CreatedAt:    time.Now(),
 	}
 
 	created, err := s.writer.Create(ctx, agg)

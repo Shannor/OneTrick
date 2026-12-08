@@ -108,7 +108,6 @@ type TickWorkflow struct {
 	summaries       SummaryComputer
 	compFinalizer   CompFinalizer
 	cleaner         EmptySessionCleaner
-	nowFn           func() time.Time
 }
 
 func NewTickWorkflow(
@@ -137,11 +136,4 @@ func NewTickWorkflow(
 		compFinalizer:   compFinalizer,
 		cleaner:         cleaner,
 	}
-}
-
-func (t *TickWorkflow) now() time.Time {
-	if t.nowFn != nil {
-		return t.nowFn()
-	}
-	return time.Now()
 }

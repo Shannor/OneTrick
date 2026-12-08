@@ -11,13 +11,15 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 type memSnapshotStore struct {
-	docs      map[string]domain.CharacterSnapshot
-	histories map[string][]domain.HistoryEntry
-	nextSeq   int
+	docs        map[string]domain.CharacterSnapshot
+	histories   map[string][]domain.HistoryEntry
+	nextSeq     int
+	lookupDelay time.Duration
 }
 
 func newMemSnapshotStore(initial ...domain.CharacterSnapshot) *memSnapshotStore {
@@ -64,6 +66,9 @@ func (m *memSnapshotStore) Create(_ context.Context, snap domain.CharacterSnapsh
 }
 
 func (m *memSnapshotStore) GetByHashes(_ context.Context, hashes []string) (*domain.CharacterSnapshot, error) {
+	if m.lookupDelay > 0 {
+		time.Sleep(m.lookupDelay)
+	}
 	for _, h := range hashes {
 		for _, doc := range m.docs {
 			if doc.Hash == h {
@@ -664,62 +669,60 @@ func TestFindBestFitAndAutoForward(t *testing.T) {
 }
 
 func TestSaveSessionCheckInThrottlingAndHeartbeat(t *testing.T) {
-	start := time.Date(2026, 5, 1, 14, 0, 0, 0, time.UTC)
-	now := start
-	loadoutA := makeLoadout("kin-inst-1", 1001, "en-inst-1", 2002, 3003, "pw-inst-1", 4004)
-	loadoutB := makeLoadout("kin-inst-2", 1001, "en-inst-1", 2002, 3003, "pw-inst-1", 4004)
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		now := start
+		loadoutA := makeLoadout("kin-inst-1", 1001, "en-inst-1", 2002, 3003, "pw-inst-1", 4004)
+		loadoutB := makeLoadout("kin-inst-2", 1001, "en-inst-1", 2002, 3003, "pw-inst-1", 4004)
 
-	store := newMemSnapshotStore()
-	userFake := &fakeUserReader{membershipType: 3}
-	liveFake := &fakeLiveLoadoutReader{loadout: loadoutA, ts: &now}
-	calls := 0
-	clockFn := func() time.Time { return now }
-	svc := snapshot.NewService(store, userFake, liveFake, nil, nil, snapshot.WithClock(func() time.Time {
-		return clockFn()
-	}))
+		store := newMemSnapshotStore()
+		userFake := &fakeUserReader{membershipType: 3}
+		liveFake := &fakeLiveLoadoutReader{loadout: loadoutA, ts: &now}
+		svc := snapshot.NewService(store, userFake, liveFake, nil, nil)
 
-	ctx := context.Background()
-	opts := snapshot.SessionCheckInOptions{
-		MembershipType:    3,
-		HeartbeatInterval: 30 * time.Minute,
-	}
-	recorded := 0
-	for step := 0; step <= 90; step += 5 {
-		now = start.Add(time.Duration(step) * time.Minute)
-		res, err := svc.SaveSessionCheckIn(ctx, "user-1", "4611686018467484863", "char-1", opts)
-		if err != nil {
-			t.Fatalf("step %dm failed: %v", step, err)
+		ctx := t.Context()
+		opts := snapshot.SessionCheckInOptions{
+			MembershipType:    3,
+			HeartbeatInterval: 30 * time.Minute,
 		}
-		if res.HistoryRecorded != (step%30 == 0) {
-			t.Fatalf("step %dm HistoryRecorded=%v, want %v", step, res.HistoryRecorded, step%30 == 0)
+		recorded := 0
+		for step := 0; step <= 90; step += 5 {
+			time.Sleep(time.Until(start.Add(time.Duration(step) * time.Minute)))
+			now = time.Now()
+			res, err := svc.SaveSessionCheckIn(ctx, "user-1", "4611686018467484863", "char-1", opts)
+			if err != nil {
+				t.Fatalf("step %dm failed: %v", step, err)
+			}
+			if res.HistoryRecorded != (step%30 == 0) {
+				t.Fatalf("step %dm HistoryRecorded=%v, want %v", step, res.HistoryRecorded, step%30 == 0)
+			}
+			if res.HistoryRecorded {
+				recorded++
+				opts.LastSnapshotID = res.SnapshotID
+				opts.LastSnapshotHash = res.SnapshotHash
+				opts.LastSnapshotRecordedAt = res.RecordedAt
+			}
 		}
-		if res.HistoryRecorded {
-			recorded++
-			opts.LastSnapshotID = res.SnapshotID
-			opts.LastSnapshotHash = res.SnapshotHash
-			opts.LastSnapshotRecordedAt = res.RecordedAt
+		if recorded != 4 {
+			t.Fatalf("expected 4 heartbeat writes, got %d", recorded)
 		}
-	}
-	if recorded != 4 {
-		t.Fatalf("expected 4 heartbeat writes, got %d", recorded)
-	}
-	if userFake.calls != 0 {
-		t.Fatalf("expected 0 UserReader calls when MembershipType provided, got %d", userFake.calls)
-	}
+		if userFake.calls != 0 {
+			t.Fatalf("expected 0 UserReader calls when MembershipType provided, got %d", userFake.calls)
+		}
 
-	// Pre-write clock stability check
-	clockFn = func() time.Time {
-		ts := start.Add(120*time.Minute + time.Duration(calls)*200*time.Millisecond)
-		calls++
-		return ts
-	}
-	liveFake.loadout = loadoutB
-	resDrift, err := svc.SaveSessionCheckIn(ctx, "user-1", "4611686018467484863", "char-1", snapshot.SessionCheckInOptions{
-		HeartbeatInterval: 30 * time.Minute,
+		// A slow hash lookup must not shift the recorded timestamp.
+		wantRecordedAt := start.Add(2 * time.Hour)
+		time.Sleep(time.Until(wantRecordedAt))
+		now = time.Now()
+		store.lookupDelay = 200 * time.Millisecond
+		liveFake.loadout = loadoutB
+		resDrift, err := svc.SaveSessionCheckIn(ctx, "user-1", "4611686018467484863", "char-1", snapshot.SessionCheckInOptions{
+			HeartbeatInterval: 30 * time.Minute,
+		})
+		if err != nil || !resDrift.RecordedAt.Equal(wantRecordedAt) {
+			t.Fatalf("expected pre-write timestamp %v, got res=%+v err=%v", wantRecordedAt, resDrift, err)
+		}
 	})
-	if err != nil || !resDrift.RecordedAt.Equal(start.Add(120*time.Minute)) {
-		t.Fatalf("expected pre-write timestamp %v, got res=%+v err=%v", start.Add(120*time.Minute), resDrift, err)
-	}
 }
 
 func TestUpdateAndBackfillSnapshotInfo(t *testing.T) {

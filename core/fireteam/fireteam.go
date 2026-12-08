@@ -27,7 +27,6 @@ type service struct {
 	sessions     SessionStore
 	compRanks    CompRankReader
 	partyTimeout time.Duration
-	now          func() time.Time
 }
 
 var _ Service = (*service)(nil)
@@ -38,15 +37,7 @@ func NewService(users UserReader, party PartyReader, sessions SessionStore, comp
 		party:     party,
 		sessions:  sessions,
 		compRanks: compRanks,
-		now:       time.Now,
 	}
-}
-
-func (s *service) currentTime() time.Time {
-	if s.now != nil {
-		return s.now()
-	}
-	return time.Now()
 }
 
 func (s *service) bungiePartyTimeout() time.Duration {

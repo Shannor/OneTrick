@@ -3,6 +3,7 @@ package ticker
 import (
 	"oneTrick/core/domain"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	clog "github.com/Shannor/canonical-logger"
@@ -34,9 +35,8 @@ func makeCompanionPerf(standing, team, fireteamID float64, fireteamDisplay strin
 }
 
 func TestRunTick_TwoPhaseCompanionSync(t *testing.T) {
-	now := time.Date(2026, 4, 15, 22, 0, 0, 0, time.UTC)
-
 	newTwoStackFixture := func(order []string) (*service, *memorySessionStore, *fakeSessionUserService, *fakeSessionD2Service, *fakeSessionAggregateService) {
+		now := time.Now()
 		store := newMemorySessionStore()
 		store.candidateOrder = order
 		store.docs["ses-A"] = &domain.Session{
@@ -105,7 +105,6 @@ func TestRunTick_TwoPhaseCompanionSync(t *testing.T) {
 			performances:     d2Svc,
 			snapshotService:  &fakeSessionSnapshotService{},
 			manifestService:  &fakeSessionManifestService{},
-			nowFn:            func() time.Time { return now },
 		}
 		return svc, store, uSvc, d2Svc, aggSvc
 	}
@@ -141,95 +140,105 @@ func TestRunTick_TwoPhaseCompanionSync(t *testing.T) {
 		{name: "order [B, A]", order: []string{"ses-B", "ses-A"}},
 	} {
 		t.Run("symmetric companions in single tick "+tc.name, func(t *testing.T) {
-			svc, store, uSvc, _, _ := newTwoStackFixture(tc.order)
+			synctest.Test(t, func(t *testing.T) {
+				svc, store, uSvc, _, _ := newTwoStackFixture(tc.order)
 
-			if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
-				t.Fatalf("RunTick failed: %v", err)
-			}
+				if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
+					t.Fatalf("RunTick failed: %v", err)
+				}
 
-			if uSvc.findByCharCalls.Load() != 0 {
-				t.Fatalf("expected 0 FindByCharacterIDs calls when links are stamped, got %d", uSvc.findByCharCalls.Load())
-			}
+				if uSvc.findByCharCalls.Load() != 0 {
+					t.Fatalf("expected 0 FindByCharacterIDs calls when links are stamped, got %d", uSvc.findByCharCalls.Load())
+				}
 
-			assertSingleCompanion(t, store.docs["ses-A"], "user-B", "Bravo#2222", "ses-B", "char-B", "Titan", "/emblem/b.jpg")
-			assertSingleCompanion(t, store.docs["ses-B"], "user-A", "Alpha#1111", "ses-A", "char-A", "Hunter", "/emblem/a.jpg")
+				assertSingleCompanion(t, store.docs["ses-A"], "user-B", "Bravo#2222", "ses-B", "char-B", "Titan", "/emblem/b.jpg")
+				assertSingleCompanion(t, store.docs["ses-B"], "user-A", "Alpha#1111", "ses-A", "char-A", "Hunter", "/emblem/a.jpg")
+
+			})
 		})
 	}
 
 	t.Run("staggered ticks recompute already-synced teammate session in phase 2", func(t *testing.T) {
-		svc, store, _, d2Svc, _ := newTwoStackFixture([]string{"ses-A", "ses-B"})
+		synctest.Test(t, func(t *testing.T) {
+			svc, store, _, d2Svc, _ := newTwoStackFixture([]string{"ses-A", "ses-B"})
 
-		// Tick 1: Only Player A has the activity visible from Bungie yet.
-		sharedMatch := d2Svc.activitiesByChr["char-A"][0]
-		d2Svc.activitiesByChr["char-B"] = nil
+			// Tick 1: Only Player A has the activity visible from Bungie yet.
+			sharedMatch := d2Svc.activitiesByChr["char-A"][0]
+			d2Svc.activitiesByChr["char-B"] = nil
 
-		if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
-			t.Fatalf("Tick 1 failed: %v", err)
-		}
-		if store.docs["ses-A"].Summary == nil || store.docs["ses-A"].Summary.Companions == nil || len(store.docs["ses-A"].Summary.Companions) != 0 {
-			t.Fatalf("expected 0 companions on ses-A after tick 1, got %+v", store.docs["ses-A"].Summary)
-		}
+			if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
+				t.Fatalf("Tick 1 failed: %v", err)
+			}
+			if store.docs["ses-A"].Summary == nil || store.docs["ses-A"].Summary.Companions == nil || len(store.docs["ses-A"].Summary.Companions) != 0 {
+				t.Fatalf("expected 0 companions on ses-A after tick 1, got %+v", store.docs["ses-A"].Summary)
+			}
 
-		// Tick 2: Player A already saw act-shared-1 (skipped in Phase 1), Player B links it -> Phase 2 refreshes BOTH.
-		d2Svc.activitiesByChr["char-B"] = []domain.ActivityInfo{sharedMatch}
-		if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
-			t.Fatalf("Tick 2 failed: %v", err)
-		}
+			// Tick 2: Player A already saw act-shared-1 (skipped in Phase 1), Player B links it -> Phase 2 refreshes BOTH.
+			d2Svc.activitiesByChr["char-B"] = []domain.ActivityInfo{sharedMatch}
+			if _, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true}); err != nil {
+				t.Fatalf("Tick 2 failed: %v", err)
+			}
 
-		assertSingleCompanion(t, store.docs["ses-A"], "user-B", "Bravo#2222", "ses-B", "char-B", "Titan", "/emblem/b.jpg")
-		assertSingleCompanion(t, store.docs["ses-B"], "user-A", "Alpha#1111", "ses-A", "char-A", "Hunter", "/emblem/a.jpg")
+			assertSingleCompanion(t, store.docs["ses-A"], "user-B", "Bravo#2222", "ses-B", "char-B", "Titan", "/emblem/b.jpg")
+			assertSingleCompanion(t, store.docs["ses-B"], "user-A", "Alpha#1111", "ses-A", "char-A", "Hunter", "/emblem/a.jpg")
+
+		})
 	})
 
 	t.Run("non-candidate completed sibling session is fetched via GetDoc and updated in phase 2", func(t *testing.T) {
-		svc, store, _, d2Svc, aggSvc := newTwoStackFixture([]string{"ses-B"})
+		synctest.Test(t, func(t *testing.T) {
+			now := time.Now()
+			svc, store, _, d2Svc, aggSvc := newTwoStackFixture([]string{"ses-B"})
 
-		// Player A completed their session outside completedGracePeriod so it is NOT in GetTickCandidates.
-		completedAt := now.Add(-completedGracePeriod - 30*time.Minute)
-		store.docs["ses-A"].Status = domain.SessionStatusComplete
-		store.docs["ses-A"].CompletedAt = &completedAt
-		store.docs["ses-A"].AggregateIDs = []string{"agg-existing"}
-		store.candidateOrder = nil
+			// Player A completed their session outside completedGracePeriod so it is NOT in GetTickCandidates.
+			completedAt := now.Add(-completedGracePeriod - 30*time.Minute)
+			store.docs["ses-A"].Status = domain.SessionStatusComplete
+			store.docs["ses-A"].CompletedAt = &completedAt
+			store.docs["ses-A"].AggregateIDs = []string{"agg-existing"}
+			store.candidateOrder = nil
 
-		aggSvc.seed(domain.Aggregate{
-			ID:         "agg-existing",
-			ActivityID: "act-shared-1",
-			ActivityDetails: domain.ActivityInfo{
-				InstanceID: "act-shared-1",
-				Activity:   "Control",
-				Mode:       "Control",
-				IsPrivate:  false, HasIsPrivate: true,
-				Period: now.Add(-5 * time.Minute),
-			},
-			CharacterIDs: []string{"char-A"},
-			SessionIDs:   []string{"ses-A"},
-			SnapshotLinks: map[string]domain.SnapshotLink{
-				"char-A": {
-					CharacterID:    "char-A",
-					SessionID:      "ses-A",
-					UserID:         "user-A",
-					DisplayName:    "Alpha#1111",
-					CharacterClass: "Hunter",
-					EmblemURL:      "/emblem/a.jpg",
+			aggSvc.seed(domain.Aggregate{
+				ID:         "agg-existing",
+				ActivityID: "act-shared-1",
+				ActivityDetails: domain.ActivityInfo{
+					InstanceID: "act-shared-1",
+					Activity:   "Control",
+					Mode:       "Control",
+					IsPrivate:  false, HasIsPrivate: true,
+					Period: now.Add(-5 * time.Minute),
 				},
-			},
-			Performance: map[string]domain.Performance{
-				"char-A": makeCompanionPerf(0, 17, 4242, "4242"),
-			},
+				CharacterIDs: []string{"char-A"},
+				SessionIDs:   []string{"ses-A"},
+				SnapshotLinks: map[string]domain.SnapshotLink{
+					"char-A": {
+						CharacterID:    "char-A",
+						SessionID:      "ses-A",
+						UserID:         "user-A",
+						DisplayName:    "Alpha#1111",
+						CharacterClass: "Hunter",
+						EmblemURL:      "/emblem/a.jpg",
+					},
+				},
+				Performance: map[string]domain.Performance{
+					"char-A": makeCompanionPerf(0, 17, 4242, "4242"),
+				},
+			})
+			d2Svc.activitiesByChr["char-A"] = nil
+
+			resp, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true})
+			if err != nil {
+				t.Fatalf("RunTick failed: %v", err)
+			}
+			if resp.TotalSessions != 1 {
+				t.Fatalf("expected only 1 candidate (ses-B), got %d", resp.TotalSessions)
+			}
+			if store.getDocCalls.Load() == 0 {
+				t.Fatalf("expected Phase 2 to fetch non-candidate sibling ses-A via GetDoc")
+			}
+
+			assertSingleCompanion(t, store.docs["ses-A"], "user-B", "Bravo#2222", "ses-B", "char-B", "Titan", "/emblem/b.jpg")
+			assertSingleCompanion(t, store.docs["ses-B"], "user-A", "Alpha#1111", "ses-A", "char-A", "Hunter", "/emblem/a.jpg")
+
 		})
-		d2Svc.activitiesByChr["char-A"] = nil
-
-		resp, err := svc.Run(clog.NewContext(t.Context()), Options{SkipSave: true})
-		if err != nil {
-			t.Fatalf("RunTick failed: %v", err)
-		}
-		if resp.TotalSessions != 1 {
-			t.Fatalf("expected only 1 candidate (ses-B), got %d", resp.TotalSessions)
-		}
-		if store.getDocCalls.Load() == 0 {
-			t.Fatalf("expected Phase 2 to fetch non-candidate sibling ses-A via GetDoc")
-		}
-
-		assertSingleCompanion(t, store.docs["ses-A"], "user-B", "Bravo#2222", "ses-B", "char-B", "Titan", "/emblem/b.jpg")
-		assertSingleCompanion(t, store.docs["ses-B"], "user-A", "Alpha#1111", "ses-A", "char-A", "Hunter", "/emblem/a.jpg")
 	})
 }
