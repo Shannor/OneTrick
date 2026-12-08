@@ -1,11 +1,26 @@
 package httpadapter
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"oneTrick/api"
+	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 )
+
+func ToAPIGetFireteamError(ctx context.Context, err error) api.GetFireteamResponseObject {
+	switch {
+	case errors.Is(err, fireteam.ErrUserNotFound):
+		return api.GetFireteam404JSONResponse{Message: "user not found", Status: api.ErrUnknownError}
+	case errors.Is(err, domain.ErrPrivateProfile):
+		return api.GetFireteam403JSONResponse{Message: "Destiny 2 fireteam is private", Status: api.ErrUnknownError}
+	case errors.Is(err, fireteam.ErrDestinyUnavailable), errors.Is(err, domain.ErrBungieThrottled):
+		return api.GetFireteam503JSONResponse{Message: "Destiny 2 servers are currently unavailable", Status: api.ErrDestinyServerDown}
+	default:
+		return api.GetFireteam500JSONResponse(ToAPIInternalError(ctx, err))
+	}
+}
 
 func ToAPIFireteamMembers(members []fireteam.Member) []api.FireteamMember {
 	out := make([]api.FireteamMember, 0, len(members))
@@ -117,12 +132,17 @@ func classifyFireteamSessionError(err error) (int, api.OneTrickError) {
 			Message: "target user is not in your current fireteam",
 			Status:  api.ErrUnknownError,
 		}
+	case errors.Is(err, domain.ErrPrivateProfile):
+		return http.StatusForbidden, api.OneTrickError{
+			Message: "Destiny 2 fireteam is private",
+			Status:  api.ErrUnknownError,
+		}
 	case errors.Is(err, fireteam.ErrUserNotFound):
 		return http.StatusNotFound, api.OneTrickError{
 			Message: "user not found",
 			Status:  api.ErrUnknownError,
 		}
-	case errors.Is(err, fireteam.ErrDestinyUnavailable):
+	case errors.Is(err, fireteam.ErrDestinyUnavailable), errors.Is(err, domain.ErrBungieThrottled):
 		return http.StatusServiceUnavailable, api.OneTrickError{
 			Message: "Destiny 2 servers are currently unavailable",
 			Status:  api.ErrDestinyServerDown,

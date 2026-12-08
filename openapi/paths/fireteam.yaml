@@ -37,3 +37,15 @@ get:
                 description: User friendly description of the error
               status:
                 $ref: ../components/schemas/InternalError.yaml
+    '403':
+      description: Destiny 2 fireteam is private
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

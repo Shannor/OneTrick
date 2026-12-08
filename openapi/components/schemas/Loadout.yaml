@@ -4,5 +4,3 @@ description: >-
 type: object
 additionalProperties:
   $ref: ./ItemSnapshot.yaml
-x-oapi-codegen-extra-tags:
-  firestore: loadout

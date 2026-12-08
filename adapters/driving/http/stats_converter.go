@@ -1,11 +1,42 @@
 package httpadapter
 
 import (
+	"context"
+	"errors"
+
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/stats"
 	"oneTrick/ptr"
 )
+
+func ToAPIGetSnapshotsError(ctx context.Context, err error) api.GetSnapshotsResponseObject {
+	if errors.Is(err, stats.ErrCharacterIDRequired) {
+		return api.GetSnapshots400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	}
+	return api.GetSnapshots500JSONResponse(ToAPIInternalError(ctx, err))
+}
+
+func ToAPIBestPerformingLoadoutsError(ctx context.Context, err error) api.GetBestPerformingLoadoutsResponseObject {
+	if errors.Is(err, stats.ErrCharacterIDRequired) {
+		return api.GetBestPerformingLoadouts400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	}
+	return api.GetBestPerformingLoadouts500JSONResponse(ToAPIInternalError(ctx, err))
+}
+
+func ToAPIGetSimilarSnapshotsError(err error) api.GetSimilarSnapshotsResponseObject {
+	if errors.Is(err, domain.ErrSnapshotNotFound) {
+		return api.GetSimilarSnapshots404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
+	}
+	return api.GetSimilarSnapshots500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
+}
+
+func ToAPIGetSnapshotAggregatesError(ctx context.Context, err error) api.GetSnapshotAggregatesResponseObject {
+	if errors.Is(err, domain.ErrSnapshotNotFound) {
+		return api.GetSnapshotAggregates404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
+	}
+	return api.GetSnapshotAggregates500JSONResponse(ToAPIInternalError(ctx, err))
+}
 
 func ToSimilarSnapshotsParams(request api.GetSimilarSnapshotsRequestObject) stats.SimilarSnapshotsParams {
 	includeStats := true

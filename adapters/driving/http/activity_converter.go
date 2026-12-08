@@ -163,6 +163,11 @@ func ToAPIActivityError(err error) api.GetActivityResponseObject {
 			Message: "activity not found",
 			Status:  api.ErrUnknownError,
 		}
+	case errors.Is(err, activity.ErrBungieThrottled):
+		return api.GetActivity503JSONResponse{
+			Message: "Destiny 2 servers are currently unavailable",
+			Status:  api.ErrDestinyServerDown,
+		}
 	case errors.Is(err, activity.ErrDestinyUnavailable):
 		return api.GetActivity500JSONResponse{
 			Message: "Destiny 2 servers are currently unavailable",

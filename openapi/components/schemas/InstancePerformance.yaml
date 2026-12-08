@@ -1,6 +1,4 @@
 type: object
-x-oapi-codegen-extra-tags:
-  firestore: instancePerformance
 required:
   - playerStats
   - weapons
@@ -11,11 +9,7 @@ properties:
     type: object
     additionalProperties:
       $ref: ./WeaponInstanceMetrics.yaml
-    x-oapi-codegen-extra-tags:
-      firestore: weapons
   extra:
     type: object
-    x-oapi-codegen-extra-tags:
-      firestore: extra
     additionalProperties:
       $ref: ./UniqueStatValue.yaml

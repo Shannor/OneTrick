@@ -1,6 +1,4 @@
 type: object
-x-oapi-codegen-extra-tags:
-  firestore: searchUserResult
 required:
   - isRecorded
   - displayName

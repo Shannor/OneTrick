@@ -53,3 +53,15 @@ get:
                 type: object
                 additionalProperties:
                   type: integer
+    '400':
+      description: Invalid loadout query
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

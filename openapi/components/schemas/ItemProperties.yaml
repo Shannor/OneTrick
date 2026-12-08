@@ -1,7 +1,5 @@
 type: object
 x-go-name: ItemProperties
-x-oapi-codegen-extra-tags:
-  firestore: itemProperties
 required:
   - perks
   - stats
@@ -13,8 +11,6 @@ properties:
       If the item is on a character, this will return the ID of the character
       that is holding the item.
     nullable: true
-    x-oapi-codegen-extra-tags:
-      firestore: characterId
   baseInfo:
     $ref: ./BaseItemInfo.yaml
   perks:
@@ -24,8 +20,6 @@ properties:
     description: >-
       Information specifically about the perks currently active on the item.
       COMPONENT TYPE: ItemPerks
-    x-oapi-codegen-extra-tags:
-      firestore: perks
   stats:
     type: object
     allOf:
@@ -33,12 +27,8 @@ properties:
     description: >-
       Information about the computed stats of the item: power, defense, etc...
       COMPONENT TYPE: ItemStats
-    x-oapi-codegen-extra-tags:
-      firestore: stats
   sockets:
     type: array
-    x-oapi-codegen-extra-tags:
-      firestore: sockets
     items:
       $ref: ./Socket.yaml
     description: >-

@@ -1,6 +1,7 @@
 package httpadapter
 
 import (
+	"context"
 	"errors"
 	"oneTrick/api"
 	"oneTrick/core/domain"
@@ -199,38 +200,60 @@ func ToUpdateSnapshotInput(body api.UpdateSnapshotJSONRequestBody) snapshot.Upda
 	return input
 }
 
+func ToAPIGetSnapshotError(ctx context.Context, err error) api.GetSnapshotResponseObject {
+	if errors.Is(err, snapshot.ErrNotFound) {
+		return api.GetSnapshot404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
+	}
+	return api.GetSnapshot500JSONResponse(ToAPIInternalError(ctx, err))
+}
+
+func ToAPICreateSnapshotError(ctx context.Context, err error) api.CreateSnapshotResponseObject {
+	switch {
+	case errors.Is(err, snapshot.ErrInvalidMembershipID):
+		return api.CreateSnapshot400JSONResponse{Message: "invalid membership id", Status: api.ErrUnknownError}
+	case errors.Is(err, domain.ErrPrivateProfile):
+		return api.CreateSnapshot403JSONResponse{Message: "Destiny 2 profile is private", Status: api.ErrUnknownError}
+	case errors.Is(err, domain.ErrUserNotFound):
+		return api.CreateSnapshot404JSONResponse{Message: "user not found", Status: api.ErrUnknownError}
+	case errors.Is(err, domain.ErrDestinyUnavailable), errors.Is(err, domain.ErrBungieThrottled):
+		return api.CreateSnapshot503JSONResponse{Message: "Destiny 2 API is temporarily unavailable", Status: api.ErrDestinyServerDown}
+	default:
+		return api.CreateSnapshot500JSONResponse(ToAPIInternalError(ctx, err))
+	}
+}
+
 func ToAPIDeleteSnapshotError(err error) api.DeleteSnapshotResponseObject {
 	switch {
 	case errors.Is(err, snapshot.ErrNotFound):
-		return api.DeleteSnapshot404JSONResponse{Message: "snapshot not found"}
+		return api.DeleteSnapshot404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
 	case errors.Is(err, snapshot.ErrUnauthorized):
-		return api.DeleteSnapshot401JSONResponse{Message: "unauthorized"}
+		return api.DeleteSnapshot401JSONResponse{Message: "unauthorized", Status: api.ErrUnknownError}
 	default:
-		return api.DeleteSnapshot500JSONResponse{Message: err.Error()}
+		return api.DeleteSnapshot500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
 	}
 }
 
 func ToAPIMergeSnapshotsError(err error) api.MergeSnapshotsResponseObject {
 	switch {
 	case errors.Is(err, snapshot.ErrInvalidMerge):
-		return api.MergeSnapshots400JSONResponse{Message: err.Error()}
+		return api.MergeSnapshots400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
 	case errors.Is(err, snapshot.ErrUnauthorized):
-		return api.MergeSnapshots401JSONResponse{Message: "unauthorized"}
+		return api.MergeSnapshots401JSONResponse{Message: "unauthorized", Status: api.ErrUnknownError}
 	case errors.Is(err, snapshot.ErrNotFound):
-		return api.MergeSnapshots404JSONResponse{Message: "snapshot not found"}
+		return api.MergeSnapshots404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
 	default:
-		return api.MergeSnapshots500JSONResponse{Message: err.Error()}
+		return api.MergeSnapshots500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
 	}
 }
 
 func ToAPIUpdateSnapshotError(err error) api.UpdateSnapshotResponseObject {
 	switch {
 	case errors.Is(err, snapshot.ErrNotFound):
-		return api.UpdateSnapshot404JSONResponse{Message: "snapshot not found"}
+		return api.UpdateSnapshot404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
 	case errors.Is(err, snapshot.ErrUnauthorized):
-		return api.UpdateSnapshot401JSONResponse{Message: "unauthorized"}
+		return api.UpdateSnapshot401JSONResponse{Message: "unauthorized", Status: api.ErrUnknownError}
 	default:
-		return api.UpdateSnapshot500JSONResponse{Message: err.Error()}
+		return api.UpdateSnapshot500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
 	}
 }
 

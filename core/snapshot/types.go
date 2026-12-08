@@ -2,14 +2,16 @@ package snapshot
 
 import (
 	"context"
+	"errors"
 	"oneTrick/core/domain"
 	"time"
 )
 
 var (
-	ErrNotFound     = domain.ErrSnapshotNotFound
-	ErrUnauthorized = domain.ErrSnapshotUnauthorized
-	ErrInvalidMerge = domain.ErrInvalidSnapshotMerge
+	ErrNotFound            = domain.ErrSnapshotNotFound
+	ErrUnauthorized        = domain.ErrSnapshotUnauthorized
+	ErrInvalidMerge        = domain.ErrInvalidSnapshotMerge
+	ErrInvalidMembershipID = errors.New("invalid membership id")
 )
 
 type SessionCheckInOptions = domain.SessionCheckInOptions

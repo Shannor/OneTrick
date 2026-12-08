@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/core/activity"
 	"oneTrick/core/aggregate"
@@ -344,10 +345,14 @@ func TestServerRefreshToken(t *testing.T) {
 type mockSessionService struct {
 	coresession.Service
 	capturedFilter coresession.ListFilter
+	listErr        error
 }
 
 func (m *mockSessionService) GetAll(_ context.Context, filter coresession.ListFilter) ([]domain.Session, error) {
 	m.capturedFilter = filter
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
 	return []domain.Session{
 		{ID: "session1", UserID: filter.UserID},
 	}, nil
@@ -445,6 +450,10 @@ type mockStatsService struct {
 	bestStats             map[string]domain.PlayerStats
 	bestCounts            map[string]int
 	bestErr               error
+	snapshotsErr          error
+	featuredErr           error
+	aggregatesErr         error
+	emptySimilarTargetID  string
 	similarCountsResp     map[string]int
 	similarTarget         domain.CharacterSnapshot
 	similarItems          []stats.SimilarSnapshot
@@ -485,6 +494,9 @@ func (m *mockStatsService) GetSnapshotsWithMetrics(
 	m.capturedCount = count
 	m.capturedOffset = offset
 	m.capturedGameMode = gameMode
+	if m.snapshotsErr != nil {
+		return nil, nil, nil, nil, m.snapshotsErr
+	}
 	return []domain.CharacterSnapshot{}, nil, nil, m.similarCountsResp, nil
 }
 
@@ -496,6 +508,9 @@ func (m *mockStatsService) GetSimilarSnapshots(
 	if m.similarErr != nil {
 		return domain.CharacterSnapshot{}, nil, nil, nil, m.similarErr
 	}
+	if params.SnapshotID == m.emptySimilarTargetID {
+		return domain.CharacterSnapshot{}, nil, nil, nil, nil
+	}
 	if m.similarTarget.ID != "" {
 		return m.similarTarget, m.similarItems, m.similarStats, m.similarCountsMap, nil
 	}
@@ -503,6 +518,9 @@ func (m *mockStatsService) GetSimilarSnapshots(
 }
 
 func (m *mockStatsService) GetFeaturedLoadouts(ctx context.Context, count int, gameMode string) ([]stats.FeaturedLoadout, error) {
+	if m.featuredErr != nil {
+		return nil, m.featuredErr
+	}
 	return []stats.FeaturedLoadout{
 		{
 			FeaturedReason: "Top Hunter PvP Loadout of the Day",
@@ -513,6 +531,10 @@ func (m *mockStatsService) GetFeaturedLoadouts(ctx context.Context, count int, g
 			},
 		},
 	}, nil
+}
+
+func (m *mockStatsService) GetAggregatesForSnapshot(context.Context, string, string) ([]domain.Aggregate, error) {
+	return nil, m.aggregatesErr
 }
 
 func TestGetBestPerformingLoadoutsHandler(t *testing.T) {
@@ -1180,7 +1202,7 @@ func TestHTTPRouterOpenAPIMiddlewareEndpoints(t *testing.T) {
 	r := gin.New()
 	r.ContextWithFallback = true
 	r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-		ErrorHandler: logger.GinValidationErrorHandler,
+		ErrorHandler: httpadapter.GinValidationErrorHandler,
 		Options: openapi3filter.Options{
 			AuthenticationFunc: validator.Authenticate,
 		},
@@ -1189,7 +1211,7 @@ func TestHTTPRouterOpenAPIMiddlewareEndpoints(t *testing.T) {
 		logger.GinStrictMiddleware[api.StrictHandlerFunc],
 	})
 	api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-		ErrorHandler: logger.GinParamErrorHandler,
+		ErrorHandler: httpadapter.GinParamErrorHandler,
 	})
 
 	t.Run("POST /snapshots/{snapshotId}/merge validates batch body and X-User-ID header", func(t *testing.T) {
@@ -1496,7 +1518,7 @@ func TestStartSessionAndFinalizeSessionsCompHandlers(t *testing.T) {
 		r := gin.New()
 		r.ContextWithFallback = true
 		r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-			ErrorHandler: logger.GinValidationErrorHandler,
+			ErrorHandler: httpadapter.GinValidationErrorHandler,
 			Options: openapi3filter.Options{
 				AuthenticationFunc: validator.Authenticate,
 			},
@@ -1505,7 +1527,7 @@ func TestStartSessionAndFinalizeSessionsCompHandlers(t *testing.T) {
 			logger.GinStrictMiddleware[api.StrictHandlerFunc],
 		})
 		api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-			ErrorHandler: logger.GinParamErrorHandler,
+			ErrorHandler: httpadapter.GinParamErrorHandler,
 		})
 
 		// Missing key -> 401
@@ -1593,7 +1615,7 @@ func TestSearchEndpoint(t *testing.T) {
 	r.ContextWithFallback = true
 	r.Use(logger.CanonicalLogger())
 	r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-		ErrorHandler: logger.GinValidationErrorHandler,
+		ErrorHandler: httpadapter.GinValidationErrorHandler,
 		Options: openapi3filter.Options{
 			AuthenticationFunc: validator.Authenticate,
 		},
@@ -1602,7 +1624,7 @@ func TestSearchEndpoint(t *testing.T) {
 		logger.GinStrictMiddleware[api.StrictHandlerFunc],
 	})
 	api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-		ErrorHandler: logger.GinParamErrorHandler,
+		ErrorHandler: httpadapter.GinParamErrorHandler,
 	})
 
 	t.Run("public unauthenticated POST /search returns 200 with results and hasMore", func(t *testing.T) {
@@ -1694,7 +1716,7 @@ func TestRunSessionTickHandler(t *testing.T) {
 		r := gin.New()
 		r.ContextWithFallback = true
 		r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-			ErrorHandler: logger.GinValidationErrorHandler,
+			ErrorHandler: httpadapter.GinValidationErrorHandler,
 			Options: openapi3filter.Options{
 				AuthenticationFunc: validator.Authenticate,
 			},
@@ -1703,7 +1725,7 @@ func TestRunSessionTickHandler(t *testing.T) {
 			logger.GinStrictMiddleware[api.StrictHandlerFunc],
 		})
 		api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-			ErrorHandler: logger.GinParamErrorHandler,
+			ErrorHandler: httpadapter.GinParamErrorHandler,
 		})
 		return r
 	}
@@ -2258,7 +2280,7 @@ func TestHTTPRouterCharacterTelemetryEndpoint(t *testing.T) {
 	r := gin.New()
 	r.ContextWithFallback = true
 	r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-		ErrorHandler: logger.GinValidationErrorHandler,
+		ErrorHandler: httpadapter.GinValidationErrorHandler,
 		Options: openapi3filter.Options{
 			AuthenticationFunc: validator.Authenticate,
 		},
@@ -2267,7 +2289,7 @@ func TestHTTPRouterCharacterTelemetryEndpoint(t *testing.T) {
 		logger.GinStrictMiddleware[api.StrictHandlerFunc],
 	})
 	api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-		ErrorHandler: logger.GinParamErrorHandler,
+		ErrorHandler: httpadapter.GinParamErrorHandler,
 	})
 
 	t.Run("public GET returns 200 with empty matches array and snapshots object", func(t *testing.T) {
@@ -2333,7 +2355,7 @@ func TestGetFireteamEndpoint(t *testing.T) {
 		r.ContextWithFallback = true
 		r.Use(logger.CanonicalLogger())
 		r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-			ErrorHandler: logger.GinValidationErrorHandler,
+			ErrorHandler: httpadapter.GinValidationErrorHandler,
 			Options: openapi3filter.Options{
 				AuthenticationFunc: validator.Authenticate,
 			},
@@ -2342,7 +2364,7 @@ func TestGetFireteamEndpoint(t *testing.T) {
 			logger.GinStrictMiddleware[api.StrictHandlerFunc],
 		})
 		api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-			ErrorHandler: logger.GinParamErrorHandler,
+			ErrorHandler: httpadapter.GinParamErrorHandler,
 		})
 		return r
 	}
@@ -2494,7 +2516,7 @@ func TestStartFireteamSessionsEndpoint(t *testing.T) {
 		r.ContextWithFallback = true
 		r.Use(logger.CanonicalLogger())
 		r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-			ErrorHandler: logger.GinValidationErrorHandler,
+			ErrorHandler: httpadapter.GinValidationErrorHandler,
 			Options: openapi3filter.Options{
 				AuthenticationFunc: validator.Authenticate,
 			},
@@ -2503,7 +2525,7 @@ func TestStartFireteamSessionsEndpoint(t *testing.T) {
 			logger.GinStrictMiddleware[api.StrictHandlerFunc],
 		})
 		api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-			ErrorHandler: logger.GinParamErrorHandler,
+			ErrorHandler: httpadapter.GinParamErrorHandler,
 		})
 		return r
 	}
@@ -2692,7 +2714,7 @@ func TestStartSessionAndStartUserSessionFireteamGuard(t *testing.T) {
 		r.ContextWithFallback = true
 		r.Use(logger.CanonicalLogger())
 		r.Use(ginmiddleware.OapiRequestValidatorWithOptions(swagger, &ginmiddleware.Options{
-			ErrorHandler: logger.GinValidationErrorHandler,
+			ErrorHandler: httpadapter.GinValidationErrorHandler,
 			Options: openapi3filter.Options{
 				AuthenticationFunc: validator.Authenticate,
 			},
@@ -2701,7 +2723,7 @@ func TestStartSessionAndStartUserSessionFireteamGuard(t *testing.T) {
 			logger.GinStrictMiddleware[api.StrictHandlerFunc],
 		})
 		api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-			ErrorHandler: logger.GinParamErrorHandler,
+			ErrorHandler: httpadapter.GinParamErrorHandler,
 		})
 		return r
 	}
@@ -2802,7 +2824,7 @@ func TestStartSessionAndStartUserSessionFireteamGuard(t *testing.T) {
 }
 
 type mockSessionCompleteService struct {
-	coresession.Service
+	mockSessionService
 	coresession.CompletionWorkflow
 	completeCalls       atomic.Int32
 	getCalls            atomic.Int32
@@ -2947,21 +2969,21 @@ func TestCompleteSessionHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("propagates Complete error without calling Get", func(t *testing.T) {
+	t.Run("returns typed 500 without calling Get when Complete fails", func(t *testing.T) {
 		sesMock := &mockSessionCompleteService{
 			completeErr: errors.New("firestore unavailable"),
 		}
 		server := Server{SessionService: sesMock, SessionCompletionWorkflow: sesMock}
 
-		_, err := server.CompleteSession(clog.NewContext(context.Background()), api.CompleteSessionRequestObject{
+		resp, err := server.CompleteSession(clog.NewContext(context.Background()), api.CompleteSessionRequestObject{
 			SessionId: "ses-73",
 			Body: &api.CompleteSessionJSONRequestBody{
 				CharacterID: "char-1",
 				CompletedAt: new("2026-11-24T12:00:00Z"),
 			},
 		})
-		if err == nil {
-			t.Fatal("expected error from CompleteSession when Complete fails")
+		if _, ok := resp.(api.CompleteSession500JSONResponse); !ok || err != nil {
+			t.Fatalf("expected typed 500, got %T (error: %v)", resp, err)
 		}
 		if sesMock.getCalls.Load() != 0 {
 			t.Fatalf("expected 0 Get calls when Complete fails, got %d", sesMock.getCalls.Load())
@@ -3006,11 +3028,11 @@ func TestUpdateAndDeleteSessionHandlers(t *testing.T) {
 		sesMock := &mockSessionCompleteService{}
 		server := Server{SessionService: sesMock}
 
-		if _, err := server.UpdateSession(clog.NewContext(context.Background()), api.UpdateSessionRequestObject{
+		resp, err := server.UpdateSession(clog.NewContext(t.Context()), api.UpdateSessionRequestObject{
 			SessionID: "ses-99",
-			Body:      nil,
-		}); !errors.Is(err, coresession.ErrInvalidRequest) {
-			t.Fatalf("expected ErrInvalidRequest on nil body, got %v", err)
+		})
+		if _, ok := resp.(api.UpdateSession400JSONResponse); !ok || err != nil {
+			t.Fatalf("expected typed 400 for nil body, got %T (error: %v)", resp, err)
 		}
 		if sesMock.updateCalls.Load() != 0 {
 			t.Fatalf("expected 0 Update calls on nil body, got %d", sesMock.updateCalls.Load())
@@ -3452,15 +3474,16 @@ func TestServerBackfillAggregateData(t *testing.T) {
 		}
 	})
 
-	t.Run("propagates service error", func(t *testing.T) {
+	t.Run("returns typed 500 on service error", func(t *testing.T) {
 		wantErr := errors.New("firestore unavailable")
 		server := Server{
 			AggregateService: &mockAggregateService{backfillErr: wantErr},
 		}
 
-		_, err := server.BackfillAggregateData(context.Background(), api.BackfillAggregateDataRequestObject{})
-		if !errors.Is(err, wantErr) {
-			t.Fatalf("expected error %v, got %v", wantErr, err)
+		resp, err := server.BackfillAggregateData(t.Context(), api.BackfillAggregateDataRequestObject{})
+		failure, ok := resp.(api.BackfillAggregateData500JSONResponse)
+		if !ok || err != nil || failure.Message != "Internal server error" {
+			t.Fatalf("expected typed 500 for %v, got %+v (error: %v)", wantErr, resp, err)
 		}
 	})
 }

@@ -3151,7 +3151,7 @@ type GetActivityClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *struct {
-		Activity        ActivityHistory              `firestore:"activityHistory" json:"activity"`
+		Activity        ActivityHistory              `json:"activity"`
 		Aggregate       *Aggregate                   `json:"aggregate,omitempty"`
 		Participants    []ActivityParticipant        `json:"participants"`
 		PostGameEntries *[]map[string]interface{}    `json:"postGameEntries,omitempty"`
@@ -3162,6 +3162,7 @@ type GetActivityClientResponse struct {
 	JSON400 *OneTrickError
 	JSON404 *OneTrickError
 	JSON500 *OneTrickError
+	JSON503 *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -3187,6 +3188,7 @@ type BackfillAggregateDataClientResponse struct {
 		Failed  int32 `json:"failed"`
 		Updated int32 `json:"updated"`
 	}
+	JSON500 *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -3271,6 +3273,7 @@ type BackfillSnapshotInfoClientResponse struct {
 		Failed  int32 `json:"failed"`
 		Updated int32 `json:"updated"`
 	}
+	JSON500 *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -3293,7 +3296,9 @@ type GetFireteamClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *[]FireteamMember
+	JSON403      *OneTrickError
 	JSON404      *OneTrickError
+	JSON500      *OneTrickError
 	JSON503      *struct {
 		// Message User friendly description of the error
 		Message string        `json:"message"`
@@ -3430,6 +3435,8 @@ type GetBestPerformingLoadoutsClientResponse struct {
 		Items []CharacterSnapshot    `json:"items"`
 		Stats map[string]PlayerStats `json:"stats"`
 	}
+	JSON400 *OneTrickError
+	JSON500 *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -3558,6 +3565,7 @@ type GetSessionsClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *[]Session
+	JSON500      *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -3659,6 +3667,9 @@ type UpdateSessionClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *Session
+	JSON400      *OneTrickError
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -3709,6 +3720,8 @@ type CompleteSessionClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *Session
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -3741,6 +3754,8 @@ type GetSnapshotsClientResponse struct {
 		// Stats Map of snapshot ID to PlayerStats (populated when includeStats is true or when sorting by metrics)
 		Stats *map[string]PlayerStats `json:"stats,omitempty"`
 	}
+	JSON400 *OneTrickError
+	JSON500 *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -3763,6 +3778,11 @@ type CreateSnapshotClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON201      *CharacterSnapshot
+	JSON400      *OneTrickError
+	JSON403      *OneTrickError
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
+	JSON503      *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -3810,6 +3830,8 @@ type GetSnapshotClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *CharacterSnapshot
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -3858,6 +3880,8 @@ type GetSnapshotAggregatesClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *[]Aggregate
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -3912,7 +3936,7 @@ type GetSimilarSnapshotsClientResponse struct {
 
 		// Stats Map of snapshot ID to all-mode PlayerStats
 		Stats  *map[string]PlayerStats `json:"stats,omitempty"`
-		Target CharacterSnapshot       `firestore:"characterSnapshot" json:"target"`
+		Target CharacterSnapshot       `json:"target"`
 	}
 	JSON404 *OneTrickError
 	JSON500 *OneTrickError
@@ -3992,6 +4016,7 @@ type GetUserSessionsClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *[]Session
+	JSON500      *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -4536,7 +4561,7 @@ func ParseGetActivityClientResponse(rsp *http.Response) (*GetActivityClientRespo
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest struct {
-			Activity        ActivityHistory              `firestore:"activityHistory" json:"activity"`
+			Activity        ActivityHistory              `json:"activity"`
 			Aggregate       *Aggregate                   `json:"aggregate,omitempty"`
 			Participants    []ActivityParticipant        `json:"participants"`
 			PostGameEntries *[]map[string]interface{}    `json:"postGameEntries,omitempty"`
@@ -4570,6 +4595,13 @@ func ParseGetActivityClientResponse(rsp *http.Response) (*GetActivityClientRespo
 		}
 		response.JSON500 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -4598,6 +4630,13 @@ func ParseBackfillAggregateDataClientResponse(rsp *http.Response) (*BackfillAggr
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
 
 	}
 
@@ -4719,6 +4758,13 @@ func ParseBackfillSnapshotInfoClientResponse(rsp *http.Response) (*BackfillSnaps
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
 	}
 
 	return response, nil
@@ -4745,12 +4791,26 @@ func ParseGetFireteamClientResponse(rsp *http.Response) (*GetFireteamClientRespo
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest OneTrickError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest struct {
@@ -5016,6 +5076,20 @@ func ParseGetBestPerformingLoadoutsClientResponse(rsp *http.Response) (*GetBestP
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
 	}
 
 	return response, nil
@@ -5230,6 +5304,13 @@ func ParseGetSessionsClientResponse(rsp *http.Response) (*GetSessionsClientRespo
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
 	}
 
 	return response, nil
@@ -5413,6 +5494,27 @@ func ParseUpdateSessionClientResponse(rsp *http.Response) (*UpdateSessionClientR
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
 	}
 
 	return response, nil
@@ -5483,6 +5585,20 @@ func ParseCompleteSessionClientResponse(rsp *http.Response) (*CompleteSessionCli
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
 	}
 
 	return response, nil
@@ -5519,6 +5635,20 @@ func ParseGetSnapshotsClientResponse(rsp *http.Response) (*GetSnapshotsClientRes
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
 	}
 
 	return response, nil
@@ -5544,6 +5674,41 @@ func ParseCreateSnapshotClientResponse(rsp *http.Response) (*CreateSnapshotClien
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -5617,6 +5782,20 @@ func ParseGetSnapshotClientResponse(rsp *http.Response) (*GetSnapshotClientRespo
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
 
 	}
 
@@ -5697,6 +5876,20 @@ func ParseGetSnapshotAggregatesClientResponse(rsp *http.Response) (*GetSnapshotA
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
 
 	}
 
@@ -5779,7 +5972,7 @@ func ParseGetSimilarSnapshotsClientResponse(rsp *http.Response) (*GetSimilarSnap
 
 			// Stats Map of snapshot ID to all-mode PlayerStats
 			Stats  *map[string]PlayerStats `json:"stats,omitempty"`
-			Target CharacterSnapshot       `firestore:"characterSnapshot" json:"target"`
+			Target CharacterSnapshot       `json:"target"`
 		}
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
@@ -5923,6 +6116,13 @@ func ParseGetUserSessionsClientResponse(rsp *http.Response) (*GetUserSessionsCli
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
 
 	}
 

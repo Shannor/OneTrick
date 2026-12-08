@@ -222,11 +222,9 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 	// check-in snapshot before deleting the session or opening another transaction.
 	finalizeDeadline := time.Now().Add(2 * time.Second)
 	for {
-		doc, err := env.db.Collection("sessions").Doc(sessionID).Get(env.ctx)
-		if err == nil {
-			if snapID, _ := doc.Data()["lastSnapshotId"].(string); snapID != "" {
-				break
-			}
+		session, err := env.sessions.GetWithMeta(env.ctx, sessionID)
+		if err == nil && session.LastSnapshotID != "" {
+			break
 		}
 		if time.Now().After(finalizeDeadline) {
 			t.Fatalf("timed out waiting for async CompleteSession finalization on %s", sessionID)
@@ -316,7 +314,6 @@ func TestE2E_SessionAggregatesAndTelemetry(t *testing.T) {
 		ownerCharID    = "2305843009900000201"
 		teammateCharID = "2305843009900000202"
 		snapID         = "snap_telemetry_main"
-		sessionID      = "ses_telemetry_complete"
 	)
 
 	env.seedUser(e2eSeedUser{
@@ -351,6 +348,25 @@ func TestE2E_SessionAggregatesAndTelemetry(t *testing.T) {
 			"inst4", "Nightstalker", e2eNightstalkerHash,
 			"inst5", "St0mp-EE5", e2eStompeesItemHash,
 		),
+	})
+
+	sessionID := env.seedSession(domain.Session{
+		Name:        "Telemetry Session",
+		UserID:      ownerID,
+		CharacterID: ownerCharID,
+		Status:      domain.SessionStatusComplete,
+		StartedAt:   now.Add(-4 * time.Hour),
+		CompletedAt: new(now.Add(-2 * time.Hour)),
+		Summary: &domain.SessionSummary{
+			TotalMatches: 5,
+			Wins:         5,
+			WinRate:      100,
+			Kills:        90,
+			Deaths:       45,
+			Assists:      30,
+			KDRatio:      2,
+			KDARatio:     2.33,
+		},
 	})
 
 	aggIDs := make([]string, 0, 5)
@@ -414,26 +430,9 @@ func TestE2E_SessionAggregatesAndTelemetry(t *testing.T) {
 		})
 	}
 
-	env.seedSession(api.Session{
-		ID:           sessionID,
-		Name:         new("Telemetry Session"),
-		UserID:       ownerID,
-		CharacterID:  ownerCharID,
-		Status:       new(api.SessionComplete),
-		StartedAt:    now.Add(-4 * time.Hour),
-		CompletedAt:  new(now.Add(-2 * time.Hour)),
-		AggregateIDs: aggIDs,
-		Summary: &api.SessionSummary{
-			TotalMatches: new(5),
-			Wins:         new(5),
-			WinRate:      new(100.0),
-			Kills:        new(90),
-			Deaths:       new(45),
-			Assists:      new(30),
-			KDRatio:      new(2.0),
-			KDARatio:     new(2.33),
-		},
-	})
+	if err := env.sessions.AddAggregateIDs(env.ctx, sessionID, aggIDs); err != nil {
+		t.Fatalf("seed session aggregate IDs: %v", err)
+	}
 
 	// Session aggregates hydration + companion participants (owner excluded, verified teammate included)
 	rawAgg, err := env.client.GetSessionAggregatesWithResponse(env.ctx, sessionID)
@@ -730,8 +729,9 @@ func TestE2E_SnapshotsMergeAndDelete(t *testing.T) {
 	requireStatus(t, "GetSimilarSnapshots(deleted)", http.StatusNotFound, simDeleted, err)
 
 	// Confirm orphaned aggregate was cleaned up in Firestore
-	if _, err := env.db.Collection("aggregates").Doc("agg_s5_orphan").Get(env.ctx); err == nil {
-		t.Fatalf("expected orphaned aggregate agg_s5_orphan to be deleted with snapshot")
+	orphaned, err := env.aggregates.ListByIDs(env.ctx, []string{"agg_s5_orphan"})
+	if err != nil || len(orphaned) != 0 {
+		t.Fatalf("expected orphaned aggregate to be deleted, got %+v (error: %v)", orphaned, err)
 	}
 
 	// Confirm only target remains active
@@ -874,16 +874,14 @@ func TestE2E_InternalAndAdminEndpoints(t *testing.T) {
 
 	now := time.Now().UTC()
 	const (
-		userID    = "user_internal"
-		charID    = "2305843009900000501"
-		sessionID = "ses_internal_done"
+		userID = "user_internal"
+		charID = "2305843009900000501"
 	)
 
-	env.seedSession(api.Session{
-		ID:          sessionID,
+	sessionID := env.seedSession(domain.Session{
 		UserID:      userID,
 		CharacterID: charID,
-		Status:      new(api.SessionComplete),
+		Status:      domain.SessionStatusComplete,
 		StartedAt:   now.Add(-4 * time.Hour),
 		CompletedAt: new(now.Add(-2 * time.Hour)),
 	})

@@ -16,6 +16,18 @@ get:
         application/json:
           schema:
             $ref: ../components/schemas/CharacterSnapshot.yaml
+    '404':
+      description: Snapshot not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
 put:
   operationId: UpdateSnapshot
   description: Updates a snapshot in the system
