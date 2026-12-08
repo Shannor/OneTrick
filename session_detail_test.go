@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/gin-gonic/gin"
@@ -114,6 +115,7 @@ func TestSessionDetailHTTPErrorsAndEmptySession(t *testing.T) {
 	}{
 		{"/sessions/empty/detail", http.StatusOK},
 		{"/sessions/%20/detail", http.StatusBadRequest},
+		{"/sessions/%FF/detail", http.StatusBadRequest},
 		{"/sessions/missing/detail", http.StatusNotFound},
 		{"/sessions/unavailable/detail", http.StatusInternalServerError},
 	} {
@@ -230,6 +232,9 @@ type sessionDetailTestStore struct {
 }
 
 func (s *sessionDetailTestStore) Get(_ context.Context, id string) (domain.Session, error) {
+	if !utf8.ValidString(id) {
+		return domain.Session{}, errors.New("store rejected invalid UTF-8")
+	}
 	if id == "unavailable" {
 		return domain.Session{}, errors.New("store unavailable")
 	}

@@ -184,7 +184,7 @@ func isEnhancedSocket(socket domain.Socket) bool {
 	if !ptr.Deref(socket.IsEnabled) {
 		return false
 	}
-	switch socket.PlugHash {
+	switch uint32(socket.PlugHash) {
 	case emptyEnhancementSocketHash, emptyGearTierUpgradeSocketHash:
 		return false
 	case enhancement1PlugHash, enhancement2PlugHash, enhancement3PlugHash:

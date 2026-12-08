@@ -6,12 +6,13 @@ import (
 	"oneTrick/core/domain"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	clog "github.com/Shannor/canonical-logger"
 )
 
 func (s *service) GetSessionDetail(ctx context.Context, sessionID string) (SessionDetailResult, error) {
-	if strings.TrimSpace(sessionID) == "" || strings.ContainsRune(sessionID, '/') {
+	if !utf8.ValidString(sessionID) || strings.TrimSpace(sessionID) == "" || strings.ContainsRune(sessionID, '/') {
 		return SessionDetailResult{}, ErrInvalidRequest
 	}
 	const logGroup = "sessionService.getSessionDetail"
