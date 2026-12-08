@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -11,6 +10,7 @@ import (
 )
 
 var pushDigestLine = regexp.MustCompile(`^([a-f0-9]{40}): digest: (sha256:[a-f0-9]{64}) size: [0-9]+$`)
+var cloudRunURLPattern = regexp.MustCompile(`^https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app$`)
 
 func pushPreviewImage(ctx context.Context, runner commandRunner, config deployConfig) (string, error) {
 	registry := config.region + "-docker.pkg.dev"
@@ -58,8 +58,8 @@ func verifyPrivateService(ctx context.Context, runner commandRunner, config depl
 	if disabled := service.Metadata.Annotations["run.googleapis.com/invoker-iam-disabled"]; disabled != "" && disabled != "false" {
 		return "", fmt.Errorf("Cloud Run Invoker IAM check is not enabled on %s", serviceName)
 	}
-	if service.Status.URL == "" {
-		return "", errors.New("Cloud Run did not return a service URL")
+	if !cloudRunURLPattern.MatchString(service.Status.URL) {
+		return "", fmt.Errorf("Cloud Run did not return a valid service URL for %s", serviceName)
 	}
 
 	output, err = runner.Run(ctx, "gcloud", append([]string{"run", "services", "get-iam-policy"}, args...)...)

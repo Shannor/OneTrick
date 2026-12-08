@@ -327,6 +327,11 @@ func TestDeployDoesNotPublishURLWhenAccessChecksFail(t *testing.T) {
 			want:    "Invoker IAM check",
 		},
 		{
+			name:    "malformed service URL",
+			service: `{"status":{"url":"https://onetrick-preview.run.app\nservice=other"}}`,
+			want:    "valid service URL",
+		},
+		{
 			name:   "public invoker",
 			policy: `{"bindings":[{"role":"roles/run.invoker","members":["allUsers"]}]}`,
 			want:   "public IAM binding",

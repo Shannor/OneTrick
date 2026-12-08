@@ -7,22 +7,34 @@ on:
         description: Existing OneTrick branch to build and deploy (dispatch this workflow from main)
         required: true
         type: string
+  pull_request_target:
+    branches: [main]
+    types: [labeled, synchronize]
 
-permissions:
-  contents: none
+permissions: {}
 
-concurrency:
-  group: backend-preview-${{ inputs.branch }}
-  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+
+env:
+  BRANCH: ${{ inputs.branch || github.event.pull_request.head.ref }}
 
 jobs:
   build:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    # For PR events the workflow and its tooling come from the protected base branch.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.pull_request.head.repo.full_name == github.repository &&
+          ((github.event.action == 'labeled' && github.event.label.name == 'preview') ||
+           (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'preview')))))
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
       image_tag: ${{ steps.source.outputs.sha }}
+      artifact: ${{ steps.source.outputs.artifact }}
       slug: ${{ steps.names.outputs.slug }}
     steps:
       - name: Check out trusted preview tooling
@@ -38,8 +50,6 @@ jobs:
 
       - name: Derive bounded preview name
         id: names
-        env:
-          BRANCH: ${{ inputs.branch }}
         run: |
           slug="$(go run ./scripts/preview name --branch "$BRANCH")"
           printf 'slug=%s\n' "$slug" >> "$GITHUB_OUTPUT"
@@ -47,8 +57,7 @@ jobs:
       - name: Check out requested backend branch
         uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository }}
-          ref: ${{ inputs.branch }}
+          ref: ${{ github.event.pull_request.head.sha || format('refs/heads/{0}', inputs.branch) }}
           path: source
           persist-credentials: false
 
@@ -60,6 +69,7 @@ jobs:
           docker build --pull --tag "$image" source
           docker save --output "$RUNNER_TEMP/onetrick-preview.tar" "$image"
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          printf 'artifact=onetrick-preview-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           {
             printf '### Backend preview candidate\n\n'
             printf -- '- Derived sandbox suffix: `%s`\n' "$SLUG"
@@ -72,21 +82,43 @@ jobs:
       - name: Upload image for gated deployment
         uses: actions/upload-artifact@v4
         with:
-          name: onetrick-preview-${{ github.run_id }}
+          name: ${{ steps.source.outputs.artifact }}
           path: ${{ runner.temp }}/onetrick-preview.tar
           if-no-files-found: error
           retention-days: 1
 
   deploy:
-    if: ${{ github.ref == 'refs/heads/main' }}
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: backend-preview-${{ needs.build.outputs.slug }}
+      cancel-in-progress: false
     environment:
       name: preview-deploy
     permissions:
       contents: read
       id-token: write
+      pull-requests: read
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+      service: ${{ steps.deploy.outputs.service }}
+      database: ${{ steps.deploy.outputs.database }}
+      sha: ${{ needs.build.outputs.image_tag }}
+      ui_run_url: ${{ steps.ui_dispatch.outputs.run_url }}
     steps:
+      - name: Check that the approved PR commit still requests a preview
+        if: github.event_name == 'pull_request_target'
+        uses: actions/github-script@v7
+        env:
+          SHA: ${{ needs.build.outputs.image_tag }}
+        with:
+          script: |
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            if (pr.state !== 'open' || pr.base.ref !== 'main' || pr.head.sha !== process.env.SHA ||
+                !pr.labels.some(label => label.name === 'preview')) {
+              core.setFailed('The approved commit no longer requests a preview. Review the current PR run.');
+            }
+
       - name: Check out trusted preview tooling
         uses: actions/checkout@v4
         with:
@@ -101,7 +133,7 @@ jobs:
       - name: Download built image
         uses: actions/download-artifact@v4
         with:
-          name: onetrick-preview-${{ github.run_id }}
+          name: ${{ needs.build.outputs.artifact }}
           path: ${{ runner.temp }}/preview
 
       - name: Load built image
@@ -143,8 +175,8 @@ jobs:
           fi
 
       - name: Seed prepared sandbox and deploy private service
+        id: deploy
         env:
-          BRANCH: ${{ inputs.branch }}
           IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
           PROJECT_ID: ${{ vars.PREVIEW_PROJECT_ID }}
           REGION: ${{ vars.PREVIEW_REGION }}
@@ -170,3 +202,90 @@ jobs:
             --d2-api-key-secret "$D2_API_KEY_SECRET" \
             --d2-client-id-secret "$D2_CLIENT_ID_SECRET" \
             --d2-client-secret-secret "$D2_CLIENT_SECRET_SECRET"
+
+      - name: Authenticate to the UI repository
+        if: vars.PREVIEW_UI_APP_ID != ''
+        id: ui_token
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.PREVIEW_UI_APP_ID }}
+          private-key: ${{ secrets.PREVIEW_UI_APP_PRIVATE_KEY }}
+          owner: Shannor
+          repositories: OneTrickUI
+          permission-actions: write
+
+      - name: Request a paired UI preview
+        if: steps.ui_token.outcome == 'success'
+        id: ui_dispatch
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ steps.ui_token.outputs.token }}
+          script: |
+            const { data } = await github.rest.actions.createWorkflowDispatch({
+              owner: 'Shannor',
+              repo: 'OneTrickUI',
+              workflow_id: 'preview.yml',
+              ref: 'main',
+              inputs: { branch: process.env.BRANCH, pair_backend: 'true' },
+              headers: { 'X-GitHub-Api-Version': '2026-03-10' },
+            });
+            const runID = data?.workflow_run_id;
+            const path = Number.isSafeInteger(runID) ? `runs/${runID}` : 'workflows/preview.yml';
+            const url = `https://github.com/Shannor/OneTrickUI/actions/${path}`;
+            core.setOutput('run_url', url);
+            await core.summary.addRaw(`[UI preview deployment requested](${url})\n`).write();
+
+      - name: Report a failed UI preview request
+        if: steps.ui_token.outcome == 'failure' || steps.ui_dispatch.outcome == 'failure'
+        run: |
+          echo "::warning::The backend deployed, but the paired UI workflow could not be requested."
+          echo 'The paired UI workflow could not be requested. See the UI dispatch steps for details.' >> "$GITHUB_STEP_SUMMARY"
+
+  comment:
+    if: github.event_name == 'pull_request_target'
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          PREVIEW_URL: ${{ needs.deploy.outputs.url }}
+          PREVIEW_SERVICE: ${{ needs.deploy.outputs.service }}
+          PREVIEW_DATABASE: ${{ needs.deploy.outputs.database }}
+          UI_RUN_URL: ${{ needs.deploy.outputs.ui_run_url }}
+          SHA: ${{ needs.deploy.outputs.sha }}
+        with:
+          script: |
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            if (pr.state !== 'open' || pr.base.ref !== 'main' || pr.head.sha !== process.env.SHA ||
+                !pr.labels.some(label => label.name === 'preview')) {
+              return;
+            }
+
+            const marker = '<!-- onetrick-backend-preview -->';
+            const issue = { ...context.repo, issue_number: context.issue.number };
+            const lines = [
+              marker,
+              '### Backend preview',
+              '',
+              `- Private API: ${process.env.PREVIEW_URL}`,
+              `- Service: \`${process.env.PREVIEW_SERVICE}\``,
+              `- Firestore: \`${process.env.PREVIEW_DATABASE}\``,
+              `- Commit: \`${process.env.SHA}\``,
+            ];
+            if (process.env.UI_RUN_URL) {
+              lines.push(`- [UI preview deployment](${process.env.UI_RUN_URL})`);
+            }
+            const body = lines.join('\n');
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+            const existing = comments.find(comment =>
+              comment.user.login === 'github-actions[bot]' && comment.body.startsWith(marker)
+            );
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...issue, body });
+            }
