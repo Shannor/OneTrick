@@ -1,4 +1,5 @@
 name: Backend preview
+run-name: Backend preview for ${{ inputs.branch || github.event.pull_request.head.ref }}
 
 on:
   workflow_dispatch:
@@ -92,7 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     concurrency:
       group: backend-preview-${{ needs.build.outputs.slug }}
-      cancel-in-progress: false
+      queue: max
     environment:
       name: preview-deploy
     permissions:
