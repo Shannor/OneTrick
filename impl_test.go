@@ -1211,7 +1211,7 @@ func TestHTTPRouterOpenAPIMiddlewareEndpoints(t *testing.T) {
 		logger.GinStrictMiddleware[api.StrictHandlerFunc],
 	})
 	api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-		ErrorHandler: logger.GinParamErrorHandler,
+		ErrorHandler: httpadapter.GinParamErrorHandler,
 	})
 
 	t.Run("POST /snapshots/{snapshotId}/merge validates batch body and X-User-ID header", func(t *testing.T) {
@@ -1527,7 +1527,7 @@ func TestStartSessionAndFinalizeSessionsCompHandlers(t *testing.T) {
 			logger.GinStrictMiddleware[api.StrictHandlerFunc],
 		})
 		api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-			ErrorHandler: logger.GinParamErrorHandler,
+			ErrorHandler: httpadapter.GinParamErrorHandler,
 		})
 
 		// Missing key -> 401
@@ -1624,7 +1624,7 @@ func TestSearchEndpoint(t *testing.T) {
 		logger.GinStrictMiddleware[api.StrictHandlerFunc],
 	})
 	api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-		ErrorHandler: logger.GinParamErrorHandler,
+		ErrorHandler: httpadapter.GinParamErrorHandler,
 	})
 
 	t.Run("public unauthenticated POST /search returns 200 with results and hasMore", func(t *testing.T) {
@@ -1725,7 +1725,7 @@ func TestRunSessionTickHandler(t *testing.T) {
 			logger.GinStrictMiddleware[api.StrictHandlerFunc],
 		})
 		api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-			ErrorHandler: logger.GinParamErrorHandler,
+			ErrorHandler: httpadapter.GinParamErrorHandler,
 		})
 		return r
 	}
@@ -2289,7 +2289,7 @@ func TestHTTPRouterCharacterTelemetryEndpoint(t *testing.T) {
 		logger.GinStrictMiddleware[api.StrictHandlerFunc],
 	})
 	api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-		ErrorHandler: logger.GinParamErrorHandler,
+		ErrorHandler: httpadapter.GinParamErrorHandler,
 	})
 
 	t.Run("public GET returns 200 with empty matches array and snapshots object", func(t *testing.T) {
@@ -2364,7 +2364,7 @@ func TestGetFireteamEndpoint(t *testing.T) {
 			logger.GinStrictMiddleware[api.StrictHandlerFunc],
 		})
 		api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-			ErrorHandler: logger.GinParamErrorHandler,
+			ErrorHandler: httpadapter.GinParamErrorHandler,
 		})
 		return r
 	}
@@ -2525,7 +2525,7 @@ func TestStartFireteamSessionsEndpoint(t *testing.T) {
 			logger.GinStrictMiddleware[api.StrictHandlerFunc],
 		})
 		api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-			ErrorHandler: logger.GinParamErrorHandler,
+			ErrorHandler: httpadapter.GinParamErrorHandler,
 		})
 		return r
 	}
@@ -2723,7 +2723,7 @@ func TestStartSessionAndStartUserSessionFireteamGuard(t *testing.T) {
 			logger.GinStrictMiddleware[api.StrictHandlerFunc],
 		})
 		api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-			ErrorHandler: logger.GinParamErrorHandler,
+			ErrorHandler: httpadapter.GinParamErrorHandler,
 		})
 		return r
 	}

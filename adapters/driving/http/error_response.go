@@ -13,22 +13,23 @@ import (
 
 // GinValidationErrorHandler writes errors rejected by the OpenAPI request validator.
 func GinValidationErrorHandler(c *gin.Context, message string, status int) {
-	validationErr := errors.New(message)
-	_ = clog.Run(c.Request.Context(), "validate-request", func(context.Context) error {
-		return validationErr
-	})
+	writeRequestError(c, "validate-request", errors.New(message), status, "error")
+}
 
+// GinParamErrorHandler writes errors rejected by the generated parameter binder.
+func GinParamErrorHandler(c *gin.Context, err error, status int) {
+	writeRequestError(c, "bind-request-params", err, status, "msg")
+}
+
+func writeRequestError(c *gin.Context, event string, err error, status int, legacyField string) {
+	_ = clog.Run(c.Request.Context(), event, func(context.Context) error { return err })
+	message := err.Error()
+	body := gin.H{legacyField: message}
 	if status == http.StatusBadRequest {
-		c.AbortWithStatusJSON(status, struct {
-			api.OneTrickError
-			Error string `json:"error"`
-		}{
-			OneTrickError: api.OneTrickError{Message: message, Status: api.ErrUnknownError},
-			Error:         message,
-		})
-		return
+		body["message"] = message
+		body["status"] = api.ErrUnknownError
 	}
-	c.AbortWithStatusJSON(status, gin.H{"error": message})
+	c.AbortWithStatusJSON(status, body)
 }
 
 // ToAPIInternalError records the cause in the request log and returns a public error body.

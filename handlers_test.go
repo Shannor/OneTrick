@@ -150,7 +150,7 @@ func newHandlerTestRouter(t *testing.T, server Server) *gin.Engine {
 		Options:      openapi3filter.Options{AuthenticationFunc: validator.Authenticate},
 	}))
 	h := api.NewStrictHandler(server, []api.StrictMiddlewareFunc{logger.GinStrictMiddleware[api.StrictHandlerFunc]})
-	api.RegisterHandlersWithOptions(router, h, api.GinServerOptions{ErrorHandler: logger.GinParamErrorHandler})
+	api.RegisterHandlersWithOptions(router, h, api.GinServerOptions{ErrorHandler: httpadapter.GinParamErrorHandler})
 	return router
 }
 
@@ -257,6 +257,38 @@ func TestRouterUpdateSessionMissingNameReturnsTypedBadRequest(t *testing.T) {
 	}
 	if sessions.updateCalls.Load() != 0 {
 		t.Fatal("validation must reject the request before the session service runs")
+	}
+}
+
+func TestRouterUpdateSessionDuplicateUserIDReturnsTypedBadRequest(t *testing.T) {
+	sessions := &mockSessionCompleteService{}
+	router := newHandlerTestRouter(t, Server{SessionService: sessions})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/sessions/example",
+		strings.NewReader(`{"name":"New session name"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Add("X-User-ID", "user-1")
+	req.Header.Add("X-User-ID", "user-2")
+	req.Header.Set("X-Membership-ID", "123")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+
+	res, err := api.ParseUpdateSessionClientResponse(recorder.Result())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const message = "Expected one value for X-User-ID, got 2"
+	if res.StatusCode() != http.StatusBadRequest || res.JSON400 == nil ||
+		res.JSON400.Status != api.ErrUnknownError || res.JSON400.Message != message {
+		t.Fatalf("expected typed 400 for duplicate header, got %d %s", res.StatusCode(), res.Body)
+	}
+	var legacy struct {
+		Message string `json:"msg"`
+	}
+	if err := json.Unmarshal(res.Body, &legacy); err != nil || legacy.Message != message {
+		t.Fatalf("expected legacy msg in binder response, got %s (decode error: %v)", res.Body, err)
+	}
+	if sessions.updateCalls.Load() != 0 {
+		t.Fatal("the binder must reject the request before the session service runs")
 	}
 }
 

@@ -206,7 +206,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		logger.GinStrictMiddleware[api.StrictHandlerFunc],
 	})
 	api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
-		ErrorHandler: logger.GinParamErrorHandler,
+		ErrorHandler: httpadapter.GinParamErrorHandler,
 	})
 	return r, nil
 }
