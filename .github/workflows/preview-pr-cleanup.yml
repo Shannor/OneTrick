@@ -1,0 +1,19 @@
+name: Preview PR cleanup request
+
+on:
+  pull_request:
+    branches: [main]
+    types: [closed, unlabeled]
+
+permissions: {}
+
+jobs:
+  request:
+    name: Request preview
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'preview')) ||
+        (github.event.action == 'unlabeled' && github.event.label.name == 'preview'))
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Preview request recorded."
