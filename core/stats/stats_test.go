@@ -591,6 +591,20 @@ func (f *fakeStatsStore) ListCharacterMatchStats(ctx context.Context, characterI
 	return f.matches, nil
 }
 
+func (f *fakeStatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, gameMode string) (map[string]SnapshotMatchTotals, error) {
+	matches, err := f.ListCharacterMatchStats(ctx, characterID, gameMode)
+	if err != nil {
+		return nil, err
+	}
+	totals := make(map[string]SnapshotMatchTotals)
+	for _, match := range matches {
+		if match.SnapshotID != "" {
+			totals[match.SnapshotID] = totals[match.SnapshotID].WithMatch(match)
+		}
+	}
+	return totals, nil
+}
+
 type fakeSnapshotService struct {
 	byID         map[string]*domain.CharacterSnapshot
 	all          []domain.CharacterSnapshot

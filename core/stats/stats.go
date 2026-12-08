@@ -268,8 +268,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 	var (
 		activeDomain     []domain.CharacterSnapshot
 		allSimilarCounts map[string]int
-		matchStats       []CharacterMatchStat
-		stats            map[string]aggStatSummary
+		totals           map[string]SnapshotMatchTotals
 		counts           map[string]int
 	)
 
@@ -284,18 +283,23 @@ func (s *Service) GetSnapshotsWithMetrics(
 		return nil
 	})
 	g.Go(func() error {
-		ms, err := s.store.ListCharacterMatchStats(gctx, characterID, normalizeGameMode(gameMode))
+		bySnapshot, err := s.store.GetSnapshotMatchTotals(gctx, characterID, normalizeGameMode(gameMode))
 		if err != nil {
 			return err
 		}
-		matchStats = ms
-		stats, counts = summarizeCharacterMatchStats(ms)
+		totals = bySnapshot
 		return nil
 	})
 	if err := g.Wait(); err != nil {
 		return nil, nil, nil, nil, err
 	}
 
+	counts = make(map[string]int, len(totals))
+	matchCount := 0
+	for snapshotID, total := range totals {
+		counts[snapshotID] = total.Games
+		matchCount += total.Games
+	}
 	filteredDomain := filterSnapshotsByGameModeAndMinGames(activeDomain, counts, gameMode, minimumGames)
 	passedFilterCount := len(filteredDomain)
 
@@ -303,8 +307,8 @@ func (s *Service) GetSnapshotsWithMetrics(
 		switch sortBy {
 		case sortWinRate:
 			ca, cb := counts[a.ID], counts[b.ID]
-			wra := getKD(stats[a.ID].Wins, ca)
-			wrb := getKD(stats[b.ID].Wins, cb)
+			wra := getKD(totals[a.ID].Wins, ca)
+			wrb := getKD(totals[b.ID].Wins, cb)
 			if wra == wrb {
 				return b.CreatedAt.Compare(a.CreatedAt)
 			}
@@ -313,7 +317,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 			}
 			return -1
 		case sortKDRatio:
-			sa, sb := stats[a.ID], stats[b.ID]
+			sa, sb := totals[a.ID], totals[b.ID]
 			kda := getKD(sa.Kills, sa.Deaths)
 			kdb := getKD(sb.Kills, sb.Deaths)
 			if kda == kdb {
@@ -339,7 +343,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 	filteredSnapshots := paginateSlice(filteredDomain, count, offset)
 
 	clog.WithGroupFields(ctx, "statsService.getSnapshotsWithMetrics", clog.Fields{
-		"numAggregates":                 len(matchStats),
+		"numAggregates":                 matchCount,
 		"totalSnapshotsInDb":            len(activeDomain),
 		"uniqueSnapshotsWithAggMatches": len(counts),
 		"passedFilterCount":             passedFilterCount,
@@ -358,10 +362,11 @@ func (s *Service) GetSnapshotsWithMetrics(
 		psMap := make(map[string]domain.PlayerStats, len(filteredSnapshots))
 		cMap := make(map[string]int, len(filteredSnapshots))
 		for _, snap := range filteredSnapshots {
-			c := counts[snap.ID]
-			st := stats[snap.ID]
-			cMap[snap.ID] = c
-			psMap[snap.ID] = buildPlayerStats(st, c)
+			total := totals[snap.ID]
+			cMap[snap.ID] = total.Games
+			psMap[snap.ID] = buildPlayerStats(aggStatSummary{
+				Kills: total.Kills, Deaths: total.Deaths, Assists: total.Assists, Wins: total.Wins,
+			}, total.Games)
 		}
 		finalPlayerStats = psMap
 		finalCounts = cMap

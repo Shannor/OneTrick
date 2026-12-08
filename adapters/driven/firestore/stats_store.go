@@ -12,7 +12,8 @@ import (
 )
 
 type StatsStore struct {
-	db *firestore.Client
+	db              *firestore.Client
+	snapshotMetrics SnapshotMetricsConfig
 }
 
 var _ stats.Store = (*StatsStore)(nil)
@@ -22,8 +23,14 @@ func NewStatsStore(db *firestore.Client) *StatsStore {
 }
 
 type projectedStatsAggregateDoc struct {
+	CharacterIDs  []string                         `firestore:"characterIds"`
 	SnapshotLinks map[string]projectedStatsLinkDoc `firestore:"snapshotLinks"`
 	Performance   map[string]projectedStatsPerfDoc `firestore:"performance"`
+	Activity      projectedStatsActivityDoc        `firestore:"activityHistory"`
+}
+
+type projectedStatsActivityDoc struct {
+	EstimatedGameMode string `firestore:"estimatedGameMode"`
 }
 
 type projectedStatsLinkDoc struct {
@@ -41,7 +48,7 @@ type projectedStatsPlayerStatsDoc struct {
 	Standing projectedOptionalStatValueDoc `firestore:"standing"`
 }
 
-func (f *StatsStore) buildCharacterMatchStatsQuery(characterID string, gameMode string) firestore.Query {
+func (f *StatsStore) buildCharacterMatchStatsQuery(characterID, gameMode string, extraFields ...firestore.FieldPath) firestore.Query {
 	q := f.db.Collection(aggregatesCollection).
 		Where("characterIds", "array-contains", characterID)
 
@@ -49,18 +56,30 @@ func (f *StatsStore) buildCharacterMatchStatsQuery(characterID string, gameMode 
 		q = q.Where("activityHistory.estimatedGameMode", "==", gameMode)
 	}
 
-	return q.SelectPaths(
-		firestore.FieldPath{"snapshotLinks", characterID, "snapshotId"},
-		firestore.FieldPath{"performance", characterID, "playerStats"},
-	)
+	fields := []firestore.FieldPath{
+		{"snapshotLinks", characterID, "snapshotId"},
+		{"performance", characterID, "playerStats"},
+	}
+	return q.SelectPaths(append(fields, extraFields...)...)
 }
 
 func (f *StatsStore) ListCharacterMatchStats(ctx context.Context, characterID string, gameMode string) ([]stats.CharacterMatchStat, error) {
+	results := make([]stats.CharacterMatchStat, 0, 64)
+	_, err := f.scanCharacterMatchStats(ctx, characterID, gameMode, func(stat stats.CharacterMatchStat, _ string) {
+		results = append(results, stat)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+func (f *StatsStore) scanCharacterMatchStats(ctx context.Context, characterID, gameMode string, collect func(stats.CharacterMatchStat, string), extraFields ...firestore.FieldPath) (int, error) {
 	if characterID == "" {
-		return nil, fmt.Errorf("characterID is required")
+		return 0, fmt.Errorf("characterID is required")
 	}
 	if f == nil || f.db == nil {
-		return nil, fmt.Errorf("stats store is not configured")
+		return 0, fmt.Errorf("stats store is not configured")
 	}
 
 	clog.WithGroupField(ctx, "statsStore.listCharacterMatchStats", "characterId", characterID)
@@ -68,11 +87,11 @@ func (f *StatsStore) ListCharacterMatchStats(ctx context.Context, characterID st
 		clog.WithGroupField(ctx, "statsStore.listCharacterMatchStats", "gameMode", gameMode)
 	}
 
-	iter := f.buildCharacterMatchStatsQuery(characterID, gameMode).Documents(ctx)
+	iter := f.buildCharacterMatchStatsQuery(characterID, gameMode, extraFields...).Documents(ctx)
 	defer iter.Stop()
 
-	results := make([]stats.CharacterMatchStat, 0, 64)
 	scanned := 0
+	returned := 0
 	missingPerf := 0
 
 	for {
@@ -81,17 +100,18 @@ func (f *StatsStore) ListCharacterMatchStats(ctx context.Context, characterID st
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("iterate projected character match stats: %w", err)
+			return scanned, fmt.Errorf("iterate projected character match stats: %w", err)
 		}
 		scanned++
 
-		stat, status, err := decodeProjectedCharacterMatchStat(doc, characterID)
+		stat, mode, status, err := decodeProjectedCharacterMatchStat(doc, characterID)
 		if err != nil {
-			return nil, err
+			return scanned, err
 		}
 		switch status {
 		case statsDecodeStatusOK:
-			results = append(results, stat)
+			returned++
+			collect(stat, mode)
 		case statsDecodeStatusMissingPerformance:
 			missingPerf++
 		}
@@ -99,10 +119,10 @@ func (f *StatsStore) ListCharacterMatchStats(ctx context.Context, characterID st
 
 	clog.WithGroupFields(ctx, "statsStore.listCharacterMatchStats", clog.Fields{
 		"scannedCount":            scanned,
-		"returnedCount":           len(results),
+		"returnedCount":           returned,
 		"missingPerformanceCount": missingPerf,
 	})
-	return results, nil
+	return scanned, nil
 }
 
 type statsDecodeStatus uint8
@@ -113,20 +133,24 @@ const (
 	statsDecodeStatusOK
 )
 
-func decodeProjectedCharacterMatchStat(doc *firestore.DocumentSnapshot, characterID string) (stats.CharacterMatchStat, statsDecodeStatus, error) {
+func decodeProjectedCharacterMatchStat(doc *firestore.DocumentSnapshot, characterID string) (stats.CharacterMatchStat, string, statsDecodeStatus, error) {
 	var p projectedStatsAggregateDoc
 	if err := doc.DataTo(&p); err != nil {
-		return stats.CharacterMatchStat{}, statsDecodeStatusSkip, fmt.Errorf("decode projected aggregate %s: %w", doc.Ref.ID, err)
+		return stats.CharacterMatchStat{}, "", statsDecodeStatusSkip, fmt.Errorf("decode projected aggregate %s: %w", doc.Ref.ID, err)
 	}
+	match, status := p.matchStat(characterID)
+	return match, p.Activity.EstimatedGameMode, status, nil
+}
 
+func (p projectedStatsAggregateDoc) matchStat(characterID string) (stats.CharacterMatchStat, statsDecodeStatus) {
 	link, hasLink := p.SnapshotLinks[characterID]
 	if !hasLink || link.SnapshotID == "" {
-		return stats.CharacterMatchStat{}, statsDecodeStatusSkip, nil
+		return stats.CharacterMatchStat{}, statsDecodeStatusSkip
 	}
 
 	perf, hasPerf := p.Performance[characterID]
 	if !hasPerf || perf.PlayerStats == nil {
-		return stats.CharacterMatchStat{}, statsDecodeStatusMissingPerformance, nil
+		return stats.CharacterMatchStat{}, statsDecodeStatusMissingPerformance
 	}
 
 	ps := perf.PlayerStats
@@ -139,5 +163,5 @@ func decodeProjectedCharacterMatchStat(doc *firestore.DocumentSnapshot, characte
 		Deaths:     int(ps.Deaths.Value),
 		Assists:    int(ps.Assists.Value),
 		Won:        won,
-	}, statsDecodeStatusOK, nil
+	}, statsDecodeStatusOK
 }

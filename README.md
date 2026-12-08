@@ -75,6 +75,14 @@ The project follows a clean architecture approach with a focus on separation of 
 
 The manually dispatched backend branch preview and its one-time GCP setup are documented in [`docs/backend-preview-setup.md`](docs/backend-preview-setup.md).
 
+## Snapshot metrics rollout
+
+Cloud Run defaults to reading snapshot stats from match history. Rollup-capable revisions maintain the current epoch on aggregate writes in either read mode.
+
+1. Deploy the rollup-capable revision with `SNAPSHOT_METRICS_READS=false`. The default epoch is `v1`.
+2. After traffic has moved and all requests and background writes on older revisions have finished, set `SNAPSHOT_METRICS_READS=true`. The first stats request for each character builds its rollup automatically.
+3. If a rollback or import bypasses rollup updates, recover with a fresh `SNAPSHOT_METRICS_EPOCH`. Deploy all writers with the new epoch and reads disabled, then enable reads after the earlier writers drain.
+
 ## Tools & Libraries
 
 - **[Gin](https://github.com/gin-gonic/gin)**: HTTP web framework.
