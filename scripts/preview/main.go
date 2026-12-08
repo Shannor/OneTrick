@@ -68,7 +68,7 @@ type firestoreDatabase struct {
 
 func main() {
 	if len(os.Args) < 2 {
-		fatal("expected a subcommand: name or deploy")
+		fatal("expected a subcommand: name, deploy, or cleanup")
 	}
 
 	switch os.Args[1] {
@@ -80,8 +80,12 @@ func main() {
 		if err := runDeployCommand(os.Args[2:]); err != nil {
 			fatal(err.Error())
 		}
+	case "cleanup":
+		if err := runCleanupCommand(os.Args[2:]); err != nil {
+			fatal(err.Error())
+		}
 	default:
-		fatal("expected a subcommand: name or deploy")
+		fatal("expected a subcommand: name, deploy, or cleanup")
 	}
 }
 
