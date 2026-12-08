@@ -9,12 +9,25 @@ import (
 	"strings"
 )
 
-const powerStatName = "Power"
+const (
+	powerStatName        = "Power"
+	fallbackSubclassName = "Subclass"
+	fallbackWeaponName   = "Unknown Weapon"
+	intrinsicSocketType  = "intrinsic"
+	barrelSocketType     = "barrel"
+	magazineSocketType   = "magazine"
+	originSocketType     = "origin"
+	traitSocketType      = "trait"
+	shaderSocketType     = "shader"
+	modSocketType        = "mod"
+	mementoSocketType    = "memento"
+)
 
 var (
 	weaponBuckets                = [...]string{inventory.KineticKey, inventory.EnergyKey, inventory.PowerKey}
 	displayableWeaponSocketTypes = [...]string{
-		"intrinsic", "barrel", "magazine", "origin", "trait", "shader", "mod", "memento",
+		intrinsicSocketType, barrelSocketType, magazineSocketType, originSocketType,
+		traitSocketType, shaderSocketType, modSocketType, mementoSocketType,
 	}
 )
 
@@ -71,7 +84,7 @@ func projectSubclass(item domain.ItemSnapshot) (SessionSubclass, bool) {
 	if name == "" && icon == "" && hash == 0 {
 		return SessionSubclass{}, false
 	}
-	return SessionSubclass{ItemHash: hash, Name: cmp.Or(name, "Subclass"), Icon: icon}, true
+	return SessionSubclass{ItemHash: hash, Name: cmp.Or(name, fallbackSubclassName), Icon: icon}, true
 }
 
 func projectWeapon(item domain.ItemSnapshot) SessionLoadoutWeapon {
@@ -80,7 +93,7 @@ func projectWeapon(item domain.ItemSnapshot) SessionLoadoutWeapon {
 		BucketHash:          item.EffectiveBucketHash(),
 		ItemHash:            item.EffectiveItemHash(),
 		InstanceID:          item.EffectiveInstanceID(),
-		Name:                cmp.Or(item.DisplayName(), "Unknown Weapon"),
+		Name:                cmp.Or(item.DisplayName(), fallbackWeaponName),
 		Icon:                item.Details.DisplayIcon(),
 		ItemTypeDisplayName: base.ItemTypeDisplayName,
 		TierType:            base.TierType,
