@@ -123,16 +123,18 @@ Provision the branch's UI service and runtime account using the UI preview runbo
 
 The service name is `onetrick-<slug>` and its Firestore database is `sbx-<slug>`. The slug uses a bounded normalized branch name plus a stable hash, so long names are limited and similarly named branches do not share resources.
 
-## Cost and manual cleanup
+## Tear down a branch preview
 
-Cloud Run scales to zero and caps at two instances, but its named Firestore database and Artifact Registry images remain billable. Configure Artifact Registry cleanup for old `onetrick` preview images and review the sandbox database inventory regularly. This initial milestone intentionally has no automated teardown or stale-preview reaper.
+Closing a same-repository PR with the `preview` label or removing that label requests cleanup. OneTrickUI forwards its requests to the same backend workflow. To request cleanup manually, run **Preview cleanup** from `main` with the full branch name. Leave `destroy` off to list the exact resources, or select it to request deletion.
 
-To remove one preview, derive its exact service/database names from the deploy job's step summary, then:
+The `preview-cleanup` job requires approval. It checks both repositories for an open, labeled PR or pending preview deployment for that branch. If either repository is still using the preview, the workflow keeps the UI, backend, and sandbox together. If a deployment blocks cleanup, dispatch it again after the deployment ends. Reviewers should coordinate manual preview use before approving a destroy.
 
-1. Delete the `onetrick-<slug>` Cloud Run service.
-2. Confirm no paired UI or other preview still uses `sbx-<slug>`.
-3. Disable Firestore database delete protection, then delete only that named database. Never target `(default)`.
-4. Remove the exact sandbox and manifest grants, the secret grants, and the branch runtime service account.
-5. Remove the branch image only after confirming that no other preview uses its digest.
+The cleanup checks each service's branch-specific runtime account, deletes the UI first, and deletes Firestore only after both services are absent. It targets the exact branch database and uses its current etag. If deletion fails after disabling delete protection, the workflow attempts to restore protection on that same database. Rerun cleanup after addressing a failure. A service provisioned with a placeholder account must be inspected by the operator before removal.
 
-The sandbox provisioning command enables Firestore database deletion protection. Keep that protection until the explicit cleanup step.
+### Configure cleanup
+
+1. Create the backend GitHub environment `preview-cleanup`, restrict it to `main`, and require a reviewer. Copy the preview project, region, seed project/database, and manifest database variables from `preview-deploy`.
+2. Configure `PREVIEW_WORKLOAD_IDENTITY_PROVIDER` for the backend repository, `main`, and `.github/workflows/preview-cleanup.yml`. Use a dedicated `PREVIEW_CLEANUP_SERVICE_ACCOUNT` that can read the inventories and remove only the provisioned preview services and sandbox databases. Keep Cloud Run and database deletion permissions off the deploy account.
+3. Install a GitHub App on OneTrickUI with Actions read and Pull requests read permissions. Put its ID in `PREVIEW_UI_APP_ID` and its private key in the `PREVIEW_UI_APP_PRIVATE_KEY` secret in the backend cleanup environment. Configure the UI relay according to the UI preview runbook.
+
+Review and remove branch runtime identities, IAM grants, and per-branch UI session secrets separately when they are no longer needed. Use the Artifact Registry cleanup policy for old preview images. Scheduled orphan discovery remains follow-up work.

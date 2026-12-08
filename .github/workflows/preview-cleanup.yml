@@ -1,0 +1,133 @@
+name: Preview cleanup
+run-name: Preview cleanup for ${{ inputs.branch || github.event.pull_request.head.ref }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Full preview branch name
+        required: true
+        type: string
+      destroy:
+        description: Delete branch resources after approval
+        type: boolean
+        default: false
+  pull_request_target:
+    branches: [main]
+    types: [closed, unlabeled]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BRANCH: ${{ inputs.branch || github.event.pull_request.head.ref }}
+
+jobs:
+  scope:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.pull_request.head.repo.full_name == github.repository &&
+          ((github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'preview')) ||
+           (github.event.action == 'unlabeled' && github.event.label.name == 'preview'))))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      slug: ${{ steps.names.outputs.slug }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Identify the branch preview
+        id: names
+        run: |
+          slug="$(go run ./scripts/preview name --branch "$BRANCH")"
+          printf 'slug=%s\n' "$slug" >> "$GITHUB_OUTPUT"
+          printf '### Preview cleanup candidate\n\n- UI: `onetrickui-%s`\n- Backend: `onetrick-%s`\n- Firestore: `sbx-%s`\n' \
+            "$slug" "$slug" "$slug" >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    needs: scope
+    runs-on: ubuntu-latest
+    concurrency:
+      group: backend-preview-${{ needs.scope.outputs.slug }}
+      queue: max
+    environment: preview-cleanup
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check active backend previews
+        id: backend_activity
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const check = require('./scripts/preview/check-activity.cjs');
+            await check(github, core, context.repo, 'backend-preview.yml', 'Backend preview for ', process.env.BRANCH);
+
+      - name: Authenticate to the UI repository
+        if: steps.backend_activity.outputs.unused == 'true'
+        id: ui_token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.PREVIEW_UI_APP_ID }}
+          private-key: ${{ secrets.PREVIEW_UI_APP_PRIVATE_KEY }}
+          owner: Shannor
+          repositories: OneTrickUI
+          permission-actions: read
+          permission-pull-requests: read
+
+      - name: Check active UI previews
+        if: steps.backend_activity.outputs.unused == 'true'
+        id: ui_activity
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ steps.ui_token.outputs.token }}
+          script: |
+            const check = require('./scripts/preview/check-activity.cjs');
+            await check(github, core, { owner: 'Shannor', repo: 'OneTrickUI' }, 'preview.yml', 'UI preview for ', process.env.BRANCH);
+
+      - name: Authenticate to Google Cloud
+        if: steps.ui_activity.outputs.unused == 'true'
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.PREVIEW_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.PREVIEW_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.PREVIEW_CLEANUP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
+        if: steps.ui_activity.outputs.unused == 'true'
+      - name: Remove unused branch resources
+        if: steps.ui_activity.outputs.unused == 'true'
+        env:
+          DESTROY: ${{ (github.event_name == 'pull_request_target' || inputs.destroy) && 'true' || 'false' }}
+          PROJECT_ID: ${{ vars.PREVIEW_PROJECT_ID }}
+          REGION: ${{ vars.PREVIEW_REGION }}
+          SEED_PROJECT_ID: ${{ vars.PREVIEW_SEED_PROJECT_ID }}
+          SEED_DATABASE_ID: ${{ vars.PREVIEW_SEED_DATABASE_ID }}
+          MANIFEST_DATABASE_ID: ${{ vars.PREVIEW_MANIFEST_DATABASE_ID }}
+        run: |
+          args=()
+          if [[ "$DESTROY" == true ]]; then
+            args+=(--apply)
+          fi
+          go run ./scripts/preview cleanup \
+            --branch "$BRANCH" --project "$PROJECT_ID" --region "$REGION" \
+            --seed-project "$SEED_PROJECT_ID" --seed-database "$SEED_DATABASE_ID" \
+            --manifest-database "$MANIFEST_DATABASE_ID" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
