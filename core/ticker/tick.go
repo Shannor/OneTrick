@@ -108,7 +108,7 @@ func newTickRunner(t *TickWorkflow, opts Options) *tickRunner {
 	return &tickRunner{
 		workflow:          t,
 		opts:              opts,
-		now:               t.now(),
+		now:               time.Now(),
 		resp:              Result{DryRun: opts.DryRun},
 		compQueue:         set.NewOrdered[string](),
 		dirtySessionIDs:   set.NewOrdered[string](),
@@ -308,7 +308,7 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 	}
 	if len(linkRes.aggregateIDs) == 0 {
 		if !linkRes.hasPendingRetry && !updatedCand.Session.IsCompleted() && !r.opts.DryRun && latestID != "" && !hasSeenActivity(updatedCand.Session, latestID) {
-			if err := r.workflow.store.SetLastActivity(iterCtx, updatedCand.Session.ID, latestID, r.workflow.now()); err != nil {
+			if err := r.workflow.store.SetLastActivity(iterCtx, updatedCand.Session.ID, latestID, time.Now()); err != nil {
 				out.errorsTotal++
 				return out, fmt.Errorf("failed to save last activity for session %s: %w", updatedCand.Session.ID, err)
 			}
@@ -767,12 +767,12 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 	var postErrs []error
 	if !ses.IsCompleted() {
 		if !linkRes.hasPendingRetry {
-			if err := r.workflow.store.SetLastActivity(iterCtx, ses.ID, latestID, r.workflow.now()); err != nil {
+			if err := r.workflow.store.SetLastActivity(iterCtx, ses.ID, latestID, time.Now()); err != nil {
 				out.errorsTotal++
 				postErrs = append(postErrs, fmt.Errorf("failed to save last activity for session %s: %w", ses.ID, err))
 			}
 		} else if len(newAggIDs) > 0 {
-			if err := r.workflow.store.TouchLastSeen(iterCtx, ses.ID, r.workflow.now()); err != nil {
+			if err := r.workflow.store.TouchLastSeen(iterCtx, ses.ID, time.Now()); err != nil {
 				out.errorsTotal++
 				postErrs = append(postErrs, fmt.Errorf("failed to update last seen timestamp for session %s: %w", ses.ID, err))
 			}
@@ -846,7 +846,7 @@ func (r *tickRunner) recomputeDirtySummaries(ctx context.Context) {
 			return fmt.Errorf("failed to compute session summary for session %s: %w", ses.ID, err)
 		}
 		clog.WithGroupField(iterCtx, "sessionService.updateSummary", "sessionId", ses.ID)
-		if err := r.workflow.maintenance.UpdateSummary(iterCtx, ses.ID, &summary, r.workflow.now()); err != nil {
+		if err := r.workflow.maintenance.UpdateSummary(iterCtx, ses.ID, &summary, time.Now()); err != nil {
 			r.resp.ErrorsTotal++
 			return fmt.Errorf("failed to update session summary for session %s: %w", ses.ID, err)
 		}
@@ -964,7 +964,7 @@ func (t *TickWorkflow) endSession(ctx context.Context, ses domain.Session) error
 			summaryPtr = &summary
 		}
 	}
-	if err := t.maintenance.EndSession(ctx, ses.ID, completedBy, t.now(), summaryPtr); err != nil {
+	if err := t.maintenance.EndSession(ctx, ses.ID, completedBy, time.Now(), summaryPtr); err != nil {
 		return fmt.Errorf("failed to end session: %w", err)
 	}
 	return nil

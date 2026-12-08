@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	clog "github.com/Shannor/canonical-logger"
@@ -501,7 +502,6 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 }
 
 func TestFireteamServiceStartSession(t *testing.T) {
-	fixedNow := time.Date(2026, 5, 2, 18, 0, 0, 0, time.UTC)
 	caller := Player{
 		ID:                  "u-caller",
 		MemberID:            "bnet-caller",
@@ -518,24 +518,30 @@ func TestFireteamServiceStartSession(t *testing.T) {
 	}
 
 	t.Run("self-start succeeds offline with 0 Bungie party calls", func(t *testing.T) {
-		users := &fakeUserReader{playersByID: map[string]Player{"u-caller": caller}}
-		party := &fakePartyReader{err: errors.New("should not be called for self")}
-		store := &fakeSessionStore{}
-		svc := &service{users: users, party: party, sessions: store, now: func() time.Time { return fixedNow }}
+		synctest.Test(t, func(t *testing.T) {
+			users := &fakeUserReader{playersByID: map[string]Player{"u-caller": caller}}
+			party := &fakePartyReader{err: errors.New("should not be called for self")}
+			store := &fakeSessionStore{}
+			svc := &service{users: users, party: party, sessions: store}
 
-		created, err := svc.StartSession(clog.NewContext(context.Background()), "u-caller", StartSessionTarget{UserID: "u-caller", CharacterID: "char-1"}, false)
-		if err != nil {
-			t.Fatalf("expected self-start to succeed offline, got %v", err)
-		}
-		if party.calls != 0 {
-			t.Fatalf("expected 0 Bungie party calls for self-start, got %d", party.calls)
-		}
-		if created.UserID != "u-caller" || created.CharacterID != "char-1" || created.Status != SessionStatusPending {
-			t.Fatalf("unexpected created session: %+v", created)
-		}
-		if created.StartedBy == nil || created.StartedBy.ID != "u-caller" || created.StartedBy.Username != "Caller" {
-			t.Fatalf("expected StartedBy populated from caller, got %+v", created.StartedBy)
-		}
+			startedAt := time.Now()
+			created, err := svc.StartSession(clog.NewContext(t.Context()), "u-caller", StartSessionTarget{UserID: "u-caller", CharacterID: "char-1"}, false)
+			if err != nil {
+				t.Fatalf("expected self-start to succeed offline, got %v", err)
+			}
+			if party.calls != 0 {
+				t.Fatalf("expected 0 Bungie party calls for self-start, got %d", party.calls)
+			}
+			if created.UserID != "u-caller" || created.CharacterID != "char-1" || created.Status != SessionStatusPending {
+				t.Fatalf("unexpected created session: %+v", created)
+			}
+			if created.StartedBy == nil || created.StartedBy.ID != "u-caller" || created.StartedBy.Username != "Caller" {
+				t.Fatalf("expected StartedBy populated from caller, got %+v", created.StartedBy)
+			}
+			if !created.StartedAt.Equal(startedAt) {
+				t.Fatalf("StartedAt = %v, want %v", created.StartedAt, startedAt)
+			}
+		})
 	})
 
 	t.Run("non-self target not in Bungie party returns ErrNotInFireteam without creating session", func(t *testing.T) {
@@ -656,7 +662,6 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 			users:    users,
 			party:    party,
 			sessions: store,
-			now:      func() time.Time { return fixedNow },
 		}
 
 		results, err := svc.StartSessions(
@@ -958,7 +963,7 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 		}
 		party := &fakePartyReader{err: errors.New("should not call Bungie for self alias")}
 		store := &fakeSessionStore{activeDocs: []Session{existing}}
-		svc := &service{users: users, party: party, sessions: store, now: func() time.Time { return fixedNow }}
+		svc := &service{users: users, party: party, sessions: store}
 
 		if _, err := svc.StartSession(
 			clog.NewContext(context.Background()),
@@ -1011,48 +1016,49 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 	})
 
 	t.Run("bounds starting comp rank fetch with timeout and degrades cleanly to Start: nil", func(t *testing.T) {
-		users := &fakeUserReader{playersByID: map[string]Player{"u-caller": caller}}
-		store := &fakeSessionStore{}
-		hangingComp := &fakeCompRankReader{
-			fn: func(ctx context.Context, _ int64, _ int64, _ string) (CompRankSnapshot, bool, error) {
-				<-ctx.Done()
-				return CompRankSnapshot{}, false, ctx.Err()
-			},
-		}
-		svc := &service{
-			users:        users,
-			party:        &fakePartyReader{},
-			sessions:     store,
-			compRanks:    hangingComp,
-			partyTimeout: 20 * time.Millisecond,
-			now:          func() time.Time { return fixedNow },
-		}
+		synctest.Test(t, func(t *testing.T) {
+			users := &fakeUserReader{playersByID: map[string]Player{"u-caller": caller}}
+			store := &fakeSessionStore{}
+			hangingComp := &fakeCompRankReader{
+				fn: func(ctx context.Context, _ int64, _ int64, _ string) (CompRankSnapshot, bool, error) {
+					<-ctx.Done()
+					return CompRankSnapshot{}, false, ctx.Err()
+				},
+			}
+			svc := &service{
+				users:        users,
+				party:        &fakePartyReader{},
+				sessions:     store,
+				compRanks:    hangingComp,
+				partyTimeout: 20 * time.Millisecond,
+			}
 
-		ses, err := svc.StartSession(
-			clog.NewContext(context.Background()),
-			"u-caller",
-			StartSessionTarget{UserID: "u-caller", CharacterID: "char-1"},
-			true,
-		)
-		if err != nil {
-			t.Fatalf("expected StartSession to degrade gracefully on comp rank timeout, got %v", err)
-		}
-		if ses.CompTracking == nil || !ses.CompTracking.Enabled || ses.CompTracking.Start != nil {
-			t.Fatalf("expected CompTracking{Enabled: true, Start: nil}, got %+v", ses.CompTracking)
-		}
+			ses, err := svc.StartSession(
+				clog.NewContext(t.Context()),
+				"u-caller",
+				StartSessionTarget{UserID: "u-caller", CharacterID: "char-1"},
+				true,
+			)
+			if err != nil {
+				t.Fatalf("expected StartSession to degrade gracefully on comp rank timeout, got %v", err)
+			}
+			if ses.CompTracking == nil || !ses.CompTracking.Enabled || ses.CompTracking.Start != nil {
+				t.Fatalf("expected CompTracking{Enabled: true, Start: nil}, got %+v", ses.CompTracking)
+			}
 
-		results, err := svc.StartSessions(
-			clog.NewContext(context.Background()),
-			"u-caller",
-			[]StartSessionTarget{{UserID: "u-caller", CharacterID: "char-2"}},
-			true,
-		)
-		if err != nil {
-			t.Fatalf("expected StartSessions to degrade gracefully on comp rank timeout, got %v", err)
-		}
-		if len(results) != 1 || results[0].Session.CompTracking == nil || !results[0].Session.CompTracking.Enabled || results[0].Session.CompTracking.Start != nil {
-			t.Fatalf("expected bulk CompTracking{Enabled: true, Start: nil}, got %+v", results)
-		}
+			results, err := svc.StartSessions(
+				clog.NewContext(t.Context()),
+				"u-caller",
+				[]StartSessionTarget{{UserID: "u-caller", CharacterID: "char-2"}},
+				true,
+			)
+			if err != nil {
+				t.Fatalf("expected StartSessions to degrade gracefully on comp rank timeout, got %v", err)
+			}
+			if len(results) != 1 || results[0].Session.CompTracking == nil || !results[0].Session.CompTracking.Enabled || results[0].Session.CompTracking.Start != nil {
+				t.Fatalf("expected bulk CompTracking{Enabled: true, Start: nil}, got %+v", results)
+			}
+		})
 	})
 
 	t.Run("handles concurrent double-click race returned by CreateSessionsIfInactive", func(t *testing.T) {

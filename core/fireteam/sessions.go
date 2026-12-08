@@ -67,7 +67,7 @@ func (s *service) StartSession(
 		return Session{}, ErrAlreadyActive
 	}
 
-	ses := newPendingSession(target.UserID, target.CharacterID, playerAuditField(party.caller, actorID), s.currentTime())
+	ses := newPendingSession(target.UserID, target.CharacterID, playerAuditField(party.caller, actorID), time.Now())
 	if trackComp {
 		var startSnap *CompRankSnapshot
 		if member, ok := party.members[target.UserID]; ok {
@@ -162,7 +162,7 @@ func (s *service) StartSessions(
 	newSessions := buildPendingSessions(
 		pendingTargets,
 		playerAuditField(party.caller, actorID),
-		s.currentTime(),
+		time.Now(),
 		trackComp,
 		compRanks,
 	)
