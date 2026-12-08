@@ -50,19 +50,16 @@ func projectOwnerLoadout(snap domain.CharacterSnapshot) SessionLoadout {
 		Weapons:     make([]SessionLoadoutWeapon, 0, len(weaponBuckets)),
 		Stats:       make([]SessionClassStat, 0, len(snap.Stats)),
 	}
-	if item, ok := snap.Loadout[inventory.SubClassKey]; ok {
-		if preview := projectSubclassPreview(item); preview != nil {
-			out.Subclass = &SessionSubclass{
-				ItemHash: effectiveItemHash(item),
-				Name:     preview.Name,
-				Icon:     preview.Icon,
-				Super:    findSuperSocket(item.Details.Sockets),
-			}
-		}
+	subclassItem := snap.Loadout[inventory.SubClassKey]
+	if subclass, ok := projectSubclass(subclassItem); ok {
+		subclass.Super = findSuperSocket(subclassItem.Details.Sockets)
+		out.Subclass = new(subclass)
 	}
 	for _, bucket := range weaponBuckets {
 		if item, ok := snap.Loadout[bucket]; ok {
-			out.Weapons = append(out.Weapons, projectOwnerWeapon(item))
+			weapon := projectWeapon(item)
+			weapon.Sockets = displayableWeaponSockets(item.Details.Sockets, isExoticItem(item.Details.BaseInfo))
+			out.Weapons = append(out.Weapons, weapon)
 		}
 	}
 	for stat := range maps.Values(snap.Stats) {
@@ -80,33 +77,28 @@ func projectCompanionLoadout(snap domain.CharacterSnapshot) SessionCompanionLoad
 	out := SessionCompanionLoadout{
 		Weapons: make([]SessionWeaponPreview, 0, len(weaponBuckets)),
 	}
-	if item, ok := snap.Loadout[inventory.SubClassKey]; ok {
-		out.Subclass = projectSubclassPreview(item)
+	if subclass, ok := projectSubclass(snap.Loadout[inventory.SubClassKey]); ok {
+		out.Subclass = new(subclass.preview())
 	}
 	for _, bucket := range weaponBuckets {
 		if item, ok := snap.Loadout[bucket]; ok {
-			out.Weapons = append(out.Weapons, SessionWeaponPreview{
-				ItemHash:          effectiveItemHash(item),
-				Name:              itemName(item, "Unknown Weapon"),
-				Icon:              resolveItemIcon(item.Details),
-				IsEnhanced:        isEnhancedWeapon(item),
-				HasActiveCatalyst: resolveCatalystState(item) == CatalystStateActive,
-			})
+			out.Weapons = append(out.Weapons, projectWeapon(item).preview())
 		}
 	}
 	return out
 }
 
-func projectSubclassPreview(item domain.ItemSnapshot) *SessionSubclassPreview {
+func projectSubclass(item domain.ItemSnapshot) (SessionSubclass, bool) {
+	hash := effectiveItemHash(item)
 	name := itemName(item, "")
 	icon := cleanAssetPath(item.Details.BaseInfo.Icon)
-	if name == "" && icon == "" && effectiveItemHash(item) == 0 {
-		return nil
+	if name == "" && icon == "" && hash == 0 {
+		return SessionSubclass{}, false
 	}
-	return &SessionSubclassPreview{Name: cmp.Or(name, "Subclass"), Icon: icon}
+	return SessionSubclass{ItemHash: hash, Name: cmp.Or(name, "Subclass"), Icon: icon}, true
 }
 
-func projectOwnerWeapon(item domain.ItemSnapshot) SessionLoadoutWeapon {
+func projectWeapon(item domain.ItemSnapshot) SessionLoadoutWeapon {
 	base := item.Details.BaseInfo
 	return SessionLoadoutWeapon{
 		BucketHash:          effectiveBucketHash(item),
@@ -119,7 +111,6 @@ func projectOwnerWeapon(item domain.ItemSnapshot) SessionLoadoutWeapon {
 		TierTypeName:        base.TierTypeName,
 		IsEnhanced:          isEnhancedWeapon(item),
 		CatalystState:       resolveCatalystState(item),
-		Sockets:             displayableWeaponSockets(item.Details.Sockets, isExoticItem(base)),
 	}
 }
 

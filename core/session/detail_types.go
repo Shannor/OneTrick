@@ -20,6 +20,10 @@ type SessionSubclass struct {
 	Super    *domain.Socket
 }
 
+func (s SessionSubclass) preview() SessionSubclassPreview {
+	return SessionSubclassPreview{Name: s.Name, Icon: s.Icon}
+}
+
 type SessionLoadoutWeapon struct {
 	BucketHash          int64
 	ItemHash            int64
@@ -32,6 +36,16 @@ type SessionLoadoutWeapon struct {
 	IsEnhanced          bool
 	CatalystState       CatalystState
 	Sockets             []domain.Socket
+}
+
+func (w SessionLoadoutWeapon) preview() SessionWeaponPreview {
+	return SessionWeaponPreview{
+		ItemHash:          w.ItemHash,
+		Name:              w.Name,
+		Icon:              w.Icon,
+		IsEnhanced:        w.IsEnhanced,
+		HasActiveCatalyst: w.CatalystState == CatalystStateActive,
+	}
 }
 
 type SessionClassStat struct {
