@@ -82,6 +82,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
 
       - name: Derive bounded preview name
         id: names
@@ -166,6 +167,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
 
       - name: Download built image
         uses: actions/download-artifact@v7
