@@ -139,7 +139,19 @@ The cleanup checks each service's branch-specific runtime account, deletes the U
 2. Configure `PREVIEW_WORKLOAD_IDENTITY_PROVIDER` for the backend repository, `main`, and `.github/workflows/preview-cleanup.yml`. Use a dedicated `PREVIEW_CLEANUP_SERVICE_ACCOUNT` that can read the inventories and remove only the provisioned preview services and sandbox databases. Keep Cloud Run and database deletion permissions off the deploy account.
 3. Install a GitHub App on OneTrickUI with Actions read and Pull requests read permissions. Put its client ID in `PREVIEW_UI_APP_CLIENT_ID` and its private key in the `PREVIEW_UI_APP_PRIVATE_KEY` secret in the backend cleanup environment. Configure the UI relay according to the UI preview runbook.
 
-Review and remove branch runtime identities, IAM grants, and per-branch UI session secrets separately when they are no longer needed. Use the Artifact Registry cleanup policy for old preview images. Scheduled orphan discovery remains follow-up work.
+Review and remove branch runtime identities, IAM grants, and per-branch UI session secrets separately when they are no longer needed. Use the Artifact Registry cleanup policy for old preview images.
+
+## Report orphaned previews
+
+**Preview orphan report** runs Mondays at 04:17 UTC and supports manual dispatch from `main`. Its job summary lists preview groups whose newest resource is older than seven days. The report uses Cloud Run revision creation time and Firestore database metadata timestamps. A preview label or a pending or running deploy in either repository keeps the entire group off the candidate list. The summary flags groups with unverified ownership or age.
+
+Configure the report before its first run.
+
+1. Create the `preview-reaper` environment and restrict it to `main`. Set `PREVIEW_PROJECT_ID`, `PREVIEW_REGION`, `PREVIEW_SEED_PROJECT_ID`, `PREVIEW_SEED_DATABASE_ID`, and `PREVIEW_MANIFEST_DATABASE_ID` to the same values as in `preview-cleanup`.
+2. Set `PREVIEW_UI_APP_CLIENT_ID` and `PREVIEW_UI_APP_PRIVATE_KEY` for the UI Observer App. The App installation needs Actions read and Pull requests read on OneTrickUI.
+3. Set `PREVIEW_WORKLOAD_IDENTITY_PROVIDER` and `PREVIEW_REAPER_SERVICE_ACCOUNT` for a dedicated report identity. Restrict federation to the backend repository, `main`, the `preview-reaper` environment, and `.github/workflows/preview-reaper.yml`. Grant the account `resourcemanager.projects.get`, `run.services.list`, `run.revisions.list`, and `datastore.databases.list` in the preview project.
+
+Review each candidate and confirm its full branch name before requesting deletion through **Preview cleanup**. That workflow requires reviewer approval and checks both repositories for activity again before deleting resources.
 
 ## Preview profiles
 
@@ -168,4 +180,4 @@ For a local dry run, set `FIRESTORE_EMULATOR_HOST=localhost:8081` and pass a loc
 
 Grant the preview deploy identity read access to the new fixture database. Wait for the deploy tooling that preserves completed seed markers to reach `main`. Let active deploys finish and retry any incomplete seed with its original source and version before changing the shared defaults.
 
-Set `PREVIEW_SEED_DATABASE_ID` and `PREVIEW_SEED_VERSION` to `preview-fixtures-v2` in `preview-deploy`. Mirror the source project and database in `preview-cleanup`. Verify a new branch sandbox receives v2 and redeploy an existing branch sandbox to verify it keeps its original completed marker and data. The deploy workflow reads the completed marker before connecting to the fixture source. To try v2 for a branch that already has an older completed seed, provision a fresh sandbox for a new preview branch.
+Set `PREVIEW_SEED_DATABASE_ID` and `PREVIEW_SEED_VERSION` to `preview-fixtures-v2` in `preview-deploy`. Mirror the source project and database in `preview-cleanup` and `preview-reaper`. Verify a new branch sandbox receives v2 and redeploy an existing branch sandbox to verify it keeps its original completed marker and data. The deploy workflow reads the completed marker before connecting to the fixture source. To try v2 for a branch that already has an older completed seed, provision a fresh sandbox for a new preview branch.
