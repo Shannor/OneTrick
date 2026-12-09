@@ -119,7 +119,7 @@ After Cloud Run passes its access checks, the workflow summary lists the private
 
 ### Request a paired UI preview
 
-Once OneTrickUI's `preview.yml` accepts `pair_backend`, install a dedicated GitHub App on `Shannor/OneTrickUI` with Actions write access. In the backend's `preview-deploy` environment, set the `PREVIEW_UI_APP_ID` variable and the `PREVIEW_UI_APP_PRIVATE_KEY` secret. Add the variable after setting the secret to enable dispatch.
+Once OneTrickUI's `preview.yml` accepts `pair_backend`, install a dedicated GitHub App on `Shannor/OneTrickUI` with Actions write access. In the backend's `preview-deploy` environment, store its private key in the `PREVIEW_UI_APP_PRIVATE_KEY` secret, then set its client ID in the `PREVIEW_UI_APP_CLIENT_ID` variable to enable dispatch.
 
 Provision the branch's UI service and runtime account using the UI preview runbook. Grant that runtime account Cloud Run Invoker on the matching backend. After a verified backend deployment, the summary and PR comment link to the requested UI workflow. Approve the UI candidate separately and open the IAP sign-in link from its workflow summary. A UI dispatch failure is reported in the backend summary and leaves the verified backend available.
 
@@ -137,6 +137,6 @@ The cleanup checks each service's branch-specific runtime account, deletes the U
 
 1. Create the backend GitHub environment `preview-cleanup`, restrict it to `main`, and require a reviewer. Copy the preview project, region, seed project/database, and manifest database variables from `preview-deploy`.
 2. Configure `PREVIEW_WORKLOAD_IDENTITY_PROVIDER` for the backend repository, `main`, and `.github/workflows/preview-cleanup.yml`. Use a dedicated `PREVIEW_CLEANUP_SERVICE_ACCOUNT` that can read the inventories and remove only the provisioned preview services and sandbox databases. Keep Cloud Run and database deletion permissions off the deploy account.
-3. Install a GitHub App on OneTrickUI with Actions read and Pull requests read permissions. Put its ID in `PREVIEW_UI_APP_ID` and its private key in the `PREVIEW_UI_APP_PRIVATE_KEY` secret in the backend cleanup environment. Configure the UI relay according to the UI preview runbook.
+3. Install a GitHub App on OneTrickUI with Actions read and Pull requests read permissions. Put its client ID in `PREVIEW_UI_APP_CLIENT_ID` and its private key in the `PREVIEW_UI_APP_PRIVATE_KEY` secret in the backend cleanup environment. Configure the UI relay according to the UI preview runbook.
 
 Review and remove branch runtime identities, IAM grants, and per-branch UI session secrets separately when they are no longer needed. Use the Artifact Registry cleanup policy for old preview images. Scheduled orphan discovery remains follow-up work.
