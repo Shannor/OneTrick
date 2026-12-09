@@ -1,0 +1,78 @@
+name: Preview orphan report
+
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  report:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: preview-reaper
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: List active backend preview branches
+        id: backend
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { activeBranches } = require('./scripts/preview/check-activity.cjs');
+            return await activeBranches(github, context.repo, 'backend-preview.yml', 'Backend preview for ');
+      - name: Authenticate to the UI repository
+        id: ui_token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.PREVIEW_UI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PREVIEW_UI_APP_PRIVATE_KEY }}
+          owner: Shannor
+          repositories: OneTrickUI
+          permission-actions: read
+          permission-pull-requests: read
+      - name: List active UI preview branches
+        id: ui
+        uses: actions/github-script@v8
+        with:
+          github-token: ${{ steps.ui_token.outputs.token }}
+          script: |
+            const { activeBranches } = require('./scripts/preview/check-activity.cjs');
+            return await activeBranches(github, { owner: 'Shannor', repo: 'OneTrickUI' }, 'preview.yml', 'UI preview for ');
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.PREVIEW_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.PREVIEW_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.PREVIEW_REAPER_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Report stale preview groups
+        shell: bash
+        env:
+          BACKEND_BRANCHES: ${{ steps.backend.outputs.result }}
+          UI_BRANCHES: ${{ steps.ui.outputs.result }}
+          PROJECT_ID: ${{ vars.PREVIEW_PROJECT_ID }}
+          REGION: ${{ vars.PREVIEW_REGION }}
+          SEED_PROJECT_ID: ${{ vars.PREVIEW_SEED_PROJECT_ID }}
+          SEED_DATABASE_ID: ${{ vars.PREVIEW_SEED_DATABASE_ID }}
+          MANIFEST_DATABASE_ID: ${{ vars.PREVIEW_MANIFEST_DATABASE_ID }}
+        run: |
+          PREVIEW_ACTIVE_BRANCHES="$(jq -cen --argjson backend "$BACKEND_BRANCHES" --argjson ui "$UI_BRANCHES" '
+            select(($backend | type) == "array" and ($ui | type) == "array") | $backend + $ui
+          ')"
+          export PREVIEW_ACTIVE_BRANCHES
+          go run ./scripts/preview reaper \
+            --project "$PROJECT_ID" --region "$REGION" \
+            --seed-project "$SEED_PROJECT_ID" --seed-database "$SEED_DATABASE_ID" \
+            --manifest-database "$MANIFEST_DATABASE_ID" | tee -a "$GITHUB_STEP_SUMMARY"
