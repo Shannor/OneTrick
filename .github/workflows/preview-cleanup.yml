@@ -79,6 +79,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
       - name: Identify the branch preview
         id: names
         env:
@@ -111,6 +112,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
       - name: Check active backend previews
         id: backend_activity
         uses: actions/github-script@v8
