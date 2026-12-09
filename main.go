@@ -38,7 +38,7 @@ import (
 
 type appConfig struct {
 	appDB              *firestore.Client
-	previewReports     bool
+	previewFixtures    bool
 	manifestDB         *firestore.Client
 	httpClient         *http.Client
 	bungieAPIKey       string
@@ -90,12 +90,15 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	partyGateway := bungiedriven.NewPartyGateway(bungieClient)
 	compRankGateway := bungiedriven.NewCompRankGateway(bungieClient, manifestCache)
 	carnageGateway := bungiedriven.NewCarnageGateway(bungieClient, manifestCache)
-	characterGateway := bungiedriven.NewCharacterGateway(bungieClient, manifestCache)
 	liveLoadoutGateway := bungiedriven.NewLiveLoadoutGateway(bungieClient, manifestCache)
 	userSearchGateway := bungiedriven.NewUserSearchGateway(bungieClient)
 	activityHistoryGateway := bungiedriven.NewActivityHistoryGateway(bungieClient, manifestCache)
 
 	userStore := firestoredriven.NewUserStore(appDB)
+	var characterGateway auth.CharacterGateway = bungiedriven.NewCharacterGateway(bungieClient, manifestCache)
+	if cfg.previewFixtures {
+		characterGateway = bungiedriven.NewPreviewCharacterGateway(characterGateway, userStore)
+	}
 	aggregateStore, statsStore := firestoredriven.NewSnapshotMetricsStores(appDB, firestoredriven.SnapshotMetricsConfig{
 		Epoch:        cfg.snapshotMetrics.Epoch,
 		DisableReads: cfg.snapshotMetrics.DisableReads,
@@ -155,7 +158,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		firestoredriven.NewTelemetryMatchStore(appDB),
 	)
 	var activityReports activity.CarnageReportGateway = carnageGateway
-	if cfg.previewReports {
+	if cfg.previewFixtures {
 		activityReports = firestoredriven.NewPreviewCarnageGateway(appDB, carnageGateway)
 	}
 	activityService := activity.NewService(
@@ -272,7 +275,7 @@ func main() {
 
 	r, err := buildRouter(appConfig{
 		appDB:              appDB,
-		previewReports:     envvars.IsDev(env) && (env.FirestoreDatabaseID == "sandbox" || strings.HasPrefix(env.FirestoreDatabaseID, "sbx-")),
+		previewFixtures:    envvars.IsDev(env) && (env.FirestoreDatabaseID == "sandbox" || strings.HasPrefix(env.FirestoreDatabaseID, "sbx-")),
 		manifestDB:         manifestDB,
 		bungieAPIKey:       env.ApiKey,
 		bungieClientID:     env.D2ClientID,

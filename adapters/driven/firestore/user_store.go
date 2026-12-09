@@ -71,7 +71,6 @@ type userDoc struct {
 	CharacterIDs          []string        `firestore:"characterIds"`
 	Characters            []characterDoc  `firestore:"characters"`
 	LastUpdatedCharacters time.Time       `firestore:"lastUpdatedCharacters"`
-	StaticCharacters      bool            `firestore:"staticCharacters,omitempty"`
 }
 
 type membershipDoc struct {
@@ -625,7 +624,6 @@ func toUserDoc(u domain.User) userDoc {
 		CharacterIDs:          u.CharacterIDs,
 		Characters:            toCharacterDocs(u.Characters),
 		LastUpdatedCharacters: u.LastUpdatedCharacters,
-		StaticCharacters:      u.StaticCharacters,
 	}
 }
 
@@ -647,7 +645,6 @@ func fromUserDoc(raw userDoc, docID string) domain.User {
 		CharacterIDs:          raw.CharacterIDs,
 		Characters:            fromCharacterDocs(raw.Characters),
 		LastUpdatedCharacters: raw.LastUpdatedCharacters,
-		StaticCharacters:      raw.StaticCharacters,
 	}
 }
 

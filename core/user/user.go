@@ -50,7 +50,7 @@ func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User,
 	if err != nil {
 		return domain.User{}, err
 	}
-	if s.characters == nil || u.StaticCharacters {
+	if s.characters == nil {
 		return u, nil
 	}
 

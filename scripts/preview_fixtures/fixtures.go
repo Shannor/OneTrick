@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	bungiedriven "oneTrick/adapters/driven/bungie"
 	firestoredriven "oneTrick/adapters/driven/firestore"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
@@ -65,17 +66,17 @@ var activityIcons = map[string]string{
 }
 
 func buildFixtures() (firestoredriven.PreviewFixtures, error) {
-	guardian := user(guardianID, "Preview Guardian", "4611686019000000001", 0, []domain.Character{
+	guardian := user(guardianID, "Preview Guardian", bungiedriven.PreviewGuardianMembershipID, 0, []domain.Character{
 		character(guardianHunter, "Hunter", "", 200, nil),
 	})
 	hunterStats := stats(92, 81, 70, 65, 48, 35)
 	warlockStats := stats(80, 76, 98, 54, 63, 32)
 	titanStats := stats(96, 92, 63, 48, 38, 71)
-	regular := user(regularID, "Preview Regular", "4611686019000000011", 23, []domain.Character{
+	regular := user(regularID, "Preview Regular", bungiedriven.PreviewRegularMembershipID, 23, []domain.Character{
 		character(regularHunter, "Hunter", "", 420, stats(62, 53, 44, 35, 30, 24)),
 		character(regularWarlock, "Warlock", "", 410, stats(49, 47, 67, 35, 32, 20)),
 	})
-	veteran := user(veteranID, "Preview Veteran", "4611686019000000021", 365, []domain.Character{
+	veteran := user(veteranID, "Preview Veteran", bungiedriven.PreviewVeteranMembershipID, 365, []domain.Character{
 		character(veteranHunter, "Hunter", "Glorious", 550, hunterStats),
 		character(veteranWarlock, "Warlock", "Iron Lord", 545, warlockStats),
 		character(veteranTitan, "Titan", "Conqueror", 540, titanStats),
@@ -144,15 +145,16 @@ func buildFixtures() (firestoredriven.PreviewFixtures, error) {
 	return fixtures, nil
 }
 
-func user(id, name, membershipID string, daysAgo int, characters []domain.Character) domain.User {
+func user(id, name string, membership int64, daysAgo int, characters []domain.Character) domain.User {
+	membershipID := strconv.FormatInt(membership, 10)
 	uniqueName := name + "#0000"
 	return domain.User{
 		ID: id, MemberID: membershipID, PrimaryMembershipID: membershipID,
 		DisplayName: name, DisplayNameLower: strings.ToLower(name),
 		UniqueName: uniqueName, UniqueNameLower: strings.ToLower(uniqueName),
-		Memberships: []domain.Membership{{ID: membershipID, Type: 3, DisplayName: name}},
+		Memberships: []domain.Membership{{ID: membershipID, Type: bungiedriven.PreviewMembershipType, DisplayName: name}},
 		CreatedAt:   fixtureDate.AddDate(0, 0, -daysAgo), LastUpdatedCharacters: fixtureDate,
-		CharacterIDs: domain.CharacterIDsFrom(characters), Characters: characters, StaticCharacters: true,
+		CharacterIDs: domain.CharacterIDsFrom(characters), Characters: characters,
 	}
 }
 
