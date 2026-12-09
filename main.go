@@ -24,6 +24,7 @@ import (
 	"oneTrick/logger"
 	"oneTrick/validator"
 	"os"
+	"strings"
 
 	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
@@ -37,6 +38,7 @@ import (
 
 type appConfig struct {
 	appDB              *firestore.Client
+	previewReports     bool
 	manifestDB         *firestore.Client
 	httpClient         *http.Client
 	bungieAPIKey       string
@@ -152,8 +154,12 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		snapshotStore,
 		firestoredriven.NewTelemetryMatchStore(appDB),
 	)
+	var activityReports activity.CarnageReportGateway = carnageGateway
+	if cfg.previewReports {
+		activityReports = firestoredriven.NewPreviewCarnageGateway(appDB, carnageGateway)
+	}
 	activityService := activity.NewService(
-		carnageGateway,
+		activityReports,
 		activityHistoryGateway,
 		manifestCache,
 		aggregateStore,
@@ -266,6 +272,7 @@ func main() {
 
 	r, err := buildRouter(appConfig{
 		appDB:              appDB,
+		previewReports:     envvars.IsDev(env) && (env.FirestoreDatabaseID == "sandbox" || strings.HasPrefix(env.FirestoreDatabaseID, "sbx-")),
 		manifestDB:         manifestDB,
 		bungieAPIKey:       env.ApiKey,
 		bungieClientID:     env.D2ClientID,

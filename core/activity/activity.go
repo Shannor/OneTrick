@@ -515,7 +515,7 @@ func buildParticipants(
 
 		snap, hasSnap := snapshotsByChar[charID]
 
-		emblemIconURL := ""
+		emblemIconURL := entry.EmblemIconURL
 		if entry.EmblemHash != 0 {
 			if def, ok := itemDefs[entry.EmblemHash]; ok && def.IconURL != "" {
 				emblemIconURL = def.IconURL

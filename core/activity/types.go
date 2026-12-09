@@ -152,6 +152,7 @@ type CarnageEntry struct {
 	CharacterClass        string
 	LightLevel            int32
 	EmblemHash            int64
+	EmblemIconURL         string
 	Standing              int32
 	HasStanding           bool
 	Score                 StatValuePair

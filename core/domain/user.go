@@ -22,6 +22,7 @@ type User struct {
 	CharacterIDs          []string
 	Characters            []Character
 	LastUpdatedCharacters time.Time
+	StaticCharacters      bool
 }
 
 func (u User) PrimaryMembership() (int64, int64, error) {

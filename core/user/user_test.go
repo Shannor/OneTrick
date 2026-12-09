@@ -251,6 +251,33 @@ func TestGetProfileCharacterRefreshAndFallback(t *testing.T) {
 		})
 	})
 
+	t.Run("uses static characters after the refresh TTL expires", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const userID = "preview-user"
+			store := &fakeStore{
+				usersByLookupID: map[string]domain.User{
+					userID: {
+						ID:                    userID,
+						PrimaryMembershipID:   "4611686019000000021",
+						Memberships:           []domain.Membership{{ID: "4611686019000000021", Type: 3}},
+						Characters:            []domain.Character{{ID: "preview-character", Class: "Hunter"}},
+						LastUpdatedCharacters: time.Now().Add(-2 * CharacterRefreshTTL),
+						StaticCharacters:      true,
+					},
+				},
+			}
+			chars := &fakeCharacterGateway{}
+			u, err := NewService(store, chars, nil).GetProfile(t.Context(), userID)
+			if err != nil || len(u.Characters) != 1 || u.Characters[0].ID != "preview-character" {
+				t.Fatalf("GetProfile: characters=%+v, err=%v", u.Characters, err)
+			}
+			synctest.Wait()
+			if chars.calls.Load() != 0 || store.updateCharCalls.Load() != 0 {
+				t.Fatal("static character list refreshed")
+			}
+		})
+	})
+
 	t.Run("triggers background refresh when characters exceed 6h TTL", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			now := time.Now()
