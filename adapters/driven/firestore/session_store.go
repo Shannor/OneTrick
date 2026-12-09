@@ -68,9 +68,11 @@ type compTrackingDoc struct {
 }
 
 type sessionWeaponSummaryDoc struct {
-	Icon  *string `firestore:"icon"`
-	Kills *int    `firestore:"kills"`
-	Name  *string `firestore:"name"`
+	Icon         *string `firestore:"icon"`
+	Kills        *int    `firestore:"kills"`
+	Name         *string `firestore:"name"`
+	TierType     int32   `firestore:"tierType,omitempty"`
+	TierTypeName string  `firestore:"tierTypeName,omitempty"`
 }
 
 type companionInstanceDoc struct {
@@ -457,6 +459,18 @@ func (s *SessionStore) EndSession(ctx context.Context, sessionID string, complet
 }
 
 func (s *SessionStore) UpdateSummary(ctx context.Context, sessionID string, summary *domain.SessionSummary, updatedAt time.Time) error {
+	return s.updateSummary(ctx, sessionID, summary, updatedAt)
+}
+
+func (s *SessionStore) UpdateSummaryIfUnchanged(ctx context.Context, sessionID string, summary *domain.SessionSummary, revision, updatedAt time.Time) error {
+	err := s.updateSummary(ctx, sessionID, summary, updatedAt, firestore.LastUpdateTime(revision))
+	if status.Code(err) == codes.FailedPrecondition {
+		return coresession.ErrSessionSummaryStale
+	}
+	return err
+}
+
+func (s *SessionStore) updateSummary(ctx context.Context, sessionID string, summary *domain.SessionSummary, updatedAt time.Time, preconditions ...firestore.Precondition) error {
 	if s.db == nil || sessionID == "" {
 		return domain.ErrSessionNotFound
 	}
@@ -469,7 +483,7 @@ func (s *SessionStore) UpdateSummary(ctx context.Context, sessionID string, summ
 			Path:  "updatedAt",
 			Value: updatedAt,
 		},
-	})
+	}, preconditions...)
 	return mapSessionNotFound(err)
 }
 
@@ -616,7 +630,9 @@ func decodeSessionWithMeta(doc *firestore.DocumentSnapshot) (domain.SessionWithM
 	if raw.ID == "" {
 		raw.ID = doc.Ref.ID
 	}
-	return fromSessionWithMetaDoc(raw), nil
+	meta := fromSessionWithMetaDoc(raw)
+	meta.Revision = doc.UpdateTime
+	return meta, nil
 }
 
 func toSessionDoc(ses domain.Session) sessionDoc {
@@ -769,9 +785,11 @@ func toSessionSummaryDoc(sum *domain.SessionSummary) *sessionSummaryDoc {
 	weapons := make([]sessionWeaponSummaryDoc, 0, len(sum.TopWeapons))
 	for _, w := range sum.TopWeapons {
 		weapons = append(weapons, sessionWeaponSummaryDoc{
-			Name:  ptr.NonEmpty(w.Name),
-			Icon:  ptr.NonEmpty(w.Icon),
-			Kills: new(w.Kills),
+			Name:         ptr.NonEmpty(w.Name),
+			Icon:         ptr.NonEmpty(w.Icon),
+			Kills:        new(w.Kills),
+			TierType:     w.TierType,
+			TierTypeName: w.TierTypeName,
 		})
 	}
 	companions := make([]sessionCompanionDoc, 0, len(sum.Companions))
@@ -836,9 +854,11 @@ func fromSessionSummaryDoc(sum *sessionSummaryDoc) *domain.SessionSummary {
 		out.TopWeapons = make([]domain.SessionWeaponSummary, 0, len(*sum.TopWeapons))
 		for _, w := range *sum.TopWeapons {
 			out.TopWeapons = append(out.TopWeapons, domain.SessionWeaponSummary{
-				Name:  ptr.Deref(w.Name),
-				Icon:  ptr.Deref(w.Icon),
-				Kills: ptr.Deref(w.Kills),
+				Name:         ptr.Deref(w.Name),
+				Icon:         ptr.Deref(w.Icon),
+				Kills:        ptr.Deref(w.Kills),
+				TierType:     w.TierType,
+				TierTypeName: w.TierTypeName,
 			})
 		}
 	}

@@ -40,7 +40,10 @@ func TestToAPISessionAndToAPISessions(t *testing.T) {
 			KDRatio:      2.0,
 			KDARatio:     2.6,
 			ModesPlayed:  []string{"Trials of Osiris"},
-			TopWeapons:   []domain.SessionWeaponSummary{{Name: "Rose", Icon: "/rose.png", Kills: 18}},
+			TopWeapons: []domain.SessionWeaponSummary{
+				{Name: "Rose", Icon: "/rose.png", Kills: 18, TierType: 5, TierTypeName: "Legendary"},
+				{Name: "Unknown rarity", Kills: 3},
+			},
 			Companions: []domain.SessionCompanion{{
 				UserID:        "user-2",
 				DisplayName:   "Bravo#2222",
@@ -73,6 +76,18 @@ func TestToAPISessionAndToAPISessions(t *testing.T) {
 	}
 	if got.Summary == nil || got.Summary.Companions == nil || len(*got.Summary.Companions) != 1 {
 		t.Fatalf("unexpected Summary: %+v", got.Summary)
+	}
+
+	if got.Summary.TopWeapons == nil || len(*got.Summary.TopWeapons) != 2 {
+		t.Fatalf("unexpected TopWeapons: %+v", got.Summary.TopWeapons)
+	}
+	weapons := *got.Summary.TopWeapons
+	if weapons[0].TierType == nil || *weapons[0].TierType != 5 ||
+		weapons[0].TierTypeName == nil || *weapons[0].TierTypeName != "Legendary" {
+		t.Fatalf("expected Legendary rarity, got %+v", weapons[0])
+	}
+	if weapons[1].TierType != nil || weapons[1].TierTypeName != nil {
+		t.Fatalf("expected unknown rarity to be omitted, got %+v", weapons[1])
 	}
 
 	list := ToAPISessions([]domain.Session{ses})

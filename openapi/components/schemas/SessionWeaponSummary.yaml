@@ -6,3 +6,8 @@ properties:
     type: string
   kills:
     type: integer
+  tierType:
+    type: integer
+    format: int32
+  tierTypeName:
+    type: string

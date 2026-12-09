@@ -461,21 +461,18 @@ func buildTopWeapons(weapons map[int64]weaponTally, defs map[int64]ItemManifest)
 	for _, tally := range weapons {
 		name := tally.fallbackName
 		icon := tally.fallbackIcon
-		if def, found := defs[tally.hash]; found {
-			if def.Name != "" {
-				name = def.Name
-			}
-			if def.IconURL != "" {
-				icon = def.IconURL
-			}
-		}
+		def := defs[tally.hash]
+		name = cmp.Or(def.Name, name)
+		icon = cmp.Or(def.IconURL, icon)
 		if name == "" {
 			name = sessionUnknownWeaponLabel
 		}
 		topWeapons = append(topWeapons, SessionWeaponSummary{
-			Name:  name,
-			Icon:  formatBungieIconURL(icon),
-			Kills: tally.kills,
+			Name:         name,
+			Icon:         formatBungieIconURL(icon),
+			Kills:        tally.kills,
+			TierType:     def.TierType,
+			TierTypeName: def.TierTypeName,
 		})
 	}
 	slices.SortFunc(topWeapons, func(a, b SessionWeaponSummary) int {

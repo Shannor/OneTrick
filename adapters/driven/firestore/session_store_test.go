@@ -58,7 +58,7 @@ func TestSessionStoreDocRoundTrip(t *testing.T) {
 			KDARatio:     2.24,
 			ModesPlayed:  []string{"Competitive"},
 			TopWeapons: []domain.SessionWeaponSummary{
-				{Name: "Rose", Icon: "/img/rose.png", Kills: 18},
+				{Name: "Rose", Icon: "/img/rose.png", Kills: 18, TierType: 5, TierTypeName: "Legendary"},
 			},
 			Companions: []domain.SessionCompanion{
 				{
@@ -103,7 +103,7 @@ func TestSessionStoreDocRoundTrip(t *testing.T) {
 	if got.CompTracking == nil || !got.CompTracking.Enabled || got.CompTracking.Start == nil || got.CompTracking.Start.Points != 5800 || *got.CompTracking.Start.StepIndex != 4 {
 		t.Fatalf("compTracking mismatch: %+v", got.CompTracking)
 	}
-	if got.Summary == nil || got.Summary.TotalMatches != 3 || len(got.Summary.TopWeapons) != 1 || got.Summary.TopWeapons[0].Name != "Rose" {
+	if got.Summary == nil || got.Summary.TotalMatches != 3 || len(got.Summary.TopWeapons) != 1 || got.Summary.TopWeapons[0] != orig.Summary.TopWeapons[0] {
 		t.Fatalf("summary mismatch: %+v", got.Summary)
 	}
 	if len(got.Summary.Companions) != 1 || got.Summary.Companions[0].UserID != "u-2" || len(got.Summary.Companions[0].Sessions) != 1 || got.Summary.Companions[0].Sessions[0].Class != "Titan" {
@@ -423,6 +423,25 @@ func TestFirestoreEmulatorSessionStore_ListAndCRUD(t *testing.T) {
 		"characterId": "char-b1-" + runID,
 		"status":      string(domain.SessionStatusComplete),
 		"startedAt":   base.Add(6 * time.Minute),
+	})
+
+	t.Run("uses the document revision to protect a newer summary", func(t *testing.T) {
+		snapshot, err := store.GetWithMeta(ctx, s1)
+		if err != nil || snapshot.Revision.IsZero() {
+			t.Fatalf("expected a session revision, got %v, err=%v", snapshot.Revision, err)
+		}
+		fresh := &domain.SessionSummary{TotalMatches: 2}
+		if err := store.UpdateSummaryIfUnchanged(ctx, s1, fresh, snapshot.Revision, base); err != nil {
+			t.Fatalf("update with current revision: %v", err)
+		}
+		err = store.UpdateSummaryIfUnchanged(ctx, s1, &domain.SessionSummary{TotalMatches: 1}, snapshot.Revision, base)
+		if !errors.Is(err, coresession.ErrSessionSummaryStale) {
+			t.Fatalf("expected stale revision error, got %v", err)
+		}
+		session, err := store.Get(ctx, s1)
+		if err != nil || session.Summary == nil || session.Summary.TotalMatches != fresh.TotalMatches {
+			t.Fatalf("newer summary was not preserved: %+v, err=%v", session.Summary, err)
+		}
 	})
 
 	t.Run("userId + status filter sorts startedAt DESC and paginates", func(t *testing.T) {

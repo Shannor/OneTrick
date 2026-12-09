@@ -26,9 +26,11 @@ type CompTracking struct {
 }
 
 type SessionWeaponSummary struct {
-	Name  string
-	Icon  string
-	Kills int
+	Name         string
+	Icon         string
+	Kills        int
+	TierType     int32
+	TierTypeName string
 }
 
 type CompanionInstance struct {
@@ -131,6 +133,7 @@ type Session struct {
 // SessionWithMeta pairs a Session with internal persistence/tick metadata that
 // is stored on the session document but not exposed on the public Session DTO.
 type SessionWithMeta struct {
+	Revision               time.Time
 	Session                Session
 	UpdatedAt              *time.Time
 	LastSnapshotID         string
