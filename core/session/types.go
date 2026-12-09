@@ -11,6 +11,7 @@ var (
 	ErrNotFound            = domain.ErrSessionNotFound
 	ErrUnauthorized        = domain.ErrSessionUnauthorized
 	ErrInvalidRequest      = errors.New("invalid request")
+	ErrSessionSummaryStale = errors.New("session changed during summary backfill")
 	ErrSessionNotCompleted = errors.New("session is not completed")
 )
 
@@ -118,9 +119,9 @@ type CompUserReader interface {
 }
 
 type MaintenanceStore interface {
-	Get(ctx context.Context, sessionID string) (domain.Session, error)
+	GetWithMeta(ctx context.Context, sessionID string) (domain.SessionWithMeta, error)
 	ListCompletedInWindow(ctx context.Context, since, until time.Time) ([]domain.Session, error)
-	UpdateSummary(ctx context.Context, sessionID string, summary *domain.SessionSummary, updatedAt time.Time) error
+	UpdateSummaryIfUnchanged(ctx context.Context, sessionID string, summary *domain.SessionSummary, revision, updatedAt time.Time) error
 	Delete(ctx context.Context, sessionID string) error
 }
 

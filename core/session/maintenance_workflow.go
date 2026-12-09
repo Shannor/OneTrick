@@ -49,6 +49,7 @@ func (w *maintenanceWorkflow) BackfillSessionSummaries(ctx context.Context, dryR
 		return res, fmt.Errorf("aggregate store is not configured")
 	}
 
+	scanStarted := time.Now()
 	allAggs, err := w.aggregates.ListAll(ctx)
 	if err != nil {
 		return res, fmt.Errorf("failed to list aggregates: %w", err)
@@ -125,7 +126,7 @@ func (w *maintenanceWorkflow) BackfillSessionSummaries(ctx context.Context, dryR
 	if len(sessionIDs) > 0 {
 		_ = clog.LoopRollup(ctx, "sessionService.backfillSessionSummary", sessionIDs, func(iterCtx context.Context, _ int, sessionID string) error {
 			clog.WithGroupField(iterCtx, "session", "sessionId", sessionID)
-			ses, err := w.store.Get(iterCtx, sessionID)
+			snapshot, err := w.store.GetWithMeta(iterCtx, sessionID)
 			if err != nil {
 				if errors.Is(err, ErrNotFound) {
 					return nil
@@ -134,7 +135,9 @@ func (w *maintenanceWorkflow) BackfillSessionSummaries(ctx context.Context, dryR
 				res.SessionsFailed++
 				return err
 			}
-			if ses.Status == domain.SessionStatusPending {
+			ses := snapshot.Session
+			if ses.Status == domain.SessionStatusPending ||
+				(ses.CompletedAt != nil && !ses.CompletedAt.Before(scanStarted.Add(-CompletedGracePeriod))) {
 				return nil
 			}
 			if ses.ID == "" {
@@ -142,16 +145,28 @@ func (w *maintenanceWorkflow) BackfillSessionSummaries(ctx context.Context, dryR
 			}
 			res.SessionsScanned++
 
+			if snapshot.Revision.After(scanStarted) || slices.ContainsFunc(ses.AggregateIDs, func(id string) bool {
+				_, present := aggsByID[id]
+				return id != "" && !present
+			}) {
+				res.SessionsFailed++
+				return ErrSessionSummaryStale
+			}
 			sessionAggs := domain.CollectSessionAggregates(ses.AggregateIDs, aggsByID)
-			summary := computeSummaryFromAggregates(iterCtx, ses, sessionAggs, w.users, w.manifests, companionResolveOptions{
-				preResolvedMeta: metaByChar,
-				skipUserLookup:  true,
+			summary, err := computeSummaryFromAggregates(iterCtx, ses, sessionAggs, w.users, w.manifests, summaryResolveOptions{
+				preResolvedMeta:     metaByChar,
+				skipUserLookup:      true,
+				requireWeaponLookup: true,
 			})
+			if err != nil {
+				res.SessionsFailed++
+				return err
+			}
 			if ses.Summary.Equal(&summary) {
 				return nil
 			}
 			if !dryRun {
-				if err := w.store.UpdateSummary(iterCtx, ses.ID, &summary, time.Now()); err != nil {
+				if err := w.store.UpdateSummaryIfUnchanged(iterCtx, ses.ID, &summary, snapshot.Revision, time.Now()); err != nil {
 					res.SessionsFailed++
 					return err
 				}

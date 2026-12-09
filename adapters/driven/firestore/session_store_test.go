@@ -425,6 +425,25 @@ func TestFirestoreEmulatorSessionStore_ListAndCRUD(t *testing.T) {
 		"startedAt":   base.Add(6 * time.Minute),
 	})
 
+	t.Run("uses the document revision to protect a newer summary", func(t *testing.T) {
+		snapshot, err := store.GetWithMeta(ctx, s1)
+		if err != nil || snapshot.Revision.IsZero() {
+			t.Fatalf("expected a session revision, got %v, err=%v", snapshot.Revision, err)
+		}
+		fresh := &domain.SessionSummary{TotalMatches: 2}
+		if err := store.UpdateSummaryIfUnchanged(ctx, s1, fresh, snapshot.Revision, base); err != nil {
+			t.Fatalf("update with current revision: %v", err)
+		}
+		err = store.UpdateSummaryIfUnchanged(ctx, s1, &domain.SessionSummary{TotalMatches: 1}, snapshot.Revision, base)
+		if !errors.Is(err, coresession.ErrSessionSummaryStale) {
+			t.Fatalf("expected stale revision error, got %v", err)
+		}
+		session, err := store.Get(ctx, s1)
+		if err != nil || session.Summary == nil || session.Summary.TotalMatches != fresh.TotalMatches {
+			t.Fatalf("newer summary was not preserved: %+v, err=%v", session.Summary, err)
+		}
+	})
+
 	t.Run("userId + status filter sorts startedAt DESC and paginates", func(t *testing.T) {
 		page0, err := store.List(ctx, coresession.ListFilter{
 			UserID: userA,
