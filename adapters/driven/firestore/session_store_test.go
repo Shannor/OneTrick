@@ -630,7 +630,7 @@ func TestFirestoreEmulatorSessionStore_EnableCompTracking(t *testing.T) {
 		if _, enabled, err := store.EnableCompTrackingIfInactive(ctx, id, manual); err != nil || !enabled {
 			t.Fatalf("manual activation = %v, %v", enabled, err)
 		}
-		got, enabled, err := store.EnableCompTrackingAuto(ctx, id, autoStart, cutoff, []string{"match"})
+		got, enabled, err := store.EnableCompTrackingAuto(ctx, id, autoStart, now.Add(-2*time.Minute), cutoff, []string{"match"})
 		if err != nil || enabled || !got.TracksComp() || got.CompTracking.AutoTriggered || got.CompTracking.Start.Points != 5100 ||
 			!slices.Equal(got.AggregateIDs, []string{"match"}) {
 			t.Fatalf("tick did not preserve the manual baseline: %+v, %v, %v", got, enabled, err)
@@ -651,7 +651,7 @@ func TestFirestoreEmulatorSessionStore_EnableCompTracking(t *testing.T) {
 			results <- result{ses, enabled, err}
 		})
 		writers.Go(func() {
-			ses, enabled, err := store.EnableCompTrackingAuto(ctx, id, autoStart, cutoff, []string{"match"})
+			ses, enabled, err := store.EnableCompTrackingAuto(ctx, id, autoStart, now.Add(-2*time.Minute), cutoff, []string{"match"})
 			results <- result{ses, enabled, err}
 		})
 		writers.Wait()
@@ -674,7 +674,7 @@ func TestFirestoreEmulatorSessionStore_EnableCompTracking(t *testing.T) {
 		if _, _, err := store.EnableCompTrackingIfInactive(ctx, id, manual); !errors.Is(err, corefireteam.ErrSessionNotActive) {
 			t.Fatalf("manual activation should fail on a completed session, got %v", err)
 		}
-		if _, enabled, err := store.EnableCompTrackingAuto(ctx, id, autoStart, cutoff, []string{"match"}); err != nil || !enabled {
+		if _, enabled, err := store.EnableCompTrackingAuto(ctx, id, autoStart, now.Add(-2*time.Minute), cutoff, []string{"match"}); err != nil || !enabled {
 			t.Fatalf("auto activation = %v, %v", enabled, err)
 		}
 		got, err := store.GetSessionByID(ctx, id)
@@ -684,8 +684,14 @@ func TestFirestoreEmulatorSessionStore_EnableCompTracking(t *testing.T) {
 			t.Fatalf("expected finalized auto tracking, got %+v, %v", got.CompTracking, err)
 		}
 
+		// Simulate completion between linking the match and opening the transaction.
+		raceID := seed(t, new(now.Add(-3*time.Minute)))
+		if _, _, err := store.EnableCompTrackingAuto(ctx, raceID, autoStart, now.Add(-2*time.Minute), cutoff, []string{"later"}); !errors.Is(err, corefireteam.ErrSessionNotActive) {
+			t.Fatalf("post-completion match accepted by transaction: %v", err)
+		}
+
 		expiredID := seed(t, new(cutoff.Add(-time.Minute)))
-		if _, _, err := store.EnableCompTrackingAuto(ctx, expiredID, autoStart, cutoff, []string{"match"}); !errors.Is(err, corefireteam.ErrSessionNotActive) {
+		if _, _, err := store.EnableCompTrackingAuto(ctx, expiredID, autoStart, now.Add(-2*time.Minute), cutoff, []string{"match"}); !errors.Is(err, corefireteam.ErrSessionNotActive) {
 			t.Fatalf("auto activation should fail outside the grace window, got %v", err)
 		}
 	})

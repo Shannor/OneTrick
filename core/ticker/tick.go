@@ -298,11 +298,6 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 		out.errorsTotal++
 		return out, err
 	}
-	if len(histories) == 0 {
-		out.sessionsSkipped++
-		return out, nil
-	}
-
 	out.activitiesFound += len(histories)
 
 	linkRes, fatalLinkErr, err := r.linkActivities(tickCtx, iterCtx, updatedCand.Session, membership.participant, histories)
@@ -499,7 +494,7 @@ func (r *tickRunner) fetchNewActivities(ctx context.Context, cand domain.Session
 	graceCutoff := activityGraceCutoff(cand.Session)
 	histories := make([]domain.ActivityInfo, 0, len(activityHistories))
 	for _, activity := range activityHistories {
-		if activity.Period.After(graceCutoff) {
+		if activity.Period.After(graceCutoff) && cand.Session.IncludesActivityAt(activity.Period) {
 			histories = append(histories, activity)
 		}
 	}
@@ -507,12 +502,12 @@ func (r *tickRunner) fetchNewActivities(ctx context.Context, cand domain.Session
 }
 
 type linkActivitiesResult struct {
-	linkedCompetitive bool
-	aggregateIDs      []string
-	dirtySessionIDs   []string
-	refreshedCount    int
-	activityErrors    int
-	hasPendingRetry   bool
+	firstCompetitive time.Time
+	aggregateIDs     []string
+	dirtySessionIDs  []string
+	refreshedCount   int
+	activityErrors   int
+	hasPendingRetry  bool
 }
 
 type activityLinkOutcome struct {
@@ -533,9 +528,17 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain
 		ids[i] = h.InstanceID
 	}
 
-	existingAggs, err := r.workflow.aggregates.GetByActivityIDs(iterCtx, ids)
+	unrecorded, err := r.workflow.aggregates.ListBySessionID(iterCtx, ses.ID)
 	if err != nil {
-		return linkActivitiesResult{}, true, fmt.Errorf("failed to fetch aggregates for session %s: %w", ses.ID, err)
+		return linkActivitiesResult{}, true, fmt.Errorf("failed to reconcile aggregates for session %s: %w", ses.ID, err)
+	}
+
+	var existingAggs []domain.Aggregate
+	if len(ids) > 0 {
+		existingAggs, err = r.workflow.aggregates.GetByActivityIDs(iterCtx, ids)
+		if err != nil {
+			return linkActivitiesResult{}, true, fmt.Errorf("failed to fetch aggregates for session %s: %w", ses.ID, err)
+		}
 	}
 
 	existingByActivity := make(map[string]domain.Aggregate, len(existingAggs))
@@ -548,15 +551,28 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain
 	}
 	dirty := set.NewOrdered[string]()
 	tracksComp := ses.TracksComp()
-	var unrecordedActivities []string
-	var unrecordedCompetitive bool
+	recorded := set.FromSlice(ses.AggregateIDs)
+	recoverable := slices.DeleteFunc(unrecorded, func(agg domain.Aggregate) bool {
+		return agg.ID == "" || recorded.Contains(agg.ID) || agg.SnapshotLinks[ses.CharacterID].SessionID != ses.ID ||
+			!agg.ActivityDetails.Period.After(activityGraceCutoff(ses)) || !ses.IncludesActivityAt(agg.ActivityDetails.Period)
+	})
+	var recoveredCompetitive time.Time
+	for _, agg := range recoverable {
+		recoveredCompetitive = earliestCompetitive(recoveredCompetitive, agg.ActivityDetails)
+	}
+	if !recoveredCompetitive.IsZero() {
+		// Recover the full failed batch independently of Bungie's latest history page.
+		for _, agg := range recoverable {
+			res.aggregateIDs = append(res.aggregateIDs, agg.ID)
+			for _, dirtyID := range collectAggregateSessionIDs(agg) {
+				dirty.Add(dirtyID)
+			}
+		}
+		res.firstCompetitive = recoveredCompetitive
+	}
+
 	_ = clog.LoopRollup(iterCtx, "aggregateService.processActivity", histories, func(actCtx context.Context, _ int, history domain.ActivityInfo) error {
 		existing := existingByActivity[history.InstanceID]
-		if existing.ID != "" && existing.SnapshotLinks[ses.CharacterID].SessionID == ses.ID &&
-			!slices.Contains(ses.AggregateIDs, existing.ID) {
-			unrecordedActivities = append(unrecordedActivities, history.InstanceID)
-			unrecordedCompetitive = unrecordedCompetitive || isCompetitiveMatch(history)
-		}
 		outcome, err := r.linkSingleActivity(tickCtx, actCtx, ses, participant, history, existing)
 		if err != nil {
 			res.activityErrors++
@@ -573,27 +589,22 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain
 			}
 			if outcome.refreshed {
 				res.refreshedCount++
-			} else if !tracksComp && isCompetitiveMatch(history) {
-				res.linkedCompetitive = true
+			} else if !tracksComp {
+				res.firstCompetitive = earliestCompetitive(res.firstCompetitive, history)
 			}
 		}
 		return nil
 	})
-	if unrecordedCompetitive {
-		// The previous tick linked a Competitive match but did not commit session progress.
-		// Recover the whole batch, including any non-Competitive matches linked alongside it.
-		res.linkedCompetitive = !tracksComp
-		for _, activityID := range unrecordedActivities {
-			agg := existingByActivity[activityID]
-			res.aggregateIDs = append(res.aggregateIDs, agg.ID)
-			for _, dirtyID := range collectAggregateSessionIDs(agg) {
-				dirty.Add(dirtyID)
-			}
-		}
-	}
 	res.dirtySessionIDs = dirty.ToSlice()
 
 	return res, false, nil
+}
+
+func earliestCompetitive(first time.Time, history domain.ActivityInfo) time.Time {
+	if !history.Period.IsZero() && (first.IsZero() || history.Period.Before(first)) && isCompetitiveMatch(history) {
+		return history.Period
+	}
+	return first
 }
 
 func isCompetitiveMatch(history domain.ActivityInfo) bool {
@@ -794,7 +805,7 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 		newAggIDs = append(newAggIDs, id)
 	}
 
-	shouldAutoTrigger := linkRes.linkedCompetitive && !ses.TracksComp()
+	shouldAutoTrigger := !linkRes.firstCompetitive.IsZero() && !ses.TracksComp()
 	var out sessionTickOutcome
 	if r.opts.DryRun {
 		out.compAutoTriggered = shouldAutoTrigger
@@ -811,8 +822,12 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 	}
 
 	if shouldAutoTrigger {
-		start := r.fetchAutoCompStart(iterCtx, ses, membership)
-		persisted, enabled, err := r.workflow.store.EnableCompTrackingAuto(iterCtx, ses.ID, start, r.now.Add(-completedGracePeriod), newAggIDs)
+		start, err := r.fetchAutoCompStart(iterCtx, ses, membership)
+		if err != nil {
+			out.errorsTotal++
+			return out, fmt.Errorf("retry competitive baseline for session %s: %w", ses.ID, err)
+		}
+		persisted, enabled, err := r.workflow.store.EnableCompTrackingAuto(iterCtx, ses.ID, start, linkRes.firstCompetitive, r.now.Add(-completedGracePeriod), newAggIDs)
 		if err != nil {
 			out.sessionsErrored++
 			out.errorsTotal++
@@ -825,7 +840,7 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 
 	var postErrs []error
 	if !ses.IsCompleted() {
-		if !linkRes.hasPendingRetry {
+		if !linkRes.hasPendingRetry && latestID != "" {
 			if err := r.workflow.store.SetLastActivity(iterCtx, ses.ID, latestID, time.Now()); err != nil {
 				out.errorsTotal++
 				postErrs = append(postErrs, fmt.Errorf("failed to save last activity for session %s: %w", ses.ID, err))
@@ -874,20 +889,17 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 	return out, errors.Join(postErrs...)
 }
 
-func (r *tickRunner) fetchAutoCompStart(ctx context.Context, ses domain.Session, membership tickMembership) *domain.CompRankSnapshot {
+func (r *tickRunner) fetchAutoCompStart(ctx context.Context, ses domain.Session, membership tickMembership) (*domain.CompRankSnapshot, error) {
 	if r.workflow.compRanks == nil {
-		return nil
+		return nil, errors.New("competitive rank reader not configured")
 	}
 	rankCtx, cancel := context.WithTimeout(ctx, autoCompRankTimeout)
 	defer cancel()
 	snap, ok, err := r.workflow.compRanks.GetCompetitiveRank(rankCtx, membership.primaryID, membership.membershipType, ses.CharacterID)
-	if err != nil {
-		clog.WithGroupField(ctx, "session", "compRankWarning", err.Error())
-	}
 	if err != nil || !ok {
-		return nil
+		return nil, err
 	}
-	return new(snap)
+	return new(snap), nil
 }
 
 func (r *tickRunner) recomputeDirtySummaries(ctx context.Context) {

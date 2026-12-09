@@ -122,7 +122,7 @@ func classifyFireteamSessionError(err error) (int, api.OneTrickError) {
 			Message: err.Error(),
 			Status:  api.ErrUnknownError,
 		}
-	case errors.Is(err, fireteam.ErrUnauthorized):
+	case errors.Is(err, fireteam.ErrUnauthorized), errors.Is(err, domain.ErrInvalidCredentials):
 		return http.StatusUnauthorized, api.OneTrickError{
 			Message: "unauthorized",
 			Status:  api.ErrUnknownError,

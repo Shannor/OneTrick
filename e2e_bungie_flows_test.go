@@ -290,7 +290,14 @@ func TestE2E_EnableSessionCompTracking(t *testing.T) {
 	missingActor, err := env.client.EnableSessionCompTrackingWithResponse(env.ctx, session.ID, nil, bearer)
 	requireStatus(t, "EnableSessionCompTracking without caller", http.StatusUnauthorized, missingActor, err)
 
-	params := &api.EnableSessionCompTrackingParams{XUserID: new(userID)}
+	mismatchedUser, err := env.client.EnableSessionCompTrackingWithResponse(env.ctx, session.ID,
+		&api.EnableSessionCompTrackingParams{XUserID: new("other-user")}, bearer)
+	requireStatus(t, "EnableSessionCompTracking with mismatched user", http.StatusForbidden, mismatchedUser, err)
+	mismatchedMembership, err := env.client.EnableSessionCompTrackingWithResponse(env.ctx, session.ID,
+		&api.EnableSessionCompTrackingParams{XUserID: new(userID), XMembershipID: new("other-membership")}, bearer)
+	requireStatus(t, "EnableSessionCompTracking with mismatched membership", http.StatusForbidden, mismatchedMembership, err)
+
+	params := &api.EnableSessionCompTrackingParams{XUserID: new(userID), XMembershipID: new(env.bungie.destinyMemberID)}
 	for range 2 {
 		raw, err := env.client.EnableSessionCompTrackingWithResponse(env.ctx, session.ID, params, bearer)
 		response := requireStatus(t, "EnableSessionCompTracking", http.StatusOK, raw, err)

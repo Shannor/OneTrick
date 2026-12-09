@@ -312,7 +312,7 @@ func (m *memorySessionStore) AddAggregateIDs(_ context.Context, sessionID string
 	return nil
 }
 
-func (m *memorySessionStore) EnableCompTrackingAuto(_ context.Context, sessionID string, start *domain.CompRankSnapshot, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
+func (m *memorySessionStore) EnableCompTrackingAuto(_ context.Context, sessionID string, start *domain.CompRankSnapshot, matchPeriod, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.docs[sessionID]
@@ -324,7 +324,7 @@ func (m *memorySessionStore) EnableCompTrackingAuto(_ context.Context, sessionID
 	}
 	m.writes.Add(1)
 	recentlyCompleted := s.CompletedAt != nil && !s.CompletedAt.Before(completedSince)
-	if !s.IsPending() && !recentlyCompleted {
+	if !s.IsPending() && (!recentlyCompleted || !s.IncludesActivityAt(matchPeriod)) {
 		return domain.Session{}, false, errors.New("session is not active")
 	}
 	s.AggregateIDs = utils.UnionNonZero(s.AggregateIDs, aggregateIDs)
@@ -676,6 +676,18 @@ func (f *fakeSessionAggregateService) ListByIDs(_ context.Context, IDs []string)
 	out := make([]domain.Aggregate, 0, len(IDs))
 	for _, id := range IDs {
 		if agg, ok := f.byID[id]; ok {
+			out = append(out, cloneAggregate(agg))
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeSessionAggregateService) ListBySessionID(_ context.Context, sessionID string) ([]domain.Aggregate, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []domain.Aggregate
+	for _, agg := range f.byID {
+		if slices.Contains(agg.SessionIDs, sessionID) {
 			out = append(out, cloneAggregate(agg))
 		}
 	}
@@ -3272,18 +3284,24 @@ func TestRunTick_CandidateConcurrencyLimits(t *testing.T) {
 
 func TestRunTick_AutoCompTracking(t *testing.T) {
 	for _, tt := range []struct {
-		name          string
-		mode          string
-		completed     bool
-		dryRun        bool
-		already       bool
-		retry         bool
-		manualOnRetry bool
-		wantCount     int
-		wantCalls     int32
+		name            string
+		mode            string
+		completed       bool
+		afterCompletion bool
+		recovered       bool
+		rankError       bool
+		dryRun          bool
+		already         bool
+		retry           bool
+		manualOnRetry   bool
+		wantCount       int
+		wantCalls       int32
 	}{
 		{name: "first competitive match", mode: "Collision", wantCount: 1, wantCalls: 1},
 		{name: "late match after completion", mode: "Competitive", completed: true, wantCount: 1, wantCalls: 1},
+		{name: "new match after completion", mode: "Competitive", completed: true, afterCompletion: true},
+		{name: "recovered match after completion", mode: "Competitive", completed: true, afterCompletion: true, recovered: true},
+		{name: "retry after transient rank error", mode: "Competitive", retry: true, rankError: true, wantCount: 1, wantCalls: 2},
 		{name: "dry run", mode: "Competitive", dryRun: true, wantCount: 1},
 		{name: "manual tracking already enabled", mode: "Competitive", already: true},
 		{name: "quickplay", mode: "Control"},
@@ -3308,15 +3326,24 @@ func TestRunTick_AutoCompTracking(t *testing.T) {
 				}
 				store := newMemorySessionStore()
 				store.docs[ses.ID] = &ses
+				matchPeriod := now.Add(-3 * time.Minute)
+				if tt.afterCompletion {
+					matchPeriod = now.Add(-time.Second)
+				}
+				rankError := tt.rankError
 				bungie := &fakeSessionD2Service{
 					getCompRankFn: func(_ context.Context, id, kind int64, characterID string) (*domain.CompRankSnapshot, error) {
 						if id != 12345 || kind != 3 || characterID != "character" {
 							t.Errorf("rank queried for wrong character: %d %d %s", id, kind, characterID)
 						}
+						if rankError {
+							rankError = false
+							return nil, context.DeadlineExceeded
+						}
 						return &domain.CompRankSnapshot{Points: 5800}, nil
 					},
 					activitiesByChr: map[string][]domain.ActivityInfo{
-						"character": {{InstanceID: "match", Mode: tt.mode, Period: now.Add(-3 * time.Minute)}},
+						"character": {{InstanceID: "match", Mode: tt.mode, Period: matchPeriod}},
 					},
 					perfsByAct: map[string]map[string]domain.Performance{
 						"match": {"character": {Weapons: map[string]domain.WeaponMetrics{"123": weaponMetrics(123, 8, "", "")}}},
@@ -3339,15 +3366,27 @@ func TestRunTick_AutoCompTracking(t *testing.T) {
 					activityHistory:  bungie,
 					performances:     bungie,
 				}
+				if tt.recovered {
+					svc.aggregateService.seed(domain.Aggregate{
+						ID: "agg-late", ActivityID: "match", SessionIDs: []string{ses.ID},
+						ActivityDetails: bungie.activitiesByChr["character"][0],
+						SnapshotLinks:   map[string]domain.SnapshotLink{"character": {SessionID: ses.ID}},
+					})
+					bungie.activitiesByChr["character"] = nil
+				}
 				opts := Options{SkipSave: true, DryRun: tt.dryRun}
 				if tt.retry {
-					store.autoCompErr = errors.New("temporary transaction failure")
+					if !tt.rankError {
+						store.autoCompErr = errors.New("temporary transaction failure")
+					}
 					failed, err := svc.Run(ctx, opts)
 					if err != nil || failed.ErrorsTotal != 1 || failed.CompAutoTriggeredCount != 0 ||
-						ses.LastSeenActivityID != "" || len(ses.AggregateIDs) != 0 {
+						ses.LastSeenActivityID != "" || len(ses.AggregateIDs) != 0 || ses.TracksComp() {
 						t.Fatalf("failed transaction advanced the session: %+v session=%+v error=%v", failed, ses, err)
 					}
 					store.autoCompErr = nil
+					// The old batch has fallen off the latest history page.
+					bungie.activitiesByChr["character"] = nil
 					if tt.manualOnRetry {
 						ses = ses.WithCompTracking(&domain.CompRankSnapshot{Points: 4000})
 					}
@@ -3359,6 +3398,9 @@ func TestRunTick_AutoCompTracking(t *testing.T) {
 				}
 				if tt.retry && len(ses.AggregateIDs) != 2 {
 					t.Fatalf("retry did not recover both linked matches: %v", ses.AggregateIDs)
+				}
+				if tt.afterCompletion && len(ses.AggregateIDs) != 0 {
+					t.Fatalf("linked a match played after completion: %v", ses.AggregateIDs)
 				}
 				if tt.dryRun && store.writes.Load() != 0 {
 					t.Fatalf("dry run performed %d session writes", store.writes.Load())

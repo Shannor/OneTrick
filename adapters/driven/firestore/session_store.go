@@ -146,16 +146,16 @@ func (s *SessionStore) GetSessionByID(ctx context.Context, sessionID string) (do
 }
 
 func (s *SessionStore) EnableCompTrackingIfInactive(ctx context.Context, sessionID string, tracking domain.CompTracking) (domain.Session, bool, error) {
-	return s.enableCompTracking(ctx, sessionID, tracking, time.Time{}, nil)
+	return s.enableCompTracking(ctx, sessionID, tracking, time.Time{}, time.Time{}, nil)
 }
 
 // EnableCompTrackingAuto records the linked matches and the automatic baseline together.
-func (s *SessionStore) EnableCompTrackingAuto(ctx context.Context, sessionID string, start *domain.CompRankSnapshot, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
+func (s *SessionStore) EnableCompTrackingAuto(ctx context.Context, sessionID string, start *domain.CompRankSnapshot, matchPeriod, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
 	tracking := domain.CompTracking{Enabled: true, AutoTriggered: true, Start: start}
-	return s.enableCompTracking(ctx, sessionID, tracking, completedSince, aggregateIDs)
+	return s.enableCompTracking(ctx, sessionID, tracking, matchPeriod, completedSince, aggregateIDs)
 }
 
-func (s *SessionStore) enableCompTracking(ctx context.Context, sessionID string, tracking domain.CompTracking, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
+func (s *SessionStore) enableCompTracking(ctx context.Context, sessionID string, tracking domain.CompTracking, matchPeriod, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
 	if s.db == nil || sessionID == "" {
 		return domain.Session{}, false, domain.ErrSessionNotFound
 	}
@@ -173,7 +173,7 @@ func (s *SessionStore) enableCompTracking(ctx context.Context, sessionID string,
 			return err
 		}
 		recentlyCompleted := !completedSince.IsZero() && ses.CompletedAt != nil && !ses.CompletedAt.Before(completedSince)
-		if !ses.IsPending() && !recentlyCompleted {
+		if !ses.IsPending() && (!recentlyCompleted || !ses.IncludesActivityAt(matchPeriod)) {
 			return corefireteam.ErrSessionNotActive
 		}
 		persisted = ses

@@ -15,6 +15,7 @@ import (
 const defaultSearchBackfillTimeout = 15 * time.Second
 
 type LoginWorkflow interface {
+	VerifyPrincipal(ctx context.Context, accessToken string) (domain.User, error)
 	Login(ctx context.Context, code string) (Result, error)
 	RefreshToken(ctx context.Context, refreshToken string) (Result, error)
 }
@@ -33,6 +34,28 @@ func NewLoginWorkflow(oauth OAuthGateway, characters CharacterGateway, users Use
 		characters: characters,
 		users:      users,
 	}
+}
+
+func (w *loginWorkflow) VerifyPrincipal(ctx context.Context, accessToken string) (domain.User, error) {
+	if strings.TrimSpace(accessToken) == "" {
+		return domain.User{}, ErrInvalidCredentials
+	}
+	account, err := w.oauth.GetCurrentAccount(ctx, accessToken)
+	if err != nil {
+		return domain.User{}, err
+	}
+	memberID := account.BungieNetMembershipID
+	if memberID == "" {
+		return domain.User{}, ErrInvalidCredentials
+	}
+	principal, err := w.users.GetUser(ctx, memberID)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if principal.ID == "" || principal.MemberID != memberID {
+		return domain.User{}, ErrInvalidCredentials
+	}
+	return principal, nil
 }
 
 func (w *loginWorkflow) Login(ctx context.Context, code string) (Result, error) {

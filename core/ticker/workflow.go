@@ -19,7 +19,7 @@ type SessionTickStore interface {
 	TouchLastSeen(ctx context.Context, sessionID string, seenAt time.Time) error
 	SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error
 	AddAggregateIDs(ctx context.Context, sessionID string, aggregateIDs []string) error
-	EnableCompTrackingAuto(ctx context.Context, sessionID string, start *domain.CompRankSnapshot, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error)
+	EnableCompTrackingAuto(ctx context.Context, sessionID string, start *domain.CompRankSnapshot, matchPeriod, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error)
 }
 
 type SessionMaintenanceStore interface {
@@ -49,6 +49,7 @@ type UserReader interface {
 }
 
 type AggregateTickStore interface {
+	ListBySessionID(ctx context.Context, sessionID string) ([]domain.Aggregate, error)
 	GetByActivityIDs(ctx context.Context, activityIDs []string) ([]domain.Aggregate, error)
 }
 

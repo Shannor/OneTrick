@@ -191,6 +191,13 @@ func (s Session) IsPending() bool {
 	return s.Status == SessionStatusPending && s.CompletedAt == nil
 }
 
+func (s Session) IncludesActivityAt(period time.Time) bool {
+	if !s.IsCompleted() {
+		return true
+	}
+	return s.CompletedAt != nil && !period.After(*s.CompletedAt)
+}
+
 func (s Session) IsCompleted() bool {
 	return s.Status == SessionStatusComplete || s.CompletedAt != nil
 }

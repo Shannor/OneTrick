@@ -34,6 +34,7 @@ import (
 )
 
 type mockAuthWorkflow struct {
+	auth.LoginWorkflow
 	loginResult    auth.Result
 	loginErr       error
 	refreshResult  auth.Result
