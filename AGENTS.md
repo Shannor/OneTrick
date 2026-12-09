@@ -108,3 +108,21 @@ This server powers the One Trick Destiny 2 Application
 - Firebase
 - openapi-generator
 - canonical-logger (`clog`)
+
+## Publish ticket bot changes through GitHub
+
+Use the 1 Trick Ticket Bot GitHub App for bot-authored commits and PRs. Finish verification in the ticket worktree, then stage the exact files reviewed for publication. Run the publisher from that worktree before creating a local commit. Existing human Git workflows still apply to human-authored changes.
+
+- The runner provides `OP_SERVICE_ACCOUNT_TOKEN` to the 1Password CLI. Configure `ONETRICK_APP_ID`, `ONETRICK_APP_INSTALLATION_ID`, and `ONETRICK_APP_KEY_DOCUMENT` (a `vault/document` reference) in the runner. Keep the PEM and service account token out of source, arguments, and logs.
+- The current App ID is `6127270` and its installation ID is `190709996`. The 1Password document reference is `Gruntt/q47wrwv3ytmbrkz7qf6spxulju`. The token is provisioned separately by the runner.
+- The publisher creates a repository-scoped installation token, commits the staged changes through GitHub, verifies the commit signature and tree, and opens a PR targeting `main` ready for review. Append `--draft` only when a draft is explicitly requested. Reruns preserve the state of an existing PR. Use the normal OT branch, commit, and PR title conventions. GitHub Stage Sync handles board transitions.
+- Prepare the PR body in a local Markdown file. Run the appropriate command below from the ticket worktree.
+- If publication stops after creating the commit, rerun with the same staged changes, headline, and PR title. The publisher checks the remote commit before continuing. If the API cannot represent a staged change, or the App needs a permission it lacks, stop and ask the repository owner to review the change.
+- After successful publication, the local index still contains the staged changes. Use the published branch for further work. Close a mistaken PR and review its branch before removing or replacing it.
+- To roll back the bot rollout, stop using the publisher and remove the App configuration from the runner. The repository owner can suspend the App installation to revoke access. If a secret was exposed, rotate the App key or 1Password service account token as appropriate.
+
+The shared publisher lives in a trusted OneTrickUI checkout. Use the checkout containing the reviewed publisher while running the command from the OneTrick worktree.
+
+```sh
+node /path/to/OneTrickUI/scripts/publish-ticket-pr.mjs OneTrick "Describe the change (OT-123)" "[OT-123]: Describe the change" /path/to/pr-body.md
+```

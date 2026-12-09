@@ -103,6 +103,7 @@ func (f *fakeSessionStore) GetWithMeta(_ context.Context, sessionID string) (dom
 	rec := f.lastSnapshots[sessionID]
 	return domain.SessionWithMeta{
 		Session:                cloneDomainSession(s),
+		Revision:               f.updatedAt[sessionID],
 		UpdatedAt:              upd,
 		LastSnapshotID:         rec.snapshotID,
 		LastSnapshotHash:       rec.hash,
@@ -210,6 +211,19 @@ func (f *fakeSessionStore) Complete(_ context.Context, sessionID string, complet
 func (f *fakeSessionStore) UpdateSummary(_ context.Context, sessionID string, summary *domain.SessionSummary, updatedAt time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.updateSummaryLocked(sessionID, summary, updatedAt)
+}
+
+func (f *fakeSessionStore) UpdateSummaryIfUnchanged(_ context.Context, sessionID string, summary *domain.SessionSummary, revision, updatedAt time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.updatedAt[sessionID].Equal(revision) {
+		return ErrSessionSummaryStale
+	}
+	return f.updateSummaryLocked(sessionID, summary, updatedAt)
+}
+
+func (f *fakeSessionStore) updateSummaryLocked(sessionID string, summary *domain.SessionSummary, updatedAt time.Time) error {
 	s, ok := f.docs[sessionID]
 	if !ok {
 		return ErrNotFound
@@ -514,12 +528,16 @@ func (f *fakeSnapshotReader) GetByIDs(_ context.Context, snapshotIDs []string) (
 }
 
 type fakeManifestReader struct {
-	items      map[int64]domain.ItemManifest
-	activities map[int64]domain.ActivityManifest
-	modes      map[int64]domain.ActivityModeManifest
+	getItemsErr error
+	items       map[int64]domain.ItemManifest
+	activities  map[int64]domain.ActivityManifest
+	modes       map[int64]domain.ActivityModeManifest
 }
 
 func (f *fakeManifestReader) GetItemsByIDs(_ context.Context, ids []int64) (map[int64]domain.ItemManifest, error) {
+	if f.getItemsErr != nil {
+		return nil, f.getItemsErr
+	}
 	out := make(map[int64]domain.ItemManifest, len(ids))
 	for _, id := range ids {
 		if def, ok := f.items[id]; ok {

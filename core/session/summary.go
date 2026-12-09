@@ -10,9 +10,10 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
-type companionResolveOptions struct {
-	preResolvedMeta map[string]domain.ParticipantMeta
-	skipUserLookup  bool
+type summaryResolveOptions struct {
+	requireWeaponLookup bool
+	preResolvedMeta     map[string]domain.ParticipantMeta
+	skipUserLookup      bool
 }
 
 func computeSummaryFromAggregates(
@@ -21,10 +22,10 @@ func computeSummaryFromAggregates(
 	aggregates []domain.Aggregate,
 	users MaintenanceUserReader,
 	manifests ManifestReader,
-	opts companionResolveOptions,
-) domain.SessionSummary {
+	opts summaryResolveOptions,
+) (domain.SessionSummary, error) {
 	if len(aggregates) == 0 {
-		return domain.EmptySessionSummary()
+		return domain.EmptySessionSummary(), nil
 	}
 
 	draft := domain.PrepareSessionSummary(ses, aggregates)
@@ -33,8 +34,13 @@ func computeSummaryFromAggregates(
 
 	var itemDefs map[int64]domain.ItemManifest
 	if hashes := draft.WeaponHashes(); len(hashes) > 0 && manifests != nil {
-		if fetched, err := manifests.GetItemsByIDs(ctx, hashes); err == nil {
-			itemDefs = fetched
+		var err error
+		itemDefs, err = manifests.GetItemsByIDs(ctx, hashes)
+		if err != nil {
+			if opts.requireWeaponLookup {
+				return domain.SessionSummary{}, fmt.Errorf("failed to look up session weapons: %w", err)
+			}
+			itemDefs = nil
 		}
 	}
 
@@ -49,7 +55,7 @@ func computeSummaryFromAggregates(
 		ExtraModes:      extraModes,
 		ItemDefs:        itemDefs,
 		ParticipantMeta: participantMeta,
-	})
+	}), nil
 }
 
 func resolveMissingModes(ctx context.Context, manifests ManifestReader, missingHashes []int64) []string {
@@ -126,7 +132,10 @@ func (s *service) ComputeSessionSummary(ctx context.Context, ses domain.Session)
 	}
 	domain.SortAggregatesChronological(aggregates)
 
-	summary := computeSummaryFromAggregates(ctx, ses, aggregates, s.users, s.manifests, companionResolveOptions{})
+	summary, err := computeSummaryFromAggregates(ctx, ses, aggregates, s.users, s.manifests, summaryResolveOptions{})
+	if err != nil {
+		return domain.SessionSummary{}, err
+	}
 	clog.WithGroupFields(ctx, "sessionService.computeSummary", clog.Fields{
 		"sessionId":      ses.ID,
 		"totalMatches":   summary.TotalMatches,

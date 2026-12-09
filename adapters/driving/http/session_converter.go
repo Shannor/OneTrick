@@ -103,10 +103,16 @@ func toAPISessionSummary(sum *domain.SessionSummary) *api.SessionSummary {
 	}
 	weapons := make([]api.SessionWeaponSummary, 0, len(sum.TopWeapons))
 	for _, w := range sum.TopWeapons {
+		var tierType *int32
+		if w.TierType != 0 {
+			tierType = new(w.TierType)
+		}
 		weapons = append(weapons, api.SessionWeaponSummary{
-			Name:  ptr.NonEmpty(w.Name),
-			Icon:  ptr.NonEmpty(w.Icon),
-			Kills: new(w.Kills),
+			Name:         ptr.NonEmpty(w.Name),
+			Icon:         ptr.NonEmpty(w.Icon),
+			Kills:        new(w.Kills),
+			TierType:     tierType,
+			TierTypeName: ptr.NonEmpty(w.TierTypeName),
 		})
 	}
 	companions := make([]api.SessionCompanion, 0, len(sum.Companions))
