@@ -4,6 +4,9 @@ required:
 properties:
   enabled:
     type: boolean
+  autoTriggered:
+    type: boolean
+    description: Whether tracking was enabled after the first linked Competitive match.
   start:
     allOf:
       - $ref: ./CompRankSnapshot.yaml

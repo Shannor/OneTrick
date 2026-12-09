@@ -44,3 +44,17 @@ func (s Server) StartFireteamSessions(ctx context.Context, request api.StartFire
 
 	return httpadapter.ToAPIStartFireteamSessionsResponse(results), nil
 }
+
+func (s Server) EnableSessionCompTracking(ctx context.Context, request api.EnableSessionCompTrackingRequestObject) (api.EnableSessionCompTrackingResponseObject, error) {
+	var actorID string
+	if request.Params.XUserID != nil {
+		actorID = *request.Params.XUserID
+	}
+	clog.WithGroupField(ctx, "actor", "userId", actorID)
+	clog.WithGroupField(ctx, "request", "sessionId", request.SessionID)
+	session, err := s.FireteamService.EnableCompTracking(ctx, actorID, request.SessionID)
+	if err != nil {
+		return httpadapter.ToAPIEnableCompTrackingError(ctx, err), nil
+	}
+	return api.EnableSessionCompTracking200JSONResponse(httpadapter.ToAPISession(session)), nil
+}

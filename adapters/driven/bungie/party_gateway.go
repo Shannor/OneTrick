@@ -2,8 +2,11 @@ package bungie
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"oneTrick/clients/bungie"
+	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 	"oneTrick/ptr"
 
@@ -36,10 +39,13 @@ func (g *PartyGateway) GetPartyMembershipIDs(
 	}
 	resp, err := g.client.Destiny2GetProfileWithResponse(ctx, int32(membershipType), primaryMembershipID, params)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", domain.ErrDestinyUnavailable, err)
 	}
 	if resp == nil {
-		return nil, fmt.Errorf("no response found")
+		return nil, domain.ErrDestinyUnavailable
 	}
 
 	var env bungieEnvelope
@@ -52,10 +58,14 @@ func (g *PartyGateway) GetPartyMembershipIDs(
 		}
 	}
 	if err := checkBungieResponse(ctx, "bungieParty.getPartyMembers", resp.StatusCode(), resp.Body, env); err != nil {
+		if resp.StatusCode() >= http.StatusInternalServerError && !errors.Is(err, domain.ErrBungieThrottled) &&
+			!errors.Is(err, domain.ErrPrivateProfile) && !errors.Is(err, domain.ErrDestinyUnavailable) {
+			return nil, fmt.Errorf("%w: %w", domain.ErrDestinyUnavailable, err)
+		}
 		return nil, err
 	}
 	if resp.JSON200 == nil || resp.JSON200.Response == nil {
-		return nil, fmt.Errorf("no response found")
+		return nil, domain.ErrDestinyUnavailable
 	}
 
 	transitory := resp.JSON200.Response.ProfileTransitoryData

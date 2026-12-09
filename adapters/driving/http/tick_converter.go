@@ -20,6 +20,7 @@ func ToAPISessionTickResponse(result ticker.Result) api.RunSessionTick200JSONRes
 	return api.RunSessionTick200JSONResponse{
 		ActivitiesFoundTotal:    result.ActivitiesFoundTotal,
 		AggregatesAddedTotal:    result.AggregatesAddedTotal,
+		CompAutoTriggeredCount:  result.CompAutoTriggeredCount,
 		CompFinalizedCount:      result.CompFinalizedCount,
 		DryRun:                  result.DryRun,
 		DurationMs:              result.DurationMs,

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"oneTrick/core/domain"
 	coresession "oneTrick/core/session"
+	"oneTrick/utils"
 	"slices"
 	"strconv"
 	"sync"
@@ -26,6 +27,7 @@ type lastSnapshotRecord struct {
 }
 
 type memorySessionStore struct {
+	autoCompErr                  error
 	mu                           sync.Mutex
 	docs                         map[string]*domain.Session
 	updatedAt                    map[string]time.Time
@@ -308,6 +310,33 @@ func (m *memorySessionStore) AddAggregateIDs(_ context.Context, sessionID string
 		}
 	}
 	return nil
+}
+
+func (m *memorySessionStore) EnableCompTrackingAuto(_ context.Context, sessionID string, start *domain.CompRankSnapshot, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.docs[sessionID]
+	if !ok {
+		return domain.Session{}, false, domain.ErrSessionNotFound
+	}
+	if m.autoCompErr != nil {
+		return domain.Session{}, false, m.autoCompErr
+	}
+	m.writes.Add(1)
+	recentlyCompleted := s.CompletedAt != nil && !s.CompletedAt.Before(completedSince)
+	if !s.IsPending() && !recentlyCompleted {
+		return domain.Session{}, false, errors.New("session is not active")
+	}
+	s.AggregateIDs = utils.UnionNonZero(s.AggregateIDs, aggregateIDs)
+	if s.TracksComp() {
+		return cloneSession(s), false, nil
+	}
+	s.CompTracking = &domain.CompTracking{Enabled: true, AutoTriggered: true, Start: start}
+	if recentlyCompleted && start != nil {
+		s.CompTracking.End = start
+		s.CompTracking.PointDelta = new(0)
+	}
+	return cloneSession(s), true, nil
 }
 
 func (m *memorySessionStore) ListCompletedInWindow(_ context.Context, since, until time.Time) ([]domain.Session, error) {
@@ -892,7 +921,7 @@ func (s *service) Run(ctx context.Context, opts Options) (Result, error) {
 	if compStore != nil && compUser != nil && s.compRanks != nil {
 		compFinalizer = coresession.NewCompFinalizationWorkflow(compStore, compUser, s.compRanks)
 	}
-	t := NewTickWorkflow(tickStore, maintenance, aggReader, aggSvc, tickUser, s.activityHistory, s.performances, snapSvc, summaries, compFinalizer, cleaner)
+	t := NewTickWorkflow(tickStore, maintenance, aggReader, aggSvc, tickUser, s.activityHistory, s.performances, snapSvc, summaries, s.compRanks, compFinalizer, cleaner)
 	return t.Run(ctx, opts)
 }
 
@@ -1707,6 +1736,7 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 		}
 
 		d2Svc := &fakeSessionD2Service{
+			snapshots: []*domain.CompRankSnapshot{{Points: 5800}},
 			activitiesByChr: map[string][]domain.ActivityInfo{
 				"char-1": {
 					{InstanceID: "act-17289048887", Activity: "Competitive", Mode: "Zone Control", Period: t0.Add(-15 * time.Minute)},
@@ -1807,7 +1837,7 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Tick 2 failed: %v", err)
 		}
-		if resp2.SessionsProcessed != 1 || resp2.AggregatesAddedTotal != 0 || resp2.ErrorsTotal != 0 {
+		if resp2.SessionsProcessed != 1 || resp2.AggregatesAddedTotal != 0 || resp2.CompAutoTriggeredCount != 0 || d2Svc.calls.Load() != 1 || resp2.ErrorsTotal != 0 {
 			t.Fatalf("Tick 2 unexpected response (expected refresh with 0 newly added aggregates): %+v", resp2)
 		}
 		if v, ok := findIntAttr(clog.BagFromContext(ctx2).Attrs(), "aggregatesRefreshed"); !ok || v != 1 {
@@ -3234,6 +3264,123 @@ func TestRunTick_CandidateConcurrencyLimits(t *testing.T) {
 				}
 				if int(got) != tc.want {
 					t.Fatalf("workers at the gate = %d, want %d", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestRunTick_AutoCompTracking(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		mode          string
+		completed     bool
+		dryRun        bool
+		already       bool
+		retry         bool
+		manualOnRetry bool
+		wantCount     int
+		wantCalls     int32
+	}{
+		{name: "first competitive match", mode: "Collision", wantCount: 1, wantCalls: 1},
+		{name: "late match after completion", mode: "Competitive", completed: true, wantCount: 1, wantCalls: 1},
+		{name: "dry run", mode: "Competitive", dryRun: true, wantCount: 1},
+		{name: "manual tracking already enabled", mode: "Competitive", already: true},
+		{name: "quickplay", mode: "Control"},
+		{name: "trials", mode: "Trials Survival"},
+		{name: "iron banner", mode: "Iron Banner"},
+		{name: "retry after session transaction failure", mode: "Competitive", retry: true, wantCount: 1, wantCalls: 2},
+		{name: "retry after manual activation", mode: "Competitive", retry: true, manualOnRetry: true, wantCalls: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := clog.NewContext(t.Context())
+				now := time.Now()
+				ses := domain.Session{
+					ID: "session", UserID: "user", CharacterID: "character",
+					StartedAt: now.Add(-30 * time.Minute), Status: domain.SessionStatusPending,
+				}
+				if tt.already {
+					ses = ses.WithCompTracking(&domain.CompRankSnapshot{Points: 4000})
+				}
+				if tt.completed {
+					ses, _ = ses.Complete(now.Add(-time.Minute))
+				}
+				store := newMemorySessionStore()
+				store.docs[ses.ID] = &ses
+				bungie := &fakeSessionD2Service{
+					getCompRankFn: func(_ context.Context, id, kind int64, characterID string) (*domain.CompRankSnapshot, error) {
+						if id != 12345 || kind != 3 || characterID != "character" {
+							t.Errorf("rank queried for wrong character: %d %d %s", id, kind, characterID)
+						}
+						return &domain.CompRankSnapshot{Points: 5800}, nil
+					},
+					activitiesByChr: map[string][]domain.ActivityInfo{
+						"character": {{InstanceID: "match", Mode: tt.mode, Period: now.Add(-3 * time.Minute)}},
+					},
+					perfsByAct: map[string]map[string]domain.Performance{
+						"match": {"character": {Weapons: map[string]domain.WeaponMetrics{"123": weaponMetrics(123, 8, "", "")}}},
+					},
+				}
+				if tt.retry {
+					bungie.activitiesByChr["character"] = append(bungie.activitiesByChr["character"], domain.ActivityInfo{
+						InstanceID: "control", Mode: "Control", Period: now.Add(-4 * time.Minute),
+					})
+					bungie.perfsByAct["control"] = bungie.perfsByAct["match"]
+				}
+				svc := &service{
+					store: store,
+					userService: &fakeSessionUserService{u: &domain.User{
+						ID: "user", PrimaryMembershipID: "12345", Memberships: []domain.Membership{{ID: "12345", Type: 3}},
+					}},
+					aggregateService: newFakeSessionAggregateService(),
+					snapshotService:  &fakeSessionSnapshotService{},
+					compRanks:        bungie,
+					activityHistory:  bungie,
+					performances:     bungie,
+				}
+				opts := Options{SkipSave: true, DryRun: tt.dryRun}
+				if tt.retry {
+					store.autoCompErr = errors.New("temporary transaction failure")
+					failed, err := svc.Run(ctx, opts)
+					if err != nil || failed.ErrorsTotal != 1 || failed.CompAutoTriggeredCount != 0 ||
+						ses.LastSeenActivityID != "" || len(ses.AggregateIDs) != 0 {
+						t.Fatalf("failed transaction advanced the session: %+v session=%+v error=%v", failed, ses, err)
+					}
+					store.autoCompErr = nil
+					if tt.manualOnRetry {
+						ses = ses.WithCompTracking(&domain.CompRankSnapshot{Points: 4000})
+					}
+				}
+
+				got, err := svc.Run(ctx, opts)
+				if err != nil || got.ErrorsTotal != 0 || got.CompAutoTriggeredCount != tt.wantCount || bungie.calls.Load() != tt.wantCalls {
+					t.Fatalf("unexpected tick result: %+v (rank calls %d, error %v)", got, bungie.calls.Load(), err)
+				}
+				if tt.retry && len(ses.AggregateIDs) != 2 {
+					t.Fatalf("retry did not recover both linked matches: %v", ses.AggregateIDs)
+				}
+				if tt.dryRun && store.writes.Load() != 0 {
+					t.Fatalf("dry run performed %d session writes", store.writes.Load())
+				}
+				if tt.wantCount > 0 && !tt.dryRun {
+					if !ses.TracksComp() || !ses.CompTracking.AutoTriggered || ses.CompTracking.Start == nil || ses.CompTracking.Start.Points != 5800 {
+						t.Fatalf("expected automatic baseline, got %+v", ses.CompTracking)
+					}
+					if tt.completed && (ses.CompTracking.End == nil || ses.CompTracking.End.Points != 5800 ||
+						ses.CompTracking.PointDelta == nil || *ses.CompTracking.PointDelta != 0 || got.CompFinalizedCount != 0) {
+						t.Fatalf("expected the baseline to be reused for the final rank, got %+v", ses.CompTracking)
+					}
+					again, err := svc.Run(ctx, opts)
+					if again.CompAutoTriggeredCount != 0 || bungie.calls.Load() != tt.wantCalls || err != nil {
+						t.Fatalf("repeat tick re-enabled tracking: %+v (rank calls %d, error %v)", again, bungie.calls.Load(), err)
+					}
+				} else if tt.already || tt.manualOnRetry {
+					if !ses.TracksComp() || ses.CompTracking.AutoTriggered || ses.CompTracking.Start.Points != 4000 {
+						t.Fatalf("manual baseline changed: %+v", ses.CompTracking)
+					}
+				} else if ses.CompTracking != nil {
+					t.Fatalf("unexpected tracking: %+v", ses.CompTracking)
 				}
 			})
 		})

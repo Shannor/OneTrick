@@ -13,6 +13,7 @@ required:
   - loadoutsFailed
   - activitiesFoundTotal
   - aggregatesAddedTotal
+  - compAutoTriggeredCount
   - compFinalizedCount
   - emptySessionsCleaned
   - errorsTotal
@@ -41,6 +42,8 @@ properties:
   activitiesFoundTotal:
     type: integer
   aggregatesAddedTotal:
+    type: integer
+  compAutoTriggeredCount:
     type: integer
   compFinalizedCount:
     type: integer

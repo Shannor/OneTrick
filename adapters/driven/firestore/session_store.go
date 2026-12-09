@@ -61,10 +61,11 @@ type compRankSnapshotDoc struct {
 }
 
 type compTrackingDoc struct {
-	Enabled    bool                 `firestore:"enabled"`
-	End        *compRankSnapshotDoc `firestore:"end"`
-	PointDelta *int                 `firestore:"pointDelta"`
-	Start      *compRankSnapshotDoc `firestore:"start"`
+	AutoTriggered bool                 `firestore:"autoTriggered,omitempty"`
+	Enabled       bool                 `firestore:"enabled"`
+	End           *compRankSnapshotDoc `firestore:"end"`
+	PointDelta    *int                 `firestore:"pointDelta"`
+	Start         *compRankSnapshotDoc `firestore:"start"`
 }
 
 type sessionWeaponSummaryDoc struct {
@@ -138,6 +139,70 @@ func (s *SessionStore) Get(ctx context.Context, sessionID string) (domain.Sessio
 		return domain.Session{}, mapSessionNotFound(err)
 	}
 	return decodeSessionSnapshot(doc)
+}
+
+func (s *SessionStore) GetSessionByID(ctx context.Context, sessionID string) (domain.Session, error) {
+	return s.Get(ctx, sessionID)
+}
+
+func (s *SessionStore) EnableCompTrackingIfInactive(ctx context.Context, sessionID string, tracking domain.CompTracking) (domain.Session, bool, error) {
+	return s.enableCompTracking(ctx, sessionID, tracking, time.Time{}, nil)
+}
+
+// EnableCompTrackingAuto records the linked matches and the automatic baseline together.
+func (s *SessionStore) EnableCompTrackingAuto(ctx context.Context, sessionID string, start *domain.CompRankSnapshot, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
+	tracking := domain.CompTracking{Enabled: true, AutoTriggered: true, Start: start}
+	return s.enableCompTracking(ctx, sessionID, tracking, completedSince, aggregateIDs)
+}
+
+func (s *SessionStore) enableCompTracking(ctx context.Context, sessionID string, tracking domain.CompTracking, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
+	if s.db == nil || sessionID == "" {
+		return domain.Session{}, false, domain.ErrSessionNotFound
+	}
+	ref := s.db.Collection(sessionsCollection).Doc(sessionID)
+	var persisted domain.Session
+	var enabled bool
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		enabled = false
+		doc, err := tx.Get(ref)
+		if err != nil {
+			return mapSessionNotFound(err)
+		}
+		ses, err := decodeSessionSnapshot(doc)
+		if err != nil {
+			return err
+		}
+		recentlyCompleted := !completedSince.IsZero() && ses.CompletedAt != nil && !ses.CompletedAt.Before(completedSince)
+		if !ses.IsPending() && !recentlyCompleted {
+			return corefireteam.ErrSessionNotActive
+		}
+		persisted = ses
+		var updates []firestore.Update
+		if !ses.TracksComp() {
+			updated := tracking
+			if recentlyCompleted && updated.Start != nil {
+				updated.End = updated.Start
+				updated.PointDelta = new(0)
+			}
+			updates = append(updates, firestore.Update{Path: "compTracking", Value: toCompTrackingDoc(&updated)})
+			persisted.CompTracking = &updated
+			enabled = true
+		}
+		if len(aggregateIDs) > 0 {
+			updates = append(updates, firestore.Update{
+				Path: "aggregateIds", Value: firestore.ArrayUnion(toAnySlice(aggregateIDs)...),
+			})
+			persisted.AggregateIDs = utils.UnionNonZero(ses.AggregateIDs, aggregateIDs)
+		}
+		if len(updates) == 0 {
+			return nil
+		}
+		return tx.Update(ref, updates)
+	})
+	if err != nil {
+		return domain.Session{}, false, fmt.Errorf("failed to enable comp tracking: %w", err)
+	}
+	return persisted, enabled, nil
 }
 
 func (s *SessionStore) GetWithMeta(ctx context.Context, sessionID string) (domain.SessionWithMeta, error) {
@@ -729,10 +794,11 @@ func toCompTrackingDoc(ct *domain.CompTracking) *compTrackingDoc {
 		return nil
 	}
 	return &compTrackingDoc{
-		Enabled:    ct.Enabled,
-		Start:      toCompRankSnapshotDoc(ct.Start),
-		End:        toCompRankSnapshotDoc(ct.End),
-		PointDelta: ct.PointDelta,
+		AutoTriggered: ct.AutoTriggered,
+		Enabled:       ct.Enabled,
+		Start:         toCompRankSnapshotDoc(ct.Start),
+		End:           toCompRankSnapshotDoc(ct.End),
+		PointDelta:    ct.PointDelta,
 	}
 }
 
@@ -741,10 +807,11 @@ func fromCompTrackingDoc(ct *compTrackingDoc) *domain.CompTracking {
 		return nil
 	}
 	return &domain.CompTracking{
-		Enabled:    ct.Enabled,
-		Start:      fromCompRankSnapshotDoc(ct.Start),
-		End:        fromCompRankSnapshotDoc(ct.End),
-		PointDelta: ct.PointDelta,
+		AutoTriggered: ct.AutoTriggered,
+		Enabled:       ct.Enabled,
+		Start:         fromCompRankSnapshotDoc(ct.Start),
+		End:           fromCompRankSnapshotDoc(ct.End),
+		PointDelta:    ct.PointDelta,
 	}
 }
 

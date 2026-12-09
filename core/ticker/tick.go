@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
 	"oneTrick/set"
 	"oneTrick/utils"
 	"slices"
@@ -23,6 +24,7 @@ import (
 const (
 	defaultTickConcurrency = 8
 	tickActivityPageSize   = 5
+	autoCompRankTimeout    = 4 * time.Second
 )
 
 type Options struct {
@@ -55,6 +57,7 @@ func activityGraceCutoff(ses domain.Session) time.Time {
 }
 
 type tickMembership struct {
+	primaryID      int64
 	id             string
 	membershipType int64
 	participant    domain.SnapshotLinkParticipant
@@ -62,6 +65,7 @@ type tickMembership struct {
 
 type sessionTickOutcome struct {
 	queueCompSessionID  string
+	compAutoTriggered   bool
 	deletedSessionID    string
 	updatedSession      *domain.Session
 	persistSessionMap   bool
@@ -159,6 +163,7 @@ func (r *tickRunner) recordSummary(ctx context.Context, tickStart time.Time) {
 		"aggregatesRefreshed":     r.aggregatesRefreshed,
 		"pgcrCacheHits":           int(r.pgcrCacheHits.Load()),
 		"summariesUpdated":        r.summariesUpdated,
+		"compAutoTriggeredCount":  r.resp.CompAutoTriggeredCount,
 		"compFinalizedCount":      r.resp.CompFinalizedCount,
 		"emptySessionsCleaned":    r.resp.EmptySessionsCleaned,
 		"errorsTotal":             r.resp.ErrorsTotal,
@@ -221,6 +226,9 @@ func (r *tickRunner) applyCandidateOutcomes(outcomes []sessionTickOutcome) {
 		r.resp.AggregatesAddedTotal += out.aggregatesAdded
 		r.aggregatesRefreshed += out.aggregatesRefreshed
 		r.resp.ErrorsTotal += out.errorsTotal
+		if out.compAutoTriggered {
+			r.resp.CompAutoTriggeredCount++
+		}
 
 		if out.deletedSessionID != "" {
 			delete(r.sessionsByID, out.deletedSessionID)
@@ -258,7 +266,7 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 			if out.updatedSession != nil {
 				ses = *out.updatedSession
 			}
-			if ses.ShouldFinalizeComp() {
+			if !out.compAutoTriggered && ses.ShouldFinalizeComp() {
 				out.queueCompSessionID = ses.ID
 			}
 		}()
@@ -317,8 +325,9 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 		return out, nil
 	}
 
-	progressOut, err := r.persistSessionProgress(iterCtx, updatedCand, latestID, linkRes)
+	progressOut, err := r.persistSessionProgress(iterCtx, updatedCand, membership, latestID, linkRes)
 	out.updatedSession = progressOut.updatedSession
+	out.compAutoTriggered = progressOut.compAutoTriggered
 	out.persistSessionMap = progressOut.persistSessionMap
 	out.dirtySessionIDs = progressOut.dirtySessionIDs
 	out.sessionsProcessed += progressOut.sessionsProcessed
@@ -424,6 +433,7 @@ func (r *tickRunner) resolveMembership(tickCtx context.Context, ses domain.Sessi
 		return tickMembership{}, fmt.Errorf("failed to fetch membership type for session %s: %w", ses.ID, err)
 	}
 	return tickMembership{
+		primaryID:      pmID,
 		id:             strconv.FormatInt(pmID, 10),
 		membershipType: membershipType,
 		participant:    buildTickParticipant(ses.UserID, ses.CharacterID, u),
@@ -497,11 +507,12 @@ func (r *tickRunner) fetchNewActivities(ctx context.Context, cand domain.Session
 }
 
 type linkActivitiesResult struct {
-	aggregateIDs    []string
-	dirtySessionIDs []string
-	refreshedCount  int
-	activityErrors  int
-	hasPendingRetry bool
+	linkedCompetitive bool
+	aggregateIDs      []string
+	dirtySessionIDs   []string
+	refreshedCount    int
+	activityErrors    int
+	hasPendingRetry   bool
 }
 
 type activityLinkOutcome struct {
@@ -536,8 +547,17 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain
 		aggregateIDs: make([]string, 0, len(histories)),
 	}
 	dirty := set.NewOrdered[string]()
+	tracksComp := ses.TracksComp()
+	var unrecordedActivities []string
+	var unrecordedCompetitive bool
 	_ = clog.LoopRollup(iterCtx, "aggregateService.processActivity", histories, func(actCtx context.Context, _ int, history domain.ActivityInfo) error {
-		outcome, err := r.linkSingleActivity(tickCtx, actCtx, ses, participant, history, existingByActivity[history.InstanceID])
+		existing := existingByActivity[history.InstanceID]
+		if existing.ID != "" && existing.SnapshotLinks[ses.CharacterID].SessionID == ses.ID &&
+			!slices.Contains(ses.AggregateIDs, existing.ID) {
+			unrecordedActivities = append(unrecordedActivities, history.InstanceID)
+			unrecordedCompetitive = unrecordedCompetitive || isCompetitiveMatch(history)
+		}
+		outcome, err := r.linkSingleActivity(tickCtx, actCtx, ses, participant, history, existing)
 		if err != nil {
 			res.activityErrors++
 			res.hasPendingRetry = true
@@ -553,13 +573,34 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain
 			}
 			if outcome.refreshed {
 				res.refreshedCount++
+			} else if !tracksComp && isCompetitiveMatch(history) {
+				res.linkedCompetitive = true
 			}
 		}
 		return nil
 	})
+	if unrecordedCompetitive {
+		// The previous tick linked a Competitive match but did not commit session progress.
+		// Recover the whole batch, including any non-Competitive matches linked alongside it.
+		res.linkedCompetitive = !tracksComp
+		for _, activityID := range unrecordedActivities {
+			agg := existingByActivity[activityID]
+			res.aggregateIDs = append(res.aggregateIDs, agg.ID)
+			for _, dirtyID := range collectAggregateSessionIDs(agg) {
+				dirty.Add(dirtyID)
+			}
+		}
+	}
 	res.dirtySessionIDs = dirty.ToSlice()
 
 	return res, false, nil
+}
+
+func isCompetitiveMatch(history domain.ActivityInfo) bool {
+	if history.EstimatedGameMode != "" {
+		return history.EstimatedGameMode == gamemode.Competitive
+	}
+	return gamemode.EstimateName(history.Mode, history.Activity) == gamemode.Competitive
 }
 
 func (r *tickRunner) getPerformances(tickCtx context.Context, activityID string) (map[string]domain.Performance, error) {
@@ -741,7 +782,7 @@ func buildTickParticipant(sessionUserID, characterID string, u domain.User) doma
 	return p
 }
 
-func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain.SessionWithMeta, latestID string, linkRes linkActivitiesResult) (sessionTickOutcome, error) {
+func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain.SessionWithMeta, membership tickMembership, latestID string, linkRes linkActivitiesResult) (sessionTickOutcome, error) {
 	ses := cand.Session
 	seen := set.FromSlice(ses.AggregateIDs)
 	newAggIDs := make([]string, 0, len(linkRes.aggregateIDs))
@@ -753,8 +794,13 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 		newAggIDs = append(newAggIDs, id)
 	}
 
+	shouldAutoTrigger := linkRes.linkedCompetitive && !ses.TracksComp()
 	var out sessionTickOutcome
 	if r.opts.DryRun {
+		out.compAutoTriggered = shouldAutoTrigger
+		if shouldAutoTrigger {
+			clog.WithGroupField(iterCtx, "session", "compAutoTriggered", true)
+		}
 		updatedSes := ses
 		updatedSes.AggregateIDs = utils.UnionNonZero(ses.AggregateIDs, newAggIDs)
 		out.updatedSession = &updatedSes
@@ -762,6 +808,19 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 		out.aggregatesAdded = len(newAggIDs)
 		out.aggregatesRefreshed = linkRes.refreshedCount
 		return out, nil
+	}
+
+	if shouldAutoTrigger {
+		start := r.fetchAutoCompStart(iterCtx, ses, membership)
+		persisted, enabled, err := r.workflow.store.EnableCompTrackingAuto(iterCtx, ses.ID, start, r.now.Add(-completedGracePeriod), newAggIDs)
+		if err != nil {
+			out.sessionsErrored++
+			out.errorsTotal++
+			return out, fmt.Errorf("failed to save comp tracking and linked matches for session %s: %w", ses.ID, err)
+		}
+		ses = persisted
+		out.compAutoTriggered = enabled
+		clog.WithGroupField(iterCtx, "session", "compAutoTriggered", enabled)
 	}
 
 	var postErrs []error
@@ -779,7 +838,7 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 		}
 	}
 
-	if len(newAggIDs) > 0 {
+	if !shouldAutoTrigger && len(newAggIDs) > 0 {
 		if err := r.workflow.store.AddAggregateIDs(iterCtx, ses.ID, newAggIDs); err != nil {
 			dirty := make([]string, 0, len(linkRes.dirtySessionIDs))
 			for _, dirtyID := range linkRes.dirtySessionIDs {
@@ -813,6 +872,22 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 	out.aggregatesAdded = len(newAggIDs)
 	out.aggregatesRefreshed = linkRes.refreshedCount
 	return out, errors.Join(postErrs...)
+}
+
+func (r *tickRunner) fetchAutoCompStart(ctx context.Context, ses domain.Session, membership tickMembership) *domain.CompRankSnapshot {
+	if r.workflow.compRanks == nil {
+		return nil
+	}
+	rankCtx, cancel := context.WithTimeout(ctx, autoCompRankTimeout)
+	defer cancel()
+	snap, ok, err := r.workflow.compRanks.GetCompetitiveRank(rankCtx, membership.primaryID, membership.membershipType, ses.CharacterID)
+	if err != nil {
+		clog.WithGroupField(ctx, "session", "compRankWarning", err.Error())
+	}
+	if err != nil || !ok {
+		return nil
+	}
+	return new(snap)
 }
 
 func (r *tickRunner) recomputeDirtySummaries(ctx context.Context) {

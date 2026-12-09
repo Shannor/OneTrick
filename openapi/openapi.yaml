@@ -51,6 +51,8 @@ paths:
     $ref: paths/sessions.yaml
   /sessions/{sessionId}:
     $ref: paths/sessions_{sessionId}.yaml
+  /sessions/{sessionId}/comp-tracking:
+    $ref: paths/sessions_{sessionId}_comp-tracking.yaml
   /sessions/{sessionId}/complete:
     $ref: paths/sessions_{sessionId}_complete.yaml
   /sessions/{sessionId}/aggregates:

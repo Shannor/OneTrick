@@ -1,0 +1,64 @@
+post:
+  operationId: EnableSessionCompTracking
+  description: Enable Competitive rank tracking for an active session as its owner or an active fireteam member.
+  parameters:
+    - name: X-User-ID
+      in: header
+      description: Caller user ID. Required for authorization.
+      schema:
+        type: string
+    - name: X-Membership-ID
+      in: header
+      schema:
+        type: string
+    - name: sessionId
+      in: path
+      required: true
+      x-go-name: SessionID
+      schema:
+        type: string
+  security:
+    - bearerAuth: []
+  responses:
+    '200':
+      description: The session with Competitive tracking enabled
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/Session.yaml
+    '400':
+      description: Invalid session ID or session is no longer active
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '401':
+      description: Unauthorized
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: Caller is outside the current fireteam
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: Session or user not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '503':
+      description: Destiny 2 party lookup is unavailable
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

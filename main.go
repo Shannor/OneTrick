@@ -141,6 +141,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		carnageGateway,
 		snapshotService,
 		sessionService,
+		compRankGateway,
 		compFinalizationWorkflow,
 		sessionMaintenanceWorkflow,
 	)

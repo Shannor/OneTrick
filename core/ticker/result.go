@@ -4,6 +4,7 @@ package ticker
 type Result struct {
 	ActivitiesFoundTotal    int
 	AggregatesAddedTotal    int
+	CompAutoTriggeredCount  int
 	CompFinalizedCount      int
 	DryRun                  bool
 	DurationMs              int64

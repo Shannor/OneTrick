@@ -597,3 +597,96 @@ func TestFirestoreEmulatorSessionStore_ListAndCRUD(t *testing.T) {
 		}
 	})
 }
+
+func TestFirestoreEmulatorSessionStore_EnableCompTracking(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST not set; skipping Firestore emulator integration test")
+	}
+	ctx := t.Context()
+	db, err := firestore.NewClient(ctx, "gruntt-destiny-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := NewSessionStore(db)
+	now := time.Now()
+	seed := func(t *testing.T, completedAt *time.Time) string {
+		t.Helper()
+		ref := db.Collection(sessionsCollection).NewDoc()
+		t.Cleanup(func() { _, _ = ref.Delete(context.Background()) })
+		// Deliberately leave status pending to verify the legacy completion field is respected.
+		ses := domain.Session{Status: domain.SessionStatusPending, StartedAt: now, CompletedAt: completedAt}
+		if _, err := ref.Set(ctx, toSessionDoc(ses)); err != nil {
+			t.Fatal(err)
+		}
+		return ref.ID
+	}
+	manual := domain.CompTracking{Enabled: true, Start: &domain.CompRankSnapshot{Points: 5100}}
+	autoStart := &domain.CompRankSnapshot{Points: 5300}
+	cutoff := now.Add(-coresession.CompletedGracePeriod)
+
+	t.Run("auto tick preserves a manual baseline", func(t *testing.T) {
+		id := seed(t, nil)
+		if _, enabled, err := store.EnableCompTrackingIfInactive(ctx, id, manual); err != nil || !enabled {
+			t.Fatalf("manual activation = %v, %v", enabled, err)
+		}
+		got, enabled, err := store.EnableCompTrackingAuto(ctx, id, autoStart, cutoff, []string{"match"})
+		if err != nil || enabled || !got.TracksComp() || got.CompTracking.AutoTriggered || got.CompTracking.Start.Points != 5100 ||
+			!slices.Equal(got.AggregateIDs, []string{"match"}) {
+			t.Fatalf("tick did not preserve the manual baseline: %+v, %v, %v", got, enabled, err)
+		}
+	})
+
+	t.Run("concurrent writers preserve the winning baseline", func(t *testing.T) {
+		id := seed(t, nil)
+		type result struct {
+			session domain.Session
+			enabled bool
+			err     error
+		}
+		results := make(chan result, 2)
+		var writers sync.WaitGroup
+		writers.Go(func() {
+			ses, enabled, err := store.EnableCompTrackingIfInactive(ctx, id, manual)
+			results <- result{ses, enabled, err}
+		})
+		writers.Go(func() {
+			ses, enabled, err := store.EnableCompTrackingAuto(ctx, id, autoStart, cutoff, []string{"match"})
+			results <- result{ses, enabled, err}
+		})
+		writers.Wait()
+		a, b := <-results, <-results
+		got, err := store.GetSessionByID(ctx, id)
+		if err != nil || a.err != nil || b.err != nil || a.enabled == b.enabled || !got.TracksComp() || got.CompTracking.Start == nil ||
+			!slices.Equal(got.AggregateIDs, []string{"match"}) {
+			t.Fatalf("got session %+v, activations %+v %+v, error %v", got, a, b, err)
+		}
+		for _, r := range []result{a, b} {
+			if !r.session.TracksComp() || r.session.CompTracking.AutoTriggered != got.CompTracking.AutoTriggered ||
+				r.session.CompTracking.Start.Points != got.CompTracking.Start.Points {
+				t.Fatalf("activation result differs from persisted winner: %+v vs %+v", r.session.CompTracking, got.CompTracking)
+			}
+		}
+	})
+
+	t.Run("recently completed sessions only allow automatic activation", func(t *testing.T) {
+		id := seed(t, new(now.Add(-time.Minute)))
+		if _, _, err := store.EnableCompTrackingIfInactive(ctx, id, manual); !errors.Is(err, corefireteam.ErrSessionNotActive) {
+			t.Fatalf("manual activation should fail on a completed session, got %v", err)
+		}
+		if _, enabled, err := store.EnableCompTrackingAuto(ctx, id, autoStart, cutoff, []string{"match"}); err != nil || !enabled {
+			t.Fatalf("auto activation = %v, %v", enabled, err)
+		}
+		got, err := store.GetSessionByID(ctx, id)
+		if err != nil || !got.TracksComp() || !got.CompTracking.AutoTriggered || got.CompTracking.Start == nil ||
+			got.CompTracking.End == nil || got.CompTracking.Start.Points != autoStart.Points || got.CompTracking.End.Points != autoStart.Points ||
+			got.CompTracking.PointDelta == nil || *got.CompTracking.PointDelta != 0 {
+			t.Fatalf("expected finalized auto tracking, got %+v, %v", got.CompTracking, err)
+		}
+
+		expiredID := seed(t, new(cutoff.Add(-time.Minute)))
+		if _, _, err := store.EnableCompTrackingAuto(ctx, expiredID, autoStart, cutoff, []string{"match"}); !errors.Is(err, corefireteam.ErrSessionNotActive) {
+			t.Fatalf("auto activation should fail outside the grace window, got %v", err)
+		}
+	})
+}
