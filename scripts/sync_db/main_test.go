@@ -276,7 +276,7 @@ func TestSeedMarkerValidation(t *testing.T) {
 		version:       "fixture-set-1",
 	}
 	for _, state := range []string{"running", "complete"} {
-		got, err := marker.validate(marker.data(state))
+		got, err := marker.validate(marker.data(state), false)
 		if err != nil || got != state {
 			t.Errorf("validate(%q) = (%q, %v), want (%q, nil)", state, got, err, state)
 		}
@@ -284,10 +284,27 @@ func TestSeedMarkerValidation(t *testing.T) {
 
 	wrongSource := marker.data("complete")
 	wrongSource["sourceDatabase"] = "production"
-	if _, err := marker.validate(wrongSource); err == nil {
+	if _, err := marker.validate(wrongSource, false); err == nil {
 		t.Error("validate() accepted a marker from a different source database")
 	}
-	if _, err := marker.validate(marker.data("unknown")); err == nil {
+	if _, err := marker.validate(marker.data("unknown"), true); err == nil {
 		t.Error("validate() accepted an unknown marker state")
+	}
+}
+
+func TestRetainCompletedSandboxSeed(t *testing.T) {
+	old := &seedMarker{sourceProject: "old-project", sourceDB: "preview-fixtures", version: "preview-fixtures-v1"}
+	current := &seedMarker{sourceProject: "new-project", sourceDB: "preview-fixtures-v2", version: "preview-fixtures-v2"}
+
+	if state, err := current.validate(old.data("complete"), true); err != nil || state != "complete" {
+		t.Fatalf("validate() = (%q, %v), want completed prior seed", state, err)
+	}
+	if _, err := current.validate(old.data("running"), true); err == nil {
+		t.Fatal("validate() accepted an unfinished seed from a different source")
+	}
+	incomplete := old.data("complete")
+	delete(incomplete, "version")
+	if _, err := current.validate(incomplete, true); err == nil {
+		t.Fatal("validate() accepted a completed seed with missing version metadata")
 	}
 }

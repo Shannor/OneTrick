@@ -37,6 +37,7 @@ import (
 
 type appConfig struct {
 	appDB              *firestore.Client
+	previewFixtures    bool
 	manifestDB         *firestore.Client
 	httpClient         *http.Client
 	bungieAPIKey       string
@@ -88,12 +89,15 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	partyGateway := bungiedriven.NewPartyGateway(bungieClient)
 	compRankGateway := bungiedriven.NewCompRankGateway(bungieClient, manifestCache)
 	carnageGateway := bungiedriven.NewCarnageGateway(bungieClient, manifestCache)
-	characterGateway := bungiedriven.NewCharacterGateway(bungieClient, manifestCache)
 	liveLoadoutGateway := bungiedriven.NewLiveLoadoutGateway(bungieClient, manifestCache)
 	userSearchGateway := bungiedriven.NewUserSearchGateway(bungieClient)
 	activityHistoryGateway := bungiedriven.NewActivityHistoryGateway(bungieClient, manifestCache)
 
 	userStore := firestoredriven.NewUserStore(appDB)
+	var characterGateway auth.CharacterGateway = bungiedriven.NewCharacterGateway(bungieClient, manifestCache)
+	if cfg.previewFixtures {
+		characterGateway = bungiedriven.NewPreviewCharacterGateway(characterGateway, userStore)
+	}
 	aggregateStore, statsStore := firestoredriven.NewSnapshotMetricsStores(appDB, firestoredriven.SnapshotMetricsConfig{
 		Epoch:        cfg.snapshotMetrics.Epoch,
 		DisableReads: cfg.snapshotMetrics.DisableReads,
@@ -152,8 +156,12 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		snapshotStore,
 		firestoredriven.NewTelemetryMatchStore(appDB),
 	)
+	var activityReports activity.CarnageReportGateway = carnageGateway
+	if cfg.previewFixtures {
+		activityReports = firestoredriven.NewPreviewCarnageGateway(appDB, carnageGateway)
+	}
 	activityService := activity.NewService(
-		carnageGateway,
+		activityReports,
 		activityHistoryGateway,
 		manifestCache,
 		aggregateStore,
@@ -266,6 +274,7 @@ func main() {
 
 	r, err := buildRouter(appConfig{
 		appDB:              appDB,
+		previewFixtures:    env.PreviewFixtures,
 		manifestDB:         manifestDB,
 		bungieAPIKey:       env.ApiKey,
 		bungieClientID:     env.D2ClientID,

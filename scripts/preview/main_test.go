@@ -91,7 +91,7 @@ func TestDeployUsesPreparedDBAndPrivateScaleToZeroService(t *testing.T) {
 		t.Fatal("expected curated database seeding")
 	}
 	seedArgs := runner.findCall("go", "run", "./scripts/sync_db/main.go")
-	if !slices.Contains(seedArgs, "-skip-manifest") || !slices.Contains(seedArgs, "-seed-marker="+seedMarkerPath) {
+	if !slices.Contains(seedArgs, "-skip-manifest") || !slices.Contains(seedArgs, "-seed-marker="+seedMarkerPath) || !slices.Contains(seedArgs, "-keep-completed-seed") {
 		t.Fatalf("seed command missing app-only or retry marker guards: %v", seedArgs)
 	}
 	if !runner.hasCallWith("--invoker-iam-check") || !runner.hasCallWith("--no-allow-unauthenticated") || !runner.hasCallWith("--min=0") || !runner.hasCallWith("--max=2") {

@@ -313,6 +313,7 @@ func deploy(ctx context.Context, config deployConfig, names previewNames, runner
 		"-skip-manifest",
 		"-seed-marker="+seedMarkerPath,
 		"-seed-version="+config.seedVersion,
+		"-keep-completed-seed",
 	); err != nil {
 		return "", err
 	}

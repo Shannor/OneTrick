@@ -21,7 +21,7 @@ PR events run the credential-free **Preview PR deploy request** or **Preview PR 
    | `PREVIEW_ARTIFACT_REPOSITORY` | Existing Docker Artifact Registry repository |
    | `PREVIEW_SEED_PROJECT_ID` | Project holding the curated fixture database |
    | `PREVIEW_SEED_DATABASE_ID` | Named Firestore database containing synthetic/approved fixtures only |
-   | `PREVIEW_SEED_VERSION` | Immutable fixture-set identifier; change only when intentionally replacing fixture data |
+   | `PREVIEW_SEED_VERSION` | Immutable fixture-set identifier used on the first seed of a sandbox |
    | `PREVIEW_MANIFEST_DATABASE_ID` | Required named shared manifest-only database; cannot be `(default)` or use the `sbx-` preview prefix |
    | `PREVIEW_D2_API_KEY_SECRET` | Secret Manager secret ID for the preview Bungie API key |
    | `PREVIEW_D2_CLIENT_ID_SECRET` | Secret Manager secret ID for the preview Bungie client ID |
@@ -152,3 +152,32 @@ Configure the report before its first run.
 3. Set `PREVIEW_WORKLOAD_IDENTITY_PROVIDER` and `PREVIEW_REAPER_SERVICE_ACCOUNT` for a dedicated report identity. Restrict federation to the backend repository, `main`, the `preview-reaper` environment, and `.github/workflows/preview-reaper.yml`. Grant the account `resourcemanager.projects.get`, `run.services.list`, `run.revisions.list`, and `datastore.databases.list` in the preview project.
 
 Review each candidate and confirm its full branch name before requesting deletion through **Preview cleanup**. That workflow requires reviewer approval and checks both repositories for activity again before deleting resources.
+
+## Preview profiles
+
+The `preview-fixtures-v2` dataset covers three stages of a player's history. After signing in through a branch preview's IAP link, open these paths on the preview UI.
+
+| Profile | Example path | What to check |
+| --- | --- | --- |
+| Preview Guardian | `/profile/preview-smoke-user/c/2305843009000000001/sessions` | One Hunter, zero sessions, and no saved loadouts. |
+| Preview Regular | `/profile/preview-regular/c/2305843009000000011/sessions` | Two characters and two sessions across the account. The Hunter has a solo session. The Warlock at `/profile/preview-regular/c/2305843009000000012/sessions` shares a Trials session with the veteran. |
+| Preview Veteran | `/profile/preview-veteran/c/2305843009000000021/sessions/preview-veteran-trials` | Three characters with saved loadouts and history. The Hunter has the most activity, with solo and fireteam sessions, two loadouts, and Competitive rank tracking in `preview-veteran-competitive`. Open the Trials session's Loadouts and Metrics tabs for the shared match data. Select a match on the Games tab to see the scoreboard and tracked loadouts. |
+
+The preview UI signs in as Preview Guardian by default (`PREVIEW_DEV_USER_ID=preview-smoke-user`). In the updated UI, open the **Preview** badge and choose a fixture under **Test as** to switch owner views within the same IAP session. Locally, use `/action/dev-login?userId=<fixture-user-id>&redirectTo=<example-path>`.
+
+Every saved loadout has enough matches to appear with the default character home and Loadouts filters. The dataset contains synthetic identities, sessions, and match stats. The seed includes each match's report and scoreboard. For example, open `/profile/preview-veteran/c/2305843009000000021/sessions/preview-veteran-trials/activities/900000000200` to see the first Trials match.
+
+### Publish the fixture source
+
+Create a dedicated named Firestore database called `preview-fixtures-v2` in the configured seed project. Run the seeder with Application Default Credentials authorized for that database. The seeder writes the dataset in one batch and uses the same document IDs on retries.
+
+```bash
+go run ./scripts/preview_fixtures \
+  -project "$PREVIEW_SEED_PROJECT_ID" -database preview-fixtures-v2
+```
+
+For a local dry run, set `FIRESTORE_EMULATOR_HOST=localhost:8081` and pass a local project such as `demo-onetrick-ot81`.
+
+Grant the preview deploy identity read access to the new fixture database. Wait for the deploy tooling that preserves completed seed markers to reach `main`. Let active deploys finish and retry any incomplete seed with its original source and version before changing the shared defaults.
+
+Set `PREVIEW_SEED_DATABASE_ID` and `PREVIEW_SEED_VERSION` to `preview-fixtures-v2` in `preview-deploy`. Mirror the source project and database in `preview-cleanup` and `preview-reaper`. Verify a new branch sandbox receives v2 and redeploy an existing branch sandbox to verify it keeps its original completed marker and data. The deploy workflow reads the completed marker before connecting to the fixture source. To try v2 for a branch that already has an older completed seed, provision a fresh sandbox for a new preview branch.
