@@ -165,6 +165,7 @@ func main() {
 	skipManifestFlag := flag.Bool("skip-manifest", false, "Skip d2* manifest collections for super-fast sync of app data only")
 	seedMarkerPathFlag := flag.String("seed-marker", "", "Write a completion marker after a successful Cloud Firestore seed (collection/document)")
 	seedVersionFlag := flag.String("seed-version", "", "Immutable identifier for the curated seed data; required with -seed-marker")
+	keepCompletedSeed := flag.Bool("keep-completed-seed", false, "Keep the target's completed seed even if the default source or version has changed")
 	concurrencyFlag := flag.Int("concurrency", defaultConcurrency, "Number of concurrent workers for high-speed batching")
 	flag.Parse()
 
@@ -193,6 +194,9 @@ func main() {
 	if (*seedMarkerPathFlag == "") != (*seedVersionFlag == "") {
 		log.Fatal("-seed-marker and -seed-version must be provided together")
 	}
+	if *keepCompletedSeed && *seedMarkerPathFlag == "" {
+		log.Fatal("-keep-completed-seed requires -seed-marker")
+	}
 	if *seedMarkerPathFlag != "" && !cfg.useCloudTarget {
 		log.Fatal("-seed-marker requires a Cloud Firestore target database")
 	}
@@ -203,34 +207,18 @@ func main() {
 		workers = 1
 	}
 
-	var prodClient *firestore.Client
 	var dstClient *firestore.Client
 
-	// Unset FIRESTORE_EMULATOR_HOST while initializing Cloud Firestore clients
-	// so ADC connects to GCP even if .env defines FIRESTORE_EMULATOR_HOST.
-	if err := withEmulatorHost("", func() error {
-		fmt.Printf("Connecting to source GCP Firestore (%s/%s)...\n", cfg.sourceProject, cfg.sourceDB)
-		var dialErr error
-		prodClient, dialErr = firestore.NewClientWithDatabase(ctx, cfg.sourceProject, cfg.sourceDB)
-		if dialErr != nil {
-			return fmt.Errorf("connect to source Firestore: %w", dialErr)
-		}
-
-		if cfg.useCloudTarget {
+	if cfg.useCloudTarget {
+		if err := withEmulatorHost("", func() error {
 			fmt.Printf("Connecting to target %s...\n", cfg.targetDescription())
+			var dialErr error
 			dstClient, dialErr = firestore.NewClientWithDatabase(ctx, cfg.targetProject, cfg.targetDB)
-			if dialErr != nil {
-				prodClient.Close()
-				return fmt.Errorf("connect to target Cloud Firestore database %s/%s: %w", cfg.targetProject, cfg.targetDB, dialErr)
-			}
+			return dialErr
+		}); err != nil {
+			log.Fatalf("Failed to connect to target Cloud Firestore database %s/%s: %v", cfg.targetProject, cfg.targetDB, err)
 		}
-		return nil
-	}); err != nil {
-		log.Fatalf("Failed to initialize Cloud Firestore client(s): %v", err)
-	}
-	defer prodClient.Close()
-
-	if !cfg.useCloudTarget {
+	} else {
 		if err := withEmulatorHost(cfg.emulatorHost, func() error {
 			fmt.Printf("Connecting to %s...\n", cfg.targetDescription())
 			var dialErr error
@@ -246,6 +234,7 @@ func main() {
 	defer dstClient.Close()
 
 	var marker *seedMarker
+	var claimSeed bool
 	if *seedMarkerPathFlag != "" {
 		marker, err = newSeedMarker(dstClient, *seedMarkerPathFlag, cfg.sourceProject, cfg.sourceDB, *seedVersionFlag)
 		if err != nil {
@@ -253,12 +242,13 @@ func main() {
 		}
 		markerSnapshot, markerErr := marker.ref.Get(ctx)
 		if markerErr == nil && markerSnapshot.Exists() {
-			state, err := marker.validate(markerSnapshot.Data())
+			data := markerSnapshot.Data()
+			state, err := marker.validate(data, *keepCompletedSeed)
 			if err != nil {
 				log.Fatalf("Existing seed marker does not match this seed: %v", err)
 			}
 			if state == "complete" {
-				fmt.Printf("Seed %q is already complete; leaving target data unchanged.\n", marker.version)
+				fmt.Printf("Seed %q from %s/%s is already complete. Reusing the sandbox.\n", data["version"], data["sourceProject"], data["sourceDatabase"])
 				return
 			}
 		}
@@ -268,13 +258,27 @@ func main() {
 		if markerErr != nil && status.Code(markerErr) != codes.NotFound {
 			log.Fatalf("Failed to check seed completion marker: %v", markerErr)
 		}
-		if status.Code(markerErr) == codes.NotFound {
-			if err := ensureTargetCollectionsEmpty(ctx, dstClient); err != nil {
-				log.Fatalf("Refusing to seed a non-empty target without a matching in-progress marker: %v", err)
-			}
-			if _, err := marker.ref.Create(ctx, marker.data("running")); err != nil {
-				log.Fatalf("Failed to claim seed target: %v", err)
-			}
+		claimSeed = status.Code(markerErr) == codes.NotFound
+	}
+
+	// Use Cloud Firestore for the source even if .env configures an emulator.
+	var prodClient *firestore.Client
+	if err := withEmulatorHost("", func() error {
+		fmt.Printf("Connecting to source GCP Firestore (%s/%s)...\n", cfg.sourceProject, cfg.sourceDB)
+		var dialErr error
+		prodClient, dialErr = firestore.NewClientWithDatabase(ctx, cfg.sourceProject, cfg.sourceDB)
+		return dialErr
+	}); err != nil {
+		log.Fatalf("Failed to connect to source Firestore: %v", err)
+	}
+	defer prodClient.Close()
+
+	if claimSeed {
+		if err := ensureTargetCollectionsEmpty(ctx, dstClient); err != nil {
+			log.Fatalf("Refusing to seed a non-empty target without a matching in-progress marker: %v", err)
+		}
+		if _, err := marker.ref.Create(ctx, marker.data("running")); err != nil {
+			log.Fatalf("Failed to claim seed target: %v", err)
 		}
 	}
 
@@ -436,20 +440,23 @@ func (m *seedMarker) data(state string) map[string]interface{} {
 	}
 }
 
-func (m *seedMarker) validate(data map[string]interface{}) (string, error) {
+func (m *seedMarker) validate(data map[string]any, keepCompletedSeed bool) (string, error) {
+	state, ok := data["state"].(string)
+	if !ok || state != "running" && state != "complete" {
+		return "", fmt.Errorf("marker state is %q, want running or complete", state)
+	}
 	for key, expected := range map[string]string{
 		"sourceProject":  m.sourceProject,
 		"sourceDatabase": m.sourceDB,
 		"version":        m.version,
 	} {
 		actual, ok := data[key].(string)
-		if !ok || actual != expected {
+		if !ok || strings.TrimSpace(actual) == "" {
+			return "", fmt.Errorf("marker field %q must be a nonempty string", key)
+		}
+		if actual != expected && !(keepCompletedSeed && state == "complete") {
 			return "", fmt.Errorf("marker field %q is %q, want %q", key, actual, expected)
 		}
-	}
-	state, ok := data["state"].(string)
-	if !ok || state != "running" && state != "complete" {
-		return "", fmt.Errorf("marker state is %q, want running or complete", state)
 	}
 	return state, nil
 }

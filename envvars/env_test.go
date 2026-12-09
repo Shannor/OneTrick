@@ -86,6 +86,30 @@ func TestGetEvn(t *testing.T) {
 	})
 }
 
+func TestPreviewFixtures(t *testing.T) {
+	t.Setenv(D2ApiKey, "test")
+	t.Setenv(D2ClientID, "test")
+	t.Setenv(D2ClientSecret, "test")
+
+	for _, tt := range []struct {
+		name, environment, database string
+		want                        bool
+	}{
+		{name: "standing sandbox", environment: "dev", database: "sandbox", want: true},
+		{name: "branch sandbox", environment: "dev", database: " sbx-ot-81 ", want: true},
+		{name: "default database", environment: "dev"},
+		{name: "production mode", environment: "production", database: "sbx-ot-81"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(Environment, tt.environment)
+			t.Setenv(FirestoreDatabaseID, tt.database)
+			if got := GetEvn().PreviewFixtures; got != tt.want {
+				t.Fatalf("PreviewFixtures = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSnapshotMetricsRolloutSettings(t *testing.T) {
 	t.Setenv(D2ApiKey, "test")
 	t.Setenv(D2ClientID, "test")

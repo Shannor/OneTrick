@@ -5,6 +5,7 @@ import (
 	"oneTrick/core/inventory"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -105,6 +106,13 @@ func TestPreviewFixtureActivityReports(t *testing.T) {
 	if len(fixtures.Reports) != len(fixtures.Aggregates) {
 		t.Fatalf("got %d reports for %d matches", len(fixtures.Reports), len(fixtures.Aggregates))
 	}
+	usersByCharacter := make(map[string]domain.User)
+	for _, user := range fixtures.Users {
+		for _, id := range user.CharacterIDs {
+			usersByCharacter[id] = user
+		}
+	}
+	guestMemberships := make(map[string]string)
 	for i, report := range fixtures.Reports {
 		match := fixtures.Aggregates[i]
 		if report.ActivityDetails.InstanceID != match.ActivityID || len(report.Teams) != 2 {
@@ -113,6 +121,20 @@ func TestPreviewFixtureActivityReports(t *testing.T) {
 		teamCounts := make(map[string]int, len(report.Teams))
 		for _, entry := range report.Entries {
 			teamCounts[entry.TeamID(true)]++
+			id, err := strconv.ParseInt(entry.MembershipID, 10, 64)
+			if err != nil || id <= 0 || entry.MembershipType <= 0 {
+				t.Errorf("match %s has an invalid membership for %s: %q (type %d)", match.ActivityID, entry.CharacterID, entry.MembershipID, entry.MembershipType)
+			}
+			if user, tracked := usersByCharacter[entry.CharacterID]; tracked {
+				if entry.MembershipID != user.PrimaryMembershipID || int64(entry.MembershipType) != user.PrimaryMembershipType() {
+					t.Errorf("match %s does not match the profile membership for %s", match.ActivityID, entry.CharacterID)
+				}
+			} else {
+				if characterID, exists := guestMemberships[entry.MembershipID]; exists && characterID != entry.CharacterID {
+					t.Errorf("guests %s and %s share membership %s", characterID, entry.CharacterID, entry.MembershipID)
+				}
+				guestMemberships[entry.MembershipID] = entry.CharacterID
+			}
 			if perf, tracked := match.Performance[entry.CharacterID]; tracked && perf.PlayerStats != entry.PlayerStats {
 				t.Errorf("match %s reports inconsistent stats for %s", match.ActivityID, entry.CharacterID)
 			}

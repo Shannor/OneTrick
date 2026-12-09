@@ -24,7 +24,6 @@ import (
 	"oneTrick/logger"
 	"oneTrick/validator"
 	"os"
-	"strings"
 
 	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
@@ -275,7 +274,7 @@ func main() {
 
 	r, err := buildRouter(appConfig{
 		appDB:              appDB,
-		previewFixtures:    envvars.IsDev(env) && (env.FirestoreDatabaseID == "sandbox" || strings.HasPrefix(env.FirestoreDatabaseID, "sbx-")),
+		previewFixtures:    env.PreviewFixtures,
 		manifestDB:         manifestDB,
 		bungieAPIKey:       env.ApiKey,
 		bungieClientID:     env.D2ClientID,

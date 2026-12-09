@@ -34,14 +34,16 @@ type previewTeamDoc struct {
 }
 
 type previewEntryDoc struct {
-	CharacterID string             `firestore:"characterId"`
-	Name        string             `firestore:"name"`
-	Class       string             `firestore:"class"`
-	LightLevel  int32              `firestore:"lightLevel"`
-	EmblemURL   string             `firestore:"emblemUrl"`
-	Score       *statsValuePairDoc `firestore:"score"`
-	PlayerStats playerStatsDoc     `firestore:"playerStats"`
-	Weapons     []previewWeaponDoc `firestore:"weapons"`
+	CharacterID    string             `firestore:"characterId"`
+	MembershipID   string             `firestore:"membershipId"`
+	MembershipType int32              `firestore:"membershipType"`
+	Name           string             `firestore:"name"`
+	Class          string             `firestore:"class"`
+	LightLevel     int32              `firestore:"lightLevel"`
+	EmblemURL      string             `firestore:"emblemUrl"`
+	Score          *statsValuePairDoc `firestore:"score"`
+	PlayerStats    playerStatsDoc     `firestore:"playerStats"`
+	Weapons        []previewWeaponDoc `firestore:"weapons"`
 }
 
 type previewWeaponDoc struct {
@@ -79,6 +81,7 @@ func (g *PreviewCarnageGateway) GetPostGameCarnageReport(ctx context.Context, id
 			})
 		}
 		report.Entries = append(report.Entries, activity.CarnageEntry{
+			MembershipID: entry.MembershipID, MembershipType: entry.MembershipType,
 			CharacterID: entry.CharacterID, DisplayName: entry.Name, CharacterClass: entry.Class,
 			LightLevel: entry.LightLevel, EmblemIconURL: entry.EmblemURL, Completed: true,
 			Score: fromStatValuePairDocPtr(entry.Score), PlayerStats: fromPlayerStatsDoc(entry.PlayerStats), Weapons: weapons,
@@ -105,6 +108,7 @@ func toPreviewReportDoc(report activity.CarnageReport) previewReportDoc {
 			})
 		}
 		doc.Entries = append(doc.Entries, previewEntryDoc{
+			MembershipID: entry.MembershipID, MembershipType: entry.MembershipType,
 			CharacterID: entry.CharacterID, Name: entry.DisplayName, Class: entry.CharacterClass,
 			LightLevel: entry.LightLevel, EmblemURL: entry.EmblemIconURL,
 			Score: toStatValuePairDocPtr(entry.Score), PlayerStats: toPlayerStatsDoc(entry.PlayerStats), Weapons: weapons,

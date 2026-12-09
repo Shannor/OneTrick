@@ -34,6 +34,7 @@ type Env struct {
 	GCPProjectID        string
 	FirestoreDatabaseID string
 	ManifestDatabaseID  string
+	PreviewFixtures     bool
 	SnapshotMetrics     SnapshotMetrics
 }
 
@@ -101,6 +102,7 @@ func GetEvn() Env {
 		GCPProjectID:        projectID,
 		FirestoreDatabaseID: firestoreDatabaseID,
 		ManifestDatabaseID:  manifestDatabaseID,
+		PreviewFixtures:     EnvironmentKey(environment) == DevEnv && (firestoreDatabaseID == "sandbox" || strings.HasPrefix(firestoreDatabaseID, "sbx-")),
 		SnapshotMetrics: SnapshotMetrics{
 			Epoch:        strings.TrimSpace(os.Getenv(SnapshotMetricsEpoch)),
 			DisableReads: reads != "true" && (hosted || reads != ""),

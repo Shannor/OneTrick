@@ -21,7 +21,7 @@ PR events run the credential-free **Preview PR deploy request** or **Preview PR 
    | `PREVIEW_ARTIFACT_REPOSITORY` | Existing Docker Artifact Registry repository |
    | `PREVIEW_SEED_PROJECT_ID` | Project holding the curated fixture database |
    | `PREVIEW_SEED_DATABASE_ID` | Named Firestore database containing synthetic/approved fixtures only |
-   | `PREVIEW_SEED_VERSION` | Immutable fixture-set identifier; change only when intentionally replacing fixture data |
+   | `PREVIEW_SEED_VERSION` | Immutable fixture-set identifier used on the first seed of a sandbox |
    | `PREVIEW_MANIFEST_DATABASE_ID` | Required named shared manifest-only database; cannot be `(default)` or use the `sbx-` preview prefix |
    | `PREVIEW_D2_API_KEY_SECRET` | Secret Manager secret ID for the preview Bungie API key |
    | `PREVIEW_D2_CLIENT_ID_SECRET` | Secret Manager secret ID for the preview Bungie client ID |
@@ -166,4 +166,6 @@ go run ./scripts/preview_fixtures \
 
 For a local dry run, set `FIRESTORE_EMULATOR_HOST=localhost:8081` and pass a local project such as `demo-onetrick-ot81`.
 
-Grant the preview deploy identity read access to the new fixture database. Set `PREVIEW_SEED_DATABASE_ID` and `PREVIEW_SEED_VERSION` to `preview-fixtures-v2` in `preview-deploy` and mirror them in `preview-cleanup`. Verify the first deployment against a newly provisioned branch sandbox. Rerunning the deploy with the same source and version reuses the completed seed. An existing sandbox seeded with a different version requires a fresh sandbox.
+Grant the preview deploy identity read access to the new fixture database. Wait for the deploy tooling that preserves completed seed markers to reach `main`. Let active deploys finish and retry any incomplete seed with its original source and version before changing the shared defaults.
+
+Set `PREVIEW_SEED_DATABASE_ID` and `PREVIEW_SEED_VERSION` to `preview-fixtures-v2` in `preview-deploy`. Mirror the source project and database in `preview-cleanup`. Verify a new branch sandbox receives v2 and redeploy an existing branch sandbox to verify it keeps its original completed marker and data. The deploy workflow reads the completed marker before connecting to the fixture source. To try v2 for a branch that already has an older completed seed, provision a fresh sandbox for a new preview branch.
