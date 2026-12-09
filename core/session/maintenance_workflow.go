@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -63,26 +64,25 @@ func (w *maintenanceWorkflow) BackfillSessionSummaries(ctx context.Context, dryR
 			continue
 		}
 		aggsByID[agg.ID] = agg
-		if len(agg.SnapshotLinks) <= 1 {
-			continue
-		}
-		multiCharAggIDs = append(multiCharAggIDs, agg.ID)
-		for mapCharID, link := range agg.SnapshotLinks {
-			charID := mapCharID
-			if charID == "" {
-				charID = link.CharacterID
-			}
-			if charID != "" && domain.LinkNeedsParticipantBackfill(link) {
-				missingCharIDs.Add(charID)
-			}
-			if link.SessionID != "" {
-				affectedSessionIDs.Add(link.SessionID)
-			}
-		}
 		for _, sid := range agg.SessionIDs {
 			if sid != "" {
 				affectedSessionIDs.Add(sid)
 			}
+		}
+		for mapCharID, link := range agg.SnapshotLinks {
+			if link.SessionID != "" {
+				affectedSessionIDs.Add(link.SessionID)
+			}
+			if len(agg.SnapshotLinks) <= 1 {
+				continue
+			}
+			charID := cmp.Or(mapCharID, link.CharacterID)
+			if charID != "" && domain.LinkNeedsParticipantBackfill(link) {
+				missingCharIDs.Add(charID)
+			}
+		}
+		if len(agg.SnapshotLinks) > 1 {
+			multiCharAggIDs = append(multiCharAggIDs, agg.ID)
 		}
 	}
 
@@ -133,6 +133,9 @@ func (w *maintenanceWorkflow) BackfillSessionSummaries(ctx context.Context, dryR
 				res.SessionsScanned++
 				res.SessionsFailed++
 				return err
+			}
+			if ses.Status == domain.SessionStatusPending {
+				return nil
 			}
 			if ses.ID == "" {
 				ses.ID = sessionID

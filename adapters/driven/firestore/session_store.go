@@ -68,9 +68,11 @@ type compTrackingDoc struct {
 }
 
 type sessionWeaponSummaryDoc struct {
-	Icon  *string `firestore:"icon"`
-	Kills *int    `firestore:"kills"`
-	Name  *string `firestore:"name"`
+	Icon         *string `firestore:"icon"`
+	Kills        *int    `firestore:"kills"`
+	Name         *string `firestore:"name"`
+	TierType     int32   `firestore:"tierType,omitempty"`
+	TierTypeName string  `firestore:"tierTypeName,omitempty"`
 }
 
 type companionInstanceDoc struct {
@@ -769,9 +771,11 @@ func toSessionSummaryDoc(sum *domain.SessionSummary) *sessionSummaryDoc {
 	weapons := make([]sessionWeaponSummaryDoc, 0, len(sum.TopWeapons))
 	for _, w := range sum.TopWeapons {
 		weapons = append(weapons, sessionWeaponSummaryDoc{
-			Name:  ptr.NonEmpty(w.Name),
-			Icon:  ptr.NonEmpty(w.Icon),
-			Kills: new(w.Kills),
+			Name:         ptr.NonEmpty(w.Name),
+			Icon:         ptr.NonEmpty(w.Icon),
+			Kills:        new(w.Kills),
+			TierType:     w.TierType,
+			TierTypeName: w.TierTypeName,
 		})
 	}
 	companions := make([]sessionCompanionDoc, 0, len(sum.Companions))
@@ -836,9 +840,11 @@ func fromSessionSummaryDoc(sum *sessionSummaryDoc) *domain.SessionSummary {
 		out.TopWeapons = make([]domain.SessionWeaponSummary, 0, len(*sum.TopWeapons))
 		for _, w := range *sum.TopWeapons {
 			out.TopWeapons = append(out.TopWeapons, domain.SessionWeaponSummary{
-				Name:  ptr.Deref(w.Name),
-				Icon:  ptr.Deref(w.Icon),
-				Kills: ptr.Deref(w.Kills),
+				Name:         ptr.Deref(w.Name),
+				Icon:         ptr.Deref(w.Icon),
+				Kills:        ptr.Deref(w.Kills),
+				TierType:     w.TierType,
+				TierTypeName: w.TierTypeName,
 			})
 		}
 	}

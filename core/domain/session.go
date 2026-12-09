@@ -26,9 +26,11 @@ type CompTracking struct {
 }
 
 type SessionWeaponSummary struct {
-	Name  string
-	Icon  string
-	Kills int
+	Name         string
+	Icon         string
+	Kills        int
+	TierType     int32
+	TierTypeName string
 }
 
 type CompanionInstance struct {

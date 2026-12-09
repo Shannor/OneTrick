@@ -110,17 +110,23 @@ func TestMaintenanceWorkflow_BackfillSessionSummaries(t *testing.T) {
 		return store, aggStore, users
 	}
 
-	t.Run("backfills SnapshotLinks and SessionSummary companions idempotently while leaving solo sessions untouched", func(t *testing.T) {
+	t.Run("backfills companion metadata and solo weapon rarity idempotently", func(t *testing.T) {
 		store, aggStore, users := seedHistoricalFireteam()
-		wf := NewMaintenanceWorkflow(store, aggStore, users, nil)
-		ctx := clog.NewContext(context.Background())
+		ctx := clog.NewContext(t.Context())
+		solo := store.docs["ses-solo-only"]
+		solo.Summary = new(computeSummaryFromAggregates(ctx, solo, []domain.Aggregate{aggStore.byID["agg-solo-S"]}, users, nil, companionResolveOptions{}))
+		store.docs[solo.ID] = solo
+		manifests := &fakeManifestReader{items: map[int64]domain.ItemManifest{
+			1001: {TierType: 6, TierTypeName: "Exotic"},
+		}}
+		wf := NewMaintenanceWorkflow(store, aggStore, users, manifests)
 
 		res1, err := wf.BackfillSessionSummaries(ctx, false)
 		if err != nil {
 			t.Fatalf("BackfillSessionSummaries run 1 failed: %v", err)
 		}
 		if res1.DryRun || res1.AggregatesScanned != 1 || res1.AggregatesUpdated != 1 || res1.AggregatesFailed != 0 ||
-			res1.SessionsScanned != 2 || res1.SessionsUpdated != 2 || res1.SessionsFailed != 0 {
+			res1.SessionsScanned != 3 || res1.SessionsUpdated != 3 || res1.SessionsFailed != 0 {
 			t.Fatalf("unexpected run 1 result: %+v", res1)
 		}
 		if aggStore.listByIDCalls.Load() != 0 {
@@ -145,8 +151,12 @@ func TestMaintenanceWorkflow_BackfillSessionSummaries(t *testing.T) {
 		if sesB.Summary == nil || len(sesB.Summary.Companions) != 1 || sesB.Summary.Companions[0].UserID != "user-A" {
 			t.Fatalf("unexpected ses-B summary: %+v", sesB.Summary)
 		}
-		if store.docs["ses-solo-only"].Summary != nil {
-			t.Fatal("expected solo-only session to remain untouched")
+		soloSummary := store.docs["ses-solo-only"].Summary
+		if soloSummary == nil || len(soloSummary.TopWeapons) != 1 || len(soloSummary.Companions) != 0 {
+			t.Fatalf("unexpected solo summary: %+v", soloSummary)
+		}
+		if weapon := soloSummary.TopWeapons[0]; weapon.TierType != 6 || weapon.TierTypeName != "Exotic" {
+			t.Fatalf("expected backfilled Exotic rarity, got %+v", weapon)
 		}
 
 		writesBefore := store.writes.Load()
@@ -155,7 +165,7 @@ func TestMaintenanceWorkflow_BackfillSessionSummaries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BackfillSessionSummaries run 2 failed: %v", err)
 		}
-		if res2.AggregatesScanned != 1 || res2.AggregatesUpdated != 0 || res2.SessionsScanned != 2 || res2.SessionsUpdated != 0 {
+		if res2.AggregatesScanned != 1 || res2.AggregatesUpdated != 0 || res2.SessionsScanned != 3 || res2.SessionsUpdated != 0 {
 			t.Fatalf("expected 0 updates on idempotent run 2, got %+v", res2)
 		}
 		if store.writes.Load() != writesBefore || aggStore.writes.Load() != aggWritesBefore {
@@ -171,7 +181,7 @@ func TestMaintenanceWorkflow_BackfillSessionSummaries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("dryRun failed: %v", err)
 		}
-		if !res.DryRun || res.AggregatesScanned != 1 || res.AggregatesUpdated != 1 || res.SessionsScanned != 2 || res.SessionsUpdated != 2 {
+		if !res.DryRun || res.AggregatesScanned != 1 || res.AggregatesUpdated != 1 || res.SessionsScanned != 3 || res.SessionsUpdated != 3 {
 			t.Fatalf("unexpected dryRun counts: %+v", res)
 		}
 		if aggStore.writes.Load() != 0 || aggStore.stampCalls.Load() != 0 || store.writes.Load() != 0 {
@@ -192,7 +202,7 @@ func TestMaintenanceWorkflow_BackfillSessionSummaries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected backfill to continue past per-item errors, got %v", err)
 		}
-		if res.AggregatesFailed != 1 || res.AggregatesUpdated != 0 || res.SessionsScanned != 1 || res.SessionsUpdated != 1 || res.SessionsFailed != 0 {
+		if res.AggregatesFailed != 1 || res.AggregatesUpdated != 0 || res.SessionsScanned != 2 || res.SessionsUpdated != 2 || res.SessionsFailed != 0 {
 			t.Fatalf("unexpected result: %+v", res)
 		}
 		if users.findByCharCalls.Load() != 1 {
@@ -215,7 +225,7 @@ func TestMaintenanceWorkflow_BackfillSessionSummaries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BackfillSessionSummaries failed: %v", err)
 		}
-		if res.SessionsScanned != 2 || res.SessionsUpdated != 2 || users.findByCharCalls.Load() != 1 {
+		if res.SessionsScanned != 3 || res.SessionsUpdated != 3 || users.findByCharCalls.Load() != 1 {
 			t.Fatalf("unexpected result=%+v userCalls=%d", res, users.findByCharCalls.Load())
 		}
 	})
@@ -234,7 +244,7 @@ func TestMaintenanceWorkflow_BackfillSessionSummaries(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BackfillSessionSummaries failed: %v", err)
 		}
-		if res.SessionsScanned != 2 || res.SessionsUpdated != 2 || res.SessionsFailed != 0 {
+		if res.SessionsScanned != 3 || res.SessionsUpdated != 3 || res.SessionsFailed != 0 {
 			t.Fatalf("unexpected result: %+v", res)
 		}
 		if store.docs["ses-A"].Summary == nil || len(store.docs["ses-A"].Summary.Companions) != 1 {

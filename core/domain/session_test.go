@@ -201,7 +201,7 @@ func TestPrepareAndBuildSessionSummary(t *testing.T) {
 	summary := draft.Build(SessionSummaryLookups{
 		ExtraModes: []string{"Trials of Osiris"},
 		ItemDefs: map[int64]ItemManifest{
-			1001: {Name: "Rose", IconURL: "/img/rose.png"},
+			1001: {Name: "Rose", IconURL: "/img/rose.png", TierType: 5, TierTypeName: "Legendary"},
 		},
 		ParticipantMeta: resolvedMeta,
 	})
@@ -215,7 +215,10 @@ func TestPrepareAndBuildSessionSummary(t *testing.T) {
 	if len(summary.ModesPlayed) != 2 || summary.ModesPlayed[0] != "Control" || summary.ModesPlayed[1] != "Trials of Osiris" {
 		t.Fatalf("unexpected modes: %+v", summary.ModesPlayed)
 	}
-	if len(summary.TopWeapons) != 1 || summary.TopWeapons[0].Name != "Rose" || summary.TopWeapons[0].Icon != "https://www.bungie.net/img/rose.png" || summary.TopWeapons[0].Kills != 12 {
+	wantWeapon := SessionWeaponSummary{
+		Name: "Rose", Icon: "https://www.bungie.net/img/rose.png", Kills: 12, TierType: 5, TierTypeName: "Legendary",
+	}
+	if len(summary.TopWeapons) != 1 || summary.TopWeapons[0] != wantWeapon {
 		t.Fatalf("unexpected top weapons: %+v", summary.TopWeapons)
 	}
 	if len(summary.Companions) != 2 || summary.Companions[0].UserID != "user-b" || summary.Companions[1].UserID != "user-c" {
