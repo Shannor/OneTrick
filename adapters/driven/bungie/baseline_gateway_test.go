@@ -27,7 +27,7 @@ func TestBaselineGatewayReadsInlineHistoryAndWeapons(t *testing.T) {
 		switch r.URL.Path {
 		case "/Destiny2/3/Account/1/Character/2/Stats/Activities/":
 			q := r.URL.Query()
-			if q.Get("mode") != "5" || q.Get("count") != "250" || q.Get("page") != "1" {
+			if q.Get("mode") != "5" || q.Get("count") != "50" || q.Get("page") != "0" {
 				t.Errorf("unexpected history query: %v", q)
 			}
 			_, _ = w.Write([]byte(`{"ErrorCode":1,"Response":{"activities":[
@@ -63,11 +63,11 @@ func TestBaselineGatewayReadsInlineHistoryAndWeapons(t *testing.T) {
 	gateway := NewBaselineGateway(client, baselineManifestStub{})
 	ctx := WithAuthCredentials(t.Context(), AuthCredentials{AccessToken: "test-token"})
 	target := baseline.Character{MembershipID: 1, MembershipType: 3, ID: 2}
-	page, err := gateway.CrucibleHistory(ctx, target, 250, 1)
-	if err != nil || page.Count != 3 || len(page.Matches) != 2 || page.Oldest.Day() != 6 {
-		t.Fatalf("unexpected page: %+v, %v", page, err)
+	matches, err := gateway.CrucibleHistory(ctx, target, baseline.MatchLimit)
+	if err != nil || len(matches) != 2 {
+		t.Fatalf("unexpected history: %+v, %v", matches, err)
 	}
-	first, second := page.Matches[0], page.Matches[1]
+	first, second := matches[0], matches[1]
 	if first.TeamSize != 3 || first.MapName != "Javelin-4" || first.MapHash != 100 ||
 		first.Kills != 15 || first.Deaths != 4 || first.Assists != 3 || first.SecondsPlayed != 500 || first.Outcome != baseline.Win {
 		t.Fatalf("unexpected inline match: %+v", first)

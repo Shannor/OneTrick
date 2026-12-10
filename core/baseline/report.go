@@ -47,12 +47,6 @@ type Match struct {
 	Outcome       Outcome
 }
 
-type HistoryPage struct {
-	Matches []Match
-	Oldest  time.Time
-	Count   int
-}
-
 type WeaponHistory struct {
 	Name             string
 	Kills            int
@@ -62,6 +56,8 @@ type WeaponHistory struct {
 
 type Report struct {
 	WindowStart        time.Time
+	OldestMatchAt      time.Time
+	NewestMatchAt      time.Time
 	ComputedAt         time.Time
 	RefreshAvailableAt time.Time
 	Overall            Stats
@@ -112,11 +108,17 @@ func summarize(matches []Match, weapons []WeaponHistory, start, now time.Time) R
 	report := Report{WindowStart: start, ComputedAt: now, RefreshAvailableAt: now.Add(refreshCooldown)}
 	seen := set.New[string]()
 	byMap := make(map[int64]MapStats)
-	for _, match := range matches {
+	for _, match := range matches[:min(len(matches), MatchLimit)] {
 		if match.PlayedAt.Before(start) || match.PlayedAt.After(now) || match.ID == "" || seen.Contains(match.ID) {
 			continue
 		}
 		seen.Add(match.ID)
+		if report.OldestMatchAt.IsZero() || match.PlayedAt.Before(report.OldestMatchAt) {
+			report.OldestMatchAt = match.PlayedAt
+		}
+		if match.PlayedAt.After(report.NewestMatchAt) {
+			report.NewestMatchAt = match.PlayedAt
+		}
 		report.Overall = report.Overall.withMatch(match)
 		switch match.TeamSize {
 		case ThreePlayerTeam:

@@ -689,7 +689,7 @@ paths:
   /users/{userId}/characters/{characterId}/baseline:
     get:
       operationId: GetCharacterBaseline
-      description: Returns the authenticated owner's cached Crucible diagnostic for up to 500 matches in the last 180 days at computation time.
+      description: Returns the authenticated owner's cached Crucible diagnostic for the most recent 50 Crucible matches within the last 180 days at computation time.
       security:
         - bearerAuth: []
       parameters:
@@ -2706,6 +2706,14 @@ components:
         windowStart:
           type: string
           format: date-time
+        oldestMatchAt:
+          type: string
+          format: date-time
+          description: Oldest included match when the sample is nonempty.
+        newestMatchAt:
+          type: string
+          format: date-time
+          description: Newest included match when the sample is nonempty.
         computedAt:
           type: string
           format: date-time

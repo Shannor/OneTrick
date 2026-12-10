@@ -16,7 +16,7 @@ import (
 const (
 	lookback        = 180 * 24 * time.Hour
 	refreshCooldown = 24 * time.Hour
-	pageSize        = 250
+	MatchLimit      = 50
 )
 
 var (
@@ -36,7 +36,7 @@ type Store interface {
 }
 
 type HistoryReader interface {
-	CrucibleHistory(ctx context.Context, target Character, count, page int) (HistoryPage, error)
+	CrucibleHistory(ctx context.Context, target Character, count int) ([]Match, error)
 }
 
 type WeaponHistoryReader interface {
@@ -128,8 +128,11 @@ func (s *Service) compute(ctx context.Context, key Key, target Character, now ti
 	var weapons []WeaponHistory
 	group.Go(func() error {
 		var err error
-		matches, err = s.readMatches(fetchCtx, target, start)
-		return err
+		matches, err = s.history.CrucibleHistory(fetchCtx, target, MatchLimit)
+		if err != nil {
+			return fmt.Errorf("read Crucible history: %w", err)
+		}
+		return nil
 	})
 	group.Go(func() error {
 		var err error
@@ -150,22 +153,4 @@ func (s *Service) compute(ctx context.Context, key Key, target Character, now ti
 	}
 	clog.WithGroupField(ctx, "baseline.get", "matchesPlayed", saved.Overall.MatchesPlayed)
 	return saved, nil
-}
-
-func (s *Service) readMatches(ctx context.Context, target Character, start time.Time) ([]Match, error) {
-	first, err := s.history.CrucibleHistory(ctx, target, pageSize, 0)
-	if err != nil {
-		return nil, fmt.Errorf("read first Crucible history page: %w", err)
-	}
-	matches := first.Matches[:min(len(first.Matches), pageSize)]
-	if first.Count < pageSize || first.Oldest.IsZero() || first.Oldest.Before(start) {
-		return matches, nil
-	}
-	second, err := s.history.CrucibleHistory(ctx, target, pageSize, 1)
-	if err != nil {
-		return nil, fmt.Errorf("read second Crucible history page: %w", err)
-	}
-	combined := make([]Match, 0, 2*pageSize)
-	combined = append(combined, matches...)
-	return append(combined, second.Matches[:min(len(second.Matches), pageSize)]...), nil
 }

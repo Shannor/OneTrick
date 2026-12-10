@@ -18,6 +18,10 @@ func ToAPIBaseline(report baseline.Report) api.CharacterBaseline {
 		TopWeaponTypes:     make([]api.BaselineWeaponType, 0, len(report.TopWeaponTypes)),
 		StarterGoals:       make([]api.BaselineStarterGoal, 0, len(report.StarterGoals)),
 	}
+	if !report.OldestMatchAt.IsZero() {
+		out.OldestMatchAt = new(report.OldestMatchAt)
+		out.NewestMatchAt = new(report.NewestMatchAt)
+	}
 	for _, w := range report.TopWeaponTypes {
 		weapon := api.BaselineWeaponType{Name: w.Name, Kills: w.Kills, KillShare: w.KillShare}
 		if w.HasPrecisionRate {

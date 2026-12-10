@@ -39,7 +39,7 @@ func (s *memoryStore) Save(_ context.Context, key Key, r Report) (Report, error)
 }
 
 type fakeBaselineGateway struct {
-	*paginator
+	*historyStub
 	weaponCalls atomic.Int32
 	weaponErr   error
 }
@@ -49,17 +49,17 @@ func (g *fakeBaselineGateway) WeaponHistory(context.Context, Character) ([]Weapo
 	return []WeaponHistory{{Name: "Scout Rifle", Kills: 12, PrecisionRate: 0.5, HasPrecisionRate: true}}, g.weaponErr
 }
 
-type paginator struct {
-	pages []HistoryPage
-	calls atomic.Int32
+type historyStub struct {
+	matches []Match
+	calls   atomic.Int32
 }
 
-func (p *paginator) CrucibleHistory(_ context.Context, _ Character, count, page int) (HistoryPage, error) {
+func (p *historyStub) CrucibleHistory(_ context.Context, _ Character, count int) ([]Match, error) {
 	p.calls.Add(1)
-	if count != pageSize || page >= len(p.pages) {
-		return HistoryPage{}, fmt.Errorf("unexpected page %d with size %d", page, count)
+	if count != MatchLimit {
+		return nil, fmt.Errorf("unexpected history limit %d", count)
 	}
-	return p.pages[page], nil
+	return p.matches, nil
 }
 
 var testOwner = domain.User{
@@ -71,7 +71,7 @@ func TestServiceCachesBaselineAndHonorsExplicitRefresh(t *testing.T) {
 	now := time.Date(2026, time.December, 9, 16, 0, 0, 0, time.UTC)
 	first := Match{ID: "one", PlayedAt: now.Add(-time.Hour), Outcome: Win, Kills: 10, Deaths: 5, Assists: 2}
 	store := &memoryStore{reports: make(map[Key]Report)}
-	gateway := &fakeBaselineGateway{paginator: &paginator{pages: []HistoryPage{{Matches: []Match{first}, Count: 1, Oldest: first.PlayedAt}}}}
+	gateway := &fakeBaselineGateway{historyStub: &historyStub{matches: []Match{first}}}
 	svc := NewService(store, gateway, gateway)
 	svc.now = func() time.Time { return now }
 
@@ -129,7 +129,7 @@ func TestServiceFailedRefreshLeavesCachedBaseline(t *testing.T) {
 	cached := Report{ComputedAt: now.Add(-2 * refreshCooldown), RefreshAvailableAt: now.Add(-refreshCooldown)}
 	store := &memoryStore{reports: map[Key]Report{key: cached}}
 	upstream := errors.New("history unavailable")
-	gateway := &fakeBaselineGateway{paginator: &paginator{pages: []HistoryPage{{}}}, weaponErr: upstream}
+	gateway := &fakeBaselineGateway{historyStub: &historyStub{}, weaponErr: upstream}
 	svc := NewService(store, gateway, gateway)
 
 	if _, err := svc.Get(t.Context(), testOwner, "owner", "123", true); !errors.Is(err, upstream) {
@@ -143,7 +143,7 @@ func TestServiceFailedRefreshLeavesCachedBaseline(t *testing.T) {
 
 func TestServiceCoalescesConcurrentColdReads(t *testing.T) {
 	store := &memoryStore{reports: make(map[Key]Report)}
-	gateway := &fakeBaselineGateway{paginator: &paginator{pages: []HistoryPage{{}}}}
+	gateway := &fakeBaselineGateway{historyStub: &historyStub{}}
 	svc := NewService(store, gateway, gateway)
 	start := make(chan struct{})
 	var requests sync.WaitGroup
@@ -162,31 +162,26 @@ func TestServiceCoalescesConcurrentColdReads(t *testing.T) {
 	}
 }
 
-func TestHistoryPagesBoundedByCountAndDate(t *testing.T) {
-	cutoff := time.Now().UTC().Add(-lookback)
-	for _, tc := range []struct {
-		name      string
-		count     int
-		oldest    time.Time
-		wantCalls int32
-	}{
-		{"no history", 0, time.Time{}, 1},
-		{"partial page", 249, cutoff.Add(time.Hour), 1},
-		{"outside lookback", 250, cutoff.Add(-time.Second), 1},
-		{"on cutoff", 250, cutoff, 2},
-		{"inside lookback", 250, cutoff.Add(time.Hour), 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			history := &paginator{pages: []HistoryPage{
-				{Count: tc.count, Oldest: tc.oldest, Matches: make([]Match, tc.count)},
-				{Count: pageSize, Oldest: cutoff, Matches: make([]Match, pageSize+1)},
-			}}
-			svc := NewService(nil, history, nil)
-			matches, err := svc.readMatches(t.Context(), Character{}, cutoff)
-			if err != nil || history.calls.Load() != tc.wantCalls || len(matches) > 2*pageSize {
-				t.Fatalf("history calls=%d matches=%d err=%v", history.calls.Load(), len(matches), err)
-			}
-		})
+func TestBaselineSampleCapsMatchCountAndReportsIncludedDates(t *testing.T) {
+	now := time.Now().UTC()
+	start := now.Add(-lookback)
+	matches := make([]Match, MatchLimit+1)
+	for i := range matches {
+		matches[i] = Match{ID: fmt.Sprint(i), PlayedAt: now.Add(-time.Duration(i) * time.Hour)}
+	}
+	report := summarize(matches, nil, start, now)
+	if report.Overall.MatchesPlayed != MatchLimit || !report.NewestMatchAt.Equal(now) ||
+		!report.OldestMatchAt.Equal(matches[MatchLimit-1].PlayedAt) {
+		t.Fatalf("unexpected report sample: %+v", report)
+	}
+
+	matches = []Match{
+		{ID: "at-cutoff", PlayedAt: start},
+		{ID: "too-old", PlayedAt: start.Add(-time.Second)},
+	}
+	report = summarize(matches, nil, start, now)
+	if report.Overall.MatchesPlayed != 1 || !report.NewestMatchAt.Equal(start) || !report.OldestMatchAt.Equal(start) {
+		t.Fatalf("unexpected report at the lookback boundary: %+v", report)
 	}
 }
 

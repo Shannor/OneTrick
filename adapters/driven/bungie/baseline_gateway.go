@@ -29,33 +29,30 @@ func NewBaselineGateway(client bungie.ClientWithResponsesInterface, manifest Bas
 	return &BaselineGateway{client: client, manifest: manifest}
 }
 
-func (g *BaselineGateway) CrucibleHistory(ctx context.Context, target baseline.Character, count, page int) (baseline.HistoryPage, error) {
-	periods, err := fetchActivityHistory(ctx, g.client, target.MembershipID, target.MembershipType, target.ID, bungie.CurrentActivityModeTypeAllPvP, int64(count), int64(page))
+func (g *BaselineGateway) CrucibleHistory(ctx context.Context, target baseline.Character, count int) ([]baseline.Match, error) {
+	periods, err := fetchActivityHistory(ctx, g.client, target.MembershipID, target.MembershipType, target.ID, bungie.CurrentActivityModeTypeAllPvP, int64(count), 0)
 	if err != nil {
-		return baseline.HistoryPage{}, baselineLookupError(err)
+		return nil, baselineLookupError(err)
 	}
 
 	periods = periods[:min(len(periods), count)]
-	result := baseline.HistoryPage{Count: len(periods), Matches: make([]baseline.Match, 0, len(periods))}
+	matches := make([]baseline.Match, 0, len(periods))
 	hashes := make([]int64, 0, len(periods)*2)
 	for _, p := range periods {
-		if p.Period != nil && (result.Oldest.IsZero() || p.Period.Before(result.Oldest)) {
-			result.Oldest = *p.Period
-		}
 		if d := p.ActivityDetails; d != nil {
 			hashes = append(hashes, int64(ptr.Deref(d.ReferenceId)), int64(ptr.Deref(d.DirectorActivityHash)))
 		}
 	}
 	defs, err := g.manifest.GetActivitiesByIDs(ctx, utils.UniqueNonZero(hashes))
 	if err != nil {
-		return baseline.HistoryPage{}, fmt.Errorf("look up Crucible maps: %w", err)
+		return nil, fmt.Errorf("look up Crucible maps: %w", err)
 	}
 	for _, period := range periods {
 		if match, ok := toBaselineMatch(period, defs); ok {
-			result.Matches = append(result.Matches, match)
+			matches = append(matches, match)
 		}
 	}
-	return result, nil
+	return matches, nil
 }
 
 func toBaselineMatch(period bungie.StatsPeriodGroup, defs map[int64]domain.ActivityManifest) (baseline.Match, bool) {

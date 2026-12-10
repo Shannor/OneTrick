@@ -61,7 +61,7 @@ func decodeBaseline(snapshot *firestore.DocumentSnapshot, err error) (baseline.R
 	if err := snapshot.DataTo(&doc); err != nil {
 		return baseline.Report{}, err
 	}
-	if doc.WeaponHistoryScope != baselineWeaponHistoryScope {
+	if doc.WeaponHistoryScope != baselineWeaponHistoryScope || doc.MatchLimit != baseline.MatchLimit {
 		return baseline.Report{}, baseline.ErrNotFound
 	}
 	return doc.toReport(), nil
@@ -70,6 +70,9 @@ func decodeBaseline(snapshot *firestore.DocumentSnapshot, err error) (baseline.R
 const baselineWeaponHistoryScope = "bungieAllTimePvP"
 
 type baselineDoc struct {
+	MatchLimit         int                     `firestore:"matchLimit"`
+	OldestMatchAt      time.Time               `firestore:"oldestMatchAt,omitempty"`
+	NewestMatchAt      time.Time               `firestore:"newestMatchAt,omitempty"`
 	WeaponHistoryScope string                  `firestore:"weaponHistoryScope"`
 	WindowStart        time.Time               `firestore:"windowStart"`
 	ComputedAt         time.Time               `firestore:"computedAt"`
@@ -122,7 +125,9 @@ type baselineGoalDoc struct {
 func toBaselineDoc(r baseline.Report) baselineDoc {
 	doc := baselineDoc{
 		WeaponHistoryScope: baselineWeaponHistoryScope,
-		WindowStart:        r.WindowStart, ComputedAt: r.ComputedAt, RefreshAvailableAt: r.RefreshAvailableAt,
+		MatchLimit:         baseline.MatchLimit,
+		OldestMatchAt:      r.OldestMatchAt, NewestMatchAt: r.NewestMatchAt,
+		WindowStart: r.WindowStart, ComputedAt: r.ComputedAt, RefreshAvailableAt: r.RefreshAvailableAt,
 		Overall: baselineStatsDoc(r.Overall), ThreeVsThree: baselineStatsDoc(r.ThreeVsThree),
 		SixVsSix: baselineStatsDoc(r.SixVsSix), OtherMatches: r.OtherMatches,
 		StrongestMaps: toBaselineMapDocs(r.StrongestMaps), ProblemMaps: toBaselineMapDocs(r.ProblemMaps),
@@ -141,6 +146,7 @@ func toBaselineDoc(r baseline.Report) baselineDoc {
 
 func (d baselineDoc) toReport() baseline.Report {
 	report := baseline.Report{
+		OldestMatchAt: d.OldestMatchAt, NewestMatchAt: d.NewestMatchAt,
 		WindowStart: d.WindowStart, ComputedAt: d.ComputedAt, RefreshAvailableAt: d.RefreshAvailableAt,
 		Overall: baseline.Stats(d.Overall), ThreeVsThree: baseline.Stats(d.ThreeVsThree),
 		SixVsSix: baseline.Stats(d.SixVsSix), OtherMatches: d.OtherMatches,
