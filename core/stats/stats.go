@@ -32,7 +32,6 @@ var (
 
 // Queries is the driving port for snapshot and loadout statistics.
 type Queries interface {
-	GetAggregatesForSnapshot(ctx context.Context, snapshotID, gameMode string) ([]domain.Aggregate, error)
 	GetBestPerformingLoadouts(ctx context.Context, characterID, gameMode string, limit, minimumGames int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error)
 	GetFeaturedLoadouts(ctx context.Context, count int, gameMode string) ([]FeaturedLoadout, error)
 	GetSnapshotsWithMetrics(ctx context.Context, userID, characterID, gameMode string, minimumGames int, sortBy string, includeStats bool, count, offset int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error)
@@ -44,7 +43,6 @@ type ItemManifestReader interface {
 }
 
 type AggregateReader interface {
-	ListBySnapshotID(ctx context.Context, snapshotID string, gameMode string) ([]domain.Aggregate, error)
 	ListByGameMode(ctx context.Context, gameMode string, limit int) ([]domain.Aggregate, error)
 }
 
@@ -186,29 +184,6 @@ func paginateSlice[T any](snapshots []T, count int, offset int) []T {
 		snapshots = snapshots[:limit]
 	}
 	return snapshots
-}
-
-func (s *Service) GetAggregatesForSnapshot(ctx context.Context, snapshotID string, gameMode string) ([]domain.Aggregate, error) {
-	if snapshotID == "" {
-		return nil, domain.ErrSnapshotNotFound
-	}
-	clog.WithGroupField(ctx, "statsService.getAggregatesForSnapshot", "snapshotId", snapshotID)
-
-	modeFilter := normalizeGameMode(gameMode)
-	if modeFilter != "" {
-		clog.WithGroupField(ctx, "statsService.getAggregatesForSnapshot", "gameMode", modeFilter)
-	}
-
-	snap, err := s.snapshots.Get(ctx, snapshotID)
-	if err != nil {
-		return nil, err
-	}
-	results, err := s.aggregates.ListBySnapshotID(ctx, snap.ID, modeFilter)
-	if err != nil {
-		return nil, err
-	}
-	clog.WithGroupField(ctx, "statsService.getAggregatesForSnapshot", "returnedCount", len(results))
-	return results, nil
 }
 
 func (s *Service) GetSnapshotsWithMetrics(

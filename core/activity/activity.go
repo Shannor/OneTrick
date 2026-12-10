@@ -197,12 +197,6 @@ func (s *service) GetActivity(ctx context.Context, activityID string) (MatchRepo
 		teams = make([]Team, 0)
 	}
 
-	var aggPtr *Aggregate
-	if hasAgg {
-		aggCopy := agg
-		aggPtr = &aggCopy
-	}
-
 	logFields := clog.Fields{
 		"hasAggregate":         hasAgg,
 		"teamCount":            len(teams),
@@ -220,7 +214,6 @@ func (s *service) GetActivity(ctx context.Context, activityID string) (MatchRepo
 		Activity:        activityInfo,
 		Teams:           teams,
 		Participants:    participants,
-		Aggregate:       aggPtr,
 		Snapshots:       snapshotsByChar,
 		Users:           usersByChar,
 		PostGameEntries: report.RawEntries,

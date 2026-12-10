@@ -51,12 +51,6 @@ type SessionParticipant struct {
 	EmblemURL      string
 }
 
-type SessionAggregatesResult struct {
-	Aggregates   []domain.Aggregate
-	Snapshots    map[string]domain.CharacterSnapshot
-	Participants map[string]SessionParticipant
-}
-
 type BackfillSessionSummariesResult struct {
 	DryRun            bool
 	AggregatesScanned int

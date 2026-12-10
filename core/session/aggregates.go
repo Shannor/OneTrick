@@ -10,14 +10,11 @@ import (
 )
 
 type sessionHydration struct {
-	session domain.Session
-	SessionAggregatesResult
+	session             domain.Session
+	aggregates          []domain.Aggregate
+	snapshots           map[string]domain.CharacterSnapshot
+	participants        map[string]SessionParticipant
 	verifiedByAggregate [][]domain.VerifiedCompanionLink
-}
-
-func (s *service) GetSessionAggregates(ctx context.Context, sessionID string) (SessionAggregatesResult, error) {
-	hydrated, err := s.loadSessionHydration(ctx, sessionID, "sessionService.getSessionAggregates")
-	return hydrated.SessionAggregatesResult, err
 }
 
 func (s *service) loadSessionHydration(ctx context.Context, sessionID, logGroup string) (sessionHydration, error) {
@@ -37,12 +34,8 @@ func (s *service) loadSessionHydration(ctx context.Context, sessionID, logGroup 
 			"participantCount": 0,
 		})
 		return sessionHydration{
-			session: ses,
-			SessionAggregatesResult: SessionAggregatesResult{
-				Aggregates:   []domain.Aggregate{},
-				Snapshots:    map[string]domain.CharacterSnapshot{},
-				Participants: map[string]SessionParticipant{},
-			},
+			session:      ses,
+			participants: map[string]SessionParticipant{},
 		}, nil
 	}
 	if s.aggregates == nil {
@@ -133,12 +126,10 @@ func (s *service) loadSessionHydration(ctx context.Context, sessionID, logGroup 
 	})
 
 	return sessionHydration{
-		session: ses,
-		SessionAggregatesResult: SessionAggregatesResult{
-			Aggregates:   aggregates,
-			Snapshots:    snapshotByID,
-			Participants: participants,
-		},
+		session:             ses,
+		aggregates:          aggregates,
+		snapshots:           snapshotByID,
+		participants:        participants,
 		verifiedByAggregate: verifiedByAggregate,
 	}, nil
 }

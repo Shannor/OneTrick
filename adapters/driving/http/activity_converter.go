@@ -128,12 +128,6 @@ func ToAPIActivityResponse(report activity.MatchReport) api.GetActivity200JSONRe
 		users[charID] = toAPIUser(u)
 	}
 
-	var aggPtr *api.Aggregate
-	if report.Aggregate != nil {
-		agg := ToAPIAggregate(*report.Aggregate)
-		aggPtr = &agg
-	}
-
 	var rawEntries *[]map[string]any
 	if report.PostGameEntries != nil {
 		entries := report.PostGameEntries
@@ -144,7 +138,6 @@ func ToAPIActivityResponse(report activity.MatchReport) api.GetActivity200JSONRe
 		Activity:        toAPIActivityHistory(report.Activity),
 		Teams:           teams,
 		Participants:    participants,
-		Aggregate:       aggPtr,
 		Snapshots:       snapshots,
 		Users:           users,
 		PostGameEntries: rawEntries,

@@ -14,14 +14,6 @@ func ToAPIBackfillAggregateDataResponse(res coreaggregate.BackfillResult) api.Ba
 	}
 }
 
-func ToAPIAggregates(aggs []domain.Aggregate) []api.Aggregate {
-	out := make([]api.Aggregate, 0, len(aggs))
-	for _, agg := range aggs {
-		out = append(out, ToAPIAggregate(agg))
-	}
-	return out
-}
-
 func ToAPIAggregate(agg domain.Aggregate) api.Aggregate {
 	links := make(map[string]api.SnapshotLink, len(agg.SnapshotLinks))
 	for charID, l := range agg.SnapshotLinks {

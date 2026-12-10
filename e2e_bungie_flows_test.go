@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"oneTrick/api"
 	"oneTrick/core/domain"
@@ -250,14 +251,28 @@ func TestE2E_LiveFireteamAndCompSessionTickFlow(t *testing.T) {
 		t.Fatalf("expected 1 aggregate added during tick, got %+v", tickBody)
 	}
 
-	rawSesAggs, err := env.client.GetSessionAggregatesWithResponse(env.ctx, ses.ID)
-	sesAggsResp := requireStatus(t, "GetSessionAggregates after tick", http.StatusOK, rawSesAggs, err)
-	sesAggs := requirePayload(t, "GetSessionAggregates after tick", sesAggsResp.Body, sesAggsResp.JSON200)
-	if len(sesAggs.Aggregates) != 1 || sesAggs.Aggregates[0].ActivityID != tickActivityID {
-		t.Fatalf("expected 1 ingested aggregate %s after tick, got %+v", tickActivityID, sesAggs.Aggregates)
+	rawDetail, err := env.client.GetSessionDetailWithResponse(env.ctx, ses.ID)
+	detailResp := requireStatus(t, "GetSessionDetail after tick", http.StatusOK, rawDetail, err)
+	detail := requirePayload(t, "GetSessionDetail after tick", detailResp.Body, detailResp.JSON200)
+	if len(detail.Matches) != 1 || detail.Matches[0].ActivityID != tickActivityID {
+		t.Fatalf("expected 1 ingested match %s after tick, got %+v", tickActivityID, detail.Matches)
 	}
-	if len(sesAggs.Snapshots) != 1 {
-		t.Fatalf("expected live snapshot created & hydrated during tick, got %d", len(sesAggs.Snapshots))
+	if len(detail.Loadouts) != 1 {
+		t.Fatalf("expected live loadout created and hydrated during tick, got %d", len(detail.Loadouts))
+	}
+
+	rawActivity, err := env.client.GetActivityWithResponse(env.ctx, tickActivityID, nil)
+	activityResp := requireStatus(t, "GetActivity after tick", http.StatusOK, rawActivity, err)
+	match := requirePayload(t, "GetActivity after tick", activityResp.Body, activityResp.JSON200)
+	if _, ok := match.Snapshots[actorCharID]; !ok {
+		t.Fatalf("expected tracked snapshot for %s after tick", actorCharID)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(activityResp.Body, &payload); err != nil {
+		t.Fatalf("decode activity response: %v", err)
+	}
+	if _, ok := payload["aggregate"]; ok {
+		t.Fatal("activity response contains retired aggregate field")
 	}
 }
 

@@ -303,7 +303,7 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 	}
 }
 
-func TestE2E_SessionAggregatesAndTelemetry(t *testing.T) {
+func TestE2E_SessionDetailAndTelemetry(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
 
@@ -434,26 +434,26 @@ func TestE2E_SessionAggregatesAndTelemetry(t *testing.T) {
 		t.Fatalf("seed session aggregate IDs: %v", err)
 	}
 
-	// Session aggregates hydration + companion participants (owner excluded, verified teammate included)
-	rawAgg, err := env.client.GetSessionAggregatesWithResponse(env.ctx, sessionID)
-	aggResp := requireStatus(t, "GetSessionAggregates", http.StatusOK, rawAgg, err)
-	aggBody := requirePayload(t, "GetSessionAggregates", aggResp.Body, aggResp.JSON200)
-	if len(aggBody.Aggregates) != 5 {
-		t.Fatalf("expected 5 aggregates, got %d", len(aggBody.Aggregates))
+	// Session detail includes verified teammates and the owner's loadout.
+	rawDetail, err := env.client.GetSessionDetailWithResponse(env.ctx, sessionID)
+	detailResp := requireStatus(t, "GetSessionDetail", http.StatusOK, rawDetail, err)
+	detail := requirePayload(t, "GetSessionDetail", detailResp.Body, detailResp.JSON200)
+	if len(detail.Matches) != 5 {
+		t.Fatalf("expected 5 matches, got %d", len(detail.Matches))
 	}
-	if _, ok := aggBody.Snapshots[snapID]; !ok {
-		t.Fatalf("expected snapshot %s hydrated in response", snapID)
+	if _, ok := detail.Loadouts[snapID]; !ok {
+		t.Fatalf("expected loadout %s in response", snapID)
 	}
-	if _, ownerPresent := aggBody.Participants[ownerCharID]; ownerPresent {
+	if _, ownerPresent := detail.Participants[ownerCharID]; ownerPresent {
 		t.Fatalf("expected session owner to be excluded from companion participants")
 	}
-	mate, matePresent := aggBody.Participants[teammateCharID]
+	mate, matePresent := detail.Participants[teammateCharID]
 	if !matePresent || mate.UserID != teammateID {
-		t.Fatalf("expected verified teammate %s in participants, got %+v", teammateCharID, aggBody.Participants)
+		t.Fatalf("expected verified teammate %s in participants, got %+v", teammateCharID, detail.Participants)
 	}
 
-	missingSesAgg, err := env.client.GetSessionAggregatesWithResponse(env.ctx, "unknown_session")
-	requireStatus(t, "GetSessionAggregates(unknown)", http.StatusNotFound, missingSesAgg, err)
+	missingDetail, err := env.client.GetSessionDetailWithResponse(env.ctx, "unknown_session")
+	requireStatus(t, "GetSessionDetail(unknown)", http.StatusNotFound, missingDetail, err)
 
 	// Telemetry unfiltered
 	rawTelAll, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, ownerCharID, nil)
@@ -651,14 +651,15 @@ func TestE2E_SnapshotsMergeAndDelete(t *testing.T) {
 		t.Fatalf("expected updated snapshot name, got %q", updBody.Name)
 	}
 
-	// 3. Snapshot aggregates filtered by quickplay
-	rawSnapAggs, err := env.client.GetSnapshotAggregatesWithResponse(env.ctx, targetID, &api.GetSnapshotAggregatesParams{
-		GameMode: new(api.GameMode(gamemode.QuickPlay)),
+	// 3. Snapshot telemetry filtered by quickplay
+	rawSnapTelemetry, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, charID, &api.GetCharacterTelemetryParams{
+		GameMode:   new(api.GameMode(gamemode.QuickPlay)),
+		SnapshotID: new(targetID),
 	})
-	snapAggs := requireStatus(t, "GetSnapshotAggregates(quickplay)", http.StatusOK, rawSnapAggs, err)
-	snapAggsBody := requirePayload(t, "GetSnapshotAggregates(quickplay)", snapAggs.Body, snapAggs.JSON200)
-	if len(*snapAggsBody) != 2 {
-		t.Fatalf("expected 2 quickplay aggregates on target before merge, got %d", len(*snapAggsBody))
+	snapTelemetry := requireStatus(t, "GetCharacterTelemetry(quickplay snapshot)", http.StatusOK, rawSnapTelemetry, err)
+	snapTelemetryBody := requirePayload(t, "GetCharacterTelemetry(quickplay snapshot)", snapTelemetry.Body, snapTelemetry.JSON200)
+	if len(snapTelemetryBody.Matches) != 2 {
+		t.Fatalf("expected 2 quickplay matches on target before merge, got %d", len(snapTelemetryBody.Matches))
 	}
 
 	// 4. Similar snapshots (tier=high finds merge source)
@@ -698,13 +699,6 @@ func TestE2E_SnapshotsMergeAndDelete(t *testing.T) {
 		t.Fatalf("expected MergeSnapshots to return true, got false")
 	}
 
-	rawMergedAggs, err := env.client.GetSnapshotAggregatesWithResponse(env.ctx, targetID, nil)
-	mergedAggs := requireStatus(t, "GetSnapshotAggregates(merged)", http.StatusOK, rawMergedAggs, err)
-	mergedAggsBody := requirePayload(t, "GetSnapshotAggregates(merged)", mergedAggs.Body, mergedAggs.JSON200)
-	if len(*mergedAggsBody) != 4 {
-		t.Fatalf("expected 4 aggregates on merged target, got %d", len(*mergedAggsBody))
-	}
-
 	// Querying telemetry with archived source snapshot ID auto-forwards to surviving target.
 	rawFwdTel, err := env.client.GetCharacterTelemetryWithResponse(env.ctx, ownerID, charID, &api.GetCharacterTelemetryParams{
 		SnapshotID: new(sourceID),
@@ -713,6 +707,11 @@ func TestE2E_SnapshotsMergeAndDelete(t *testing.T) {
 	fwdTelBody := requirePayload(t, "GetCharacterTelemetry(merged source)", fwdTel.Body, fwdTel.JSON200)
 	if len(fwdTelBody.Matches) != 4 {
 		t.Fatalf("expected telemetry auto-forward to return 4 matches, got %d", len(fwdTelBody.Matches))
+	}
+	for _, match := range fwdTelBody.Matches {
+		if match.SnapshotID == nil || *match.SnapshotID != targetID {
+			t.Fatalf("expected match %s to link to merged snapshot %s, got %v", match.ActivityID, targetID, match.SnapshotID)
+		}
 	}
 
 	// 7. Delete disposable snapshot (non-owner 401 -> owner 204 -> repeat 404 -> similar 404 -> orphan aggregate deleted)

@@ -82,13 +82,3 @@ func (s Server) GetSimilarSnapshots(ctx context.Context, request api.GetSimilarS
 
 	return httpadapter.ToAPISimilarSnapshotsResponse(target, items, stats, counts), nil
 }
-
-func (s Server) GetSnapshotAggregates(ctx context.Context, request api.GetSnapshotAggregatesRequestObject) (api.GetSnapshotAggregatesResponseObject, error) {
-	clog.WithGroupField(ctx, "request", "snapshotId", request.SnapshotID)
-	aggs, err := s.StatsService.GetAggregatesForSnapshot(ctx, request.SnapshotID, httpadapter.ToStatsGameMode(request.Params.GameMode))
-	if err != nil {
-		return httpadapter.ToAPIGetSnapshotAggregatesError(ctx, err), nil
-	}
-
-	return api.GetSnapshotAggregates200JSONResponse(httpadapter.ToAPIAggregates(aggs)), nil
-}

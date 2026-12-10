@@ -37,8 +37,6 @@ get:
                 type: array
                 items:
                   $ref: ../components/schemas/ActivityParticipant.yaml
-              aggregate:
-                $ref: ../components/schemas/Aggregate.yaml
               snapshots:
                 type: object
                 additionalProperties:

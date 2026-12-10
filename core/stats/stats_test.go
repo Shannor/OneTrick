@@ -673,27 +673,6 @@ func (f *fakeSnapshotService) ListRecent(_ context.Context, limit int) ([]domain
 	return slices.Clone(src), nil
 }
 
-func TestGetAggregatesForSnapshot(t *testing.T) {
-	snapshots := &fakeSnapshotService{
-		byID: map[string]*domain.CharacterSnapshot{
-			"snapshot-id": {ID: "snapshot-id"},
-		},
-	}
-	aggregates := &fakeAggregateReader{aggs: []domain.Aggregate{{ID: "aggregate-id"}}}
-	service := NewService(nil, aggregates, snapshots, nil, nil)
-
-	_, err := service.GetAggregatesForSnapshot(t.Context(), "missing", gamemode.Trials)
-	if !errors.Is(err, domain.ErrSnapshotNotFound) || aggregates.snapshotID != "" {
-		t.Fatalf("expected missing snapshot error before aggregate lookup, got %v", err)
-	}
-
-	results, err := service.GetAggregatesForSnapshot(t.Context(), "snapshot-id", gamemode.Trials)
-	if err != nil || len(results) != 1 || results[0].ID != "aggregate-id" ||
-		aggregates.snapshotID != "snapshot-id" || aggregates.gameMode != gamemode.Trials {
-		t.Fatalf("expected the snapshot's Trials aggregates, got %v, err=%v", results, err)
-	}
-}
-
 func TestGetBestPerformingLoadoutsEmpty(t *testing.T) {
 	s := NewService(&fakeStatsStore{}, nil, nil, nil, nil)
 	loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", "", 3, 10)
@@ -1528,15 +1507,7 @@ func TestGetFeaturedLoadoutsRecentFallbackSkipsArchived(t *testing.T) {
 }
 
 type fakeAggregateReader struct {
-	aggs       []domain.Aggregate
-	snapshotID string
-	gameMode   string
-}
-
-func (f *fakeAggregateReader) ListBySnapshotID(_ context.Context, snapshotID, gameMode string) ([]domain.Aggregate, error) {
-	f.snapshotID = snapshotID
-	f.gameMode = gameMode
-	return f.aggs, nil
+	aggs []domain.Aggregate
 }
 
 func (f *fakeAggregateReader) ListByGameMode(_ context.Context, _ string, _ int) ([]domain.Aggregate, error) {

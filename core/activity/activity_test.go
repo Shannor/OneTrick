@@ -730,9 +730,6 @@ func TestGetActivity_MissingAggregateFallbackToPGCRAndManifest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected 200 fallback when aggregate missing, got error: %v", err)
 	}
-	if report.Aggregate != nil {
-		t.Fatalf("expected nil Aggregate when not found, got %+v", report.Aggregate)
-	}
 	if report.Snapshots == nil || len(report.Snapshots) != 0 {
 		t.Fatalf("expected empty non-nil Snapshots map, got %+v", report.Snapshots)
 	}

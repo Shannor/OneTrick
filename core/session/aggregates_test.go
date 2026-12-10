@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"oneTrick/core/domain"
@@ -11,7 +10,7 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
-func TestService_GetSessionAggregates(t *testing.T) {
+func TestSessionHydration(t *testing.T) {
 	now := time.Date(2026, 4, 20, 20, 0, 0, 0, time.UTC)
 
 	t.Run("hydrates companion snapshots and participants with zero user calls when SnapshotLink metadata is stamped", func(t *testing.T) {
@@ -99,9 +98,9 @@ func TestService_GetSessionAggregates(t *testing.T) {
 		snaps := &fakeSnapshotReader{}
 		svc := NewService(store, aggStore, snaps, users, nil)
 
-		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-A")
+		res, err := svc.(*service).loadSessionHydration(clog.NewContext(t.Context()), "ses-A", "sessionService.getSessionDetail")
 		if err != nil {
-			t.Fatalf("GetSessionAggregates failed: %v", err)
+			t.Fatalf("loadSessionHydration failed: %v", err)
 		}
 
 		if store.getCalls.Load() != 1 || aggStore.listByIDCalls.Load() != 1 || snaps.getByIDsCalls.Load() != 1 {
@@ -110,32 +109,32 @@ func TestService_GetSessionAggregates(t *testing.T) {
 		if users.findByCharCalls.Load() != 0 || users.getUserCalls.Load() != 0 {
 			t.Fatalf("expected 0 user calls for stamped links, got find=%d get=%d", users.findByCharCalls.Load(), users.getUserCalls.Load())
 		}
-		if len(res.Aggregates) != 4 {
-			t.Fatalf("expected 4 aggregates, got %d", len(res.Aggregates))
+		if len(res.aggregates) != 4 {
+			t.Fatalf("expected 4 aggregates, got %d", len(res.aggregates))
 		}
 
 		wantSnaps := []string{"snap-A1", "snap-A2", "snap-B1", "snap-B2"}
-		if len(res.Snapshots) != len(wantSnaps) {
-			t.Fatalf("expected %d snapshots, got %d (%v)", len(wantSnaps), len(res.Snapshots), res.Snapshots)
+		if len(res.snapshots) != len(wantSnaps) {
+			t.Fatalf("expected %d snapshots, got %d (%v)", len(wantSnaps), len(res.snapshots), res.snapshots)
 		}
 		for _, id := range wantSnaps {
-			if _, ok := res.Snapshots[id]; !ok {
+			if _, ok := res.snapshots[id]; !ok {
 				t.Fatalf("expected snapshot %s hydrated", id)
 			}
 		}
 		for _, excluded := range []string{"snap-D", "snap-E", "snap-G", "snap-C"} {
-			if _, ok := res.Snapshots[excluded]; ok {
+			if _, ok := res.snapshots[excluded]; ok {
 				t.Fatalf("did not expect non-companion snapshot %s", excluded)
 			}
 		}
-		if len(res.Participants) != 2 {
-			t.Fatalf("expected 2 participants, got %+v", res.Participants)
+		if len(res.participants) != 2 {
+			t.Fatalf("expected 2 participants, got %+v", res.participants)
 		}
-		hunter := res.Participants["char-B-hunter"]
+		hunter := res.participants["char-B-hunter"]
 		if hunter.UserID != "user-B" || hunter.DisplayName != "Bravo#2222" || hunter.CharacterClass != "Hunter" || hunter.EmblemURL != "https://www.bungie.net/emblem-b1.jpg" {
 			t.Fatalf("unexpected char-B-hunter: %+v", hunter)
 		}
-		warlock := res.Participants["char-B-warlock"]
+		warlock := res.participants["char-B-warlock"]
 		if warlock.UserID != "user-B" || warlock.CharacterClass != "Warlock" || warlock.EmblemURL != "https://www.bungie.net/emblem-b2.jpg" {
 			t.Fatalf("unexpected char-B-warlock: %+v", warlock)
 		}
@@ -178,18 +177,18 @@ func TestService_GetSessionAggregates(t *testing.T) {
 		snaps := &fakeSnapshotReader{}
 		svc := NewService(store, aggStore, snaps, users, nil)
 
-		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-A")
+		res, err := svc.(*service).loadSessionHydration(clog.NewContext(t.Context()), "ses-A", "sessionService.getSessionDetail")
 		if err != nil {
-			t.Fatalf("GetSessionAggregates failed: %v", err)
+			t.Fatalf("loadSessionHydration failed: %v", err)
 		}
 		if users.findByCharCalls.Load() != 1 {
 			t.Fatalf("expected 1 fallback FindByCharacterIDs call, got %d", users.findByCharCalls.Load())
 		}
-		p, ok := res.Participants["char-B"]
+		p, ok := res.participants["char-B"]
 		if !ok || p.UserID != "user-B" || p.DisplayName != "LegacyBravo#2222" || p.CharacterClass != "Titan" {
 			t.Fatalf("unexpected fallback participant: %+v", p)
 		}
-		if _, ok := res.Snapshots["snap-B"]; !ok {
+		if _, ok := res.snapshots["snap-B"]; !ok {
 			t.Fatalf("expected companion snapshot snap-B hydrated")
 		}
 	})
@@ -224,15 +223,15 @@ func TestService_GetSessionAggregates(t *testing.T) {
 		users := &fakeUserReader{}
 		svc := NewService(store, aggStore, snaps, users, nil)
 
-		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-1")
+		res, err := svc.(*service).loadSessionHydration(clog.NewContext(t.Context()), "ses-1", "sessionService.getSessionDetail")
 		if err != nil {
-			t.Fatalf("GetSessionAggregates failed: %v", err)
+			t.Fatalf("loadSessionHydration failed: %v", err)
 		}
 		if snaps.getByIDsCalls.Load() != 1 || len(snaps.capturedIDs) != 2 {
 			t.Fatalf("expected 1 GetByIDs call with 2 deduped IDs, got calls=%d ids=%v", snaps.getByIDsCalls.Load(), snaps.capturedIDs)
 		}
-		if len(res.Snapshots) != 2 || len(res.Participants) != 0 || users.findByCharCalls.Load() != 0 {
-			t.Fatalf("unexpected result: snaps=%d participants=%d userCalls=%d", len(res.Snapshots), len(res.Participants), users.findByCharCalls.Load())
+		if len(res.snapshots) != 2 || len(res.participants) != 0 || users.findByCharCalls.Load() != 0 {
+			t.Fatalf("unexpected result: snaps=%d participants=%d userCalls=%d", len(res.snapshots), len(res.participants), users.findByCharCalls.Load())
 		}
 	})
 
@@ -251,17 +250,17 @@ func TestService_GetSessionAggregates(t *testing.T) {
 		aggStore.seed(domain.Aggregate{ID: "agg-2", CreatedAt: now.Add(-20 * time.Minute)})
 
 		svc := NewService(store, aggStore, &fakeSnapshotReader{}, &fakeUserReader{}, nil)
-		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-order")
+		res, err := svc.(*service).loadSessionHydration(clog.NewContext(t.Context()), "ses-order", "sessionService.getSessionDetail")
 		if err != nil {
-			t.Fatalf("GetSessionAggregates failed: %v", err)
+			t.Fatalf("loadSessionHydration failed: %v", err)
 		}
 		wantOrder := []string{"agg-1a", "agg-1b", "agg-2", "agg-3"}
-		if len(res.Aggregates) != len(wantOrder) {
-			t.Fatalf("expected %d aggregates, got %d", len(wantOrder), len(res.Aggregates))
+		if len(res.aggregates) != len(wantOrder) {
+			t.Fatalf("expected %d aggregates, got %d", len(wantOrder), len(res.aggregates))
 		}
 		for i, wantID := range wantOrder {
-			if res.Aggregates[i].ID != wantID {
-				t.Fatalf("position %d: expected %s, got %s", i, wantID, res.Aggregates[i].ID)
+			if res.aggregates[i].ID != wantID {
+				t.Fatalf("position %d: expected %s, got %s", i, wantID, res.aggregates[i].ID)
 			}
 		}
 	})
@@ -273,11 +272,11 @@ func TestService_GetSessionAggregates(t *testing.T) {
 		snaps := &fakeSnapshotReader{}
 		svc := NewService(store, aggStore, snaps, &fakeUserReader{}, nil)
 
-		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-empty")
+		res, err := svc.GetSessionDetail(clog.NewContext(t.Context()), "ses-empty")
 		if err != nil {
 			t.Fatalf("expected nil error, got %v", err)
 		}
-		if res.Aggregates == nil || res.Snapshots == nil || res.Participants == nil {
+		if res.Matches == nil || res.Loadouts == nil || res.CompanionLoadouts == nil || res.Participants == nil {
 			t.Fatalf("expected non-nil empty collections, got %+v", res)
 		}
 		if aggStore.listByIDCalls.Load() != 0 || snaps.getByIDsCalls.Load() != 0 {
@@ -313,21 +312,21 @@ func TestService_GetSessionAggregates(t *testing.T) {
 		})
 		svc := NewService(store, aggStore, &fakeSnapshotReader{}, &fakeUserReader{}, nil)
 
-		res, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "ses-legacy")
+		res, err := svc.(*service).loadSessionHydration(clog.NewContext(t.Context()), "ses-legacy", "sessionService.getSessionDetail")
 		if err != nil {
-			t.Fatalf("GetSessionAggregates failed: %v", err)
+			t.Fatalf("loadSessionHydration failed: %v", err)
 		}
-		if len(res.Participants) != 1 {
-			t.Fatalf("expected only char-B participant, got %+v", res.Participants)
+		if len(res.participants) != 1 {
+			t.Fatalf("expected only char-B participant, got %+v", res.participants)
 		}
-		if _, ok := res.Participants["char-B"]; !ok {
-			t.Fatalf("expected char-B in participants, got %+v", res.Participants)
+		if _, ok := res.participants["char-B"]; !ok {
+			t.Fatalf("expected char-B in participants, got %+v", res.participants)
 		}
 	})
 
 	t.Run("missing session returns ErrNotFound", func(t *testing.T) {
 		svc := NewService(newFakeSessionStore(), newFakeAggregateStore(), &fakeSnapshotReader{}, &fakeUserReader{}, nil)
-		_, err := svc.GetSessionAggregates(clog.NewContext(context.Background()), "missing-id")
+		_, err := svc.(*service).loadSessionHydration(clog.NewContext(t.Context()), "missing-id", "sessionService.getSessionDetail")
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("expected ErrNotFound, got %v", err)
 		}

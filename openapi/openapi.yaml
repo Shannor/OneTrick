@@ -41,8 +41,6 @@ paths:
     $ref: paths/snapshots_{snapshotId}_merge.yaml
   /snapshots/{snapshotId}/similar:
     $ref: paths/snapshots_{snapshotId}_similar.yaml
-  /snapshots/{snapshotId}/aggregates:
-    $ref: paths/snapshots_{snapshotId}_aggregates.yaml
   /activities:
     $ref: paths/activities.yaml
   /activities/{activityId}:
@@ -55,8 +53,6 @@ paths:
     $ref: paths/sessions_{sessionId}_comp-tracking.yaml
   /sessions/{sessionId}/complete:
     $ref: paths/sessions_{sessionId}_complete.yaml
-  /sessions/{sessionId}/aggregates:
-    $ref: paths/sessions_{sessionId}_aggregates.yaml
   /sessions/{sessionId}/detail:
     $ref: paths/sessions_{sessionId}_detail.yaml
   /internal/sessions/finalize-comp:

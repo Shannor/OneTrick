@@ -25,16 +25,16 @@ func (s *service) GetSessionDetail(ctx context.Context, sessionID string) (Sessi
 	hydrated.session.AggregateIDs = hydrated.session.NormalizedAggregateIDs()
 	result := SessionDetailResult{
 		Session:           hydrated.session,
-		Matches:           make([]SessionMatch, 0, len(hydrated.Aggregates)),
+		Matches:           make([]SessionMatch, 0, len(hydrated.aggregates)),
 		Loadouts:          make(map[string]SessionLoadout),
 		CompanionLoadouts: make(map[string]SessionCompanionLoadout),
-		Participants:      hydrated.Participants,
+		Participants:      hydrated.participants,
 	}
-	for i, agg := range hydrated.Aggregates {
-		match := projectSessionMatch(agg, hydrated.session.CharacterID, hydrated.verifiedByAggregate[i], hydrated.Participants)
+	for i, agg := range hydrated.aggregates {
+		match := projectSessionMatch(agg, hydrated.session.CharacterID, hydrated.verifiedByAggregate[i], hydrated.participants)
 		result.Matches = append(result.Matches, match)
 		if _, projected := result.Loadouts[match.SnapshotID]; !projected {
-			if snap, ok := hydrated.Snapshots[match.SnapshotID]; ok {
+			if snap, ok := hydrated.snapshots[match.SnapshotID]; ok {
 				result.Loadouts[match.SnapshotID] = projectOwnerLoadout(snap)
 			}
 		}
@@ -43,7 +43,7 @@ func (s *service) GetSessionDetail(ctx context.Context, sessionID string) (Sessi
 			if _, projected := result.CompanionLoadouts[id]; projected {
 				continue
 			}
-			if snap, ok := hydrated.Snapshots[id]; ok {
+			if snap, ok := hydrated.snapshots[id]; ok {
 				result.CompanionLoadouts[id] = projectCompanionLoadout(snap)
 			}
 		}

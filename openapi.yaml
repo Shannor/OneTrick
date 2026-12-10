@@ -1118,47 +1118,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
-  /snapshots/{snapshotId}/aggregates:
-    get:
-      operationId: GetSnapshotAggregates
-      description: Returns a collection of aggregate metrics for a snapshot
-      parameters:
-        - name: snapshotId
-          in: path
-          x-go-name: snapshotID
-          required: true
-          schema:
-            type: string
-          description: The unique identifier for the snapshot.
-        - name: gameMode
-          in: query
-          x-go-name: gameMode
-          schema:
-            $ref: '#/components/schemas/GameMode'
-          description: The game mode for the snapshot metrics
-      responses:
-        '200':
-          description: Aggregates for a snapshot
-          content:
-            application/json:
-              schema:
-                required:
-                  - aggregates
-                type: array
-                items:
-                  $ref: '#/components/schemas/Aggregate'
-        '404':
-          description: Snapshot not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OneTrickError'
-        '500':
-          description: Internal server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OneTrickError'
   /activities:
     get:
       parameters:
@@ -1269,8 +1228,6 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/ActivityParticipant'
-                  aggregate:
-                    $ref: '#/components/schemas/Aggregate'
                   snapshots:
                     type: object
                     additionalProperties:
@@ -1663,52 +1620,6 @@ paths:
                 $ref: '#/components/schemas/OneTrickError'
         '500':
           description: Internal server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OneTrickError'
-  /sessions/{sessionId}/aggregates:
-    get:
-      operationId: GetSessionAggregates
-      parameters:
-        - name: sessionId
-          in: path
-          required: true
-          schema:
-            type: string
-            x-go-name: sessionID
-      responses:
-        '200':
-          description: Array of aggregates
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - aggregates
-                  - snapshots
-                  - participants
-                properties:
-                  aggregates:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/Aggregate'
-                  snapshots:
-                    type: object
-                    additionalProperties:
-                      $ref: '#/components/schemas/CharacterSnapshot'
-                  participants:
-                    type: object
-                    additionalProperties:
-                      $ref: '#/components/schemas/SessionParticipant'
-        '404':
-          description: Session not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OneTrickError'
-        '500':
-          description: Internal Server Error
           content:
             application/json:
               schema:
@@ -3000,6 +2911,18 @@ components:
           description: Non-zero class stat differences (candidate value minus target value) keyed by stat name or hash
           additionalProperties:
             type: integer
+    ActivityMode:
+      type: string
+      enum:
+        - competitive
+        - quickplay
+        - allPvP
+        - ironBanner
+      x-enum-varnames:
+        - Competitive
+        - Quickplay
+        - AllPvP
+        - IronBanner
     ActivityHistory:
       type: object
       required:
@@ -3230,18 +3153,6 @@ components:
         createdAt:
           type: string
           format: date-time
-    ActivityMode:
-      type: string
-      enum:
-        - competitive
-        - quickplay
-        - allPvP
-        - ironBanner
-      x-enum-varnames:
-        - Competitive
-        - Quickplay
-        - AllPvP
-        - IronBanner
     DetailActivity:
       type: object
       required:
@@ -3394,26 +3305,6 @@ components:
           items:
             type: string
           x-go-name: characterIDs
-    SessionParticipant:
-      type: object
-      required:
-        - userId
-        - displayName
-        - characterId
-      properties:
-        userId:
-          type: string
-          x-go-name: UserID
-        displayName:
-          type: string
-        characterId:
-          type: string
-          x-go-name: CharacterID
-        class:
-          type: string
-        emblemUrl:
-          type: string
-          x-go-name: EmblemURL
     SessionMatchCompanion:
       type: object
       required:
@@ -3642,6 +3533,26 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SessionWeaponPreview'
+    SessionParticipant:
+      type: object
+      required:
+        - userId
+        - displayName
+        - characterId
+      properties:
+        userId:
+          type: string
+          x-go-name: UserID
+        displayName:
+          type: string
+        characterId:
+          type: string
+          x-go-name: CharacterID
+        class:
+          type: string
+        emblemUrl:
+          type: string
+          x-go-name: EmblemURL
     SessionDetailResponse:
       type: object
       required:
