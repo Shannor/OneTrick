@@ -14,55 +14,6 @@ func ToAPIBackfillAggregateDataResponse(res coreaggregate.BackfillResult) api.Ba
 	}
 }
 
-func ToAPIAggregate(agg domain.Aggregate) api.Aggregate {
-	links := make(map[string]api.SnapshotLink, len(agg.SnapshotLinks))
-	for charID, l := range agg.SnapshotLinks {
-		links[charID] = api.SnapshotLink{
-			CharacterID:        l.CharacterID,
-			SnapshotID:         ptr.NonEmpty(l.SnapshotID),
-			OriginalSnapshotID: ptr.NonEmpty(l.OriginalSnapshotID),
-			SessionID:          ptr.NonEmpty(l.SessionID),
-			ConfidenceLevel:    api.ConfidenceLevel(l.ConfidenceLevel),
-			ConfidenceSource:   api.ConfidenceSource(l.ConfidenceSource),
-			CreatedAt:          l.CreatedAt,
-			UserID:             ptr.NonEmpty(l.UserID),
-			DisplayName:        ptr.NonEmpty(l.DisplayName),
-			CharacterClass:     ptr.NonEmpty(l.CharacterClass),
-			EmblemURL:          ptr.NonEmpty(l.EmblemURL),
-		}
-	}
-
-	perfs := make(map[string]api.InstancePerformance, len(agg.Performance))
-	for charID, p := range agg.Performance {
-		perfs[charID] = toAPIInstancePerformance(p)
-	}
-
-	sessionIDs := agg.SessionIDs
-	if sessionIDs == nil {
-		sessionIDs = make([]string, 0)
-	}
-	charIDs := agg.CharacterIDs
-	if charIDs == nil {
-		charIDs = make([]string, 0)
-	}
-	snapIDs := agg.SnapshotIDs
-	if snapIDs == nil {
-		snapIDs = make([]string, 0)
-	}
-
-	return api.Aggregate{
-		ID:              agg.ID,
-		ActivityID:      agg.ActivityID,
-		SessionIds:      sessionIDs,
-		CharacterIds:    charIDs,
-		SnapshotIds:     snapIDs,
-		ActivityDetails: toAPIActivityHistory(agg.ActivityDetails),
-		SnapshotLinks:   links,
-		Performance:     perfs,
-		CreatedAt:       agg.CreatedAt,
-	}
-}
-
 func toAPIActivityHistory(info domain.ActivityInfo) api.ActivityHistory {
 	out := api.ActivityHistory{
 		ReferenceID:  info.ReferenceID,

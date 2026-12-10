@@ -261,6 +261,26 @@ func TestE2E_LiveFireteamAndCompSessionTickFlow(t *testing.T) {
 		t.Fatalf("expected live loadout created and hydrated during tick, got %d", len(detail.Loadouts))
 	}
 
+	rawHistory, err := env.client.GetActivitiesWithResponse(env.ctx, &api.GetActivitiesParams{
+		XUserID:       actorID,
+		XMembershipID: env.bungie.destinyMemberID,
+		CharacterID:   actorCharID,
+		Count:         10,
+		Page:          0,
+	})
+	historyResp := requireStatus(t, "GetActivities after tick", http.StatusOK, rawHistory, err)
+	history := requirePayload(t, "GetActivities after tick", historyResp.Body, historyResp.JSON200)
+	if len(*history) != 1 || (*history)[0].Activity.InstanceID != tickActivityID {
+		t.Fatalf("expected the tracked activity in history, got %+v", *history)
+	}
+	var historyPayload []map[string]json.RawMessage
+	if err := json.Unmarshal(historyResp.Body, &historyPayload); err != nil {
+		t.Fatalf("decode activity history response: %v", err)
+	}
+	if _, ok := historyPayload[0]["aggregate"]; ok {
+		t.Fatal("activity history response contains retired aggregate field")
+	}
+
 	rawActivity, err := env.client.GetActivityWithResponse(env.ctx, tickActivityID, nil)
 	activityResp := requireStatus(t, "GetActivity after tick", http.StatusOK, rawActivity, err)
 	match := requirePayload(t, "GetActivity after tick", activityResp.Body, activityResp.JSON200)

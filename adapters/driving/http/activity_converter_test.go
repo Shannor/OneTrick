@@ -149,32 +149,11 @@ func TestGetActivitiesConverters(t *testing.T) {
 		}
 	})
 
-	t.Run("ToAPIActivitiesResponse maps tracked and untracked activities", func(t *testing.T) {
+	t.Run("ToAPIActivitiesResponse maps history and preserves order", func(t *testing.T) {
 		now := time.Date(2026, 11, 28, 19, 0, 0, 0, time.UTC)
-		agg := activity.Aggregate{
-			ID:         "agg-1",
-			ActivityID: "act-1",
-			SessionIDs: []string{"ses-1"},
-		}
-		resp := ToAPIActivitiesResponse([]activity.DetailedActivity{
-			{
-				Activity: activity.ActivityInfo{
-					InstanceID:        "act-1",
-					Location:          "Javelin-4",
-					Mode:              "Control",
-					EstimatedGameMode: "quickplay",
-					Period:            now,
-					HasIsPrivate:      true,
-					IsPrivate:         false,
-				},
-				Aggregate: &agg,
-			},
-			{
-				Activity: activity.ActivityInfo{
-					InstanceID: "act-2",
-					Location:   "Burnout",
-				},
-			},
+		resp := ToAPIActivitiesResponse([]activity.ActivityInfo{
+			{InstanceID: "act-1", Location: "Javelin-4", Mode: "Control", EstimatedGameMode: "quickplay", Period: now, HasIsPrivate: true},
+			{InstanceID: "act-2", Location: "Burnout"},
 		})
 		if len(resp) != 2 {
 			t.Fatalf("expected 2 activities, got %d", len(resp))
@@ -182,11 +161,8 @@ func TestGetActivitiesConverters(t *testing.T) {
 		if resp[0].Activity.InstanceID != "act-1" || resp[0].Activity.EstimatedGameMode == nil || *resp[0].Activity.EstimatedGameMode != api.GameModeQuickPlay {
 			t.Fatalf("unexpected first activity: %+v", resp[0].Activity)
 		}
-		if resp[0].Aggregate == nil || resp[0].Aggregate.ID != "agg-1" {
-			t.Fatalf("expected joined aggregate agg-1, got %+v", resp[0].Aggregate)
-		}
-		if resp[1].Aggregate != nil {
-			t.Fatalf("expected nil aggregate for untracked activity, got %+v", resp[1].Aggregate)
+		if resp[1].Activity.InstanceID != "act-2" || resp[1].Activity.Location != "Burnout" {
+			t.Fatalf("unexpected second activity: %+v", resp[1].Activity)
 		}
 	})
 

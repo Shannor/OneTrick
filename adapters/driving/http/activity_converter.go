@@ -34,19 +34,12 @@ func ToActivityHistoryQuery(req api.GetActivitiesRequestObject) activity.Activit
 	}
 }
 
-func ToAPIActivitiesResponse(items []activity.DetailedActivity) api.GetActivities200JSONResponse {
-	result := make([]api.DetailActivity, 0, len(items))
-	for _, item := range items {
-		da := api.DetailActivity{
-			Activity: toAPIActivityHistory(item.Activity),
-		}
-		if item.Aggregate != nil {
-			agg := ToAPIAggregate(*item.Aggregate)
-			da.Aggregate = &agg
-		}
-		result = append(result, da)
+func ToAPIActivitiesResponse(history []activity.ActivityInfo) api.GetActivities200JSONResponse {
+	result := make(api.GetActivities200JSONResponse, 0, len(history))
+	for _, item := range history {
+		result = append(result, api.DetailActivity{Activity: toAPIActivityHistory(item)})
 	}
-	return api.GetActivities200JSONResponse(result)
+	return result
 }
 
 func ToAPIActivitiesError(err error) api.GetActivitiesResponseObject {

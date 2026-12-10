@@ -102,14 +102,10 @@ func (f *fakeHistoryReader) GetActivityHistory(
 }
 
 type fakeAggregateReader struct {
-	agg            Aggregate
-	found          bool
-	err            error
-	calls          int
-	batchAggs      []Aggregate
-	batchErr       error
-	batchCalls     int
-	capturedActIDs []string
+	agg   Aggregate
+	found bool
+	err   error
+	calls int
 }
 
 func (f *fakeAggregateReader) GetByActivityID(_ context.Context, _ string) (Aggregate, bool, error) {
@@ -118,15 +114,6 @@ func (f *fakeAggregateReader) GetByActivityID(_ context.Context, _ string) (Aggr
 		return Aggregate{}, false, f.err
 	}
 	return f.agg, f.found, nil
-}
-
-func (f *fakeAggregateReader) GetByActivityIDs(_ context.Context, activityIDs []string) ([]Aggregate, error) {
-	f.batchCalls++
-	f.capturedActIDs = append(f.capturedActIDs, activityIDs...)
-	if f.batchErr != nil {
-		return nil, f.batchErr
-	}
-	return f.batchAggs, nil
 }
 
 type fakeSnapshotReader struct {

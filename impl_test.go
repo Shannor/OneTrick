@@ -3018,7 +3018,7 @@ func TestUpdateAndDeleteSessionHandlers(t *testing.T) {
 
 type mockActivityService struct {
 	report             activity.MatchReport
-	activities         []activity.DetailedActivity
+	activities         []activity.ActivityInfo
 	err                error
 	capturedActivityID string
 	capturedQuery      activity.ActivityHistoryQuery
@@ -3032,7 +3032,7 @@ func (m *mockActivityService) GetActivity(_ context.Context, activityID string) 
 	return m.report, nil
 }
 
-func (m *mockActivityService) GetActivities(_ context.Context, query activity.ActivityHistoryQuery) ([]activity.DetailedActivity, error) {
+func (m *mockActivityService) GetActivities(_ context.Context, query activity.ActivityHistoryQuery) ([]activity.ActivityInfo, error) {
 	m.capturedQuery = query
 	if m.err != nil {
 		return nil, m.err
@@ -3042,26 +3042,10 @@ func (m *mockActivityService) GetActivities(_ context.Context, query activity.Ac
 
 func TestGetActivitiesHandler(t *testing.T) {
 	t.Run("returns 200 with detailed activities and enriches actor and request clog fields", func(t *testing.T) {
-		agg := activity.Aggregate{
-			ID:         "agg-1",
-			ActivityID: "999001",
-		}
 		actMock := &mockActivityService{
-			activities: []activity.DetailedActivity{
-				{
-					Activity: activity.ActivityInfo{
-						InstanceID: "999001",
-						Location:   "Javelin-4",
-						Mode:       "Control",
-					},
-					Aggregate: &agg,
-				},
-				{
-					Activity: activity.ActivityInfo{
-						InstanceID: "999002",
-						Location:   "Burnout",
-					},
-				},
+			activities: []activity.ActivityInfo{
+				{InstanceID: "999001", Location: "Javelin-4", Mode: "Control"},
+				{InstanceID: "999002", Location: "Burnout"},
 			},
 		}
 		server := Server{ActivityService: actMock}
@@ -3093,11 +3077,8 @@ func TestGetActivitiesHandler(t *testing.T) {
 			actMock.capturedQuery.Page != 1 {
 			t.Fatalf("unexpected forwarded query: %+v", actMock.capturedQuery)
 		}
-		if len(okResp) != 2 || okResp[0].Activity.InstanceID != "999001" || okResp[0].Aggregate == nil || okResp[0].Aggregate.ID != "agg-1" {
-			t.Fatalf("unexpected first activity in response: %+v", okResp)
-		}
-		if okResp[1].Aggregate != nil {
-			t.Fatalf("expected nil aggregate on untracked activity, got %+v", okResp[1].Aggregate)
+		if len(okResp) != 2 || okResp[0].Activity.InstanceID != "999001" || okResp[1].Activity.InstanceID != "999002" {
+			t.Fatalf("unexpected activity history: %+v", okResp)
 		}
 		if !clog.BagFromContext(ctx).HasGroup("actor") || !clog.BagFromContext(ctx).HasGroup("request") {
 			t.Fatal("expected actor and request groups enriched on GetActivities")

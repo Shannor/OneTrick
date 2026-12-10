@@ -1,7 +1,6 @@
 package activity
 
 import (
-	"context"
 	"errors"
 	"oneTrick/core/domain"
 	"slices"
@@ -11,10 +10,10 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
-func TestGetActivities_ResolvesMembershipDispatchesModeAndJoinsAggregates(t *testing.T) {
+func TestGetActivities_ResolvesMembershipAndDispatchesMode(t *testing.T) {
 	now := time.Date(2026, 11, 28, 19, 0, 0, 0, time.UTC)
 
-	t.Run("joins tracked and untracked activities with deduplicated batch aggregate lookup", func(t *testing.T) {
+	t.Run("preserves activity order and duplicates without reading aggregates", func(t *testing.T) {
 		users := &fakeUserLookup{
 			user: User{
 				ID: "user-1",
@@ -31,19 +30,10 @@ func TestGetActivities_ResolvesMembershipDispatchesModeAndJoinsAggregates(t *tes
 				{InstanceID: "act-1", Location: "Javelin-4", Mode: "Control", Period: now},
 			},
 		}
-		aggregates := &fakeAggregateReader{
-			batchAggs: []Aggregate{
-				{
-					ID:          "agg-1",
-					ActivityID:  "act-1",
-					SessionIDs:  []string{"ses-1"},
-					SnapshotIDs: []string{"snap-1"},
-				},
-			},
-		}
+		aggregates := &fakeAggregateReader{err: errors.New("aggregate store unavailable")}
 
 		svc := NewService(nil, history, nil, aggregates, nil, users)
-		ctx := clog.NewContext(context.Background())
+		ctx := clog.NewContext(t.Context())
 
 		got, err := svc.GetActivities(ctx, ActivityHistoryQuery{
 			UserID:       "user-1",
@@ -67,21 +57,13 @@ func TestGetActivities_ResolvesMembershipDispatchesModeAndJoinsAggregates(t *tes
 			t.Fatalf("unexpected GetActivityHistory args: mem=%q type=%d char=%q mode=%q count=%d page=%d",
 				history.capturedMemID, history.capturedType, history.capturedCharID, history.capturedMode, history.capturedCount, history.capturedPage)
 		}
-		if aggregates.batchCalls != 1 || !slices.Equal(aggregates.capturedActIDs, []string{"act-1", "act-2"}) {
-			t.Fatalf("expected 1 deduplicated GetByActivityIDs([act-1, act-2]) call, got calls=%d ids=%v", aggregates.batchCalls, aggregates.capturedActIDs)
+		if aggregates.calls != 0 {
+			t.Fatalf("expected no aggregate reads, got %d", aggregates.calls)
 		}
-
-		if len(got) != 3 {
-			t.Fatalf("expected 3 DetailedActivity items, got %d", len(got))
-		}
-		if got[0].Activity.InstanceID != "act-1" || got[0].Aggregate == nil || got[0].Aggregate.ID != "agg-1" {
-			t.Fatalf("expected first activity joined with agg-1, got %+v", got[0])
-		}
-		if got[1].Activity.InstanceID != "act-2" || got[1].Aggregate != nil {
-			t.Fatalf("expected second activity untracked (nil aggregate), got %+v", got[1])
-		}
-		if got[2].Aggregate == nil || got[2].Aggregate.ID != "agg-1" || got[2].Aggregate == got[0].Aggregate {
-			t.Fatalf("expected independent aggregate copy for duplicate entry, got %+v", got[2])
+		if !slices.EqualFunc(got, history.history, func(a, b ActivityInfo) bool {
+			return a.InstanceID == b.InstanceID && a.Location == b.Location && a.Period.Equal(b.Period)
+		}) {
+			t.Fatalf("unexpected activity history: %+v", got)
 		}
 
 		if !clog.BagFromContext(ctx).HasGroup("activityService.getActivities") {
@@ -107,10 +89,9 @@ func TestGetActivities_ResolvesMembershipDispatchesModeAndJoinsAggregates(t *tes
 				history := &fakeHistoryReader{
 					history: []ActivityInfo{{InstanceID: "act-99"}},
 				}
-				aggregates := &fakeAggregateReader{}
-				svc := NewService(nil, history, nil, aggregates, nil, users)
+				svc := NewService(nil, history, nil, nil, nil, users)
 
-				_, err := svc.GetActivities(context.Background(), ActivityHistoryQuery{
+				_, err := svc.GetActivities(t.Context(), ActivityHistoryQuery{
 					UserID:       "user-1",
 					MembershipID: "222222",
 					CharacterID:  "333333",
@@ -129,18 +110,16 @@ func TestGetActivities_ResolvesMembershipDispatchesModeAndJoinsAggregates(t *tes
 		}
 	})
 
-	t.Run("empty history returns empty slice and skips aggregate query", func(t *testing.T) {
+	t.Run("nil history returns a non-nil empty slice", func(t *testing.T) {
 		users := &fakeUserLookup{
 			user: User{
 				ID:          "user-1",
 				Memberships: []Membership{{ID: "222222", Type: 3}},
 			},
 		}
-		history := &fakeHistoryReader{history: []ActivityInfo{}}
-		aggregates := &fakeAggregateReader{}
-
-		svc := NewService(nil, history, nil, aggregates, nil, users)
-		got, err := svc.GetActivities(context.Background(), ActivityHistoryQuery{
+		history := &fakeHistoryReader{}
+		svc := NewService(nil, history, nil, nil, nil, users)
+		got, err := svc.GetActivities(t.Context(), ActivityHistoryQuery{
 			UserID:       "user-1",
 			MembershipID: "222222",
 			CharacterID:  "333333",
@@ -153,12 +132,9 @@ func TestGetActivities_ResolvesMembershipDispatchesModeAndJoinsAggregates(t *tes
 		if got == nil || len(got) != 0 {
 			t.Fatalf("expected empty non-nil slice, got %#v", got)
 		}
-		if aggregates.batchCalls != 0 {
-			t.Fatalf("expected 0 aggregate batch queries for empty history, got %d", aggregates.batchCalls)
-		}
 	})
 
-	t.Run("trims whitespace on user memberships, activity instance IDs, and aggregate activity IDs", func(t *testing.T) {
+	t.Run("trims query identifiers and preserves the activity instance ID", func(t *testing.T) {
 		users := &fakeUserLookup{
 			user: User{
 				ID:          "user-1",
@@ -170,14 +146,9 @@ func TestGetActivities_ResolvesMembershipDispatchesModeAndJoinsAggregates(t *tes
 				{InstanceID: " act-1 ", Location: "Javelin-4", Mode: "Control", Period: now},
 			},
 		}
-		aggregates := &fakeAggregateReader{
-			batchAggs: []Aggregate{
-				{ID: "agg-1", ActivityID: " act-1 "},
-			},
-		}
 
-		svc := NewService(nil, history, nil, aggregates, nil, users)
-		got, err := svc.GetActivities(context.Background(), ActivityHistoryQuery{
+		svc := NewService(nil, history, nil, nil, nil, users)
+		got, err := svc.GetActivities(t.Context(), ActivityHistoryQuery{
 			UserID:       " user-1 ",
 			MembershipID: " 222222 ",
 			CharacterID:  " 333333 ",
@@ -187,8 +158,8 @@ func TestGetActivities_ResolvesMembershipDispatchesModeAndJoinsAggregates(t *tes
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if len(got) != 1 || got[0].Aggregate == nil || got[0].Aggregate.ID != "agg-1" {
-			t.Fatalf("expected padded IDs to join agg-1, got %+v", got)
+		if len(got) != 1 || got[0].InstanceID != " act-1 " || history.capturedCharID != "333333" {
+			t.Fatalf("unexpected normalized query or history: char=%q history=%+v", history.capturedCharID, got)
 		}
 	})
 }
@@ -258,7 +229,7 @@ func TestGetActivities_ValidationAndErrors(t *testing.T) {
 			history := &fakeHistoryReader{}
 			svc := NewService(nil, history, nil, nil, nil, users)
 
-			_, err := svc.GetActivities(context.Background(), tc.query)
+			_, err := svc.GetActivities(t.Context(), tc.query)
 			if !errors.Is(err, ErrInvalidQuery) {
 				t.Fatalf("expected ErrInvalidQuery, got %v", err)
 			}
@@ -273,7 +244,7 @@ func TestGetActivities_ValidationAndErrors(t *testing.T) {
 		history := &fakeHistoryReader{}
 		svc := NewService(nil, history, nil, nil, nil, users)
 
-		_, err := svc.GetActivities(context.Background(), ActivityHistoryQuery{
+		_, err := svc.GetActivities(t.Context(), ActivityHistoryQuery{
 			UserID:       "missing-user",
 			MembershipID: "12345",
 			CharacterID:  "67890",
@@ -298,7 +269,7 @@ func TestGetActivities_ValidationAndErrors(t *testing.T) {
 		history := &fakeHistoryReader{}
 		svc := NewService(nil, history, nil, nil, nil, users)
 
-		_, err := svc.GetActivities(context.Background(), ActivityHistoryQuery{
+		_, err := svc.GetActivities(t.Context(), ActivityHistoryQuery{
 			UserID:       "user-1",
 			MembershipID: "12345",
 			CharacterID:  "67890",
@@ -321,10 +292,9 @@ func TestGetActivities_ValidationAndErrors(t *testing.T) {
 			},
 		}
 		history := &fakeHistoryReader{err: ErrDestinyUnavailable}
-		aggregates := &fakeAggregateReader{}
-		svc := NewService(nil, history, nil, aggregates, nil, users)
+		svc := NewService(nil, history, nil, nil, nil, users)
 
-		_, err := svc.GetActivities(context.Background(), ActivityHistoryQuery{
+		_, err := svc.GetActivities(t.Context(), ActivityHistoryQuery{
 			UserID:       "user-1",
 			MembershipID: "12345",
 			CharacterID:  "67890",
@@ -334,32 +304,6 @@ func TestGetActivities_ValidationAndErrors(t *testing.T) {
 		if !errors.Is(err, ErrDestinyUnavailable) {
 			t.Fatalf("expected ErrDestinyUnavailable, got %v", err)
 		}
-		if aggregates.batchCalls != 0 {
-			t.Fatalf("expected 0 aggregate calls when Bungie unavailable, got %d", aggregates.batchCalls)
-		}
 	})
 
-	t.Run("aggregate batch error is propagated", func(t *testing.T) {
-		users := &fakeUserLookup{
-			user: User{
-				ID:          "user-1",
-				Memberships: []Membership{{ID: "12345", Type: 3}},
-			},
-		}
-		history := &fakeHistoryReader{history: []ActivityInfo{{InstanceID: "act-1"}}}
-		boom := errors.New("firestore unavailable")
-		aggregates := &fakeAggregateReader{batchErr: boom}
-		svc := NewService(nil, history, nil, aggregates, nil, users)
-
-		_, err := svc.GetActivities(context.Background(), ActivityHistoryQuery{
-			UserID:       "user-1",
-			MembershipID: "12345",
-			CharacterID:  "67890",
-			Count:        10,
-			Page:         0,
-		})
-		if !errors.Is(err, boom) {
-			t.Fatalf("expected wrapped firestore error, got %v", err)
-		}
-	})
 }
