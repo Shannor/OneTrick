@@ -28,6 +28,13 @@ type compRankLookup struct {
 	ok       bool
 }
 
+func (r compRankLookup) start() *CompRankSnapshot {
+	if !r.ok {
+		return nil
+	}
+	return new(r.snapshot)
+}
+
 func (s *service) StartSession(
 	ctx context.Context,
 	actorUserID string,
@@ -97,6 +104,53 @@ func (s *service) StartSession(
 	return writeResults[0].Session, nil
 }
 
+func (s *service) EnableCompTracking(ctx context.Context, actorUserID, sessionID string) (Session, error) {
+	actorID := strings.TrimSpace(actorUserID)
+	if actorID == "" {
+		return Session{}, ErrUnauthorized
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || strings.Contains(sessionID, "/") {
+		return Session{}, fmt.Errorf("%w: invalid session ID", ErrInvalidRequest)
+	}
+	if s.sessions == nil {
+		return Session{}, errors.New("session store not configured")
+	}
+
+	ses, err := s.sessions.GetSessionByID(ctx, sessionID)
+	if err != nil {
+		return Session{}, fmt.Errorf("failed to load session: %w", err)
+	}
+	if !ses.IsPending() {
+		return Session{}, ErrSessionNotActive
+	}
+
+	party, err := s.authorizeMembers(ctx, actorID, []string{ses.UserID})
+	if err != nil {
+		if errors.Is(err, ErrNotInFireteam) {
+			// The party lookup only includes party members. Distinguish a missing owner.
+			if _, ownerErr := s.users.GetUser(ctx, ses.UserID); ownerErr != nil {
+				return Session{}, fmt.Errorf("failed to fetch session owner: %w", ownerErr)
+			}
+		}
+		return Session{}, err
+	}
+	if ses.TracksComp() {
+		return ses, nil
+	}
+
+	tracking := CompTracking{Enabled: true}
+	snap, ok, err := s.fetchStartingCompRank(ctx, party.members[ses.UserID], ses.CharacterID)
+	if err != nil {
+		clog.WithGroupField(ctx, "fireteamService.enableCompTracking", "warning", err.Error())
+	} else if ok {
+		tracking.Start = new(snap)
+	}
+
+	updated, _, err := s.sessions.EnableCompTrackingIfInactive(ctx, sessionID, tracking)
+	return updated, err
+}
+
 func (s *service) StartSessions(
 	ctx context.Context,
 	actorUserID string,
@@ -144,38 +198,51 @@ func (s *service) StartSessions(
 
 	activeByPair := indexLatestActiveSessions(activeDocs)
 	pendingTargets := filterPendingTargets(canonicalTargets, activeByPair)
-	if len(pendingTargets) == 0 {
-		results, startedCount, skippedCount := buildStartSessionResults(canonicalTargets, activeByPair, nil)
-		clog.WithGroupFields(ctx, "fireteamService.startSessions", clog.Fields{
-			"startedCount": startedCount,
-			"skippedCount": skippedCount,
-		})
-		return results, nil
-	}
-
-	var compRanks []compRankLookup
+	var compRanks map[SessionKey]compRankLookup
 	var compRankFailedCount int
 	if trackComp {
-		compRanks, compRankFailedCount = s.fetchBulkStartingCompRanks(ctx, pendingTargets, party)
+		rankTargets := make([]StartSessionTarget, 0, len(canonicalTargets))
+		for _, target := range canonicalTargets {
+			if active, ok := activeByPair[target.Key()]; !ok || (active.IsPending() && !active.TracksComp()) {
+				rankTargets = append(rankTargets, target)
+			}
+		}
+		if len(rankTargets) > 0 {
+			compRanks, compRankFailedCount = s.fetchBulkStartingCompRanks(ctx, rankTargets, party)
+		}
 	}
 
-	newSessions := buildPendingSessions(
-		pendingTargets,
-		playerAuditField(party.caller, actorID),
-		time.Now(),
-		trackComp,
-		compRanks,
-	)
-
-	writeResults, err := s.sessions.CreateSessionsIfInactive(ctx, newSessions)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create fireteam sessions: %w", err)
-	}
-	if len(writeResults) != len(pendingTargets) {
-		return nil, fmt.Errorf("session store returned %d session results, expected %d", len(writeResults), len(pendingTargets))
+	var writeResults []CreateSessionResult
+	if len(pendingTargets) > 0 {
+		newSessions := buildPendingSessions(pendingTargets, playerAuditField(party.caller, actorID), time.Now(), trackComp, compRanks)
+		writeResults, err = s.sessions.CreateSessionsIfInactive(ctx, newSessions)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create fireteam sessions: %w", err)
+		}
+		if len(writeResults) != len(pendingTargets) {
+			return nil, fmt.Errorf("session store returned %d session results, expected %d", len(writeResults), len(pendingTargets))
+		}
 	}
 
 	results, startedCount, skippedCount := buildStartSessionResults(canonicalTargets, activeByPair, writeResults)
+	if trackComp {
+		for i, result := range results {
+			ses := result.Session
+			if result.Outcome != StartSessionOutcomeSkippedActive || !ses.IsPending() || ses.TracksComp() {
+				continue
+			}
+			tracking := CompTracking{Enabled: true, Start: compRanks[ses.Key()].start()}
+			updated, _, err := s.sessions.EnableCompTrackingIfInactive(ctx, ses.ID, tracking)
+			if errors.Is(err, ErrSessionNotActive) || errors.Is(err, ErrSessionNotFound) {
+				// The session ended or was deleted between the active read and the upgrade.
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("failed to upgrade fireteam session %s: %w", ses.ID, err)
+			}
+			results[i].Session = updated
+		}
+	}
 
 	clog.WithGroupFields(ctx, "fireteamService.startSessions", clog.Fields{
 		"startedCount":        startedCount,
@@ -266,20 +333,20 @@ func filterPendingTargets(
 
 func (s *service) fetchBulkStartingCompRanks(
 	ctx context.Context,
-	pendingTargets []StartSessionTarget,
+	targets []StartSessionTarget,
 	party authorizedParty,
-) ([]compRankLookup, int) {
-	lookups := make([]compRankLookup, len(pendingTargets))
+) (map[SessionKey]compRankLookup, int) {
 	if s.compRanks == nil {
 		clog.WithGroupField(ctx, "fireteamService.startSessions", "warning", "competitive rank reader not configured")
-		return lookups, 0
+		return nil, 0
 	}
 
-	compErrors := make([]error, len(pendingTargets))
+	lookups := make([]compRankLookup, len(targets))
+	compErrors := make([]error, len(targets))
 	g, gCtx := errgroup.WithContext(ctx)
 	g.SetLimit(bulkCompRankConcurrency)
 
-	for idx, target := range pendingTargets {
+	for idx, target := range targets {
 		member, hasMember := party.members[target.UserID]
 		g.Go(func() error {
 			if !hasMember {
@@ -309,26 +376,25 @@ func (s *service) fetchBulkStartingCompRanks(
 			"compRankFailedCount": failedCount,
 		})
 	}
-	return lookups, failedCount
+	byTarget := make(map[SessionKey]compRankLookup, len(targets))
+	for i, target := range targets {
+		byTarget[target.Key()] = lookups[i]
+	}
+	return byTarget, failedCount
 }
 
 func buildPendingSessions(
-	pendingTargets []StartSessionTarget,
+	targets []StartSessionTarget,
 	startedBy AuditField,
 	now time.Time,
 	trackComp bool,
-	compRanks []compRankLookup,
+	compRanks map[SessionKey]compRankLookup,
 ) []Session {
-	newSessions := make([]Session, 0, len(pendingTargets))
-	for idx, target := range pendingTargets {
+	newSessions := make([]Session, 0, len(targets))
+	for _, target := range targets {
 		ses := newPendingSession(target.UserID, target.CharacterID, startedBy, now)
 		if trackComp {
-			var startSnap *CompRankSnapshot
-			if idx < len(compRanks) && compRanks[idx].ok {
-				snap := compRanks[idx].snapshot
-				startSnap = &snap
-			}
-			ses = ses.WithCompTracking(startSnap)
+			ses = ses.WithCompTracking(compRanks[target.Key()].start())
 		}
 		newSessions = append(newSessions, ses)
 	}

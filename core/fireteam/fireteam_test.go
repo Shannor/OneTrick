@@ -83,6 +83,33 @@ type fakeSessionStore struct {
 	nextID      int
 }
 
+func (f *fakeSessionStore) GetSessionByID(_ context.Context, sessionID string) (Session, error) {
+	for _, session := range f.activeDocs {
+		if session.ID == sessionID {
+			return session, nil
+		}
+	}
+	return Session{}, ErrSessionNotFound
+}
+
+func (f *fakeSessionStore) EnableCompTrackingIfInactive(_ context.Context, sessionID string, tracking CompTracking) (Session, bool, error) {
+	for i, session := range f.activeDocs {
+		if session.ID != sessionID {
+			continue
+		}
+		if !session.IsPending() {
+			return Session{}, false, ErrSessionNotActive
+		}
+		if session.TracksComp() {
+			return session, false, nil
+		}
+		session.CompTracking = &tracking
+		f.activeDocs[i] = session
+		return session, true, nil
+	}
+	return Session{}, false, ErrSessionNotFound
+}
+
 func (f *fakeSessionStore) GetActiveByUserIDs(_ context.Context, userIDs []string) ([]ActiveSession, error) {
 	f.activeSummaryCalls++
 	f.capturedSummaryIDs = append([]string(nil), userIDs...)
@@ -727,7 +754,7 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 		}
 	})
 
-	t.Run("trackComp fetches starting comp ranks concurrently for newly-created sessions only and tolerates partial failure", func(t *testing.T) {
+	t.Run("trackComp captures ranks for new and skipped active sessions concurrently", func(t *testing.T) {
 		existing := Session{
 			ID:          "ses-existing-mate1",
 			UserID:      "u-mate1",
@@ -744,13 +771,10 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 		}
 		store := &fakeSessionStore{activeDocs: []Session{existing}}
 
-		entered := make(chan string, 2)
+		entered := make(chan string, 3)
 		release := make(chan struct{})
 		comp := &fakeCompRankReader{
 			fn: func(_ context.Context, pmID int64, _ int64, charID string) (CompRankSnapshot, bool, error) {
-				if charID == "char-2" {
-					t.Errorf("comp rank must not be fetched for skipped_active member")
-				}
 				entered <- charID
 				<-release
 				if pmID == 4611686018467484002 {
@@ -780,7 +804,7 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 			)
 		}()
 
-		for range 2 {
+		for range 3 {
 			select {
 			case <-entered:
 			case <-time.After(2 * time.Second):
@@ -793,26 +817,31 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected StartSessions with partial comp rank failure to succeed, got %v", err)
 		}
-		if comp.calls != 2 {
-			t.Fatalf("expected exactly 2 comp rank calls (skipping active member), got %d", comp.calls)
+		if comp.calls != 3 {
+			t.Fatalf("expected exactly 3 comp rank calls, got %d", comp.calls)
 		}
 		if results[0].Session.CompTracking == nil || !results[0].Session.CompTracking.Enabled || results[0].Session.CompTracking.Start == nil || results[0].Session.CompTracking.Start.Points != 5820 {
 			t.Fatalf("expected caller comp start snapshot, got %+v", results[0].Session.CompTracking)
 		}
-		if results[1].Outcome != StartSessionOutcomeSkippedActive {
-			t.Fatalf("expected mate1 skipped_active, got %+v", results[1])
+		if got := results[1]; got.Outcome != StartSessionOutcomeSkippedActive || got.Session.ID != existing.ID ||
+			!got.Session.TracksComp() || got.Session.CompTracking.AutoTriggered ||
+			got.Session.CompTracking.Start == nil || got.Session.CompTracking.Start.Points != 5820 {
+			t.Fatalf("expected mate1 to keep their session and gain manual comp tracking, got %+v", got)
 		}
 		if results[2].Session.CompTracking == nil || !results[2].Session.CompTracking.Enabled || results[2].Session.CompTracking.Start != nil {
 			t.Fatalf("expected mate2 compTracking enabled with nil start after best-effort failure, got %+v", results[2].Session.CompTracking)
 		}
 	})
 
-	t.Run("all members already active makes 0 CreateSessions and 0 CompRank calls", func(t *testing.T) {
+	t.Run("already tracked sessions make no create or rank calls", func(t *testing.T) {
 		users := &fakeUserReader{playersByID: map[string]Player{"u-caller": caller}}
 		party := &fakePartyReader{}
 		store := &fakeSessionStore{
 			activeDocs: []Session{
-				{ID: "ses-existing", UserID: "u-caller", CharacterID: "char-1", Status: SessionStatusPending},
+				{
+					ID: "ses-existing", UserID: "u-caller", CharacterID: "char-1", Status: SessionStatusPending,
+					CompTracking: &CompTracking{Enabled: true, AutoTriggered: true, Start: &CompRankSnapshot{Points: 4000}},
+				},
 			},
 		}
 		comp := &fakeCompRankReader{}
@@ -1136,5 +1165,78 @@ func TestGetFireteamSortsActiveSessionsNewestFirstWithIDTieBreaker(t *testing.T)
 	wantIDs := []string{"ses-tie-a", "ses-tie-b", "ses-older"}
 	if !reflect.DeepEqual(gotIDs, wantIDs) {
 		t.Fatalf("expected active sessions sorted %v, got %v", wantIDs, gotIDs)
+	}
+}
+
+func TestEnableCompTracking(t *testing.T) {
+	owner := Player{ID: "owner", PrimaryMembershipID: "111", Memberships: []Membership{{ID: "111", Type: 3}}}
+	mate := Player{ID: "mate", PrimaryMembershipID: "222", Memberships: []Membership{{ID: "222", Type: 3}}}
+	session := Session{ID: "session", UserID: owner.ID, CharacterID: "char", Status: SessionStatusPending}
+	for _, tt := range []struct {
+		name       string
+		actor      string
+		sessionID  string
+		complete   bool
+		tracking   *CompTracking
+		inParty    bool
+		partyErr   error
+		rankErr    error
+		wantErr    error
+		partyCalls int
+		rankCalls  int
+		wantPoints int
+	}{
+		{name: "owner", actor: owner.ID, sessionID: session.ID, rankCalls: 1, wantPoints: 5150},
+		{name: "teammate", actor: mate.ID, sessionID: session.ID, inParty: true, partyCalls: 1, rankCalls: 1, wantPoints: 5150},
+		{name: "already enabled", actor: owner.ID, sessionID: session.ID, tracking: &CompTracking{
+			Enabled: true, AutoTriggered: true, Start: &CompRankSnapshot{Points: 4000},
+		}, wantPoints: 4000},
+		{name: "rank unavailable", actor: owner.ID, sessionID: session.ID, rankErr: ErrDestinyUnavailable, rankCalls: 1},
+		{name: "missing caller", sessionID: session.ID, wantErr: ErrUnauthorized},
+		{name: "unknown caller", actor: "missing", sessionID: session.ID, wantErr: ErrUserNotFound},
+		{name: "unknown session", actor: owner.ID, sessionID: "missing", wantErr: ErrSessionNotFound},
+		{name: "completed", actor: owner.ID, sessionID: session.ID, complete: true, wantErr: ErrSessionNotActive},
+		{name: "outside party", actor: mate.ID, sessionID: session.ID, wantErr: ErrNotInFireteam, partyCalls: 1},
+		{name: "party unavailable", actor: mate.ID, sessionID: session.ID, partyErr: ErrDestinyUnavailable, wantErr: ErrDestinyUnavailable, partyCalls: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			seed := session
+			seed.CompTracking = tt.tracking
+			if tt.complete {
+				// Legacy documents may still say pending after completion.
+				seed.CompletedAt = new(time.Now())
+			}
+			users := &fakeUserReader{playersByID: map[string]Player{owner.ID: owner, mate.ID: mate}}
+			party := &fakePartyReader{err: tt.partyErr}
+			if tt.inParty {
+				party.membershipIDs = []string{owner.PrimaryMembershipID, mate.PrimaryMembershipID}
+				users.partyPlayers = []Player{owner}
+			}
+			ranks := &fakeCompRankReader{fn: func(_ context.Context, id, kind int64, characterID string) (CompRankSnapshot, bool, error) {
+				if id != 111 || kind != 3 || characterID != seed.CharacterID {
+					t.Errorf("rank lookup targeted the wrong player: %d %d %s", id, kind, characterID)
+				}
+				return CompRankSnapshot{Points: 5150}, tt.rankErr == nil, tt.rankErr
+			}}
+			store := &fakeSessionStore{activeDocs: []Session{seed}}
+			svc := NewService(users, party, store, ranks)
+			got, err := svc.EnableCompTracking(clog.NewContext(t.Context()), tt.actor, tt.sessionID)
+			if !errors.Is(err, tt.wantErr) || party.calls != tt.partyCalls || ranks.calls != tt.rankCalls {
+				t.Fatalf("got error %v, %d party calls, %d rank calls", err, party.calls, ranks.calls)
+			}
+			if err != nil {
+				return
+			}
+			if got.ID != seed.ID || !got.TracksComp() || !reflect.DeepEqual(got.CompTracking, store.activeDocs[0].CompTracking) {
+				t.Fatalf("expected updated session and persisted tracking, got %+v", got)
+			}
+			if got.CompTracking.AutoTriggered != (tt.tracking != nil && tt.tracking.AutoTriggered) {
+				t.Fatalf("unexpected activation source: %+v", got.CompTracking)
+			}
+			start := got.CompTracking.Start
+			if (tt.wantPoints == 0 && start != nil) || (tt.wantPoints != 0 && (start == nil || start.Points != tt.wantPoints)) {
+				t.Fatalf("got start %+v, want %d points", start, tt.wantPoints)
+			}
+		})
 	}
 }

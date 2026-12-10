@@ -5,6 +5,10 @@ import (
 
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
+	"oneTrick/core/fireteam"
+	"oneTrick/ptr"
+	"oneTrick/validator"
+	"strings"
 
 	clog "github.com/Shannor/canonical-logger"
 )
@@ -43,4 +47,29 @@ func (s Server) StartFireteamSessions(ctx context.Context, request api.StartFire
 	}
 
 	return httpadapter.ToAPIStartFireteamSessionsResponse(results), nil
+}
+
+func (s Server) EnableSessionCompTracking(ctx context.Context, request api.EnableSessionCompTrackingRequestObject) (api.EnableSessionCompTrackingResponseObject, error) {
+	clog.WithGroupField(ctx, "request", "sessionId", request.SessionID)
+	actorHeader := strings.TrimSpace(ptr.Deref(request.Params.XUserID))
+	access, ok := validator.FromContext(ctx)
+	if actorHeader == "" || !ok {
+		return httpadapter.ToAPIEnableCompTrackingError(ctx, fireteam.ErrUnauthorized), nil
+	}
+	principal, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
+	if err != nil {
+		return httpadapter.ToAPIEnableCompTrackingError(ctx, err), nil
+	}
+	if actorHeader != principal.ID || (request.Params.XMembershipID != nil && *request.Params.XMembershipID != principal.PrimaryMembershipID) {
+		return api.EnableSessionCompTracking403JSONResponse{
+			Message: "identity headers do not match the authenticated user",
+			Status:  api.ErrUnknownError,
+		}, nil
+	}
+	clog.WithGroupField(ctx, "actor", "userId", principal.ID)
+	session, err := s.FireteamService.EnableCompTracking(ctx, principal.ID, request.SessionID)
+	if err != nil {
+		return httpadapter.ToAPIEnableCompTrackingError(ctx, err), nil
+	}
+	return api.EnableSessionCompTracking200JSONResponse(httpadapter.ToAPISession(session)), nil
 }

@@ -19,10 +19,11 @@ type AuditField struct {
 }
 
 type CompTracking struct {
-	Enabled    bool
-	Start      *CompRankSnapshot
-	End        *CompRankSnapshot
-	PointDelta *int
+	AutoTriggered bool
+	Enabled       bool
+	Start         *CompRankSnapshot
+	End           *CompRankSnapshot
+	PointDelta    *int
 }
 
 type SessionWeaponSummary struct {
@@ -182,6 +183,31 @@ func (s Session) NormalizedAggregateIDs() []string {
 	return slices.Clone(s.AggregateIDs)
 }
 
+func (s Session) TracksComp() bool {
+	return s.CompTracking != nil && s.CompTracking.Enabled
+}
+
+func (s Session) IsPending() bool {
+	return s.Status == SessionStatusPending && s.CompletedAt == nil
+}
+
+func (s Session) WasCompletedSince(cutoff time.Time) bool {
+	return !cutoff.IsZero() && s.CompletedAt != nil && !s.CompletedAt.Before(cutoff)
+}
+
+// AllowsCompActivation accepts pending sessions and eligible late Competitive matches.
+// A zero cutoff restricts activation to pending sessions.
+func (s Session) AllowsCompActivation(matchPeriod, completedSince time.Time) bool {
+	return s.IsPending() || (s.WasCompletedSince(completedSince) && s.IncludesActivityAt(matchPeriod))
+}
+
+func (s Session) IncludesActivityAt(period time.Time) bool {
+	if !s.IsCompleted() {
+		return true
+	}
+	return s.CompletedAt != nil && !period.After(*s.CompletedAt)
+}
+
 func (s Session) IsCompleted() bool {
 	return s.Status == SessionStatusComplete || s.CompletedAt != nil
 }
@@ -202,7 +228,7 @@ func (s Session) Complete(completedAt time.Time) (Session, bool) {
 }
 
 func (s Session) WantsCompFinalization() bool {
-	return s.CompTracking != nil && s.CompTracking.Enabled && s.CompTracking.End == nil
+	return s.TracksComp() && s.CompTracking.End == nil
 }
 
 func (s Session) ShouldFinalizeComp() bool {

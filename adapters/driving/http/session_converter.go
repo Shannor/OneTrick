@@ -73,10 +73,11 @@ func toAPICompTracking(ct *domain.CompTracking) *api.CompTracking {
 		return nil
 	}
 	return &api.CompTracking{
-		Enabled:    ct.Enabled,
-		Start:      toAPICompRankSnapshot(ct.Start),
-		End:        toAPICompRankSnapshot(ct.End),
-		PointDelta: ct.PointDelta,
+		AutoTriggered: new(ct.AutoTriggered),
+		Enabled:       ct.Enabled,
+		Start:         toAPICompRankSnapshot(ct.Start),
+		End:           toAPICompRankSnapshot(ct.End),
+		PointDelta:    ct.PointDelta,
 	}
 }
 

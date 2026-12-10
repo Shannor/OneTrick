@@ -171,6 +171,9 @@ type ClientInterface interface {
 	// GetSessionAggregates request
 	GetSessionAggregates(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// EnableSessionCompTracking request
+	EnableSessionCompTracking(ctx context.Context, sessionID string, params *EnableSessionCompTrackingParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// CompleteSessionWithBody request with any body
 	CompleteSessionWithBody(ctx context.Context, sessionId string, params *CompleteSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -574,6 +577,18 @@ func (c *Client) UpdateSession(ctx context.Context, sessionID string, params *Up
 
 func (c *Client) GetSessionAggregates(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetSessionAggregatesRequest(c.Server, sessionId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) EnableSessionCompTracking(ctx context.Context, sessionID string, params *EnableSessionCompTrackingParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewEnableSessionCompTrackingRequest(c.Server, sessionID, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2009,6 +2024,66 @@ func NewGetSessionAggregatesRequest(server string, sessionId string) (*http.Requ
 	return req, nil
 }
 
+// NewEnableSessionCompTrackingRequest generates requests for EnableSessionCompTracking
+func NewEnableSessionCompTrackingRequest(server string, sessionID string, params *EnableSessionCompTrackingParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "sessionId", runtime.ParamLocationPath, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/sessions/%s/comp-tracking", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.XUserID != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "X-User-ID", runtime.ParamLocationHeader, *params.XUserID)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-User-ID", headerParam0)
+		}
+
+		if params.XMembershipID != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithLocation("simple", false, "X-Membership-ID", runtime.ParamLocationHeader, *params.XMembershipID)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Membership-ID", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewCompleteSessionRequest calls the generic CompleteSession builder with application/json body
 func NewCompleteSessionRequest(server string, sessionId string, params *CompleteSessionParams, body CompleteSessionJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -3119,6 +3194,9 @@ type ClientWithResponsesInterface interface {
 	// GetSessionAggregatesWithResponse request
 	GetSessionAggregatesWithResponse(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*GetSessionAggregatesClientResponse, error)
 
+	// EnableSessionCompTrackingWithResponse request
+	EnableSessionCompTrackingWithResponse(ctx context.Context, sessionID string, params *EnableSessionCompTrackingParams, reqEditors ...RequestEditorFn) (*EnableSessionCompTrackingClientResponse, error)
+
 	// CompleteSessionWithBodyWithResponse request with any body
 	CompleteSessionWithBodyWithResponse(ctx context.Context, sessionId string, params *CompleteSessionParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CompleteSessionClientResponse, error)
 
@@ -3768,6 +3846,34 @@ func (r GetSessionAggregatesClientResponse) StatusCode() int {
 	return 0
 }
 
+type EnableSessionCompTrackingClientResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *Session
+	JSON400      *OneTrickError
+	JSON401      *OneTrickError
+	JSON403      *OneTrickError
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
+	JSON503      *OneTrickError
+}
+
+// Status returns HTTPResponse.Status
+func (r EnableSessionCompTrackingClientResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r EnableSessionCompTrackingClientResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type CompleteSessionClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4402,6 +4508,15 @@ func (c *ClientWithResponses) GetSessionAggregatesWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseGetSessionAggregatesClientResponse(rsp)
+}
+
+// EnableSessionCompTrackingWithResponse request returning *EnableSessionCompTrackingClientResponse
+func (c *ClientWithResponses) EnableSessionCompTrackingWithResponse(ctx context.Context, sessionID string, params *EnableSessionCompTrackingParams, reqEditors ...RequestEditorFn) (*EnableSessionCompTrackingClientResponse, error) {
+	rsp, err := c.EnableSessionCompTracking(ctx, sessionID, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseEnableSessionCompTrackingClientResponse(rsp)
 }
 
 // CompleteSessionWithBodyWithResponse request with arbitrary body returning *CompleteSessionClientResponse
@@ -5644,6 +5759,74 @@ func ParseGetSessionAggregatesClientResponse(rsp *http.Response) (*GetSessionAgg
 			return nil, err
 		}
 		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseEnableSessionCompTrackingClientResponse parses an HTTP response from a EnableSessionCompTrackingWithResponse call
+func ParseEnableSessionCompTrackingClientResponse(rsp *http.Response) (*EnableSessionCompTrackingClientResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &EnableSessionCompTrackingClientResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Session
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 

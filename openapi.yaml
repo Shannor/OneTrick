@@ -274,7 +274,7 @@ paths:
   /fireteam/sessions:
     post:
       operationId: StartFireteamSessions
-      description: Idempotently start individual sessions for multiple fireteam members. Skips any requested (userId, characterId) pair that already has a pending session.
+      description: Idempotently start individual sessions for multiple fireteam members. Returns skipped_active for pairs with a pending session and enables Competitive tracking in place when trackComp is true.
       parameters:
         - $ref: '#/components/parameters/X-User-ID'
         - $ref: '#/components/parameters/X-Membership-ID'
@@ -1553,6 +1553,71 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
+  /sessions/{sessionId}/comp-tracking:
+    post:
+      operationId: EnableSessionCompTracking
+      description: Enable Competitive rank tracking for an active session as its owner or an active fireteam member.
+      parameters:
+        - name: X-User-ID
+          in: header
+          description: Caller user ID. Required for authorization.
+          schema:
+            type: string
+        - name: X-Membership-ID
+          in: header
+          schema:
+            type: string
+        - name: sessionId
+          in: path
+          required: true
+          x-go-name: SessionID
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The session with Competitive tracking enabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          description: Invalid session ID or session is no longer active
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Caller is outside the current fireteam
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: Session or user not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '503':
+          description: Destiny 2 party lookup is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /sessions/{sessionId}/complete:
     put:
       parameters:
@@ -2282,6 +2347,9 @@ components:
       properties:
         enabled:
           type: boolean
+        autoTriggered:
+          type: boolean
+          description: Whether tracking was enabled after the first linked Competitive match.
         start:
           allOf:
             - $ref: '#/components/schemas/CompRankSnapshot'
@@ -3617,6 +3685,7 @@ components:
         - loadoutsFailed
         - activitiesFoundTotal
         - aggregatesAddedTotal
+        - compAutoTriggeredCount
         - compFinalizedCount
         - emptySessionsCleaned
         - errorsTotal
@@ -3645,6 +3714,8 @@ components:
         activitiesFoundTotal:
           type: integer
         aggregatesAddedTotal:
+          type: integer
+        compAutoTriggeredCount:
           type: integer
         compFinalizedCount:
           type: integer

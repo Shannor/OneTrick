@@ -68,17 +68,11 @@ func isIronBannerActivity(mode, activity string) bool {
 }
 
 func isCompetitiveActivity(mode, activity string) bool {
-	if strings.Contains(strings.ToLower(activity), "competitive") ||
-		strings.Contains(strings.ToLower(mode), "competitive") {
-		return true
-	}
-	switch strings.ToLower(mode) {
-	case "survival", "control competitive", "clash competitive", "competitive", "competitive: matchmade":
-		return true
-	}
-	switch strings.ToLower(activity) {
-	case "survival", "control competitive", "clash competitive", "competitive", "competitive: matchmade":
-		return true
+	for _, name := range []string{mode, activity} {
+		lower := strings.ToLower(name)
+		if lower == "survival" || lower == "collision" || strings.Contains(lower, "competitive") {
+			return true
+		}
 	}
 	return false
 }

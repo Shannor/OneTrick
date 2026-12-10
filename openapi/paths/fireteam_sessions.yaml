@@ -2,7 +2,7 @@ post:
   operationId: StartFireteamSessions
   description: >-
     Idempotently start individual sessions for multiple fireteam members.
-    Skips any requested (userId, characterId) pair that already has a pending session.
+    Returns skipped_active for pairs with a pending session and enables Competitive tracking in place when trackComp is true.
   parameters:
     - $ref: ../components/parameters/X-User-ID.yaml
     - $ref: ../components/parameters/X-Membership-ID.yaml

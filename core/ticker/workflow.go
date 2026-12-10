@@ -19,6 +19,7 @@ type SessionTickStore interface {
 	TouchLastSeen(ctx context.Context, sessionID string, seenAt time.Time) error
 	SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error
 	AddAggregateIDs(ctx context.Context, sessionID string, aggregateIDs []string) error
+	EnableCompTrackingAuto(ctx context.Context, sessionID string, start *domain.CompRankSnapshot, matchPeriod, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error)
 }
 
 type SessionMaintenanceStore interface {
@@ -29,6 +30,10 @@ type SessionMaintenanceStore interface {
 
 type SummaryComputer interface {
 	ComputeSessionSummary(ctx context.Context, ses domain.Session) (domain.SessionSummary, error)
+}
+
+type CompRankReader interface {
+	GetCompetitiveRank(ctx context.Context, membershipID, membershipType int64, characterID string) (domain.CompRankSnapshot, bool, error)
 }
 
 type CompFinalizer interface {
@@ -44,6 +49,7 @@ type UserReader interface {
 }
 
 type AggregateTickStore interface {
+	ListBySessionID(ctx context.Context, sessionID string) ([]domain.Aggregate, error)
 	GetByActivityIDs(ctx context.Context, activityIDs []string) ([]domain.Aggregate, error)
 }
 
@@ -106,6 +112,7 @@ type TickWorkflow struct {
 	performances    CarnageReportGateway
 	snapshots       SnapshotTracker
 	summaries       SummaryComputer
+	compRanks       CompRankReader
 	compFinalizer   CompFinalizer
 	cleaner         EmptySessionCleaner
 }
@@ -120,6 +127,7 @@ func NewTickWorkflow(
 	performances CarnageReportGateway,
 	snapshots SnapshotTracker,
 	summaries SummaryComputer,
+	compRanks CompRankReader,
 	compFinalizer CompFinalizer,
 	cleaner EmptySessionCleaner,
 ) *TickWorkflow {
@@ -133,6 +141,7 @@ func NewTickWorkflow(
 		performances:    performances,
 		snapshots:       snapshots,
 		summaries:       summaries,
+		compRanks:       compRanks,
 		compFinalizer:   compFinalizer,
 		cleaner:         cleaner,
 	}

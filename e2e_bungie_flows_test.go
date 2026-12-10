@@ -260,3 +260,52 @@ func TestE2E_LiveFireteamAndCompSessionTickFlow(t *testing.T) {
 		t.Fatalf("expected live snapshot created & hydrated during tick, got %d", len(sesAggs.Snapshots))
 	}
 }
+
+func TestE2E_EnableSessionCompTracking(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	env.seedManifest()
+
+	const userID = "user_mid_comp"
+	characterID := env.bungie.characterID
+	env.seedUser(e2eSeedUser{
+		ID:                  userID,
+		MemberID:            env.bungie.bungieMemberID,
+		PrimaryMembershipID: env.bungie.destinyMemberID,
+		DisplayName:         env.bungie.displayName,
+		UniqueName:          env.bungie.uniqueName,
+		Characters:          []domain.Character{{ID: characterID, Class: "Hunter", Light: 2020}},
+	})
+	rawStart, err := env.client.StartSessionWithResponse(env.ctx, &api.StartSessionParams{
+		XUserID:       userID,
+		XMembershipID: env.bungie.destinyMemberID,
+	}, api.StartSessionJSONRequestBody{
+		UserID:      userID,
+		CharacterID: characterID,
+	})
+	created := requireStatus(t, "StartSession", http.StatusCreated, rawStart, err)
+	session := requirePayload(t, "StartSession", created.Body, created.JSON201)
+
+	bearer := withBearer("e2e-bearer")
+	missingActor, err := env.client.EnableSessionCompTrackingWithResponse(env.ctx, session.ID, nil, bearer)
+	requireStatus(t, "EnableSessionCompTracking without caller", http.StatusUnauthorized, missingActor, err)
+
+	mismatchedUser, err := env.client.EnableSessionCompTrackingWithResponse(env.ctx, session.ID,
+		&api.EnableSessionCompTrackingParams{XUserID: new("other-user")}, bearer)
+	requireStatus(t, "EnableSessionCompTracking with mismatched user", http.StatusForbidden, mismatchedUser, err)
+	mismatchedMembership, err := env.client.EnableSessionCompTrackingWithResponse(env.ctx, session.ID,
+		&api.EnableSessionCompTrackingParams{XUserID: new(userID), XMembershipID: new("other-membership")}, bearer)
+	requireStatus(t, "EnableSessionCompTracking with mismatched membership", http.StatusForbidden, mismatchedMembership, err)
+
+	params := &api.EnableSessionCompTrackingParams{XUserID: new(userID), XMembershipID: new(env.bungie.destinyMemberID)}
+	for range 2 {
+		raw, err := env.client.EnableSessionCompTrackingWithResponse(env.ctx, session.ID, params, bearer)
+		response := requireStatus(t, "EnableSessionCompTracking", http.StatusOK, raw, err)
+		updated := requirePayload(t, "EnableSessionCompTracking", response.Body, response.JSON200)
+		tracking := updated.CompTracking
+		if updated.ID != session.ID || tracking == nil || !tracking.Enabled || tracking.AutoTriggered == nil ||
+			*tracking.AutoTriggered || tracking.Start == nil || tracking.Start.Points != 5800 {
+			t.Fatalf("expected manual tracking on the same session, got %+v", tracking)
+		}
+	}
+}

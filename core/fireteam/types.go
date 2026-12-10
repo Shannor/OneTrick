@@ -15,6 +15,8 @@ var (
 	ErrDestinyUnavailable = domain.ErrDestinyUnavailable
 	ErrNotInFireteam      = errors.New("target user is not in caller's fireteam")
 	ErrInvalidRequest     = errors.New("invalid request")
+	ErrSessionNotFound    = domain.ErrSessionNotFound
+	ErrSessionNotActive   = errors.New("session is not active")
 	ErrAlreadyActive      = errors.New("session already active")
 	ErrUnauthorized       = errors.New("unauthorized")
 )
@@ -121,6 +123,8 @@ type CreateSessionResult struct {
 }
 
 type SessionStore interface {
+	GetSessionByID(ctx context.Context, sessionID string) (Session, error)
+	EnableCompTrackingIfInactive(ctx context.Context, sessionID string, tracking CompTracking) (Session, bool, error)
 	GetActiveByUserIDs(ctx context.Context, userIDs []string) ([]ActiveSession, error)
 	GetActiveSessionsByUserIDs(ctx context.Context, userIDs []string) ([]Session, error)
 	CreateSessionsIfInactive(ctx context.Context, sessions []Session) ([]CreateSessionResult, error)

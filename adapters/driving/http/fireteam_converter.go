@@ -117,12 +117,12 @@ func ToAPIStartFireteamSessionsResponse(results []fireteam.StartSessionResult) a
 
 func classifyFireteamSessionError(err error) (int, api.OneTrickError) {
 	switch {
-	case errors.Is(err, fireteam.ErrInvalidRequest), errors.Is(err, fireteam.ErrAlreadyActive):
+	case errors.Is(err, fireteam.ErrInvalidRequest), errors.Is(err, fireteam.ErrAlreadyActive), errors.Is(err, fireteam.ErrSessionNotActive):
 		return http.StatusBadRequest, api.OneTrickError{
 			Message: err.Error(),
 			Status:  api.ErrUnknownError,
 		}
-	case errors.Is(err, fireteam.ErrUnauthorized):
+	case errors.Is(err, fireteam.ErrUnauthorized), errors.Is(err, domain.ErrInvalidCredentials):
 		return http.StatusUnauthorized, api.OneTrickError{
 			Message: "unauthorized",
 			Status:  api.ErrUnknownError,
@@ -135,6 +135,11 @@ func classifyFireteamSessionError(err error) (int, api.OneTrickError) {
 	case errors.Is(err, domain.ErrPrivateProfile):
 		return http.StatusForbidden, api.OneTrickError{
 			Message: "Destiny 2 fireteam is private",
+			Status:  api.ErrUnknownError,
+		}
+	case errors.Is(err, fireteam.ErrSessionNotFound):
+		return http.StatusNotFound, api.OneTrickError{
+			Message: "session not found",
 			Status:  api.ErrUnknownError,
 		}
 	case errors.Is(err, fireteam.ErrUserNotFound):
@@ -206,5 +211,23 @@ func ToAPIStartUserSessionError(err error) api.StartUserSessionResponseObject {
 		return api.StartUserSession503JSONResponse(body)
 	default:
 		return api.StartUserSession500JSONResponse(body)
+	}
+}
+
+func ToAPIEnableCompTrackingError(ctx context.Context, err error) api.EnableSessionCompTrackingResponseObject {
+	code, body := classifyFireteamSessionError(err)
+	switch code {
+	case http.StatusBadRequest:
+		return api.EnableSessionCompTracking400JSONResponse(body)
+	case http.StatusUnauthorized:
+		return api.EnableSessionCompTracking401JSONResponse(body)
+	case http.StatusForbidden:
+		return api.EnableSessionCompTracking403JSONResponse(body)
+	case http.StatusNotFound:
+		return api.EnableSessionCompTracking404JSONResponse(body)
+	case http.StatusServiceUnavailable:
+		return api.EnableSessionCompTracking503JSONResponse(body)
+	default:
+		return api.EnableSessionCompTracking500JSONResponse(ToAPIInternalError(ctx, err))
 	}
 }

@@ -16,6 +16,7 @@ import (
 const defaultBungiePartyTimeout = 4 * time.Second
 
 type Service interface {
+	EnableCompTracking(ctx context.Context, actorUserID, sessionID string) (Session, error)
 	GetFireteam(ctx context.Context, userID string) ([]Member, error)
 	StartSession(ctx context.Context, actorUserID string, target StartSessionTarget, trackComp bool) (Session, error)
 	StartSessions(ctx context.Context, actorUserID string, targets []StartSessionTarget, trackComp bool) ([]StartSessionResult, error)
