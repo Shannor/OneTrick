@@ -2731,19 +2731,16 @@ components:
           enum:
             - rolling_kd
             - rolling_win_rate
-            - comp_rank
             - tracked_matches
         target:
           type: number
           format: double
-          description: K/D ratio, win-rate fraction, rank points, or match count according to type.
+          description: K/D ratio, win-rate fraction, or match count according to type.
         matchWindow:
           type: integer
         mapHash:
           type: integer
           format: int64
-        division:
-          type: string
     CharacterBaseline:
       type: object
       required:
@@ -2759,7 +2756,6 @@ components:
         - weaponHistoryScope
         - topWeapons
         - topWeaponTypes
-        - equippedWeapons
         - starterGoals
       properties:
         windowStart:
@@ -2804,15 +2800,6 @@ components:
           description: Weapon history grouped by weapon family and available base firing rate.
           items:
             $ref: '#/components/schemas/BaselineWeaponType'
-        compRank:
-          $ref: '#/components/schemas/CompRankSnapshot'
-        equippedWeapons:
-          type: array
-          description: Equipped weapons at computation time.
-          items:
-            $ref: '#/components/schemas/BaselineItem'
-        subclass:
-          $ref: '#/components/schemas/BaselineItem'
         starterGoals:
           type: array
           items:

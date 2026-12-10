@@ -40,20 +40,13 @@ func (s *memoryStore) Save(_ context.Context, key Key, r Report) (Report, error)
 
 type fakeBaselineGateway struct {
 	*paginator
-	weaponCalls  atomic.Int32
-	profileCalls atomic.Int32
-	weaponErr    error
-	profile      Profile
+	weaponCalls atomic.Int32
+	weaponErr   error
 }
 
 func (g *fakeBaselineGateway) WeaponHistory(context.Context, Character) ([]WeaponHistory, error) {
 	g.weaponCalls.Add(1)
 	return []WeaponHistory{{Item: Item{Hash: 12, Name: "Scout", WeaponType: "Scout Rifle"}, Kills: 12, PrecisionKills: 6}}, g.weaponErr
-}
-
-func (g *fakeBaselineGateway) BaselineProfile(context.Context, Character) (Profile, error) {
-	g.profileCalls.Add(1)
-	return g.profile, nil
 }
 
 type paginator struct {
@@ -79,7 +72,7 @@ func TestServiceCachesBaselineAndHonorsExplicitRefresh(t *testing.T) {
 	first := Match{ID: "one", PlayedAt: now.Add(-time.Hour), Outcome: Win, Kills: 10, Deaths: 5, Assists: 2}
 	store := &memoryStore{reports: make(map[Key]Report)}
 	gateway := &fakeBaselineGateway{paginator: &paginator{pages: []HistoryPage{{Matches: []Match{first}, Count: 1, Oldest: first.PlayedAt}}}}
-	svc := NewService(store, gateway, gateway, gateway)
+	svc := NewService(store, gateway, gateway)
 	svc.now = func() time.Time { return now }
 
 	firstReport, err := svc.Get(t.Context(), testOwner, "owner", "123", false)
@@ -99,7 +92,7 @@ func TestServiceCachesBaselineAndHonorsExplicitRefresh(t *testing.T) {
 	now = now.Add(refreshCooldown)
 	cached, err := svc.Get(t.Context(), testOwner, "owner", "123", false)
 	if err != nil || !reflect.DeepEqual(cached, firstReport) || gateway.calls.Load() != 1 ||
-		gateway.weaponCalls.Load() != 1 || gateway.profileCalls.Load() != 1 || store.writes.Load() != 1 {
+		gateway.weaponCalls.Load() != 1 || store.writes.Load() != 1 {
 		t.Fatalf("repeat access should avoid upstream reads and writes, got %+v, %v", cached, err)
 	}
 	updated, err := svc.Get(t.Context(), testOwner, "owner", "123", true)
@@ -110,7 +103,7 @@ func TestServiceCachesBaselineAndHonorsExplicitRefresh(t *testing.T) {
 
 func TestServiceValidatesOwnerAndCharacterBeforeReading(t *testing.T) {
 	store := &memoryStore{}
-	svc := NewService(store, nil, nil, nil)
+	svc := NewService(store, nil, nil)
 	for _, tc := range []struct {
 		userID      string
 		characterID string
@@ -137,7 +130,7 @@ func TestServiceFailedRefreshLeavesCachedBaseline(t *testing.T) {
 	store := &memoryStore{reports: map[Key]Report{key: cached}}
 	upstream := errors.New("history unavailable")
 	gateway := &fakeBaselineGateway{paginator: &paginator{pages: []HistoryPage{{}}}, weaponErr: upstream}
-	svc := NewService(store, gateway, gateway, gateway)
+	svc := NewService(store, gateway, gateway)
 
 	if _, err := svc.Get(t.Context(), testOwner, "owner", "123", true); !errors.Is(err, upstream) {
 		t.Fatalf("failed refresh returned %v, want %v", err, upstream)
@@ -151,7 +144,7 @@ func TestServiceFailedRefreshLeavesCachedBaseline(t *testing.T) {
 func TestServiceCoalescesConcurrentColdReads(t *testing.T) {
 	store := &memoryStore{reports: make(map[Key]Report)}
 	gateway := &fakeBaselineGateway{paginator: &paginator{pages: []HistoryPage{{}}}}
-	svc := NewService(store, gateway, gateway, gateway)
+	svc := NewService(store, gateway, gateway)
 	start := make(chan struct{})
 	var requests sync.WaitGroup
 	for range 20 {
@@ -164,7 +157,7 @@ func TestServiceCoalescesConcurrentColdReads(t *testing.T) {
 	}
 	close(start)
 	requests.Wait()
-	if gateway.calls.Load() != 1 || gateway.weaponCalls.Load() != 1 || gateway.profileCalls.Load() != 1 || store.writes.Load() != 1 {
+	if gateway.calls.Load() != 1 || gateway.weaponCalls.Load() != 1 || store.writes.Load() != 1 {
 		t.Fatal("concurrent reads performed redundant data fetches or writes")
 	}
 }
@@ -188,7 +181,7 @@ func TestHistoryPagesBoundedByCountAndDate(t *testing.T) {
 				{Count: tc.count, Oldest: tc.oldest, Matches: make([]Match, tc.count)},
 				{Count: pageSize, Oldest: cutoff, Matches: make([]Match, pageSize+1)},
 			}}
-			svc := NewService(nil, history, nil, nil)
+			svc := NewService(nil, history, nil)
 			matches, err := svc.readMatches(t.Context(), Character{}, cutoff)
 			if err != nil || history.calls.Load() != tc.wantCalls || len(matches) > 2*pageSize {
 				t.Fatalf("history calls=%d matches=%d err=%v", history.calls.Load(), len(matches), err)
@@ -218,7 +211,7 @@ func TestSummarizeMatchAndWeaponWindow(t *testing.T) {
 		{Item: Item{Hash: 12, WeaponType: "Sidearm"}, Kills: 10, PrecisionKills: 0},
 		{Item: Item{Hash: 30, WeaponType: "Scout Rifle"}, Kills: 20, PrecisionKills: 15},
 	}
-	report := summarize(matches, weapons, Profile{HasCompRank: true, NextRankPoints: 200}, start, now)
+	report := summarize(matches, weapons, start, now)
 	if report.Overall.MatchesPlayed != 7 || report.Overall.WinRate != 0.5 || report.Overall.KD != 1 ||
 		report.ThreeVsThree.Wins != 3 || report.SixVsSix.Losses != 3 || report.OtherMatches != 1 {
 		t.Fatalf("unexpected match stats: %+v", report)
@@ -232,7 +225,7 @@ func TestSummarizeMatchAndWeaponWindow(t *testing.T) {
 		report.TopWeaponTypes[1].Name != "Sidearm" || report.TopWeaponTypes[1].PrecisionRate != 0.25 {
 		t.Fatalf("unexpected weapon ranks: %+v %+v", report.TopWeapons, report.TopWeaponTypes)
 	}
-	if len(report.StarterGoals) != 4 || !slices.ContainsFunc(report.StarterGoals, func(g Goal) bool {
+	if len(report.StarterGoals) != 3 || !slices.ContainsFunc(report.StarterGoals, func(g Goal) bool {
 		return g.Type == GoalRollingWinRate && g.MapHash == 20
 	}) {
 		t.Fatalf("unexpected starter goals: %+v", report.StarterGoals)

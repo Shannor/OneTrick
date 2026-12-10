@@ -3,15 +3,13 @@ required: [type, target]
 properties:
   type:
     type: string
-    enum: [rolling_kd, rolling_win_rate, comp_rank, tracked_matches]
+    enum: [rolling_kd, rolling_win_rate, tracked_matches]
   target:
     type: number
     format: double
-    description: K/D ratio, win-rate fraction, rank points, or match count according to type.
+    description: K/D ratio, win-rate fraction, or match count according to type.
   matchWindow:
     type: integer
   mapHash:
     type: integer
     format: int64
-  division:
-    type: string

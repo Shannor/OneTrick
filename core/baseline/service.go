@@ -43,10 +43,6 @@ type WeaponHistoryReader interface {
 	WeaponHistory(ctx context.Context, target Character) ([]WeaponHistory, error)
 }
 
-type ProfileReader interface {
-	BaselineProfile(ctx context.Context, target Character) (Profile, error)
-}
-
 type Key struct {
 	UserID       string
 	MembershipID string
@@ -63,13 +59,12 @@ type Service struct {
 	store     Store
 	history   HistoryReader
 	weapons   WeaponHistoryReader
-	profiles  ProfileReader
 	now       func() time.Time
 	refreshes singleflight.Group
 }
 
-func NewService(store Store, history HistoryReader, weapons WeaponHistoryReader, profiles ProfileReader) *Service {
-	return &Service{store: store, history: history, weapons: weapons, profiles: profiles, now: time.Now}
+func NewService(store Store, history HistoryReader, weapons WeaponHistoryReader) *Service {
+	return &Service{store: store, history: history, weapons: weapons, now: time.Now}
 }
 
 func (s *Service) Get(ctx context.Context, owner domain.User, userID, characterID string, refresh bool) (Report, error) {
@@ -131,7 +126,6 @@ func (s *Service) compute(ctx context.Context, key Key, target Character, now ti
 	group, fetchCtx := errgroup.WithContext(ctx)
 	var matches []Match
 	var weapons []WeaponHistory
-	var profile Profile
 	group.Go(func() error {
 		var err error
 		matches, err = s.readMatches(fetchCtx, target, start)
@@ -145,19 +139,11 @@ func (s *Service) compute(ctx context.Context, key Key, target Character, now ti
 		}
 		return nil
 	})
-	group.Go(func() error {
-		var err error
-		profile, err = s.profiles.BaselineProfile(fetchCtx, target)
-		if err != nil {
-			return fmt.Errorf("read baseline profile: %w", err)
-		}
-		return nil
-	})
 	if err := group.Wait(); err != nil {
 		return Report{}, err
 	}
 
-	report := summarize(matches, weapons, profile, start, now)
+	report := summarize(matches, weapons, start, now)
 	saved, err := s.store.Save(ctx, key, report)
 	if err != nil {
 		return Report{}, fmt.Errorf("save baseline: %w", err)

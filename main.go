@@ -171,7 +171,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		userStore,
 	)
 	baselineGateway := bungiedriven.NewBaselineGateway(bungieClient, manifestCache)
-	baselineService := baseline.NewService(firestoredriven.NewBaselineStore(appDB), baselineGateway, baselineGateway, baselineGateway)
+	baselineService := baseline.NewService(firestoredriven.NewBaselineStore(appDB), baselineGateway, baselineGateway)
 	authWorkflow := auth.NewLoginWorkflow(oauthGateway, characterGateway, userService)
 	server := NewServer(
 		authWorkflow,

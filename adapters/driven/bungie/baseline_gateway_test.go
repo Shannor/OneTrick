@@ -2,13 +2,10 @@ package bungie
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"oneTrick/core/baseline"
 	"oneTrick/core/domain"
-	"slices"
-	"strings"
 	"testing"
 )
 
@@ -28,14 +25,7 @@ func (baselineManifestStub) GetItemsByIDs(context.Context, []int64) (map[int64]d
 	}, nil
 }
 
-func (baselineManifestStub) GetProgression(context.Context, int64) (domain.ProgressionManifest, bool, error) {
-	return domain.ProgressionManifest{Steps: []domain.ProgressionStep{
-		{StepName: "Gold III", ProgressTotal: 4000},
-		{StepName: "Gold II", ProgressTotal: 500},
-	}}, true, nil
-}
-
-func TestBaselineGatewayReadsInlineHistoryWeaponsAndProfile(t *testing.T) {
+func TestBaselineGatewayReadsInlineHistoryAndWeapons(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if token := r.Header.Get("Authorization"); token != "Bearer test-token" {
 			t.Errorf("Bungie authorization header=%q", token)
@@ -57,18 +47,6 @@ func TestBaselineGatewayReadsInlineHistoryWeaponsAndProfile(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ErrorCode":1,"Response":{"weapons":[
 				{"referenceId":300,"values":{"uniqueWeaponKills":{"basic":{"value":120}},"uniqueWeaponPrecisionKills":{"basic":{"value":75}}}}
 			]}}`))
-		case "/Destiny2/3/Profile/1/":
-			for _, component := range []string{"200", "202", "205", "1100"} {
-				if !slices.Contains(strings.Split(r.URL.Query().Get("components"), ","), component) &&
-					!slices.Contains(r.URL.Query()["components"], component) {
-					t.Errorf("profile did not request component %s: %v", component, r.URL.Query())
-				}
-			}
-			_, _ = w.Write([]byte(`{"ErrorCode":1,"Response":{
-				"characters":{"data":{"2":{"characterId":"2"}}},
-				"characterEquipment":{"data":{"2":{"items":[{"itemHash":300,"bucketHash":1498876634},{"itemHash":400,"bucketHash":3284755031}]}}},
-				"characterProgressions":{"data":{"2":{"progressions":{"3696598664":{"currentProgress":3500,"stepIndex":0}}}}}
-			}}`))
 		default:
 			t.Errorf("unexpected Bungie request %s", r.URL)
 			w.WriteHeader(http.StatusNotFound)
@@ -100,15 +78,5 @@ func TestBaselineGatewayReadsInlineHistoryWeaponsAndProfile(t *testing.T) {
 	if err != nil || len(weapons) != 1 || weapons[0].Kills != 120 || weapons[0].PrecisionKills != 75 ||
 		weapons[0].Item.WeaponType != "Hand Cannon" || weapons[0].Item.TierType != 5 || weapons[0].Item.IconURL != "https://www.bungie.net/rose.png" {
 		t.Fatalf("unexpected weapon history: %+v, %v", weapons, err)
-	}
-	profile, err := gateway.BaselineProfile(ctx, target)
-	if err != nil || !profile.HasCompRank || profile.CompRank.Points != 3500 || profile.NextRankPoints != 4000 ||
-		profile.NextRankDivision != "Gold II" || len(profile.EquippedWeapons) != 1 || profile.Subclass.Name != "Nightstalker" {
-		t.Fatalf("unexpected profile: %+v, %v", profile, err)
-	}
-
-	target.ID = 3
-	if _, err := gateway.BaselineProfile(ctx, target); !errors.Is(err, baseline.ErrNotFound) {
-		t.Fatalf("nonexistent character returned %v", err)
 	}
 }

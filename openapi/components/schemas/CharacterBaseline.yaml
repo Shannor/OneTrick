@@ -12,7 +12,6 @@ required:
   - weaponHistoryScope
   - topWeapons
   - topWeaponTypes
-  - equippedWeapons
   - starterGoals
 properties:
   windowStart:
@@ -56,15 +55,6 @@ properties:
     description: Weapon history grouped by weapon family and available base firing rate.
     items:
       $ref: ./BaselineWeaponType.yaml
-  compRank:
-    $ref: ./CompRankSnapshot.yaml
-  equippedWeapons:
-    type: array
-    description: Equipped weapons at computation time.
-    items:
-      $ref: ./BaselineItem.yaml
-  subclass:
-    $ref: ./BaselineItem.yaml
   starterGoals:
     type: array
     items:

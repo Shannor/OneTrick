@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"oneTrick/core/baseline"
-	"oneTrick/ptr"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -77,12 +76,8 @@ type baselineDoc struct {
 	ProblemMaps        []baselineMapDoc        `firestore:"problemMaps"`
 	TopWeapons         []baselineWeaponDoc     `firestore:"topWeapons"`
 	TopWeaponTypes     []baselineWeaponTypeDoc `firestore:"topWeaponTypes"`
-	CompRank           *compRankSnapshotDoc    `firestore:"compRank,omitempty"`
-	NextRankPoints     int                     `firestore:"nextRankPoints"`
-	NextRankDivision   string                  `firestore:"nextRankDivision"`
-	EquippedWeapons    []baselineItemDoc       `firestore:"equippedWeapons"`
-	Subclass           baselineItemDoc         `firestore:"subclass"`
-	StarterGoals       []baselineGoalDoc       `firestore:"starterGoals"`
+
+	StarterGoals []baselineGoalDoc `firestore:"starterGoals"`
 }
 
 type baselineStatsDoc struct {
@@ -135,7 +130,6 @@ type baselineGoalDoc struct {
 	Target      float64 `firestore:"target"`
 	MatchWindow int     `firestore:"matchWindow"`
 	MapHash     int64   `firestore:"mapHash"`
-	Division    string  `firestore:"division"`
 }
 
 func toBaselineDoc(r baseline.Report) baselineDoc {
@@ -146,13 +140,7 @@ func toBaselineDoc(r baseline.Report) baselineDoc {
 		StrongestMaps: toBaselineMapDocs(r.StrongestMaps), ProblemMaps: toBaselineMapDocs(r.ProblemMaps),
 		TopWeapons:     make([]baselineWeaponDoc, 0, len(r.TopWeapons)),
 		TopWeaponTypes: make([]baselineWeaponTypeDoc, 0, len(r.TopWeaponTypes)),
-		NextRankPoints: r.Profile.NextRankPoints, NextRankDivision: r.Profile.NextRankDivision,
-		EquippedWeapons: make([]baselineItemDoc, 0, len(r.Profile.EquippedWeapons)),
-		Subclass:        baselineItemDoc(r.Profile.Subclass),
-		StarterGoals:    make([]baselineGoalDoc, 0, len(r.StarterGoals)),
-	}
-	if r.Profile.HasCompRank {
-		doc.CompRank = toCompRankSnapshotDoc(&r.Profile.CompRank)
+		StarterGoals:   make([]baselineGoalDoc, 0, len(r.StarterGoals)),
 	}
 	for _, w := range r.TopWeapons {
 		doc.TopWeapons = append(doc.TopWeapons, baselineWeaponDoc{
@@ -162,9 +150,6 @@ func toBaselineDoc(r baseline.Report) baselineDoc {
 	}
 	for _, w := range r.TopWeaponTypes {
 		doc.TopWeaponTypes = append(doc.TopWeaponTypes, baselineWeaponTypeDoc(w))
-	}
-	for _, w := range r.Profile.EquippedWeapons {
-		doc.EquippedWeapons = append(doc.EquippedWeapons, baselineItemDoc(w))
 	}
 	for _, g := range r.StarterGoals {
 		doc.StarterGoals = append(doc.StarterGoals, baselineGoalDoc(g))
@@ -181,11 +166,6 @@ func (d baselineDoc) toReport() baseline.Report {
 		TopWeapons:     make([]baseline.WeaponStats, 0, len(d.TopWeapons)),
 		TopWeaponTypes: make([]baseline.WeaponTypeStats, 0, len(d.TopWeaponTypes)),
 		StarterGoals:   make([]baseline.Goal, 0, len(d.StarterGoals)),
-		Profile: baseline.Profile{
-			CompRank: ptr.Deref(fromCompRankSnapshotDoc(d.CompRank)), HasCompRank: d.CompRank != nil,
-			NextRankPoints: d.NextRankPoints, NextRankDivision: d.NextRankDivision,
-			EquippedWeapons: make([]baseline.Item, 0, len(d.EquippedWeapons)), Subclass: baseline.Item(d.Subclass),
-		},
 	}
 	for _, w := range d.TopWeapons {
 		report.TopWeapons = append(report.TopWeapons, baseline.WeaponStats{
@@ -196,11 +176,11 @@ func (d baselineDoc) toReport() baseline.Report {
 	for _, w := range d.TopWeaponTypes {
 		report.TopWeaponTypes = append(report.TopWeaponTypes, baseline.WeaponTypeStats(w))
 	}
-	for _, w := range d.EquippedWeapons {
-		report.Profile.EquippedWeapons = append(report.Profile.EquippedWeapons, baseline.Item(w))
-	}
 	for _, g := range d.StarterGoals {
-		report.StarterGoals = append(report.StarterGoals, baseline.Goal(g))
+		switch g.Type {
+		case baseline.GoalRollingKD, baseline.GoalRollingWinRate, baseline.GoalTrackedMatches:
+			report.StarterGoals = append(report.StarterGoals, baseline.Goal(g))
+		}
 	}
 	return report
 }

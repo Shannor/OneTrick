@@ -6,7 +6,6 @@ import (
 	"oneTrick/api"
 	"oneTrick/core/baseline"
 	"oneTrick/core/domain"
-	"oneTrick/ptr"
 )
 
 func ToAPIBaseline(report baseline.Report) api.CharacterBaseline {
@@ -18,17 +17,7 @@ func ToAPIBaseline(report baseline.Report) api.CharacterBaseline {
 		WeaponHistoryScope: api.BungieUniqueWeaponHistory,
 		TopWeapons:         make([]api.BaselineWeapon, 0, len(report.TopWeapons)),
 		TopWeaponTypes:     make([]api.BaselineWeaponType, 0, len(report.TopWeaponTypes)),
-		EquippedWeapons:    make([]api.BaselineItem, 0, len(report.Profile.EquippedWeapons)),
 		StarterGoals:       make([]api.BaselineStarterGoal, 0, len(report.StarterGoals)),
-	}
-	if report.Profile.HasCompRank {
-		out.CompRank = toAPICompRankSnapshot(&report.Profile.CompRank)
-	}
-	if report.Profile.Subclass.Hash != 0 {
-		out.Subclass = new(toAPIBaselineItem(report.Profile.Subclass))
-	}
-	for _, item := range report.Profile.EquippedWeapons {
-		out.EquippedWeapons = append(out.EquippedWeapons, toAPIBaselineItem(item))
 	}
 	for _, w := range report.TopWeapons {
 		out.TopWeapons = append(out.TopWeapons, api.BaselineWeapon{
@@ -46,7 +35,6 @@ func ToAPIBaseline(report baseline.Report) api.CharacterBaseline {
 	for _, goal := range report.StarterGoals {
 		candidate := api.BaselineStarterGoal{
 			Type: api.BaselineStarterGoalType(goal.Type), Target: goal.Target,
-			Division: ptr.NonEmpty(goal.Division),
 		}
 		if goal.MapHash != 0 {
 			candidate.MapHash = new(goal.MapHash)

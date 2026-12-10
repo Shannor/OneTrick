@@ -23,7 +23,6 @@ const (
 
 	GoalRollingKD      = "rolling_kd"
 	GoalRollingWinRate = "rolling_win_rate"
-	GoalCompRank       = "comp_rank"
 	GoalTrackedMatches = "tracked_matches"
 )
 
@@ -69,15 +68,6 @@ type WeaponHistory struct {
 	PrecisionKills int
 }
 
-type Profile struct {
-	CompRank         domain.CompRankSnapshot
-	HasCompRank      bool
-	NextRankPoints   int
-	NextRankDivision string
-	EquippedWeapons  []Item
-	Subclass         Item
-}
-
 type Report struct {
 	WindowStart        time.Time
 	ComputedAt         time.Time
@@ -90,7 +80,6 @@ type Report struct {
 	ProblemMaps        []MapStats
 	TopWeapons         []WeaponStats
 	TopWeaponTypes     []WeaponTypeStats
-	Profile            Profile
 	StarterGoals       []Goal
 }
 
@@ -135,11 +124,10 @@ type Goal struct {
 	Target      float64
 	MatchWindow int
 	MapHash     int64
-	Division    string
 }
 
-func summarize(matches []Match, weapons []WeaponHistory, profile Profile, start, now time.Time) Report {
-	report := Report{WindowStart: start, ComputedAt: now, RefreshAvailableAt: now.Add(refreshCooldown), Profile: profile}
+func summarize(matches []Match, weapons []WeaponHistory, start, now time.Time) Report {
+	report := Report{WindowStart: start, ComputedAt: now, RefreshAvailableAt: now.Add(refreshCooldown)}
 	seen := set.New[string]()
 	byMap := make(map[int64]MapStats)
 	for _, match := range matches {
@@ -267,7 +255,7 @@ func rankWeapons(history []WeaponHistory) ([]WeaponStats, []WeaponTypeStats) {
 }
 
 func (r Report) suggestGoals() []Goal {
-	goals := make([]Goal, 0, 4)
+	goals := make([]Goal, 0, 3)
 	if r.Overall.MatchesPlayed == 0 {
 		goals = append(goals, Goal{Type: GoalTrackedMatches, Target: goalMatchWindow})
 	} else {
@@ -281,9 +269,6 @@ func (r Report) suggestGoals() []Goal {
 		goals = append(goals, Goal{Type: GoalRollingWinRate, Target: target, MatchWindow: goalMatchWindow})
 	} else {
 		goals = append(goals, Goal{Type: GoalTrackedMatches, Target: goalMatchWindow})
-	}
-	if r.Profile.HasCompRank && r.Profile.NextRankPoints > r.Profile.CompRank.Points {
-		goals = append(goals, Goal{Type: GoalCompRank, Target: float64(r.Profile.NextRankPoints), Division: r.Profile.NextRankDivision})
 	}
 	if len(r.ProblemMaps) > 0 {
 		goals = append(goals, Goal{Type: GoalRollingWinRate, Target: 0.5, MatchWindow: goalMatchWindow, MapHash: r.ProblemMaps[0].Hash})

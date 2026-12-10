@@ -8,19 +8,15 @@ import (
 	"oneTrick/core/baseline"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
-	"oneTrick/core/inventory"
 	"oneTrick/ptr"
 	"oneTrick/utils"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	clog "github.com/Shannor/canonical-logger"
 )
 
 type BaselineManifestReader interface {
-	ProgressionManifestReader
 	GetActivitiesByIDs(ctx context.Context, ids []int64) (map[int64]domain.ActivityManifest, error)
 	GetItemsByIDs(ctx context.Context, ids []int64) (map[int64]domain.ItemManifest, error)
 }
@@ -186,57 +182,6 @@ func (g *BaselineGateway) WeaponHistory(ctx context.Context, target baseline.Cha
 	}
 	clog.WithGroupField(ctx, logGroup, "weaponCount", len(weapons))
 	return weapons, nil
-}
-
-func (g *BaselineGateway) BaselineProfile(ctx context.Context, target baseline.Character) (baseline.Profile, error) {
-	profile, err := fetchProfile(ctx, g.client, target.MembershipID, target.MembershipType, []int32{
-		componentCharacters, componentCharacterProgressions, componentCharacterEquipment, componentMetrics,
-	}, "bungieBaseline.profile")
-	if err != nil {
-		return baseline.Profile{}, baselineLookupError(err)
-	}
-	characterID := strconv.FormatInt(target.ID, 10)
-	if profile.Characters == nil || profile.Characters.Data == nil {
-		return baseline.Profile{}, domain.ErrPrivateProfile
-	}
-	if _, found := (*profile.Characters.Data)[characterID]; !found {
-		return baseline.Profile{}, baseline.ErrNotFound
-	}
-
-	result := baseline.Profile{}
-	progression := readCompProgression(ctx, g.manifest)
-	result.CompRank, result.HasCompRank = extractCompetitiveRank(ctx, profile, characterID, progression, time.Now().UTC())
-	if result.HasCompRank && progression != nil {
-		result.NextRankPoints, result.NextRankDivision = progression.NextDivision(result.CompRank.Points, result.CompRank.DivisionName)
-	}
-	if profile.CharacterEquipment == nil || profile.CharacterEquipment.Data == nil {
-		return result, nil
-	}
-	equipped := (*profile.CharacterEquipment.Data)[characterID]
-	items := ptr.Deref(equipped.Items)
-	hashes := make([]int64, 0, 4)
-	for _, item := range items {
-		if bucket := ptr.Deref(item.BucketHash); inventory.IsWeaponBucket(bucket) || bucket == inventory.SubClass {
-			hashes = append(hashes, int64(ptr.Deref(item.ItemHash)))
-		}
-	}
-	defs, err := g.manifest.GetItemsByIDs(ctx, utils.UniqueNonZero(hashes))
-	if err != nil {
-		return baseline.Profile{}, fmt.Errorf("look up equipped items: %w", err)
-	}
-	for _, item := range items {
-		hash, bucket := int64(ptr.Deref(item.ItemHash)), ptr.Deref(item.BucketHash)
-		if hash == 0 {
-			continue
-		}
-		switch {
-		case inventory.IsWeaponBucket(bucket):
-			result.EquippedWeapons = append(result.EquippedWeapons, toBaselineItem(hash, defs[hash]))
-		case bucket == inventory.SubClass:
-			result.Subclass = toBaselineItem(hash, defs[hash])
-		}
-	}
-	return result, nil
 }
 
 func toBaselineItem(hash int64, def domain.ItemManifest) baseline.Item {

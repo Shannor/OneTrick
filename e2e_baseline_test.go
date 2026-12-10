@@ -49,8 +49,7 @@ func TestE2ECharacterBaseline(t *testing.T) {
 	if r.Overall.MatchesPlayed != 2 || r.Overall.KD != 2 || r.Overall.WinRate != 0.5 ||
 		r.ThreeVsThree.MatchesPlayed != 1 || r.SixVsSix.MatchesPlayed != 1 ||
 		len(r.TopWeapons) != 1 || r.TopWeapons[0].PrecisionRate != 0.5 ||
-		r.CompRank == nil || r.CompRank.Points != 5800 || len(r.EquippedWeapons) != 3 ||
-		r.Subclass == nil || len(r.StarterGoals) < 2 {
+		len(r.StarterGoals) < 2 {
 		t.Fatalf("unexpected baseline: %+v", r)
 	}
 	if w := r.TopWeapons[0].Item; w.Name != "Rose" || w.RoundsPerMinute == nil || *w.RoundsPerMinute != 140 {
@@ -65,9 +64,6 @@ func TestE2ECharacterBaseline(t *testing.T) {
 	cached := requirePayload(t, "baseline during cooldown", response.Body, response.JSON200)
 	// Firestore persists timestamps at microsecond precision.
 	r.ComputedAt, r.WindowStart, r.RefreshAvailableAt = r.ComputedAt.Truncate(time.Microsecond), r.WindowStart.Truncate(time.Microsecond), r.RefreshAvailableAt.Truncate(time.Microsecond)
-	if r.CompRank.RecordedAt != nil {
-		r.CompRank.RecordedAt = new(r.CompRank.RecordedAt.Truncate(time.Microsecond))
-	}
 	if !reflect.DeepEqual(cached, r) {
 		t.Fatalf("cached report differs from computed report: computed=%+v cached=%+v", r, cached)
 	}
@@ -78,7 +74,9 @@ func TestE2ECharacterBaseline(t *testing.T) {
 		switch {
 		case strings.Contains(path, "/PostGameCarnageReport/"):
 			t.Errorf("unexpected PGCR calls: %d", calls)
-		case strings.HasSuffix(path, "/Stats/Activities/"), strings.HasSuffix(path, "/Stats/UniqueWeapons/"), strings.Contains(path, "/Profile/"):
+		case strings.Contains(path, "/Profile/"):
+			t.Errorf("unexpected profile calls: %d", calls)
+		case strings.HasSuffix(path, "/Stats/Activities/"), strings.HasSuffix(path, "/Stats/UniqueWeapons/"):
 			if calls != 1 {
 				t.Errorf("expected one request for %s, got %d", path, calls)
 			}
