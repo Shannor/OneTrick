@@ -53,6 +53,7 @@ properties:
       $ref: ./BaselineWeapon.yaml
   topWeaponTypes:
     type: array
+    description: Weapon history grouped by weapon family and available base firing rate.
     items:
       $ref: ./BaselineWeaponType.yaml
   compRank:

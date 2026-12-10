@@ -238,3 +238,16 @@ func TestSummarizeMatchAndWeaponWindow(t *testing.T) {
 		t.Fatalf("unexpected starter goals: %+v", report.StarterGoals)
 	}
 }
+
+func TestRankWeaponsSeparatesFiringRatesWithinAWeaponFamily(t *testing.T) {
+	const handCannon = "Hand Cannon"
+	_, archetypes := rankWeapons([]WeaponHistory{
+		{Item: Item{Hash: 1, WeaponType: handCannon, RoundsPerMinute: 140}, Kills: 50, PrecisionKills: 25},
+		{Item: Item{Hash: 2, WeaponType: handCannon, RoundsPerMinute: 120}, Kills: 25, PrecisionKills: 10},
+		{Item: Item{Hash: 3, WeaponType: handCannon, RoundsPerMinute: 140}, Kills: 25, PrecisionKills: 15},
+	})
+	if len(archetypes) != 2 || archetypes[0].RoundsPerMinute != 140 || archetypes[0].Kills != 75 ||
+		archetypes[0].PrecisionKills != 40 || archetypes[1].RoundsPerMinute != 120 || archetypes[1].KillShare != 0.25 {
+		t.Fatalf("unexpected archetype breakdown: %+v", archetypes)
+	}
+}

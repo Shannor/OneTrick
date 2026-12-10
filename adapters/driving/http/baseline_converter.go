@@ -39,7 +39,8 @@ func ToAPIBaseline(report baseline.Report) api.CharacterBaseline {
 	for _, w := range report.TopWeaponTypes {
 		out.TopWeaponTypes = append(out.TopWeaponTypes, api.BaselineWeaponType{
 			Name: w.Name, Kills: w.Kills, KillShare: w.KillShare,
-			PrecisionKills: w.PrecisionKills, PrecisionRate: w.PrecisionRate,
+			RoundsPerMinute: positiveRPM(w.RoundsPerMinute),
+			PrecisionKills:  w.PrecisionKills, PrecisionRate: w.PrecisionRate,
 		})
 	}
 	for _, goal := range report.StarterGoals {
@@ -75,7 +76,17 @@ func toAPIBaselineMaps(maps []baseline.MapStats) []api.BaselineMap {
 }
 
 func toAPIBaselineItem(i baseline.Item) api.BaselineItem {
-	return api.BaselineItem{Hash: i.Hash, Name: i.Name, IconURL: i.IconURL, WeaponType: i.WeaponType, TierType: i.TierType}
+	return api.BaselineItem{
+		Hash: i.Hash, Name: i.Name, IconURL: i.IconURL, WeaponType: i.WeaponType, TierType: i.TierType,
+		RoundsPerMinute: positiveRPM(i.RoundsPerMinute),
+	}
+}
+
+func positiveRPM(rpm int) *int {
+	if rpm <= 0 {
+		return nil
+	}
+	return new(rpm)
 }
 
 func ToAPIBaselineError(ctx context.Context, err error) api.GetCharacterBaselineResponseObject {

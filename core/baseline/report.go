@@ -55,11 +55,12 @@ type HistoryPage struct {
 }
 
 type Item struct {
-	Hash       int64
-	Name       string
-	IconURL    string
-	WeaponType string
-	TierType   int
+	Hash            int64
+	Name            string
+	IconURL         string
+	WeaponType      string
+	TierType        int
+	RoundsPerMinute int
 }
 
 type WeaponHistory struct {
@@ -121,11 +122,12 @@ type WeaponStats struct {
 }
 
 type WeaponTypeStats struct {
-	Name           string
-	Kills          int
-	KillShare      float64
-	PrecisionKills int
-	PrecisionRate  float64
+	RoundsPerMinute int
+	Name            string
+	Kills           int
+	KillShare       float64
+	PrecisionKills  int
+	PrecisionRate   float64
 }
 
 type Goal struct {
@@ -225,7 +227,11 @@ func rankMaps(byMap map[int64]MapStats) ([]MapStats, []MapStats) {
 func rankWeapons(history []WeaponHistory) ([]WeaponStats, []WeaponTypeStats) {
 	totalKills := 0
 	items := make([]WeaponStats, 0, len(history))
-	types := make(map[string]WeaponTypeStats)
+	type archetype struct {
+		name string
+		rpm  int
+	}
+	types := make(map[archetype]WeaponTypeStats)
 	for _, w := range history {
 		if w.Kills <= 0 {
 			continue
@@ -233,11 +239,13 @@ func rankWeapons(history []WeaponHistory) ([]WeaponStats, []WeaponTypeStats) {
 		totalKills += w.Kills
 		items = append(items, WeaponStats{Item: w.Item, Kills: w.Kills, PrecisionKills: w.PrecisionKills, PrecisionRate: rate(w.PrecisionKills, w.Kills)})
 		if w.Item.WeaponType != "" {
-			family := types[w.Item.WeaponType]
-			family.Name = w.Item.WeaponType
+			key := archetype{name: w.Item.WeaponType, rpm: w.Item.RoundsPerMinute}
+			family := types[key]
+			family.Name = key.name
+			family.RoundsPerMinute = key.rpm
 			family.Kills += w.Kills
 			family.PrecisionKills += w.PrecisionKills
-			types[family.Name] = family
+			types[key] = family
 		}
 	}
 	slices.SortFunc(items, func(a, b WeaponStats) int {
@@ -248,7 +256,7 @@ func rankWeapons(history []WeaponHistory) ([]WeaponStats, []WeaponTypeStats) {
 		items[i].KillShare = rate(items[i].Kills, totalKills)
 	}
 	families := slices.SortedFunc(maps.Values(types), func(a, b WeaponTypeStats) int {
-		return cmp.Or(cmp.Compare(b.Kills, a.Kills), cmp.Compare(a.Name, b.Name))
+		return cmp.Or(cmp.Compare(b.Kills, a.Kills), cmp.Compare(a.Name, b.Name), cmp.Compare(a.RoundsPerMinute, b.RoundsPerMinute))
 	})
 	families = slices.Clone(families[:min(len(families), maxRankedWeapons)])
 	for i := range families {

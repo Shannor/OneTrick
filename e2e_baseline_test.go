@@ -5,6 +5,7 @@ import (
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,13 @@ func TestE2ECharacterBaseline(t *testing.T) {
 		DisplayName: fb.displayName, UniqueName: fb.uniqueName,
 		Characters: []domain.Character{{ID: fb.characterID, Class: "Hunter"}},
 	})
+	rose := map[string]any{
+		"displayProperties": map[string]any{"name": "Rose"}, "itemTypeDisplayName": "Hand Cannon",
+		"stats": map[string]any{"stats": map[string]any{"4284893193": map[string]any{"value": 140}}},
+	}
+	if err := e.setDocument("d2ItemDefinitions", strconv.Itoa(e2eRoseItemHash), rose); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
 	e.bungie.setActivities([]fakeBungieActivity{
 		{ActivityID: "101", ReferenceHash: e2eJavelin4RefHash, Mode: 10, Period: now.Add(-time.Hour), Kills: 10, Deaths: 5, Standing: 0},
@@ -44,6 +52,9 @@ func TestE2ECharacterBaseline(t *testing.T) {
 		r.CompRank == nil || r.CompRank.Points != 5800 || len(r.EquippedWeapons) != 3 ||
 		r.Subclass == nil || len(r.StarterGoals) < 2 {
 		t.Fatalf("unexpected baseline: %+v", r)
+	}
+	if w := r.TopWeapons[0].Item; w.Name != "Rose" || w.RoundsPerMinute == nil || *w.RoundsPerMinute != 140 {
+		t.Fatalf("weapon was not hydrated with manifest name and firing rate: %+v", w)
 	}
 	if response.HTTPResponse.Header.Get("Cache-Control") != "private, no-store" {
 		t.Fatal("owner-only baseline was returned without private cache controls")

@@ -242,7 +242,7 @@ func (g *BaselineGateway) BaselineProfile(ctx context.Context, target baseline.C
 func toBaselineItem(hash int64, def domain.ItemManifest) baseline.Item {
 	return baseline.Item{
 		Hash: hash, Name: def.Name, IconURL: formatBungieURL(def.IconURL),
-		WeaponType: def.ItemTypeDisplayName, TierType: int(def.TierType),
+		WeaponType: def.ItemTypeDisplayName, TierType: int(def.TierType), RoundsPerMinute: def.RoundsPerMinute,
 	}
 }
 

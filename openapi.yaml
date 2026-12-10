@@ -2654,6 +2654,10 @@ components:
         - weaponType
         - tierType
       properties:
+        roundsPerMinute:
+          type: integer
+          minimum: 1
+          description: Base rounds per minute from the Bungie item definition when available.
         hash:
           type: integer
           format: int64
@@ -2698,6 +2702,10 @@ components:
         - precisionKills
         - precisionRate
       properties:
+        roundsPerMinute:
+          type: integer
+          minimum: 1
+          description: Base rounds per minute from the Bungie item definition when available.
         name:
           type: string
         kills:
@@ -2793,6 +2801,7 @@ components:
             $ref: '#/components/schemas/BaselineWeapon'
         topWeaponTypes:
           type: array
+          description: Weapon history grouped by weapon family and available base firing rate.
           items:
             $ref: '#/components/schemas/BaselineWeaponType'
         compRank:

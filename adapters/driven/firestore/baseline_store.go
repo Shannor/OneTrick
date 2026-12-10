@@ -105,11 +105,12 @@ type baselineMapDoc struct {
 }
 
 type baselineItemDoc struct {
-	Hash       int64  `firestore:"hash"`
-	Name       string `firestore:"name"`
-	IconURL    string `firestore:"iconUrl"`
-	WeaponType string `firestore:"weaponType"`
-	TierType   int    `firestore:"tierType"`
+	Hash            int64  `firestore:"hash"`
+	Name            string `firestore:"name"`
+	IconURL         string `firestore:"iconUrl"`
+	WeaponType      string `firestore:"weaponType"`
+	TierType        int    `firestore:"tierType"`
+	RoundsPerMinute int    `firestore:"roundsPerMinute"`
 }
 
 type baselineWeaponDoc struct {
@@ -121,11 +122,12 @@ type baselineWeaponDoc struct {
 }
 
 type baselineWeaponTypeDoc struct {
-	Name           string  `firestore:"name"`
-	Kills          int     `firestore:"kills"`
-	KillShare      float64 `firestore:"killShare"`
-	PrecisionKills int     `firestore:"precisionKills"`
-	PrecisionRate  float64 `firestore:"precisionRate"`
+	RoundsPerMinute int     `firestore:"roundsPerMinute"`
+	Name            string  `firestore:"name"`
+	Kills           int     `firestore:"kills"`
+	KillShare       float64 `firestore:"killShare"`
+	PrecisionKills  int     `firestore:"precisionKills"`
+	PrecisionRate   float64 `firestore:"precisionRate"`
 }
 
 type baselineGoalDoc struct {
