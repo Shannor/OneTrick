@@ -46,7 +46,7 @@ type fakeBaselineGateway struct {
 
 func (g *fakeBaselineGateway) WeaponHistory(context.Context, Character) ([]WeaponHistory, error) {
 	g.weaponCalls.Add(1)
-	return []WeaponHistory{{Item: Item{Hash: 12, Name: "Scout", WeaponType: "Scout Rifle"}, Kills: 12, PrecisionKills: 6}}, g.weaponErr
+	return []WeaponHistory{{Name: "Scout Rifle", Kills: 12, PrecisionRate: 0.5, HasPrecisionRate: true}}, g.weaponErr
 }
 
 type paginator struct {
@@ -207,9 +207,8 @@ func TestSummarizeMatchAndWeaponWindow(t *testing.T) {
 		Match{ID: "future", PlayedAt: now.Add(time.Second)},
 	)
 	weapons := []WeaponHistory{
-		{Item: Item{Hash: 24, WeaponType: "Sidearm"}, Kills: 10, PrecisionKills: 5},
-		{Item: Item{Hash: 12, WeaponType: "Sidearm"}, Kills: 10, PrecisionKills: 0},
-		{Item: Item{Hash: 30, WeaponType: "Scout Rifle"}, Kills: 20, PrecisionKills: 15},
+		{Name: "Sidearm", Kills: 20, PrecisionRate: 0.25, HasPrecisionRate: true},
+		{Name: "Scout Rifle", Kills: 20, PrecisionRate: 0.75, HasPrecisionRate: true},
 	}
 	report := summarize(matches, weapons, start, now)
 	if report.Overall.MatchesPlayed != 7 || report.Overall.WinRate != 0.5 || report.Overall.KD != 1 ||
@@ -220,27 +219,14 @@ func TestSummarizeMatchAndWeaponWindow(t *testing.T) {
 		len(report.ProblemMaps) != 1 || report.ProblemMaps[0].Hash != 20 {
 		t.Fatalf("unexpected maps: strongest=%+v problem=%+v", report.StrongestMaps, report.ProblemMaps)
 	}
-	if report.TopWeapons[0].Item.Hash != 30 || report.TopWeapons[1].Item.Hash != 12 ||
-		report.TopWeapons[0].KillShare != 0.5 || report.TopWeapons[0].PrecisionRate != 0.75 ||
-		report.TopWeaponTypes[1].Name != "Sidearm" || report.TopWeaponTypes[1].PrecisionRate != 0.25 {
-		t.Fatalf("unexpected weapon ranks: %+v %+v", report.TopWeapons, report.TopWeaponTypes)
+	if report.TopWeaponTypes[0].Name != "Scout Rifle" || report.TopWeaponTypes[0].KillShare != 0.5 ||
+		report.TopWeaponTypes[0].PrecisionRate != 0.75 || report.TopWeaponTypes[1].Name != "Sidearm" ||
+		report.TopWeaponTypes[1].PrecisionRate != 0.25 {
+		t.Fatalf("unexpected weapon ranks: %+v", report.TopWeaponTypes)
 	}
 	if len(report.StarterGoals) != 3 || !slices.ContainsFunc(report.StarterGoals, func(g Goal) bool {
 		return g.Type == GoalRollingWinRate && g.MapHash == 20
 	}) {
 		t.Fatalf("unexpected starter goals: %+v", report.StarterGoals)
-	}
-}
-
-func TestRankWeaponsSeparatesFiringRatesWithinAWeaponFamily(t *testing.T) {
-	const handCannon = "Hand Cannon"
-	_, archetypes := rankWeapons([]WeaponHistory{
-		{Item: Item{Hash: 1, WeaponType: handCannon, RoundsPerMinute: 140}, Kills: 50, PrecisionKills: 25},
-		{Item: Item{Hash: 2, WeaponType: handCannon, RoundsPerMinute: 120}, Kills: 25, PrecisionKills: 10},
-		{Item: Item{Hash: 3, WeaponType: handCannon, RoundsPerMinute: 140}, Kills: 25, PrecisionKills: 15},
-	})
-	if len(archetypes) != 2 || archetypes[0].RoundsPerMinute != 140 || archetypes[0].Kills != 75 ||
-		archetypes[0].PrecisionKills != 40 || archetypes[1].RoundsPerMinute != 120 || archetypes[1].KillShare != 0.25 {
-		t.Fatalf("unexpected archetype breakdown: %+v", archetypes)
 	}
 }

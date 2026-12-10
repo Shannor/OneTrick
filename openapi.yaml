@@ -2645,67 +2645,13 @@ components:
           type: string
         stats:
           $ref: '#/components/schemas/BaselineMatchStats'
-    BaselineItem:
-      type: object
-      required:
-        - hash
-        - name
-        - iconUrl
-        - weaponType
-        - tierType
-      properties:
-        roundsPerMinute:
-          type: integer
-          minimum: 1
-          description: Base rounds per minute from the Bungie item definition when available.
-        hash:
-          type: integer
-          format: int64
-        name:
-          type: string
-        iconUrl:
-          x-go-name: IconURL
-          type: string
-        weaponType:
-          type: string
-        tierType:
-          type: integer
-    BaselineWeapon:
-      type: object
-      required:
-        - item
-        - kills
-        - killShare
-        - precisionKills
-        - precisionRate
-      properties:
-        item:
-          $ref: '#/components/schemas/BaselineItem'
-        kills:
-          type: integer
-        killShare:
-          type: number
-          format: double
-          description: Fraction of the kills Bungie returned from unique weapon history.
-        precisionKills:
-          type: integer
-        precisionRate:
-          type: number
-          format: double
-          description: Fraction of kills that were precision kills.
     BaselineWeaponType:
       type: object
       required:
         - name
         - kills
         - killShare
-        - precisionKills
-        - precisionRate
       properties:
-        roundsPerMinute:
-          type: integer
-          minimum: 1
-          description: Base rounds per minute from the Bungie item definition when available.
         name:
           type: string
         kills:
@@ -2713,13 +2659,13 @@ components:
         killShare:
           type: number
           format: double
-          description: Fraction of the kills Bungie returned from unique weapon history.
-        precisionKills:
-          type: integer
+          description: Fraction of the lifetime PvP kills Bungie attributes to the supported weapon families.
         precisionRate:
           type: number
           format: double
-          description: Fraction of kills that were precision kills.
+          minimum: 0
+          maximum: 1
+          description: Lifetime PvP precision kill rate reported by Bungie, when available.
     BaselineStarterGoal:
       type: object
       required:
@@ -2754,7 +2700,6 @@ components:
         - strongestMaps
         - problemMaps
         - weaponHistoryScope
-        - topWeapons
         - topWeaponTypes
         - starterGoals
       properties:
@@ -2789,15 +2734,11 @@ components:
         weaponHistoryScope:
           type: string
           enum:
-            - bungieUniqueWeaponHistory
-          description: Bungie's unfiltered character weapon history. Coverage differs from the Crucible match window and may be limited to supported weapons.
-        topWeapons:
-          type: array
-          items:
-            $ref: '#/components/schemas/BaselineWeapon'
+            - bungieAllTimePvP
+          description: Lifetime PvP weapon family totals from Bungie. They cover a different period than the 180-day match window.
         topWeaponTypes:
           type: array
-          description: Weapon history grouped by weapon family and available base firing rate.
+          description: Lifetime PvP weapon kills grouped by weapon family.
           items:
             $ref: '#/components/schemas/BaselineWeaponType'
         starterGoals:

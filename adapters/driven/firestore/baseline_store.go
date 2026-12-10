@@ -61,10 +61,16 @@ func decodeBaseline(snapshot *firestore.DocumentSnapshot, err error) (baseline.R
 	if err := snapshot.DataTo(&doc); err != nil {
 		return baseline.Report{}, err
 	}
+	if doc.WeaponHistoryScope != baselineWeaponHistoryScope {
+		return baseline.Report{}, baseline.ErrNotFound
+	}
 	return doc.toReport(), nil
 }
 
+const baselineWeaponHistoryScope = "bungieAllTimePvP"
+
 type baselineDoc struct {
+	WeaponHistoryScope string                  `firestore:"weaponHistoryScope"`
 	WindowStart        time.Time               `firestore:"windowStart"`
 	ComputedAt         time.Time               `firestore:"computedAt"`
 	RefreshAvailableAt time.Time               `firestore:"refreshAvailableAt"`
@@ -74,7 +80,6 @@ type baselineDoc struct {
 	OtherMatches       int                     `firestore:"otherMatches"`
 	StrongestMaps      []baselineMapDoc        `firestore:"strongestMaps"`
 	ProblemMaps        []baselineMapDoc        `firestore:"problemMaps"`
-	TopWeapons         []baselineWeaponDoc     `firestore:"topWeapons"`
 	TopWeaponTypes     []baselineWeaponTypeDoc `firestore:"topWeaponTypes"`
 
 	StarterGoals []baselineGoalDoc `firestore:"starterGoals"`
@@ -99,30 +104,12 @@ type baselineMapDoc struct {
 	Stats baselineStatsDoc `firestore:"stats"`
 }
 
-type baselineItemDoc struct {
-	Hash            int64  `firestore:"hash"`
-	Name            string `firestore:"name"`
-	IconURL         string `firestore:"iconUrl"`
-	WeaponType      string `firestore:"weaponType"`
-	TierType        int    `firestore:"tierType"`
-	RoundsPerMinute int    `firestore:"roundsPerMinute"`
-}
-
-type baselineWeaponDoc struct {
-	Item           baselineItemDoc `firestore:"item"`
-	Kills          int             `firestore:"kills"`
-	KillShare      float64         `firestore:"killShare"`
-	PrecisionKills int             `firestore:"precisionKills"`
-	PrecisionRate  float64         `firestore:"precisionRate"`
-}
-
 type baselineWeaponTypeDoc struct {
-	RoundsPerMinute int     `firestore:"roundsPerMinute"`
-	Name            string  `firestore:"name"`
-	Kills           int     `firestore:"kills"`
-	KillShare       float64 `firestore:"killShare"`
-	PrecisionKills  int     `firestore:"precisionKills"`
-	PrecisionRate   float64 `firestore:"precisionRate"`
+	Name             string  `firestore:"name"`
+	Kills            int     `firestore:"kills"`
+	KillShare        float64 `firestore:"killShare"`
+	HasPrecisionRate bool    `firestore:"hasPrecisionRate"`
+	PrecisionRate    float64 `firestore:"precisionRate"`
 }
 
 type baselineGoalDoc struct {
@@ -134,19 +121,14 @@ type baselineGoalDoc struct {
 
 func toBaselineDoc(r baseline.Report) baselineDoc {
 	doc := baselineDoc{
-		WindowStart: r.WindowStart, ComputedAt: r.ComputedAt, RefreshAvailableAt: r.RefreshAvailableAt,
+		WeaponHistoryScope: baselineWeaponHistoryScope,
+		WindowStart:        r.WindowStart, ComputedAt: r.ComputedAt, RefreshAvailableAt: r.RefreshAvailableAt,
 		Overall: baselineStatsDoc(r.Overall), ThreeVsThree: baselineStatsDoc(r.ThreeVsThree),
 		SixVsSix: baselineStatsDoc(r.SixVsSix), OtherMatches: r.OtherMatches,
 		StrongestMaps: toBaselineMapDocs(r.StrongestMaps), ProblemMaps: toBaselineMapDocs(r.ProblemMaps),
-		TopWeapons:     make([]baselineWeaponDoc, 0, len(r.TopWeapons)),
+
 		TopWeaponTypes: make([]baselineWeaponTypeDoc, 0, len(r.TopWeaponTypes)),
 		StarterGoals:   make([]baselineGoalDoc, 0, len(r.StarterGoals)),
-	}
-	for _, w := range r.TopWeapons {
-		doc.TopWeapons = append(doc.TopWeapons, baselineWeaponDoc{
-			Item: baselineItemDoc(w.Item), Kills: w.Kills, KillShare: w.KillShare,
-			PrecisionKills: w.PrecisionKills, PrecisionRate: w.PrecisionRate,
-		})
 	}
 	for _, w := range r.TopWeaponTypes {
 		doc.TopWeaponTypes = append(doc.TopWeaponTypes, baselineWeaponTypeDoc(w))
@@ -163,15 +145,9 @@ func (d baselineDoc) toReport() baseline.Report {
 		Overall: baseline.Stats(d.Overall), ThreeVsThree: baseline.Stats(d.ThreeVsThree),
 		SixVsSix: baseline.Stats(d.SixVsSix), OtherMatches: d.OtherMatches,
 		StrongestMaps: fromBaselineMapDocs(d.StrongestMaps), ProblemMaps: fromBaselineMapDocs(d.ProblemMaps),
-		TopWeapons:     make([]baseline.WeaponStats, 0, len(d.TopWeapons)),
+
 		TopWeaponTypes: make([]baseline.WeaponTypeStats, 0, len(d.TopWeaponTypes)),
 		StarterGoals:   make([]baseline.Goal, 0, len(d.StarterGoals)),
-	}
-	for _, w := range d.TopWeapons {
-		report.TopWeapons = append(report.TopWeapons, baseline.WeaponStats{
-			Item: baseline.Item(w.Item), Kills: w.Kills, KillShare: w.KillShare,
-			PrecisionKills: w.PrecisionKills, PrecisionRate: w.PrecisionRate,
-		})
 	}
 	for _, w := range d.TopWeaponTypes {
 		report.TopWeaponTypes = append(report.TopWeaponTypes, baseline.WeaponTypeStats(w))

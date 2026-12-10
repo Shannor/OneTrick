@@ -1511,6 +1511,16 @@ type HistoricalStatsActivity struct {
 	ReferenceId *uint32 `json:"referenceId,omitempty"`
 }
 
+// DestinyHistoricalStatsDestinyHistoricalStatsByPeriod defines model for Destiny.HistoricalStats.DestinyHistoricalStatsByPeriod.
+type DestinyHistoricalStatsDestinyHistoricalStatsByPeriod struct {
+	AllTime      *map[string]HistoricalStatsValue `json:"allTime,omitempty"`
+	AllTimeTier1 *map[string]HistoricalStatsValue `json:"allTimeTier1,omitempty"`
+	AllTimeTier2 *map[string]HistoricalStatsValue `json:"allTimeTier2,omitempty"`
+	AllTimeTier3 *map[string]HistoricalStatsValue `json:"allTimeTier3,omitempty"`
+	Daily        *[]StatsPeriodGroup              `json:"daily,omitempty"`
+	Monthly      *[]StatsPeriodGroup              `json:"monthly,omitempty"`
+}
+
 // StatsPeriodGroup defines model for Destiny.HistoricalStats.DestinyHistoricalStatsPeriodGroup.
 type StatsPeriodGroup struct {
 	// ActivityDetails If the period group is for a specific activity, this property will be set.
@@ -1557,12 +1567,6 @@ type HistoricalWeaponStats struct {
 
 	// Values Collection of stats for the period.
 	Values *map[string]HistoricalStatsValue `json:"values,omitempty"`
-}
-
-// HistoricalWeaponStatsData defines model for Destiny.HistoricalStats.DestinyHistoricalWeaponStatsData.
-type HistoricalWeaponStatsData struct {
-	// Weapons List of weapons and their perspective values.
-	Weapons *[]HistoricalWeaponStats `json:"weapons,omitempty"`
 }
 
 // DestinyHistoricalStatsDestinyPlayer defines model for Destiny.HistoricalStats.DestinyPlayer.
@@ -2940,15 +2944,15 @@ type DestinyActivityHistoryResults struct {
 	ThrottleSeconds    *int32                                               `json:"ThrottleSeconds,omitempty"`
 }
 
-// DestinyHistoricalStatsDestinyHistoricalWeaponStatsData defines model for Destiny.HistoricalStats.DestinyHistoricalWeaponStatsData.
-type DestinyHistoricalStatsDestinyHistoricalWeaponStatsData struct {
-	DetailedErrorTrace        *string                    `json:"DetailedErrorTrace,omitempty"`
-	ErrorCode                 *int32                     `json:"ErrorCode,omitempty"`
-	ErrorStatus               *string                    `json:"ErrorStatus,omitempty"`
-	Message                   *string                    `json:"Message,omitempty"`
-	MessageData               *map[string]string         `json:"MessageData,omitempty"`
-	HistoricalWeaponStatsData *HistoricalWeaponStatsData `json:"Response,omitempty"`
-	ThrottleSeconds           *int32                     `json:"ThrottleSeconds,omitempty"`
+// DestinyHistoricalStatsDestinyHistoricalStatsResults defines model for Destiny.HistoricalStats.DestinyHistoricalStatsResults.
+type DestinyHistoricalStatsDestinyHistoricalStatsResults struct {
+	DetailedErrorTrace *string                                                          `json:"DetailedErrorTrace,omitempty"`
+	ErrorCode          *int32                                                           `json:"ErrorCode,omitempty"`
+	ErrorStatus        *string                                                          `json:"ErrorStatus,omitempty"`
+	Message            *string                                                          `json:"Message,omitempty"`
+	MessageData        *map[string]string                                               `json:"MessageData,omitempty"`
+	Response           *map[string]DestinyHistoricalStatsDestinyHistoricalStatsByPeriod `json:"Response,omitempty"`
+	ThrottleSeconds    *int32                                                           `json:"ThrottleSeconds,omitempty"`
 }
 
 // DestinyHistoricalStatsDestinyPostGameCarnageReportData defines model for Destiny.HistoricalStats.DestinyPostGameCarnageReportData.
@@ -3019,6 +3023,24 @@ type UserSearchResponse struct {
 	MessageData        *map[string]string `json:"MessageData,omitempty"`
 	SearchResponse     *SearchResponse    `json:"Response,omitempty"`
 	ThrottleSeconds    *int32             `json:"ThrottleSeconds,omitempty"`
+}
+
+// Destiny2GetHistoricalStatsParams defines parameters for Destiny2GetHistoricalStats.
+type Destiny2GetHistoricalStatsParams struct {
+	// Dayend Last day to return when daily stats are requested. Use the format YYYY-MM-DD. Currently, we cannot allow more than 31 days of daily data to be requested in a single request.
+	Dayend *time.Time `form:"dayend,omitempty" json:"dayend,omitempty"`
+
+	// Daystart First day to return when daily stats are requested. Use the format YYYY-MM-DD. Currently, we cannot allow more than 31 days of daily data to be requested in a single request.
+	Daystart *time.Time `form:"daystart,omitempty" json:"daystart,omitempty"`
+
+	// Groups Group of stats to include, otherwise only general stats are returned. Comma separated list is allowed. Values: General, Weapons, Medals
+	Groups *[]int32 `form:"groups,omitempty" json:"groups,omitempty"`
+
+	// Modes Game modes to return. See the documentation for DestinyActivityModeType for valid values, and pass in string representation, comma delimited.
+	Modes *[]int32 `form:"modes,omitempty" json:"modes,omitempty"`
+
+	// PeriodType Indicates a specific period type to return. Optional. May be: Daily, AllTime, or Activity
+	PeriodType *int32 `form:"periodType,omitempty" json:"periodType,omitempty"`
 }
 
 // Destiny2GetActivityHistoryParams defines parameters for Destiny2GetActivityHistory.
@@ -3132,11 +3154,11 @@ type ClientInterface interface {
 	// Destiny2GetPostGameCarnageReport request
 	Destiny2GetPostGameCarnageReport(ctx context.Context, activityId int64, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// Destiny2GetHistoricalStats request
+	Destiny2GetHistoricalStats(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetHistoricalStatsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// Destiny2GetActivityHistory request
 	Destiny2GetActivityHistory(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetActivityHistoryParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// Destiny2GetUniqueWeaponHistory request
-	Destiny2GetUniqueWeaponHistory(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// Destiny2GetProfile request
 	Destiny2GetProfile(ctx context.Context, membershipType int32, destinyMembershipId int64, params *Destiny2GetProfileParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -3189,8 +3211,8 @@ func (c *Client) Destiny2GetPostGameCarnageReport(ctx context.Context, activityI
 	return c.Client.Do(req)
 }
 
-func (c *Client) Destiny2GetActivityHistory(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetActivityHistoryParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDestiny2GetActivityHistoryRequest(c.Server, membershipType, destinyMembershipId, characterId, params)
+func (c *Client) Destiny2GetHistoricalStats(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetHistoricalStatsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDestiny2GetHistoricalStatsRequest(c.Server, membershipType, destinyMembershipId, characterId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3201,8 +3223,8 @@ func (c *Client) Destiny2GetActivityHistory(ctx context.Context, membershipType 
 	return c.Client.Do(req)
 }
 
-func (c *Client) Destiny2GetUniqueWeaponHistory(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewDestiny2GetUniqueWeaponHistoryRequest(c.Server, membershipType, destinyMembershipId, characterId)
+func (c *Client) Destiny2GetActivityHistory(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetActivityHistoryParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDestiny2GetActivityHistoryRequest(c.Server, membershipType, destinyMembershipId, characterId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3354,6 +3376,140 @@ func NewDestiny2GetPostGameCarnageReportRequest(server string, activityId int64)
 	return req, nil
 }
 
+// NewDestiny2GetHistoricalStatsRequest generates requests for Destiny2GetHistoricalStats
+func NewDestiny2GetHistoricalStatsRequest(server string, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetHistoricalStatsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "membershipType", runtime.ParamLocationPath, membershipType)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "destinyMembershipId", runtime.ParamLocationPath, destinyMembershipId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithLocation("simple", false, "characterId", runtime.ParamLocationPath, characterId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/Destiny2/%s/Account/%s/Character/%s/Stats/", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Dayend != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "dayend", runtime.ParamLocationQuery, *params.Dayend); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Daystart != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "daystart", runtime.ParamLocationQuery, *params.Daystart); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Groups != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "groups", runtime.ParamLocationQuery, *params.Groups); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Modes != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "modes", runtime.ParamLocationQuery, *params.Modes); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.PeriodType != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "periodType", runtime.ParamLocationQuery, *params.PeriodType); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewDestiny2GetActivityHistoryRequest generates requests for Destiny2GetActivityHistory
 func NewDestiny2GetActivityHistoryRequest(server string, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetActivityHistoryParams) (*http.Request, error) {
 	var err error
@@ -3446,54 +3602,6 @@ func NewDestiny2GetActivityHistoryRequest(server string, membershipType int32, d
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
-	}
-
-	req, err := http.NewRequest("GET", queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewDestiny2GetUniqueWeaponHistoryRequest generates requests for Destiny2GetUniqueWeaponHistory
-func NewDestiny2GetUniqueWeaponHistoryRequest(server string, membershipType int32, destinyMembershipId int64, characterId int64) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "membershipType", runtime.ParamLocationPath, membershipType)
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "destinyMembershipId", runtime.ParamLocationPath, destinyMembershipId)
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam2 string
-
-	pathParam2, err = runtime.StyleParamWithLocation("simple", false, "characterId", runtime.ParamLocationPath, characterId)
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/Destiny2/%s/Account/%s/Character/%s/Stats/UniqueWeapons/", pathParam0, pathParam1, pathParam2)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -3762,11 +3870,11 @@ type ClientWithResponsesInterface interface {
 	// Destiny2GetPostGameCarnageReportWithResponse request
 	Destiny2GetPostGameCarnageReportWithResponse(ctx context.Context, activityId int64, reqEditors ...RequestEditorFn) (*Destiny2GetPostGameCarnageReportResponse, error)
 
+	// Destiny2GetHistoricalStatsWithResponse request
+	Destiny2GetHistoricalStatsWithResponse(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetHistoricalStatsParams, reqEditors ...RequestEditorFn) (*Destiny2GetHistoricalStatsResponse, error)
+
 	// Destiny2GetActivityHistoryWithResponse request
 	Destiny2GetActivityHistoryWithResponse(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetActivityHistoryParams, reqEditors ...RequestEditorFn) (*Destiny2GetActivityHistoryResponse, error)
-
-	// Destiny2GetUniqueWeaponHistoryWithResponse request
-	Destiny2GetUniqueWeaponHistoryWithResponse(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, reqEditors ...RequestEditorFn) (*Destiny2GetUniqueWeaponHistoryResponse, error)
 
 	// Destiny2GetProfileWithResponse request
 	Destiny2GetProfileWithResponse(ctx context.Context, membershipType int32, destinyMembershipId int64, params *Destiny2GetProfileParams, reqEditors ...RequestEditorFn) (*Destiny2GetProfileResponse, error)
@@ -3827,6 +3935,28 @@ func (r Destiny2GetPostGameCarnageReportResponse) StatusCode() int {
 	return 0
 }
 
+type Destiny2GetHistoricalStatsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *DestinyHistoricalStatsDestinyHistoricalStatsResults
+}
+
+// Status returns HTTPResponse.Status
+func (r Destiny2GetHistoricalStatsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r Destiny2GetHistoricalStatsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type Destiny2GetActivityHistoryResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -3843,28 +3973,6 @@ func (r Destiny2GetActivityHistoryResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r Destiny2GetActivityHistoryResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-type Destiny2GetUniqueWeaponHistoryResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	JSON200      *DestinyHistoricalStatsDestinyHistoricalWeaponStatsData
-}
-
-// Status returns HTTPResponse.Status
-func (r Destiny2GetUniqueWeaponHistoryResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r Destiny2GetUniqueWeaponHistoryResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -3985,6 +4093,15 @@ func (c *ClientWithResponses) Destiny2GetPostGameCarnageReportWithResponse(ctx c
 	return ParseDestiny2GetPostGameCarnageReportResponse(rsp)
 }
 
+// Destiny2GetHistoricalStatsWithResponse request returning *Destiny2GetHistoricalStatsResponse
+func (c *ClientWithResponses) Destiny2GetHistoricalStatsWithResponse(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetHistoricalStatsParams, reqEditors ...RequestEditorFn) (*Destiny2GetHistoricalStatsResponse, error) {
+	rsp, err := c.Destiny2GetHistoricalStats(ctx, membershipType, destinyMembershipId, characterId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDestiny2GetHistoricalStatsResponse(rsp)
+}
+
 // Destiny2GetActivityHistoryWithResponse request returning *Destiny2GetActivityHistoryResponse
 func (c *ClientWithResponses) Destiny2GetActivityHistoryWithResponse(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetActivityHistoryParams, reqEditors ...RequestEditorFn) (*Destiny2GetActivityHistoryResponse, error) {
 	rsp, err := c.Destiny2GetActivityHistory(ctx, membershipType, destinyMembershipId, characterId, params, reqEditors...)
@@ -3992,15 +4109,6 @@ func (c *ClientWithResponses) Destiny2GetActivityHistoryWithResponse(ctx context
 		return nil, err
 	}
 	return ParseDestiny2GetActivityHistoryResponse(rsp)
-}
-
-// Destiny2GetUniqueWeaponHistoryWithResponse request returning *Destiny2GetUniqueWeaponHistoryResponse
-func (c *ClientWithResponses) Destiny2GetUniqueWeaponHistoryWithResponse(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, reqEditors ...RequestEditorFn) (*Destiny2GetUniqueWeaponHistoryResponse, error) {
-	rsp, err := c.Destiny2GetUniqueWeaponHistory(ctx, membershipType, destinyMembershipId, characterId, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseDestiny2GetUniqueWeaponHistoryResponse(rsp)
 }
 
 // Destiny2GetProfileWithResponse request returning *Destiny2GetProfileResponse
@@ -4099,6 +4207,32 @@ func ParseDestiny2GetPostGameCarnageReportResponse(rsp *http.Response) (*Destiny
 	return response, nil
 }
 
+// ParseDestiny2GetHistoricalStatsResponse parses an HTTP response from a Destiny2GetHistoricalStatsWithResponse call
+func ParseDestiny2GetHistoricalStatsResponse(rsp *http.Response) (*Destiny2GetHistoricalStatsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &Destiny2GetHistoricalStatsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DestinyHistoricalStatsDestinyHistoricalStatsResults
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseDestiny2GetActivityHistoryResponse parses an HTTP response from a Destiny2GetActivityHistoryWithResponse call
 func ParseDestiny2GetActivityHistoryResponse(rsp *http.Response) (*Destiny2GetActivityHistoryResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -4115,32 +4249,6 @@ func ParseDestiny2GetActivityHistoryResponse(rsp *http.Response) (*Destiny2GetAc
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest DestinyActivityHistoryResults
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON200 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseDestiny2GetUniqueWeaponHistoryResponse parses an HTTP response from a Destiny2GetUniqueWeaponHistoryWithResponse call
-func ParseDestiny2GetUniqueWeaponHistoryResponse(rsp *http.Response) (*Destiny2GetUniqueWeaponHistoryResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &Destiny2GetUniqueWeaponHistoryResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest DestinyHistoricalStatsDestinyHistoricalWeaponStatsData
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

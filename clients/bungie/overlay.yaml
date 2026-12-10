@@ -208,9 +208,6 @@ actions:
   - target: '$.components.schemas["Destiny.HistoricalStats.DestinyHistoricalWeaponStats"]'
     update:
       x-go-name: "HistoricalWeaponStats"
-  - target: '$.components.schemas["Destiny.HistoricalStats.DestinyHistoricalWeaponStatsData"]'
-    update:
-      x-go-name: "HistoricalWeaponStatsData"
   - target: '$.components.schemas["Destiny.HistoricalStats.DestinyPostGameCarnageReportTeamEntry"]'
     update:
       x-go-name: "TeamEntry"

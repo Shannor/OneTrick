@@ -100,9 +100,9 @@ type ItemManifest struct {
 	ItemTypeAndTierDisplayName string
 	BucketHash                 int64
 	TierTypeName               string
-	RoundsPerMinute            int
-	TierType                   int32
-	EquipableItemSetHash       *int64
+
+	TierType             int32
+	EquipableItemSetHash *int64
 }
 
 func (m ItemManifest) ToWeaponDisplay() WeaponDisplay {

@@ -18,7 +18,6 @@ import (
 
 type BaselineManifestReader interface {
 	GetActivitiesByIDs(ctx context.Context, ids []int64) (map[int64]domain.ActivityManifest, error)
-	GetItemsByIDs(ctx context.Context, ids []int64) (map[int64]domain.ItemManifest, error)
 }
 
 type BaselineGateway struct {
@@ -135,14 +134,23 @@ func crucibleTeamSize(mode bungie.CurrentActivityModeType, modes []int32, direct
 }
 
 func (g *BaselineGateway) WeaponHistory(ctx context.Context, target baseline.Character) ([]baseline.WeaponHistory, error) {
-	resp, err := g.client.Destiny2GetUniqueWeaponHistoryWithResponse(ctx, int32(target.MembershipType), target.MembershipID, target.ID)
+	const (
+		weaponsStatGroup int32 = 2
+		allTimePeriod    int32 = 2
+		logGroup               = "bungieBaseline.weaponHistory"
+	)
+	resp, err := g.client.Destiny2GetHistoricalStatsWithResponse(ctx, int32(target.MembershipType), target.MembershipID, target.ID,
+		&bungie.Destiny2GetHistoricalStatsParams{
+			Groups:     new([]int32{weaponsStatGroup}),
+			Modes:      new([]int32{int32(bungie.CurrentActivityModeTypeAllPvP)}),
+			PeriodType: new(allTimePeriod),
+		})
 	if err != nil {
 		return nil, err
 	}
 	if resp == nil {
 		return nil, errors.New("missing Bungie weapon history response")
 	}
-	const logGroup = "bungieBaseline.weaponHistory"
 	var env bungieEnvelope
 	if r := resp.JSON200; r != nil {
 		env = bungieEnvelope{ErrorCode: r.ErrorCode, ThrottleSeconds: r.ThrottleSeconds, ErrorStatus: r.ErrorStatus, Message: r.Message}
@@ -150,45 +158,57 @@ func (g *BaselineGateway) WeaponHistory(ctx context.Context, target baseline.Cha
 	if err := checkBungieResponse(ctx, logGroup, resp.StatusCode(), resp.Body, env); err != nil {
 		return nil, baselineLookupError(err)
 	}
-	if resp.JSON200 == nil || resp.JSON200.HistoricalWeaponStatsData == nil {
+	if resp.JSON200 == nil || resp.JSON200.Response == nil {
 		return nil, errors.New("missing Bungie weapon history data")
 	}
-	raw := ptr.Deref(resp.JSON200.HistoricalWeaponStatsData.Weapons)
-	weapons := make([]baseline.WeaponHistory, 0, len(raw))
-	hashes := make([]int64, 0, len(raw))
-	for _, weapon := range raw {
-		hash := int64(ptr.Deref(weapon.ReferenceId))
-		if hash == 0 {
-			continue
-		}
-		values := ptr.Deref(weapon.Values)
-		kills := toDomainStatPair(values["uniqueWeaponKills"].Basic).IntValue()
+
+	stats := (*resp.JSON200.Response)["allPvP"]
+	history := toPvPWeaponHistory(ptr.Deref(stats.AllTime))
+	clog.WithGroupField(ctx, logGroup, "weaponFamilyCount", len(history))
+	return history, nil
+}
+
+var pvpWeaponFamilies = []struct {
+	statSuffix string
+	name       string
+}{
+	{"AutoRifle", "Auto Rifle"},
+	{"BeamRifle", "Beam Rifle"},
+	{"Bow", "Combat Bow"},
+	{"FusionRifle", "Fusion Rifle"},
+	{"Glaive", "Glaive"},
+	{"GrenadeLauncher", "Grenade Launcher"},
+	{"HandCannon", "Hand Cannon"},
+	{"LinearFusionRifle", "Linear Fusion Rifle"},
+	{"MachineGun", "Machine Gun"},
+	{"PulseRifle", "Pulse Rifle"},
+	{"RocketLauncher", "Rocket Launcher"},
+	{"ScoutRifle", "Scout Rifle"},
+	{"Shotgun", "Shotgun"},
+	{"SideArm", "Sidearm"},
+	{"Sniper", "Sniper Rifle"},
+	{"Submachinegun", "Submachine Gun"},
+	{"Sword", "Sword"},
+	{"TraceRifle", "Trace Rifle"},
+}
+
+func toPvPWeaponHistory(stats map[string]bungie.HistoricalStatsValue) []baseline.WeaponHistory {
+	history := make([]baseline.WeaponHistory, 0, len(pvpWeaponFamilies))
+	for _, family := range pvpWeaponFamilies {
+		kills := toDomainStatPair(stats["weaponKills"+family.statSuffix].Basic).IntValue()
 		if kills <= 0 {
 			continue
 		}
-		precision := toDomainStatPair(values["uniqueWeaponPrecisionKills"].Basic).IntValue()
-		hashes = append(hashes, hash)
-		weapons = append(weapons, baseline.WeaponHistory{
-			Item: baseline.Item{Hash: hash}, Kills: kills, PrecisionKills: min(max(0, precision), kills),
-		})
+		weapon := baseline.WeaponHistory{Name: family.name, Kills: kills}
+		// Bungie returns a fraction with a percentage display value for this stat.
+		precision := stats["weaponKillsPrecisionKills"+family.statSuffix].Basic
+		if precision != nil && precision.Value != nil && *precision.Value >= 0 && *precision.Value <= 1 {
+			weapon.PrecisionRate = *precision.Value
+			weapon.HasPrecisionRate = true
+		}
+		history = append(history, weapon)
 	}
-	defs, err := g.manifest.GetItemsByIDs(ctx, utils.UniqueNonZero(hashes))
-	if err != nil {
-		return nil, fmt.Errorf("look up historical weapons: %w", err)
-	}
-	for i := range weapons {
-		hash := weapons[i].Item.Hash
-		weapons[i].Item = toBaselineItem(hash, defs[hash])
-	}
-	clog.WithGroupField(ctx, logGroup, "weaponCount", len(weapons))
-	return weapons, nil
-}
-
-func toBaselineItem(hash int64, def domain.ItemManifest) baseline.Item {
-	return baseline.Item{
-		Hash: hash, Name: def.Name, IconURL: formatBungieURL(def.IconURL),
-		WeaponType: def.ItemTypeDisplayName, TierType: int(def.TierType), RoundsPerMinute: def.RoundsPerMinute,
-	}
+	return history
 }
 
 func baselineLookupError(err error) error {

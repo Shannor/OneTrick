@@ -18,13 +18,6 @@ func (baselineManifestStub) GetActivitiesByIDs(context.Context, []int64) (map[in
 	}, nil
 }
 
-func (baselineManifestStub) GetItemsByIDs(context.Context, []int64) (map[int64]domain.ItemManifest, error) {
-	return map[int64]domain.ItemManifest{
-		300: {Name: "Rose", IconURL: "/rose.png", ItemTypeDisplayName: "Hand Cannon", TierType: 5},
-		400: {Name: "Nightstalker", IconURL: "/void.png"},
-	}, nil
-}
-
 func TestBaselineGatewayReadsInlineHistoryAndWeapons(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if token := r.Header.Get("Authorization"); token != "Bearer test-token" {
@@ -43,10 +36,19 @@ func TestBaselineGatewayReadsInlineHistoryAndWeapons(t *testing.T) {
 				{"period":"2026-12-07T12:00:00Z","activityDetails":{"instanceId":"124","referenceId":102,"mode":48},"values":{"standing":{"basic":{}}}},
 				{"period":"2026-12-06T12:00:00Z","activityDetails":{"instanceId":"125","referenceId":102,"mode":12,"isPrivate":true}}
 			]}}`))
-		case "/Destiny2/3/Account/1/Character/2/Stats/UniqueWeapons/":
-			_, _ = w.Write([]byte(`{"ErrorCode":1,"Response":{"weapons":[
-				{"referenceId":300,"values":{"uniqueWeaponKills":{"basic":{"value":120}},"uniqueWeaponPrecisionKills":{"basic":{"value":75}}}}
-			]}}`))
+		case "/Destiny2/3/Account/1/Character/2/Stats/":
+			q := r.URL.Query()
+			if q.Get("modes") != "5" || q.Get("groups") != "2" || q.Get("periodType") != "2" {
+				t.Errorf("unexpected weapon stats query: %v", q)
+			}
+			_, _ = w.Write([]byte(`{"ErrorCode":1,"Response":{
+				"allPvP":{"allTime":{
+					"weaponKillsHandCannon":{"basic":{"value":120}},
+					"weaponKillsPrecisionKillsHandCannon":{"basic":{"value":0.625}},
+					"weaponKillsSuper":{"basic":{"value":20}}
+				}},
+				"allPvE":{"allTime":{"weaponKillsHandCannon":{"basic":{"value":9000}}}}
+			}}`))
 		default:
 			t.Errorf("unexpected Bungie request %s", r.URL)
 			w.WriteHeader(http.StatusNotFound)
@@ -75,8 +77,8 @@ func TestBaselineGatewayReadsInlineHistoryAndWeapons(t *testing.T) {
 	}
 
 	weapons, err := gateway.WeaponHistory(ctx, target)
-	if err != nil || len(weapons) != 1 || weapons[0].Kills != 120 || weapons[0].PrecisionKills != 75 ||
-		weapons[0].Item.WeaponType != "Hand Cannon" || weapons[0].Item.TierType != 5 || weapons[0].Item.IconURL != "https://www.bungie.net/rose.png" {
+	if err != nil || len(weapons) != 1 || weapons[0].Kills != 120 || !weapons[0].HasPrecisionRate || weapons[0].PrecisionRate != 0.625 ||
+		weapons[0].Name != "Hand Cannon" {
 		t.Fatalf("unexpected weapon history: %+v, %v", weapons, err)
 	}
 }

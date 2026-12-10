@@ -149,8 +149,8 @@ func (fb *fakeBungieServer) handle(w http.ResponseWriter, r *http.Request) {
 		fb.handleMembershipsForCurrentUser(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/User/Search/GlobalName/"):
 		fb.handleGlobalSearch(w, r)
-	case r.Method == http.MethodGet && strings.HasSuffix(path, "/Stats/UniqueWeapons/"):
-		fb.handleUniqueWeaponHistory(w)
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/Stats/"):
+		fb.handleHistoricalWeaponStats(w)
 	case r.Method == http.MethodGet && strings.Contains(path, "/Stats/Activities/"):
 		fb.handleActivityHistory(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/Destiny2/Stats/PostGameCarnageReport/"):
@@ -405,17 +405,19 @@ func (fb *fakeBungieServer) handleGlobalSearch(w http.ResponseWriter, _ *http.Re
 	})
 }
 
-func (fb *fakeBungieServer) handleUniqueWeaponHistory(w http.ResponseWriter) {
+func (fb *fakeBungieServer) handleHistoricalWeaponStats(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ErrorCode": 1,
-		"Response": map[string]any{"weapons": []map[string]any{{
-			"referenceId": e2eRoseItemHash,
-			"values": map[string]any{
-				"uniqueWeaponKills":          statJSON(80, "80"),
-				"uniqueWeaponPrecisionKills": statJSON(40, "40"),
-			},
-		}}},
+		"Response": map[string]any{
+			"allPvP": map[string]any{"allTime": map[string]any{
+				"weaponKillsHandCannon":               statJSON(80, "80"),
+				"weaponKillsPrecisionKillsHandCannon": statJSON(0.5, "50%"),
+			}},
+			"allPvE": map[string]any{"allTime": map[string]any{
+				"weaponKillsHandCannon": statJSON(9000, "9000"),
+			}},
+		},
 	})
 }
 

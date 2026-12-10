@@ -1,10 +1,6 @@
 type: object
-required: [name, kills, killShare, precisionKills, precisionRate]
+required: [name, kills, killShare]
 properties:
-  roundsPerMinute:
-    type: integer
-    minimum: 1
-    description: Base rounds per minute from the Bungie item definition when available.
   name:
     type: string
   kills:
@@ -12,10 +8,10 @@ properties:
   killShare:
     type: number
     format: double
-    description: Fraction of the kills Bungie returned from unique weapon history.
-  precisionKills:
-    type: integer
+    description: Fraction of the lifetime PvP kills Bungie attributes to the supported weapon families.
   precisionRate:
     type: number
     format: double
-    description: Fraction of kills that were precision kills.
+    minimum: 0
+    maximum: 1
+    description: Lifetime PvP precision kill rate reported by Bungie, when available.

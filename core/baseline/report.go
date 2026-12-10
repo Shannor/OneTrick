@@ -53,19 +53,11 @@ type HistoryPage struct {
 	Count   int
 }
 
-type Item struct {
-	Hash            int64
-	Name            string
-	IconURL         string
-	WeaponType      string
-	TierType        int
-	RoundsPerMinute int
-}
-
 type WeaponHistory struct {
-	Item           Item
-	Kills          int
-	PrecisionKills int
+	Name             string
+	Kills            int
+	PrecisionRate    float64
+	HasPrecisionRate bool
 }
 
 type Report struct {
@@ -78,7 +70,6 @@ type Report struct {
 	OtherMatches       int
 	StrongestMaps      []MapStats
 	ProblemMaps        []MapStats
-	TopWeapons         []WeaponStats
 	TopWeaponTypes     []WeaponTypeStats
 	StarterGoals       []Goal
 }
@@ -102,21 +93,12 @@ type MapStats struct {
 	Stats Stats
 }
 
-type WeaponStats struct {
-	Item           Item
-	Kills          int
-	KillShare      float64
-	PrecisionKills int
-	PrecisionRate  float64
-}
-
 type WeaponTypeStats struct {
-	RoundsPerMinute int
-	Name            string
-	Kills           int
-	KillShare       float64
-	PrecisionKills  int
-	PrecisionRate   float64
+	Name             string
+	Kills            int
+	KillShare        float64
+	HasPrecisionRate bool
+	PrecisionRate    float64
 }
 
 type Goal struct {
@@ -156,7 +138,7 @@ func summarize(matches []Match, weapons []WeaponHistory, start, now time.Time) R
 	report.ThreeVsThree = report.ThreeVsThree.withRates()
 	report.SixVsSix = report.SixVsSix.withRates()
 	report.StrongestMaps, report.ProblemMaps = rankMaps(byMap)
-	report.TopWeapons, report.TopWeaponTypes = rankWeapons(weapons)
+	report.TopWeaponTypes = rankWeaponFamilies(weapons)
 	report.StarterGoals = report.suggestGoals()
 	return report
 }
@@ -212,46 +194,27 @@ func rankMaps(byMap map[int64]MapStats) ([]MapStats, []MapStats) {
 	return slices.Clone(strongest[:min(len(strongest), maxRankedMaps)]), slices.Clone(problems[:min(len(problems), maxRankedMaps)])
 }
 
-func rankWeapons(history []WeaponHistory) ([]WeaponStats, []WeaponTypeStats) {
+func rankWeaponFamilies(history []WeaponHistory) []WeaponTypeStats {
 	totalKills := 0
-	items := make([]WeaponStats, 0, len(history))
-	type archetype struct {
-		name string
-		rpm  int
-	}
-	types := make(map[archetype]WeaponTypeStats)
-	for _, w := range history {
-		if w.Kills <= 0 {
+	families := make([]WeaponTypeStats, 0, len(history))
+	for _, family := range history {
+		if family.Kills <= 0 {
 			continue
 		}
-		totalKills += w.Kills
-		items = append(items, WeaponStats{Item: w.Item, Kills: w.Kills, PrecisionKills: w.PrecisionKills, PrecisionRate: rate(w.PrecisionKills, w.Kills)})
-		if w.Item.WeaponType != "" {
-			key := archetype{name: w.Item.WeaponType, rpm: w.Item.RoundsPerMinute}
-			family := types[key]
-			family.Name = key.name
-			family.RoundsPerMinute = key.rpm
-			family.Kills += w.Kills
-			family.PrecisionKills += w.PrecisionKills
-			types[key] = family
-		}
+		totalKills += family.Kills
+		families = append(families, WeaponTypeStats{
+			Name: family.Name, Kills: family.Kills,
+			PrecisionRate: family.PrecisionRate, HasPrecisionRate: family.HasPrecisionRate,
+		})
 	}
-	slices.SortFunc(items, func(a, b WeaponStats) int {
-		return cmp.Or(cmp.Compare(b.Kills, a.Kills), cmp.Compare(a.Item.Hash, b.Item.Hash))
-	})
-	items = slices.Clone(items[:min(len(items), maxRankedWeapons)])
-	for i := range items {
-		items[i].KillShare = rate(items[i].Kills, totalKills)
-	}
-	families := slices.SortedFunc(maps.Values(types), func(a, b WeaponTypeStats) int {
-		return cmp.Or(cmp.Compare(b.Kills, a.Kills), cmp.Compare(a.Name, b.Name), cmp.Compare(a.RoundsPerMinute, b.RoundsPerMinute))
+	slices.SortFunc(families, func(a, b WeaponTypeStats) int {
+		return cmp.Or(cmp.Compare(b.Kills, a.Kills), cmp.Compare(a.Name, b.Name))
 	})
 	families = slices.Clone(families[:min(len(families), maxRankedWeapons)])
 	for i := range families {
 		families[i].KillShare = rate(families[i].Kills, totalKills)
-		families[i].PrecisionRate = rate(families[i].PrecisionKills, families[i].Kills)
 	}
-	return items, families
+	return families
 }
 
 func (r Report) suggestGoals() []Goal {

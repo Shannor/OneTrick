@@ -14,23 +14,16 @@ func ToAPIBaseline(report baseline.Report) api.CharacterBaseline {
 		Overall: toAPIBaselineStats(report.Overall), ThreeVsThree: toAPIBaselineStats(report.ThreeVsThree),
 		SixVsSix: toAPIBaselineStats(report.SixVsSix), OtherMatches: report.OtherMatches,
 		StrongestMaps: toAPIBaselineMaps(report.StrongestMaps), ProblemMaps: toAPIBaselineMaps(report.ProblemMaps),
-		WeaponHistoryScope: api.BungieUniqueWeaponHistory,
-		TopWeapons:         make([]api.BaselineWeapon, 0, len(report.TopWeapons)),
+		WeaponHistoryScope: api.BungieAllTimePvP,
 		TopWeaponTypes:     make([]api.BaselineWeaponType, 0, len(report.TopWeaponTypes)),
 		StarterGoals:       make([]api.BaselineStarterGoal, 0, len(report.StarterGoals)),
 	}
-	for _, w := range report.TopWeapons {
-		out.TopWeapons = append(out.TopWeapons, api.BaselineWeapon{
-			Item: toAPIBaselineItem(w.Item), Kills: w.Kills, KillShare: w.KillShare,
-			PrecisionKills: w.PrecisionKills, PrecisionRate: w.PrecisionRate,
-		})
-	}
 	for _, w := range report.TopWeaponTypes {
-		out.TopWeaponTypes = append(out.TopWeaponTypes, api.BaselineWeaponType{
-			Name: w.Name, Kills: w.Kills, KillShare: w.KillShare,
-			RoundsPerMinute: positiveRPM(w.RoundsPerMinute),
-			PrecisionKills:  w.PrecisionKills, PrecisionRate: w.PrecisionRate,
-		})
+		weapon := api.BaselineWeaponType{Name: w.Name, Kills: w.Kills, KillShare: w.KillShare}
+		if w.HasPrecisionRate {
+			weapon.PrecisionRate = new(w.PrecisionRate)
+		}
+		out.TopWeaponTypes = append(out.TopWeaponTypes, weapon)
 	}
 	for _, goal := range report.StarterGoals {
 		candidate := api.BaselineStarterGoal{
@@ -61,20 +54,6 @@ func toAPIBaselineMaps(maps []baseline.MapStats) []api.BaselineMap {
 		out = append(out, api.BaselineMap{Hash: m.Hash, Name: m.Name, Stats: toAPIBaselineStats(m.Stats)})
 	}
 	return out
-}
-
-func toAPIBaselineItem(i baseline.Item) api.BaselineItem {
-	return api.BaselineItem{
-		Hash: i.Hash, Name: i.Name, IconURL: i.IconURL, WeaponType: i.WeaponType, TierType: i.TierType,
-		RoundsPerMinute: positiveRPM(i.RoundsPerMinute),
-	}
-}
-
-func positiveRPM(rpm int) *int {
-	if rpm <= 0 {
-		return nil
-	}
-	return new(rpm)
 }
 
 func ToAPIBaselineError(ctx context.Context, err error) api.GetCharacterBaselineResponseObject {

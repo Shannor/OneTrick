@@ -10,7 +10,6 @@ required:
   - strongestMaps
   - problemMaps
   - weaponHistoryScope
-  - topWeapons
   - topWeaponTypes
   - starterGoals
 properties:
@@ -44,15 +43,11 @@ properties:
       $ref: ./BaselineMap.yaml
   weaponHistoryScope:
     type: string
-    enum: [bungieUniqueWeaponHistory]
-    description: Bungie's unfiltered character weapon history. Coverage differs from the Crucible match window and may be limited to supported weapons.
-  topWeapons:
-    type: array
-    items:
-      $ref: ./BaselineWeapon.yaml
+    enum: [bungieAllTimePvP]
+    description: Lifetime PvP weapon family totals from Bungie. They cover a different period than the 180-day match window.
   topWeaponTypes:
     type: array
-    description: Weapon history grouped by weapon family and available base firing rate.
+    description: Lifetime PvP weapon kills grouped by weapon family.
     items:
       $ref: ./BaselineWeaponType.yaml
   starterGoals:

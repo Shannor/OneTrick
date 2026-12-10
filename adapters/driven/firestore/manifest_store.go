@@ -30,9 +30,8 @@ const (
 	progressionDefinitionsCollection = "d2ProgressionDefinitions"
 	equipableItemSetsCollection      = "d2EquipableItemSets"
 
-	roundsPerMinuteStatHash = "4284893193"
-	manifestBatchSize       = 30
-	bungieAssetOrigin       = "https://www.bungie.net"
+	manifestBatchSize = 30
+	bungieAssetOrigin = "https://www.bungie.net"
 )
 
 func formatManifestURL(path string) string {
@@ -297,11 +296,6 @@ type itemEquippingBlockDoc struct {
 }
 
 type itemDefinitionDoc struct {
-	Stats struct {
-		Values map[string]struct {
-			Value int `firestore:"value"`
-		} `firestore:"stats"`
-	} `firestore:"stats"`
 	Hash                       int64                 `firestore:"hash"`
 	DisplayProperties          manifestDisplayDoc    `firestore:"displayProperties"`
 	Inventory                  itemInventoryDoc      `firestore:"inventory"`
@@ -330,7 +324,6 @@ func (d itemDefinitionDoc) toDomain(fallbackHash int64) domain.ItemManifest {
 		BucketHash:                 bucketHash,
 		TierTypeName:               d.Inventory.TierTypeName,
 		TierType:                   int32(d.Inventory.TierType),
-		RoundsPerMinute:            d.Stats.Values[roundsPerMinuteStatHash].Value,
 		EquipableItemSetHash:       d.EquippingBlock.EquipableItemSetHash,
 	}
 }
