@@ -191,12 +191,3 @@ func (s Server) GetSessionDetail(ctx context.Context, request api.GetSessionDeta
 	}
 	return httpadapter.ToAPISessionDetailResponse(result), nil
 }
-
-func (s Server) GetSessionAggregates(ctx context.Context, request api.GetSessionAggregatesRequestObject) (api.GetSessionAggregatesResponseObject, error) {
-	clog.WithGroupField(ctx, "request", "sessionId", request.SessionId)
-	result, err := s.SessionService.GetSessionAggregates(ctx, request.SessionId)
-	if err != nil {
-		return httpadapter.ToAPISessionAggregatesError(err), nil
-	}
-	return httpadapter.ToAPISessionAggregatesResponse(result), nil
-}

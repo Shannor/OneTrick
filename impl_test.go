@@ -453,7 +453,6 @@ type mockStatsService struct {
 	bestErr               error
 	snapshotsErr          error
 	featuredErr           error
-	aggregatesErr         error
 	emptySimilarTargetID  string
 	similarCountsResp     map[string]int
 	similarTarget         domain.CharacterSnapshot
@@ -532,10 +531,6 @@ func (m *mockStatsService) GetFeaturedLoadouts(ctx context.Context, count int, g
 			},
 		},
 	}, nil
-}
-
-func (m *mockStatsService) GetAggregatesForSnapshot(context.Context, string, string) ([]domain.Aggregate, error) {
-	return nil, m.aggregatesErr
 }
 
 func TestGetBestPerformingLoadoutsHandler(t *testing.T) {
@@ -646,21 +641,19 @@ func TestGetSnapshotsZeroIndexedPageOffset(t *testing.T) {
 	}
 }
 
-type mockSessionAggregatesService struct {
+type mockSessionQueryService struct {
 	coresession.Service
 	coresession.MaintenanceWorkflow
 	capturedSessionID string
 	getResult         domain.Session
 	getErr            error
-	aggResult         coresession.SessionAggregatesResult
-	aggErr            error
 	capturedDryRun    bool
 	backfillCalled    bool
 	backfillResult    coresession.BackfillSessionSummariesResult
 	backfillErr       error
 }
 
-func (m *mockSessionAggregatesService) Get(_ context.Context, id string) (domain.Session, error) {
+func (m *mockSessionQueryService) Get(_ context.Context, id string) (domain.Session, error) {
 	m.capturedSessionID = id
 	if m.getErr != nil {
 		return domain.Session{}, m.getErr
@@ -668,15 +661,7 @@ func (m *mockSessionAggregatesService) Get(_ context.Context, id string) (domain
 	return m.getResult, nil
 }
 
-func (m *mockSessionAggregatesService) GetSessionAggregates(_ context.Context, sessionID string) (coresession.SessionAggregatesResult, error) {
-	m.capturedSessionID = sessionID
-	if m.aggErr != nil {
-		return coresession.SessionAggregatesResult{}, m.aggErr
-	}
-	return m.aggResult, nil
-}
-
-func (m *mockSessionAggregatesService) BackfillSessionSummaries(_ context.Context, dryRun bool) (coresession.BackfillSessionSummariesResult, error) {
+func (m *mockSessionQueryService) BackfillSessionSummaries(_ context.Context, dryRun bool) (coresession.BackfillSessionSummariesResult, error) {
 	m.backfillCalled = true
 	m.capturedDryRun = dryRun
 	if m.backfillErr != nil {
@@ -687,7 +672,7 @@ func (m *mockSessionAggregatesService) BackfillSessionSummaries(_ context.Contex
 
 func TestGetSessionHandler(t *testing.T) {
 	t.Run("returns 200 when session exists", func(t *testing.T) {
-		svcMock := &mockSessionAggregatesService{
+		svcMock := &mockSessionQueryService{
 			getResult: domain.Session{
 				ID:          "ses-42",
 				UserID:      "user-1",
@@ -715,7 +700,7 @@ func TestGetSessionHandler(t *testing.T) {
 	})
 
 	t.Run("maps coresession.ErrNotFound to 404 JSON response", func(t *testing.T) {
-		svcMock := &mockSessionAggregatesService{
+		svcMock := &mockSessionQueryService{
 			getErr: fmt.Errorf("lookup failed: %w", coresession.ErrNotFound),
 		}
 		server := Server{SessionService: svcMock}
@@ -736,7 +721,7 @@ func TestGetSessionHandler(t *testing.T) {
 	})
 
 	t.Run("maps unexpected errors to 500 JSON response", func(t *testing.T) {
-		svcMock := &mockSessionAggregatesService{
+		svcMock := &mockSessionQueryService{
 			getErr: errors.New("firestore unavailable"),
 		}
 		server := Server{SessionService: svcMock}
@@ -753,71 +738,9 @@ func TestGetSessionHandler(t *testing.T) {
 	})
 }
 
-func TestGetSessionAggregatesHandler(t *testing.T) {
-	t.Run("delegates to SessionService and maps hydrated participants", func(t *testing.T) {
-		svcMock := &mockSessionAggregatesService{
-			aggResult: coresession.SessionAggregatesResult{
-				Aggregates: []domain.Aggregate{{ID: "agg-1"}},
-				Snapshots:  map[string]domain.CharacterSnapshot{"snap-a": {ID: "snap-a"}, "snap-b": {ID: "snap-b"}},
-				Participants: map[string]coresession.SessionParticipant{
-					"char-b": {
-						UserID:         "user-b",
-						DisplayName:    "Bravo#2222",
-						CharacterID:    "char-b",
-						CharacterClass: "Hunter",
-						EmblemURL:      "https://www.bungie.net/emblem.jpg",
-					},
-				},
-			},
-		}
-		server := Server{SessionService: svcMock}
-
-		resp, err := server.GetSessionAggregates(context.Background(), api.GetSessionAggregatesRequestObject{
-			SessionId: "ses-1",
-		})
-		if err != nil {
-			t.Fatalf("expected GetSessionAggregates to succeed, got: %v", err)
-		}
-		if svcMock.capturedSessionID != "ses-1" {
-			t.Fatalf("expected sessionID ses-1 forwarded, got %q", svcMock.capturedSessionID)
-		}
-		jsonResp, ok := resp.(api.GetSessionAggregates200JSONResponse)
-		if !ok {
-			t.Fatalf("expected GetSessionAggregates200JSONResponse, got %T", resp)
-		}
-		if len(jsonResp.Aggregates) != 1 || len(jsonResp.Snapshots) != 2 || len(jsonResp.Participants) != 1 {
-			t.Fatalf("unexpected response payload: %+v", jsonResp)
-		}
-		p := jsonResp.Participants["char-b"]
-		if p.UserID != "user-b" || p.DisplayName != "Bravo#2222" || p.Class == nil || *p.Class != "Hunter" {
-			t.Fatalf("unexpected participant DTO: %+v", p)
-		}
-	})
-
-	t.Run("maps ErrNotFound to 404 and unexpected error to 500", func(t *testing.T) {
-		serverNotFound := Server{SessionService: &mockSessionAggregatesService{aggErr: coresession.ErrNotFound}}
-		resp, err := serverNotFound.GetSessionAggregates(context.Background(), api.GetSessionAggregatesRequestObject{SessionId: "missing"})
-		if err != nil {
-			t.Fatalf("unexpected err: %v", err)
-		}
-		if _, ok := resp.(api.GetSessionAggregates404JSONResponse); !ok {
-			t.Fatalf("expected 404 response, got %T", resp)
-		}
-
-		serverErr := Server{SessionService: &mockSessionAggregatesService{aggErr: errors.New("boom")}}
-		resp, err = serverErr.GetSessionAggregates(context.Background(), api.GetSessionAggregatesRequestObject{SessionId: "ses-err"})
-		if err != nil {
-			t.Fatalf("unexpected err: %v", err)
-		}
-		if _, ok := resp.(api.GetSessionAggregates500JSONResponse); !ok {
-			t.Fatalf("expected 500 response, got %T", resp)
-		}
-	})
-}
-
 func TestBackfillSessionSummariesHandler(t *testing.T) {
 	t.Run("rejects missing or invalid internal API key with 401", func(t *testing.T) {
-		svcMock := &mockSessionAggregatesService{}
+		svcMock := &mockSessionQueryService{}
 		server := Server{SessionMaintenanceWorkflow: svcMock, InternalAPIKey: "secret-key"}
 
 		resp, err := server.BackfillSessionSummaries(context.Background(), api.BackfillSessionSummariesRequestObject{})
@@ -837,7 +760,7 @@ func TestBackfillSessionSummariesHandler(t *testing.T) {
 	})
 
 	t.Run("forwards dryRun and maps summary counts on 200", func(t *testing.T) {
-		svcMock := &mockSessionAggregatesService{
+		svcMock := &mockSessionQueryService{
 			backfillResult: coresession.BackfillSessionSummariesResult{
 				DryRun:            true,
 				AggregatesScanned: 5,
@@ -870,7 +793,7 @@ func TestBackfillSessionSummariesHandler(t *testing.T) {
 	})
 
 	t.Run("maps service error to 500", func(t *testing.T) {
-		svcMock := &mockSessionAggregatesService{backfillErr: errors.New("firestore down")}
+		svcMock := &mockSessionQueryService{backfillErr: errors.New("firestore down")}
 		server := Server{SessionMaintenanceWorkflow: svcMock, InternalAPIKey: "secret-key"}
 
 		resp, err := server.BackfillSessionSummaries(context.Background(), api.BackfillSessionSummariesRequestObject{
@@ -1375,29 +1298,6 @@ func TestBackfillAllUsersCharacterIdsEndpoint(t *testing.T) {
 			t.Fatalf("expected BackfillAllUsersCharacterIds500JSONResponse, got %T", resp)
 		}
 	})
-}
-
-func TestGetSessionAggregatesEmptySession(t *testing.T) {
-	server := Server{
-		SessionService: &mockSessionAggregatesService{
-			aggResult: coresession.SessionAggregatesResult{},
-		},
-	}
-
-	resp, err := server.GetSessionAggregates(context.Background(), api.GetSessionAggregatesRequestObject{
-		SessionId: "ses-empty",
-	})
-	if err != nil {
-		t.Fatalf("expected nil error for session with no aggregates, got %v", err)
-	}
-	okResp, ok := resp.(api.GetSessionAggregates200JSONResponse)
-	if !ok {
-		t.Fatalf("expected GetSessionAggregates200JSONResponse, got %T", resp)
-	}
-	if okResp.Aggregates == nil || okResp.Snapshots == nil || okResp.Participants == nil ||
-		len(okResp.Aggregates) != 0 || len(okResp.Snapshots) != 0 || len(okResp.Participants) != 0 {
-		t.Fatalf("expected non-nil empty aggregates, snapshots, and participants, got %+v", okResp)
-	}
 }
 
 type mockCompSessionService struct {
@@ -3441,19 +3341,6 @@ func (m *mockAggregateService) BackfillAggregateData(_ context.Context) (aggrega
 	return m.backfillRes, nil
 }
 
-type mockStatsForAggregatesService struct {
-	stats.Queries
-	aggs []domain.Aggregate
-	err  error
-}
-
-func (m *mockStatsForAggregatesService) GetAggregatesForSnapshot(_ context.Context, _ string, _ string) ([]domain.Aggregate, error) {
-	if m.err != nil {
-		return nil, m.err
-	}
-	return m.aggs, nil
-}
-
 func TestServerBackfillAggregateData(t *testing.T) {
 	t.Run("maps core BackfillResult including non-zero failed count", func(t *testing.T) {
 		server := Server{
@@ -3487,72 +3374,4 @@ func TestServerBackfillAggregateData(t *testing.T) {
 			t.Fatalf("expected typed 500 for %v, got %+v (error: %v)", wantErr, resp, err)
 		}
 	})
-}
-
-func TestServerGetSnapshotAggregates(t *testing.T) {
-	now := time.Date(2026, 11, 29, 18, 0, 0, 0, time.UTC)
-	server := Server{
-		StatsService: &mockStatsForAggregatesService{
-			aggs: []domain.Aggregate{
-				{
-					ID:           "agg-1",
-					ActivityID:   "act-1",
-					CharacterIDs: []string{"char-1"},
-					SnapshotIDs:  []string{"snap-1"},
-					SessionIDs:   []string{"sess-1"},
-					CreatedAt:    now,
-					ActivityDetails: domain.ActivityInfo{
-						InstanceID:        "act-1",
-						Activity:          "Trials of Osiris",
-						Location:          "Javelin-4",
-						Period:            now,
-						EstimatedGameMode: string(api.GameModeTrials),
-					},
-					SnapshotLinks: map[string]domain.SnapshotLink{
-						"char-1": {
-							CharacterID:      "char-1",
-							SnapshotID:       "snap-1",
-							SessionID:        "sess-1",
-							ConfidenceLevel:  domain.ConfidenceHigh,
-							ConfidenceSource: domain.ConfidenceSourceSystem,
-							DisplayName:      "Guardian#1234",
-							CreatedAt:        now,
-						},
-					},
-					Performance: map[string]domain.Performance{
-						"char-1": {
-							PlayerStats: domain.PlayerStats{
-								Kills: domain.StatValuePair{Value: 14, DisplayValue: "14", Present: true},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	resp, err := server.GetSnapshotAggregates(clog.NewContext(context.Background()), api.GetSnapshotAggregatesRequestObject{
-		SnapshotID: "snap-1",
-	})
-	if err != nil {
-		t.Fatalf("GetSnapshotAggregates returned error: %v", err)
-	}
-	okResp, ok := resp.(api.GetSnapshotAggregates200JSONResponse)
-	if !ok {
-		t.Fatalf("expected GetSnapshotAggregates200JSONResponse, got %T", resp)
-	}
-	if len(okResp) != 1 {
-		t.Fatalf("expected 1 aggregate, got %d", len(okResp))
-	}
-	got := okResp[0]
-	if got.ID != "agg-1" || got.ActivityID != "act-1" || got.ActivityDetails.Location != "Javelin-4" {
-		t.Fatalf("unexpected aggregate mapping: %+v", got)
-	}
-	link := got.SnapshotLinks["char-1"]
-	if link.DisplayName == nil || *link.DisplayName != "Guardian#1234" || link.SnapshotID == nil || *link.SnapshotID != "snap-1" {
-		t.Fatalf("unexpected snapshot link mapping: %+v", link)
-	}
-	if got.Performance["char-1"].PlayerStats.Kills == nil || *got.Performance["char-1"].PlayerStats.Kills.Value != 14 {
-		t.Fatalf("unexpected performance mapping: %+v", got.Performance["char-1"])
-	}
 }

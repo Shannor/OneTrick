@@ -153,19 +153,6 @@ func toAPISessionSummary(sum *domain.SessionSummary) *api.SessionSummary {
 	}
 }
 
-func ToAPISessionAggregatesResponse(res coresession.SessionAggregatesResult) api.GetSessionAggregates200JSONResponse {
-	aggs := ToAPIAggregates(res.Aggregates)
-	snaps := make(map[string]api.CharacterSnapshot, len(res.Snapshots))
-	for id, snap := range res.Snapshots {
-		snaps[id] = ToAPICharacterSnapshot(snap)
-	}
-	return api.GetSessionAggregates200JSONResponse{
-		Aggregates:   aggs,
-		Snapshots:    snaps,
-		Participants: toAPISessionParticipants(res.Participants),
-	}
-}
-
 func ToAPIGetSessionError(err error) api.GetSessionResponseObject {
 	if errors.Is(err, coresession.ErrNotFound) {
 		return api.GetSession404JSONResponse{
@@ -194,19 +181,6 @@ func ToAPIUpdateSessionError(ctx context.Context, err error) api.UpdateSessionRe
 		return api.UpdateSession404JSONResponse{Message: "session not found", Status: api.ErrUnknownError}
 	default:
 		return api.UpdateSession500JSONResponse(ToAPIInternalError(ctx, err))
-	}
-}
-
-func ToAPISessionAggregatesError(err error) api.GetSessionAggregatesResponseObject {
-	if errors.Is(err, coresession.ErrNotFound) {
-		return api.GetSessionAggregates404JSONResponse{
-			Message: "session not found",
-			Status:  api.ErrUnknownError,
-		}
-	}
-	return api.GetSessionAggregates500JSONResponse{
-		Message: err.Error(),
-		Status:  api.ErrInternalSystemDown,
 	}
 }
 

@@ -63,7 +63,6 @@ func TestRouterReturnsTypedHandlerErrors(t *testing.T) {
 			bestErr:              stats.ErrCharacterIDRequired,
 			snapshotsErr:         stats.ErrCharacterIDRequired,
 			featuredErr:          unavailable,
-			aggregatesErr:        fmt.Errorf("load snapshot: %w", snapshot.ErrNotFound),
 			emptySimilarTargetID: "empty",
 		},
 		SnapshotService: snapshotReadWriteStub{
@@ -93,7 +92,6 @@ func TestRouterReturnsTypedHandlerErrors(t *testing.T) {
 		{"get snapshot", "GET", "/snapshots/found", "", 200},
 		{"get missing snapshot", "GET", "/snapshots/missing", "", 404},
 		{"get similar snapshots with empty result", "GET", "/snapshots/empty/similar", "", 404},
-		{"get aggregates for missing snapshot", "GET", "/snapshots/missing/aggregates", "", 404},
 		{"create snapshot for missing user", "POST", "/snapshots", `{"characterId":"char-1"}`, 404},
 		{"rejected snapshot query", "GET", "/snapshots?userId=user-1&characterId=char-1&minimumGames=5&gameMode=quickplay", "", 400},
 		{"rejected loadout ranking query", "GET", "/metrics/best-performing-loadouts?userId=user-1&characterId=char-1", "", 400},
@@ -154,6 +152,19 @@ func newHandlerTestRouter(t *testing.T, server Server) *gin.Engine {
 	return router
 }
 
+func TestRouterDoesNotRegisterLegacyAggregateRoutes(t *testing.T) {
+	router := newHandlerTestRouter(t, Server{})
+	for _, path := range []string{"/sessions/example/aggregates", "/snapshots/example/aggregates"} {
+		t.Run(path, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+			if response.Code != http.StatusNotFound {
+				t.Fatalf("GET %s returned %d, want 404", path, response.Code)
+			}
+		})
+	}
+}
+
 func TestRouterRedactsInternalErrorsAndReportsActivityThrottle(t *testing.T) {
 	cause := errors.New("rpc failure in internal backend projects/private/databases/default")
 	sessions := &mockSessionCompleteService{
@@ -170,7 +181,7 @@ func TestRouterRedactsInternalErrorsAndReportsActivityThrottle(t *testing.T) {
 			saveErr:                    cause,
 		},
 		AggregateService: &mockAggregateService{backfillErr: cause},
-		StatsService:     &mockStatsService{aggregatesErr: cause, snapshotsErr: cause, bestErr: cause},
+		StatsService:     &mockStatsService{snapshotsErr: cause, bestErr: cause},
 		FireteamService:  &mockFireteamService{err: cause},
 		ActivityService:  &mockActivityService{err: fmt.Errorf("fetch carnage report: %w", domain.ErrBungieThrottled)},
 	})
@@ -179,7 +190,6 @@ func TestRouterRedactsInternalErrorsAndReportsActivityThrottle(t *testing.T) {
 	}{
 		{"GET", "/snapshots/example", ""},
 		{"POST", "/snapshots", `{"characterId":"char-1"}`},
-		{"GET", "/snapshots/example/aggregates", ""},
 		{"GET", "/snapshots?userId=user-1&characterId=char-1", ""},
 		{"GET", "/metrics/best-performing-loadouts?userId=user-1&characterId=char-1", ""},
 		{"GET", "/sessions?count=1&page=0", ""},

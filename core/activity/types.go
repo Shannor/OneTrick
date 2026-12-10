@@ -98,7 +98,6 @@ type MatchReport struct {
 	Activity        ActivityInfo
 	Teams           []Team
 	Participants    []Participant
-	Aggregate       *Aggregate
 	Snapshots       map[string]CharacterSnapshot
 	Users           map[string]User
 	PostGameEntries []map[string]any

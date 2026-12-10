@@ -30,15 +30,18 @@ import (
 )
 
 func TestSessionDetailHTTP(t *testing.T) {
-	const matchCount = 20
+	const (
+		matchCount = 20
+		// Keep the original 95% reduction budget for the 383,655-byte legacy fixture.
+		maxDetailBytes = 19_182
+	)
 	store := sessionDetailFixture(matchCount)
 	svc := coresession.NewService(store, store, store, nil, nil)
 	router := newSessionDetailTestRouter(t, svc)
 
-	legacy := getSessionDetailTestResponse(router, "/sessions/fireteam/aggregates", "")
 	detail := getSessionDetailTestResponse(router, "/sessions/fireteam/detail", "")
 	compressed := getSessionDetailTestResponse(router, "/sessions/fireteam/detail", "gzip")
-	for _, response := range []*httptest.ResponseRecorder{legacy, detail, compressed} {
+	for _, response := range []*httptest.ResponseRecorder{detail, compressed} {
 		if response.Code != http.StatusOK {
 			t.Fatalf("expected success, got %d: %s", response.Code, response.Body)
 		}
@@ -46,9 +49,8 @@ func TestSessionDetailHTTP(t *testing.T) {
 	if detail.Header().Get("Content-Encoding") != "" || compressed.Header().Get("Content-Encoding") != "gzip" {
 		t.Fatalf("unexpected encodings: plain=%q compressed=%q", detail.Header().Get("Content-Encoding"), compressed.Header().Get("Content-Encoding"))
 	}
-	t.Logf("20-match fireteam payloads: legacy=%d B, detail=%d B, gzip detail=%d B", legacy.Body.Len(), detail.Body.Len(), compressed.Body.Len())
-	if detail.Body.Len()*20 >= legacy.Body.Len() {
-		t.Fatal("uncompressed session detail must be more than 95% smaller than legacy aggregates")
+	if detail.Body.Len() > maxDetailBytes {
+		t.Fatalf("uncompressed session detail is %d bytes, want at most %d", detail.Body.Len(), maxDetailBytes)
 	}
 
 	reader, err := gzip.NewReader(compressed.Body)

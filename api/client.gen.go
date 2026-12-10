@@ -168,9 +168,6 @@ type ClientInterface interface {
 
 	UpdateSession(ctx context.Context, sessionID string, params *UpdateSessionParams, body UpdateSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GetSessionAggregates request
-	GetSessionAggregates(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// EnableSessionCompTracking request
 	EnableSessionCompTracking(ctx context.Context, sessionID string, params *EnableSessionCompTrackingParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -200,9 +197,6 @@ type ClientInterface interface {
 	UpdateSnapshotWithBody(ctx context.Context, snapshotID string, params *UpdateSnapshotParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	UpdateSnapshot(ctx context.Context, snapshotID string, params *UpdateSnapshotParams, body UpdateSnapshotJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// GetSnapshotAggregates request
-	GetSnapshotAggregates(ctx context.Context, snapshotID string, params *GetSnapshotAggregatesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// MergeSnapshotsWithBody request with any body
 	MergeSnapshotsWithBody(ctx context.Context, snapshotID string, params *MergeSnapshotsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -575,18 +569,6 @@ func (c *Client) UpdateSession(ctx context.Context, sessionID string, params *Up
 	return c.Client.Do(req)
 }
 
-func (c *Client) GetSessionAggregates(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetSessionAggregatesRequest(c.Server, sessionId)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
 func (c *Client) EnableSessionCompTracking(ctx context.Context, sessionID string, params *EnableSessionCompTrackingParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewEnableSessionCompTrackingRequest(c.Server, sessionID, params)
 	if err != nil {
@@ -709,18 +691,6 @@ func (c *Client) UpdateSnapshotWithBody(ctx context.Context, snapshotID string, 
 
 func (c *Client) UpdateSnapshot(ctx context.Context, snapshotID string, params *UpdateSnapshotParams, body UpdateSnapshotJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateSnapshotRequest(c.Server, snapshotID, params, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) GetSnapshotAggregates(ctx context.Context, snapshotID string, params *GetSnapshotAggregatesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetSnapshotAggregatesRequest(c.Server, snapshotID, params)
 	if err != nil {
 		return nil, err
 	}
@@ -1990,40 +1960,6 @@ func NewUpdateSessionRequestWithBody(server string, sessionID string, params *Up
 	return req, nil
 }
 
-// NewGetSessionAggregatesRequest generates requests for GetSessionAggregates
-func NewGetSessionAggregatesRequest(server string, sessionId string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "sessionId", runtime.ParamLocationPath, sessionId)
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/sessions/%s/aggregates", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest("GET", queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
 // NewEnableSessionCompTrackingRequest generates requests for EnableSessionCompTracking
 func NewEnableSessionCompTrackingRequest(server string, sessionID string, params *EnableSessionCompTrackingParams) (*http.Request, error) {
 	var err error
@@ -2538,62 +2474,6 @@ func NewUpdateSnapshotRequestWithBody(server string, snapshotID string, params *
 
 		req.Header.Set("X-User-ID", headerParam0)
 
-	}
-
-	return req, nil
-}
-
-// NewGetSnapshotAggregatesRequest generates requests for GetSnapshotAggregates
-func NewGetSnapshotAggregatesRequest(server string, snapshotID string, params *GetSnapshotAggregatesParams) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "snapshotId", runtime.ParamLocationPath, snapshotID)
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/snapshots/%s/aggregates", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	if params != nil {
-		queryValues := queryURL.Query()
-
-		if params.GameMode != nil {
-
-			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "gameMode", runtime.ParamLocationQuery, *params.GameMode); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		queryURL.RawQuery = queryValues.Encode()
-	}
-
-	req, err := http.NewRequest("GET", queryURL.String(), nil)
-	if err != nil {
-		return nil, err
 	}
 
 	return req, nil
@@ -3191,9 +3071,6 @@ type ClientWithResponsesInterface interface {
 
 	UpdateSessionWithResponse(ctx context.Context, sessionID string, params *UpdateSessionParams, body UpdateSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateSessionClientResponse, error)
 
-	// GetSessionAggregatesWithResponse request
-	GetSessionAggregatesWithResponse(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*GetSessionAggregatesClientResponse, error)
-
 	// EnableSessionCompTrackingWithResponse request
 	EnableSessionCompTrackingWithResponse(ctx context.Context, sessionID string, params *EnableSessionCompTrackingParams, reqEditors ...RequestEditorFn) (*EnableSessionCompTrackingClientResponse, error)
 
@@ -3223,9 +3100,6 @@ type ClientWithResponsesInterface interface {
 	UpdateSnapshotWithBodyWithResponse(ctx context.Context, snapshotID string, params *UpdateSnapshotParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateSnapshotClientResponse, error)
 
 	UpdateSnapshotWithResponse(ctx context.Context, snapshotID string, params *UpdateSnapshotParams, body UpdateSnapshotJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateSnapshotClientResponse, error)
-
-	// GetSnapshotAggregatesWithResponse request
-	GetSnapshotAggregatesWithResponse(ctx context.Context, snapshotID string, params *GetSnapshotAggregatesParams, reqEditors ...RequestEditorFn) (*GetSnapshotAggregatesClientResponse, error)
 
 	// MergeSnapshotsWithBodyWithResponse request with any body
 	MergeSnapshotsWithBodyWithResponse(ctx context.Context, snapshotID string, params *MergeSnapshotsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MergeSnapshotsClientResponse, error)
@@ -3282,7 +3156,6 @@ type GetActivityClientResponse struct {
 	HTTPResponse *http.Response
 	JSON200      *struct {
 		Activity        ActivityHistory              `json:"activity"`
-		Aggregate       *Aggregate                   `json:"aggregate,omitempty"`
 		Participants    []ActivityParticipant        `json:"participants"`
 		PostGameEntries *[]map[string]interface{}    `json:"postGameEntries,omitempty"`
 		Snapshots       map[string]CharacterSnapshot `json:"snapshots"`
@@ -3818,34 +3691,6 @@ func (r UpdateSessionClientResponse) StatusCode() int {
 	return 0
 }
 
-type GetSessionAggregatesClientResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	JSON200      *struct {
-		Aggregates   []Aggregate                   `json:"aggregates"`
-		Participants map[string]SessionParticipant `json:"participants"`
-		Snapshots    map[string]CharacterSnapshot  `json:"snapshots"`
-	}
-	JSON404 *OneTrickError
-	JSON500 *OneTrickError
-}
-
-// Status returns HTTPResponse.Status
-func (r GetSessionAggregatesClientResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r GetSessionAggregatesClientResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
 type EnableSessionCompTrackingClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4053,30 +3898,6 @@ func (r UpdateSnapshotClientResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UpdateSnapshotClientResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-type GetSnapshotAggregatesClientResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	JSON200      *[]Aggregate
-	JSON404      *OneTrickError
-	JSON500      *OneTrickError
-}
-
-// Status returns HTTPResponse.Status
-func (r GetSnapshotAggregatesClientResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r GetSnapshotAggregatesClientResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -4501,15 +4322,6 @@ func (c *ClientWithResponses) UpdateSessionWithResponse(ctx context.Context, ses
 	return ParseUpdateSessionClientResponse(rsp)
 }
 
-// GetSessionAggregatesWithResponse request returning *GetSessionAggregatesClientResponse
-func (c *ClientWithResponses) GetSessionAggregatesWithResponse(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*GetSessionAggregatesClientResponse, error) {
-	rsp, err := c.GetSessionAggregates(ctx, sessionId, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseGetSessionAggregatesClientResponse(rsp)
-}
-
 // EnableSessionCompTrackingWithResponse request returning *EnableSessionCompTrackingClientResponse
 func (c *ClientWithResponses) EnableSessionCompTrackingWithResponse(ctx context.Context, sessionID string, params *EnableSessionCompTrackingParams, reqEditors ...RequestEditorFn) (*EnableSessionCompTrackingClientResponse, error) {
 	rsp, err := c.EnableSessionCompTracking(ctx, sessionID, params, reqEditors...)
@@ -4604,15 +4416,6 @@ func (c *ClientWithResponses) UpdateSnapshotWithResponse(ctx context.Context, sn
 		return nil, err
 	}
 	return ParseUpdateSnapshotClientResponse(rsp)
-}
-
-// GetSnapshotAggregatesWithResponse request returning *GetSnapshotAggregatesClientResponse
-func (c *ClientWithResponses) GetSnapshotAggregatesWithResponse(ctx context.Context, snapshotID string, params *GetSnapshotAggregatesParams, reqEditors ...RequestEditorFn) (*GetSnapshotAggregatesClientResponse, error) {
-	rsp, err := c.GetSnapshotAggregates(ctx, snapshotID, params, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseGetSnapshotAggregatesClientResponse(rsp)
 }
 
 // MergeSnapshotsWithBodyWithResponse request with arbitrary body returning *MergeSnapshotsClientResponse
@@ -4763,7 +4566,6 @@ func ParseGetActivityClientResponse(rsp *http.Response) (*GetActivityClientRespo
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest struct {
 			Activity        ActivityHistory              `json:"activity"`
-			Aggregate       *Aggregate                   `json:"aggregate,omitempty"`
 			Participants    []ActivityParticipant        `json:"participants"`
 			PostGameEntries *[]map[string]interface{}    `json:"postGameEntries,omitempty"`
 			Snapshots       map[string]CharacterSnapshot `json:"snapshots"`
@@ -5721,50 +5523,6 @@ func ParseUpdateSessionClientResponse(rsp *http.Response) (*UpdateSessionClientR
 	return response, nil
 }
 
-// ParseGetSessionAggregatesClientResponse parses an HTTP response from a GetSessionAggregatesWithResponse call
-func ParseGetSessionAggregatesClientResponse(rsp *http.Response) (*GetSessionAggregatesClientResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &GetSessionAggregatesClientResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest struct {
-			Aggregates   []Aggregate                   `json:"aggregates"`
-			Participants map[string]SessionParticipant `json:"participants"`
-			Snapshots    map[string]CharacterSnapshot  `json:"snapshots"`
-		}
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON200 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest OneTrickError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
-		var dest OneTrickError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON500 = &dest
-
-	}
-
-	return response, nil
-}
-
 // ParseEnableSessionCompTrackingClientResponse parses an HTTP response from a EnableSessionCompTrackingWithResponse call
 func ParseEnableSessionCompTrackingClientResponse(rsp *http.Response) (*EnableSessionCompTrackingClientResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -6152,46 +5910,6 @@ func ParseUpdateSnapshotClientResponse(rsp *http.Response) (*UpdateSnapshotClien
 			return nil, err
 		}
 		response.JSON401 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest OneTrickError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
-		var dest OneTrickError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON500 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseGetSnapshotAggregatesClientResponse parses an HTTP response from a GetSnapshotAggregatesWithResponse call
-func ParseGetSnapshotAggregatesClientResponse(rsp *http.Response) (*GetSnapshotAggregatesClientResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &GetSnapshotAggregatesClientResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest []Aggregate
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest OneTrickError

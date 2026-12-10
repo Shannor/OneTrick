@@ -31,13 +31,6 @@ func ToAPIGetSimilarSnapshotsError(err error) api.GetSimilarSnapshotsResponseObj
 	return api.GetSimilarSnapshots500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
 }
 
-func ToAPIGetSnapshotAggregatesError(ctx context.Context, err error) api.GetSnapshotAggregatesResponseObject {
-	if errors.Is(err, domain.ErrSnapshotNotFound) {
-		return api.GetSnapshotAggregates404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
-	}
-	return api.GetSnapshotAggregates500JSONResponse(ToAPIInternalError(ctx, err))
-}
-
 func ToSimilarSnapshotsParams(request api.GetSimilarSnapshotsRequestObject) stats.SimilarSnapshotsParams {
 	includeStats := true
 	if request.Params.IncludeStats != nil {

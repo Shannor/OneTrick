@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestToAPIActivityResponse_FullAndMissingAggregate(t *testing.T) {
+func TestToAPIActivityResponse(t *testing.T) {
 	now := time.Date(2026, 11, 25, 20, 0, 0, 0, time.UTC)
 	report := activity.MatchReport{
 		Activity: activity.ActivityInfo{
@@ -71,7 +71,6 @@ func TestToAPIActivityResponse_FullAndMissingAggregate(t *testing.T) {
 				Completed:      false,
 			},
 		},
-		Aggregate: nil,
 		Snapshots: map[string]activity.CharacterSnapshot{},
 		Users: map[string]activity.User{
 			"char-1": {ID: "u-1", DisplayName: "Weegee"},
@@ -79,9 +78,6 @@ func TestToAPIActivityResponse_FullAndMissingAggregate(t *testing.T) {
 	}
 
 	resp := ToAPIActivityResponse(report)
-	if resp.Aggregate != nil {
-		t.Fatalf("expected nil Aggregate when report.Aggregate is nil, got %+v", resp.Aggregate)
-	}
 	if resp.Snapshots == nil || resp.Users == nil || resp.Teams == nil || resp.Participants == nil {
 		t.Fatal("expected non-nil required collections on GetActivity200JSONResponse")
 	}
