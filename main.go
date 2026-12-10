@@ -13,6 +13,7 @@ import (
 	"oneTrick/core/activity"
 	"oneTrick/core/aggregate"
 	"oneTrick/core/auth"
+	"oneTrick/core/baseline"
 	"oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
@@ -169,6 +170,8 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		snapshotStore,
 		userStore,
 	)
+	baselineGateway := bungiedriven.NewBaselineGateway(bungieClient, manifestCache)
+	baselineService := baseline.NewService(firestoredriven.NewBaselineStore(appDB), baselineGateway, baselineGateway, baselineGateway)
 	authWorkflow := auth.NewLoginWorkflow(oauthGateway, characterGateway, userService)
 	server := NewServer(
 		authWorkflow,
@@ -184,6 +187,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		statsService,
 		telemetryService,
 		activityService,
+		baselineService,
 		cfg.internalAPIKey,
 	)
 

@@ -15,6 +15,8 @@ type ActivityManifest struct {
 	PgcrImageURL           string
 	DirectActivityModeHash int64
 	DirectActivityModeType int
+	MaxParty               int
+	MaxPlayers             int
 	ActivityModeHashes     []int64
 	IsPvP                  bool
 }
@@ -160,6 +162,21 @@ type ProgressionManifest struct {
 
 func isTransitionalProgressionStep(name string) bool {
 	return name == "PROMOTION" || name == "RELEGATION"
+}
+
+// NextDivision returns the next named division and its minimum cumulative points.
+func (p ProgressionManifest) NextDivision(points int, division string) (int, string) {
+	cumulative := 0
+	for _, step := range p.Steps {
+		if step.ProgressTotal <= 0 {
+			continue
+		}
+		if cumulative > points && step.StepName != "" && step.StepName != division && !isTransitionalProgressionStep(step.StepName) {
+			return cumulative, step.StepName
+		}
+		cumulative += step.ProgressTotal
+	}
+	return 0, ""
 }
 
 // StepForPoints resolves the rank/division step corresponding to a cumulative point total

@@ -1,0 +1,70 @@
+type: object
+required:
+  - windowStart
+  - computedAt
+  - refreshAvailableAt
+  - overall
+  - threeVsThree
+  - sixVsSix
+  - otherMatches
+  - strongestMaps
+  - problemMaps
+  - weaponHistoryScope
+  - topWeapons
+  - topWeaponTypes
+  - equippedWeapons
+  - starterGoals
+properties:
+  windowStart:
+    type: string
+    format: date-time
+  computedAt:
+    type: string
+    format: date-time
+  refreshAvailableAt:
+    type: string
+    format: date-time
+  overall:
+    $ref: ./BaselineMatchStats.yaml
+  threeVsThree:
+    $ref: ./BaselineMatchStats.yaml
+  sixVsSix:
+    $ref: ./BaselineMatchStats.yaml
+  otherMatches:
+    type: integer
+    description: Matches in other formats or whose team size could not be determined.
+  strongestMaps:
+    type: array
+    description: Maps with at least three decided matches and a win rate of at least 50%.
+    items:
+      $ref: ./BaselineMap.yaml
+  problemMaps:
+    type: array
+    description: Maps with at least three decided matches and a win rate below 50%.
+    items:
+      $ref: ./BaselineMap.yaml
+  weaponHistoryScope:
+    type: string
+    enum: [bungieUniqueWeaponHistory]
+    description: Bungie's unfiltered character weapon history. Coverage differs from the Crucible match window and may be limited to supported weapons.
+  topWeapons:
+    type: array
+    items:
+      $ref: ./BaselineWeapon.yaml
+  topWeaponTypes:
+    type: array
+    items:
+      $ref: ./BaselineWeaponType.yaml
+  compRank:
+    $ref: ./CompRankSnapshot.yaml
+  equippedWeapons:
+    type: array
+    description: Equipped weapons at computation time.
+    items:
+      $ref: ./BaselineItem.yaml
+  subclass:
+    $ref: ./BaselineItem.yaml
+  starterGoals:
+    type: array
+    items:
+      $ref: ./BaselineStarterGoal.yaml

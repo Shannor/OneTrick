@@ -1,0 +1,15 @@
+type: object
+required: [hash, name, iconUrl, weaponType, tierType]
+properties:
+  hash:
+    type: integer
+    format: int64
+  name:
+    type: string
+  iconUrl:
+    x-go-name: IconURL
+    type: string
+  weaponType:
+    type: string
+  tierType:
+    type: integer

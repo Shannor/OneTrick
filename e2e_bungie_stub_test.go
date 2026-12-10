@@ -77,10 +77,12 @@ type fakeBungieServer struct {
 	equipped        []fakeBungieEquippedItem
 	activities      []fakeBungieActivity
 	searchResults   []map[string]any
+	requests        map[string]int
 }
 
 func newFakeBungieServer() *fakeBungieServer {
 	fb := &fakeBungieServer{
+		requests:        make(map[string]int),
 		validAuthCode:   "valid-oauth-code",
 		validRefresh:    "valid-refresh-token",
 		accessToken:     "e2e-access-token-1",
@@ -137,6 +139,9 @@ func (fb *fakeBungieServer) setSearchResults(results []map[string]any) {
 
 func (fb *fakeBungieServer) handle(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	fb.mu.Lock()
+	fb.requests[path]++
+	fb.mu.Unlock()
 	switch {
 	case r.Method == http.MethodPost && path == "/App/OAuth/Token":
 		fb.handleOAuthToken(w, r)
@@ -144,6 +149,8 @@ func (fb *fakeBungieServer) handle(w http.ResponseWriter, r *http.Request) {
 		fb.handleMembershipsForCurrentUser(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/User/Search/GlobalName/"):
 		fb.handleGlobalSearch(w, r)
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/Stats/UniqueWeapons/"):
+		fb.handleUniqueWeaponHistory(w)
 	case r.Method == http.MethodGet && strings.Contains(path, "/Stats/Activities/"):
 		fb.handleActivityHistory(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/Destiny2/Stats/PostGameCarnageReport/"):
@@ -395,6 +402,20 @@ func (fb *fakeBungieServer) handleGlobalSearch(w http.ResponseWriter, _ *http.Re
 			"page":          0,
 			"hasMore":       false,
 		},
+	})
+}
+
+func (fb *fakeBungieServer) handleUniqueWeaponHistory(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ErrorCode": 1,
+		"Response": map[string]any{"weapons": []map[string]any{{
+			"referenceId": e2eRoseItemHash,
+			"values": map[string]any{
+				"uniqueWeaponKills":          statJSON(80, "80"),
+				"uniqueWeaponPrecisionKills": statJSON(40, "40"),
+			},
+		}}},
 	})
 }
 

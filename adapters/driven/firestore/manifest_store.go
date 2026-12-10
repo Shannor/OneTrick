@@ -80,8 +80,12 @@ type activityDefinitionDoc struct {
 	PgcrImage              string             `firestore:"pgcrImage"`
 	DirectActivityModeHash int64              `firestore:"directActivityModeHash"`
 	DirectActivityModeType int                `firestore:"directActivityModeType"`
-	ActivityModeHashes     []int64            `firestore:"activityModeHashes"`
-	IsPvP                  bool               `firestore:"isPvP"`
+	Matchmaking            struct {
+		MaxParty   int `firestore:"maxParty"`
+		MaxPlayers int `firestore:"maxPlayers"`
+	} `firestore:"matchmaking"`
+	ActivityModeHashes []int64 `firestore:"activityModeHashes"`
+	IsPvP              bool    `firestore:"isPvP"`
 }
 
 func (d activityDefinitionDoc) toDomain(fallbackHash int64) domain.ActivityManifest {
@@ -97,6 +101,8 @@ func (d activityDefinitionDoc) toDomain(fallbackHash int64) domain.ActivityManif
 		DirectActivityModeHash: d.DirectActivityModeHash,
 		DirectActivityModeType: d.DirectActivityModeType,
 		ActivityModeHashes:     d.ActivityModeHashes,
+		MaxParty:               d.Matchmaking.MaxParty,
+		MaxPlayers:             d.Matchmaking.MaxPlayers,
 		IsPvP:                  d.IsPvP,
 	}
 }

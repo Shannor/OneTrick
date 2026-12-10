@@ -63,45 +63,15 @@ func (g *ActivityHistoryGateway) GetActivityHistory(
 		"page":           page,
 	})
 
-	resp, err := g.client.Destiny2GetActivityHistoryWithResponse(
-		ctx,
-		int32(membershipType),
-		mID,
-		cID,
-		&bungie.Destiny2GetActivityHistoryParams{
-			Count: new(int32(count)),
-			Mode:  new(int32(bungieMode)),
-			Page:  new(int32(page)),
-		},
-	)
+	periods, err := fetchActivityHistory(ctx, g.client, mID, membershipType, cID, bungieMode, count, page)
 	if err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, fmt.Errorf("no response found")
-	}
-
-	var env bungieEnvelope
-	if resp.JSON200 != nil {
-		env = bungieEnvelope{
-			ErrorCode:       resp.JSON200.ErrorCode,
-			ThrottleSeconds: resp.JSON200.ThrottleSeconds,
-			ErrorStatus:     resp.JSON200.ErrorStatus,
-			Message:         resp.JSON200.Message,
-		}
-	}
-	if err := checkBungieResponse(ctx, "bungieActivityHistory.getActivityHistory", resp.StatusCode(), resp.Body, env); err != nil {
-		return nil, err
-	}
-	if resp.JSON200 == nil || resp.JSON200.Response == nil {
-		return nil, fmt.Errorf("no response found")
-	}
-	if resp.JSON200.Response.Activities == nil || len(*resp.JSON200.Response.Activities) == 0 {
+	if len(periods) == 0 {
 		clog.WithGroupField(ctx, "bungieActivityHistory.getActivityHistory", "returnedCount", 0)
 		return []domain.ActivityInfo{}, nil
 	}
 
-	periods := *resp.JSON200.Response.Activities
 	activityIDs := make([]int64, 0, len(periods)*2)
 	for _, p := range periods {
 		if p.ActivityDetails == nil {
@@ -155,6 +125,52 @@ func (g *ActivityHistoryGateway) GetActivityHistory(
 	history := transformPeriodGroups(periods, activities, modes)
 	clog.WithGroupField(ctx, "bungieActivityHistory.getActivityHistory", "returnedCount", len(history))
 	return history, nil
+}
+
+func fetchActivityHistory(
+	ctx context.Context,
+	client bungie.ClientWithResponsesInterface,
+	membershipID, membershipType, characterID int64,
+	mode bungie.CurrentActivityModeType,
+	count, page int64,
+) ([]bungie.StatsPeriodGroup, error) {
+	resp, err := client.Destiny2GetActivityHistoryWithResponse(
+		ctx,
+		int32(membershipType),
+		membershipID,
+		characterID,
+		&bungie.Destiny2GetActivityHistoryParams{
+			Count: new(int32(count)),
+			Mode:  new(int32(mode)),
+			Page:  new(int32(page)),
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("no response found")
+	}
+
+	var env bungieEnvelope
+	if resp.JSON200 != nil {
+		env = bungieEnvelope{
+			ErrorCode:       resp.JSON200.ErrorCode,
+			ThrottleSeconds: resp.JSON200.ThrottleSeconds,
+			ErrorStatus:     resp.JSON200.ErrorStatus,
+			Message:         resp.JSON200.Message,
+		}
+	}
+	if err := checkBungieResponse(ctx, "bungieActivityHistory.getActivityHistory", resp.StatusCode(), resp.Body, env); err != nil {
+		return nil, err
+	}
+	if resp.JSON200 == nil || resp.JSON200.Response == nil {
+		return nil, fmt.Errorf("no response found")
+	}
+	if resp.JSON200.Response.Activities == nil {
+		return nil, nil
+	}
+	return *resp.JSON200.Response.Activities, nil
 }
 
 func toBungieActivityQueryMode(mode domain.ActivityQueryMode) bungie.CurrentActivityModeType {

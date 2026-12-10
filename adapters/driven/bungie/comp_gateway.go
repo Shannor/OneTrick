@@ -51,15 +51,36 @@ func (g *CompRankGateway) GetCompetitiveRank(
 	})
 
 	components := []int32{componentCharacterProgressions, componentMetrics}
-	params := &bungie.Destiny2GetProfileParams{
-		Components: &components,
-	}
-	resp, err := g.client.Destiny2GetProfileWithResponse(ctx, int32(membershipType), primaryMembershipID, params)
+	profile, err := fetchProfile(ctx, g.client, primaryMembershipID, membershipType, components, "bungieComp.getCompetitiveRank")
 	if err != nil {
 		return domain.CompRankSnapshot{}, false, err
 	}
+
+	progDef := readCompProgression(ctx, g.manifest)
+	snapshot, ok := extractCompetitiveRank(ctx, profile, characterID, progDef, time.Now().UTC())
+	if !ok {
+		return domain.CompRankSnapshot{}, false, nil
+	}
+	clog.WithGroupField(ctx, "bungieComp.getCompetitiveRank", "points", snapshot.Points)
+	return snapshot, true, nil
+}
+
+func fetchProfile(
+	ctx context.Context,
+	client bungie.ClientWithResponsesInterface,
+	membershipID, membershipType int64,
+	components []int32,
+	logGroup string,
+) (*bungie.DestinyResponsesDestinyProfileResponse, error) {
+	params := &bungie.Destiny2GetProfileParams{
+		Components: &components,
+	}
+	resp, err := client.Destiny2GetProfileWithResponse(ctx, int32(membershipType), membershipID, params)
+	if err != nil {
+		return nil, err
+	}
 	if resp == nil {
-		return domain.CompRankSnapshot{}, false, fmt.Errorf("no response found")
+		return nil, fmt.Errorf("no response found")
 	}
 
 	var env bungieEnvelope
@@ -71,16 +92,20 @@ func (g *CompRankGateway) GetCompetitiveRank(
 			Message:         resp.JSON200.Message,
 		}
 	}
-	if err := checkBungieResponse(ctx, "bungieComp.getCompetitiveRank", resp.StatusCode(), resp.Body, env); err != nil {
-		return domain.CompRankSnapshot{}, false, err
+	if err := checkBungieResponse(ctx, logGroup, resp.StatusCode(), resp.Body, env); err != nil {
+		return nil, err
 	}
 	if resp.JSON200 == nil || resp.JSON200.Response == nil {
-		return domain.CompRankSnapshot{}, false, fmt.Errorf("no response found")
+		return nil, fmt.Errorf("no response found")
 	}
 
+	return resp.JSON200.Response, nil
+}
+
+func readCompProgression(ctx context.Context, manifest ProgressionManifestReader) *domain.ProgressionManifest {
 	var progDef *domain.ProgressionManifest
-	if g.manifest != nil {
-		def, found, manifestErr := g.manifest.GetProgression(ctx, compProgressionHashInt64)
+	if manifest != nil {
+		def, found, manifestErr := manifest.GetProgression(ctx, compProgressionHashInt64)
 		if manifestErr != nil {
 			clog.WithGroupField(ctx, "bungieComp.getCompetitiveRank", "manifestWarning", manifestErr.Error())
 		} else if found {
@@ -88,12 +113,7 @@ func (g *CompRankGateway) GetCompetitiveRank(
 		}
 	}
 
-	snapshot, ok := extractCompetitiveRank(ctx, resp.JSON200.Response, characterID, progDef, time.Now().UTC())
-	if !ok {
-		return domain.CompRankSnapshot{}, false, nil
-	}
-	clog.WithGroupField(ctx, "bungieComp.getCompetitiveRank", "points", snapshot.Points)
-	return snapshot, true, nil
+	return progDef
 }
 
 // extractCompetitiveRank prefers CharacterProgressions["3696598664"] (Component 202) and

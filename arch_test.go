@@ -65,6 +65,7 @@ var pureLeafCorePackages = map[string]struct{}{
 var peerServiceCorePackages = map[string]struct{}{
 	"oneTrick/core/activity":  {},
 	"oneTrick/core/aggregate": {},
+	"oneTrick/core/baseline":  {},
 	"oneTrick/core/fireteam":  {},
 	"oneTrick/core/session":   {},
 	"oneTrick/core/snapshot":  {},
