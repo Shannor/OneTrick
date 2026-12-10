@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"oneTrick/core/gamemode"
 	"strings"
 	"time"
 )
@@ -336,6 +337,13 @@ type ActivityInfo struct {
 	HasIsPrivate      bool
 	Mode              string
 	EstimatedGameMode string
+}
+
+func (a ActivityInfo) IsCompetitive() bool {
+	if a.EstimatedGameMode != "" {
+		return a.EstimatedGameMode == gamemode.Competitive
+	}
+	return gamemode.EstimateName(a.Mode, a.Activity) == gamemode.Competitive
 }
 
 type Team struct {

@@ -191,6 +191,16 @@ func (s Session) IsPending() bool {
 	return s.Status == SessionStatusPending && s.CompletedAt == nil
 }
 
+func (s Session) WasCompletedSince(cutoff time.Time) bool {
+	return !cutoff.IsZero() && s.CompletedAt != nil && !s.CompletedAt.Before(cutoff)
+}
+
+// AllowsCompActivation accepts pending sessions and eligible late Competitive matches.
+// A zero cutoff restricts activation to pending sessions.
+func (s Session) AllowsCompActivation(matchPeriod, completedSince time.Time) bool {
+	return s.IsPending() || (s.WasCompletedSince(completedSince) && s.IncludesActivityAt(matchPeriod))
+}
+
 func (s Session) IncludesActivityAt(period time.Time) bool {
 	if !s.IsCompleted() {
 		return true

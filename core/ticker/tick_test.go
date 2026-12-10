@@ -323,8 +323,7 @@ func (m *memorySessionStore) EnableCompTrackingAuto(_ context.Context, sessionID
 		return domain.Session{}, false, m.autoCompErr
 	}
 	m.writes.Add(1)
-	recentlyCompleted := s.CompletedAt != nil && !s.CompletedAt.Before(completedSince)
-	if !s.IsPending() && (!recentlyCompleted || !s.IncludesActivityAt(matchPeriod)) {
+	if !s.AllowsCompActivation(matchPeriod, completedSince) {
 		return domain.Session{}, false, errors.New("session is not active")
 	}
 	s.AggregateIDs = utils.UnionNonZero(s.AggregateIDs, aggregateIDs)
@@ -332,7 +331,7 @@ func (m *memorySessionStore) EnableCompTrackingAuto(_ context.Context, sessionID
 		return cloneSession(s), false, nil
 	}
 	s.CompTracking = &domain.CompTracking{Enabled: true, AutoTriggered: true, Start: start}
-	if recentlyCompleted && start != nil {
+	if s.IsCompleted() && start != nil {
 		s.CompTracking.End = start
 		s.CompTracking.PointDelta = new(0)
 	}

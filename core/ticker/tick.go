@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"oneTrick/core/domain"
-	"oneTrick/core/gamemode"
 	"oneTrick/set"
 	"oneTrick/utils"
 	"slices"
@@ -601,17 +600,10 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain
 }
 
 func earliestCompetitive(first time.Time, history domain.ActivityInfo) time.Time {
-	if !history.Period.IsZero() && (first.IsZero() || history.Period.Before(first)) && isCompetitiveMatch(history) {
+	if !history.Period.IsZero() && (first.IsZero() || history.Period.Before(first)) && history.IsCompetitive() {
 		return history.Period
 	}
 	return first
-}
-
-func isCompetitiveMatch(history domain.ActivityInfo) bool {
-	if history.EstimatedGameMode != "" {
-		return history.EstimatedGameMode == gamemode.Competitive
-	}
-	return gamemode.EstimateName(history.Mode, history.Activity) == gamemode.Competitive
 }
 
 func (r *tickRunner) getPerformances(tickCtx context.Context, activityID string) (map[string]domain.Performance, error) {

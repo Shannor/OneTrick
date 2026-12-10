@@ -172,15 +172,14 @@ func (s *SessionStore) enableCompTracking(ctx context.Context, sessionID string,
 		if err != nil {
 			return err
 		}
-		recentlyCompleted := !completedSince.IsZero() && ses.CompletedAt != nil && !ses.CompletedAt.Before(completedSince)
-		if !ses.IsPending() && (!recentlyCompleted || !ses.IncludesActivityAt(matchPeriod)) {
+		if !ses.AllowsCompActivation(matchPeriod, completedSince) {
 			return corefireteam.ErrSessionNotActive
 		}
 		persisted = ses
 		var updates []firestore.Update
 		if !ses.TracksComp() {
 			updated := tracking
-			if recentlyCompleted && updated.Start != nil {
+			if ses.IsCompleted() && updated.Start != nil {
 				updated.End = updated.Start
 				updated.PointDelta = new(0)
 			}
