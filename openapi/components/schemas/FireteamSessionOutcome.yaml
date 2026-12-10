@@ -2,6 +2,12 @@ type: string
 enum:
   - started
   - skipped_active
+  - comp_tracking_enabled
+  - comp_tracking_already_enabled
+  - stale_session
 x-enum-varnames:
   - FireteamSessionOutcomeStarted
   - FireteamSessionOutcomeSkippedActive
+  - FireteamSessionOutcomeCompTrackingEnabled
+  - FireteamSessionOutcomeCompTrackingAlreadyEnabled
+  - FireteamSessionOutcomeStaleSession

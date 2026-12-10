@@ -86,11 +86,12 @@ func TestToAPIFireteamMembers(t *testing.T) {
 
 func TestFireteamSessionConverters(t *testing.T) {
 	startedAt := time.Date(2026, 5, 2, 18, 0, 0, 0, time.UTC)
-	targets := ToStartSessionTargets([]api.FireteamSessionMemberTarget{
+	targets, err := ToStartSessionTargets([]api.FireteamSessionMemberTarget{
 		{UserID: "u-1", CharacterID: "c-1"},
-		{UserID: "u-2", CharacterID: "c-2"},
+		{UserID: "u-2", CharacterID: "c-2", ExpectedSessionID: new("ses-2")},
 	})
-	if len(targets) != 2 || targets[0].UserID != "u-1" || targets[1].CharacterID != "c-2" {
+	if err != nil || len(targets) != 2 || targets[0].UserID != "u-1" || targets[0].ExpectedSessionID != "" ||
+		targets[1].CharacterID != "c-2" || targets[1].ExpectedSessionID != "ses-2" {
 		t.Fatalf("unexpected converted targets: %+v", targets)
 	}
 
@@ -175,6 +176,34 @@ func TestFireteamSessionConverters(t *testing.T) {
 	comp := (*r1.Session.Summary.Companions)[0]
 	if comp.UserID != "u-1" || comp.DisplayName != "Leader" || comp.SharedMatches != 1 || len(comp.Sessions) != 1 || comp.Sessions[0].Class == nil || *comp.Sessions[0].Class != "Hunter" {
 		t.Fatalf("unexpected companion conversion: %+v", comp)
+	}
+}
+
+func TestFireteamUpgradeConverters(t *testing.T) {
+	_, err := ToStartSessionTargets([]api.FireteamSessionMemberTarget{
+		{UserID: "u-1", CharacterID: "c-1", ExpectedSessionID: new(" ")},
+	})
+	if err == nil {
+		t.Fatal("blank expectedSessionId was accepted")
+	}
+	updated := fireteam.Session{ID: "ses-1", CompTracking: &fireteam.CompTracking{Enabled: true}}
+	resp := ToAPIStartFireteamSessionsResponse([]fireteam.StartSessionResult{
+		{Outcome: fireteam.StartSessionOutcomeCompTrackingEnabled, Session: updated},
+		{Outcome: fireteam.StartSessionOutcomeCompTrackingAlreadyEnabled, Session: updated},
+		{Outcome: fireteam.StartSessionOutcomeStaleSession},
+	})
+	for i, outcome := range []api.FireteamSessionOutcome{
+		api.FireteamSessionOutcomeCompTrackingEnabled,
+		api.FireteamSessionOutcomeCompTrackingAlreadyEnabled,
+	} {
+		got := resp.Results[i]
+		if got.Outcome != outcome || got.Session == nil || got.Session.ID != updated.ID ||
+			got.Session.CompTracking == nil || !got.Session.CompTracking.Enabled {
+			t.Fatalf("upgrade response = %+v", got)
+		}
+	}
+	if got := resp.Results[2]; got.Outcome != api.FireteamSessionOutcomeStaleSession || got.Session != nil {
+		t.Fatalf("stale response = %+v", got)
 	}
 }
 

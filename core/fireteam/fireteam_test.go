@@ -76,11 +76,12 @@ type fakeSessionStore struct {
 	activeDocsCalls int
 	capturedDocsIDs []string
 
-	createErr   error
-	createFn    func(ctx context.Context, sessions []Session) ([]CreateSessionResult, error)
-	createCalls int
-	createdDocs []Session
-	nextID      int
+	createErr     error
+	createFn      func(ctx context.Context, sessions []Session) ([]CreateSessionResult, error)
+	createCalls   int
+	createdDocs   []Session
+	nextID        int
+	beforeUpgrade func()
 }
 
 func (f *fakeSessionStore) GetSessionByID(_ context.Context, sessionID string) (Session, error) {
@@ -108,6 +109,22 @@ func (f *fakeSessionStore) EnableCompTrackingIfInactive(_ context.Context, sessi
 		return session, true, nil
 	}
 	return Session{}, false, ErrSessionNotFound
+}
+
+func (f *fakeSessionStore) EnableCompTrackingForActiveSession(ctx context.Context, sessionID string, key SessionKey, tracking CompTracking) (Session, bool, error) {
+	if f.beforeUpgrade != nil {
+		f.beforeUpgrade()
+	}
+	var active Session
+	for _, session := range f.activeDocs {
+		if session.Key() == key && session.IsPending() && (active.ID == "" || session.IsNewerThan(active)) {
+			active = session
+		}
+	}
+	if active.ID != sessionID {
+		return Session{}, false, ErrSessionNotActive
+	}
+	return f.EnableCompTrackingIfInactive(ctx, sessionID, tracking)
 }
 
 func (f *fakeSessionStore) GetActiveByUserIDs(_ context.Context, userIDs []string) ([]ActiveSession, error) {
@@ -728,6 +745,96 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 		}
 		if results[2].Outcome != StartSessionOutcomeStarted || results[2].UserID != "u-mate2" || results[2].Session.StartedBy == nil || results[2].Session.StartedBy.Username != "Caller" {
 			t.Fatalf("unexpected third result: %+v", results[2])
+		}
+	})
+
+	t.Run("mixed start and exact upgrade report distinct outcomes on retry", func(t *testing.T) {
+		existing := Session{
+			ID: "existing", UserID: mate1.ID, CharacterID: "active-guardian",
+			Status: SessionStatusPending, StartedAt: fixedNow,
+		}
+		users := &fakeUserReader{playersByID: map[string]Player{caller.ID: caller}, partyPlayers: []Player{mate1}}
+		party := &fakePartyReader{membershipIDs: []string{caller.PrimaryMembershipID, mate1.PrimaryMembershipID}}
+		store := &fakeSessionStore{activeDocs: []Session{existing}}
+		svc := &service{users: users, party: party, sessions: store}
+		ctx := clog.NewContext(t.Context())
+		upgrade := StartSessionTarget{UserID: mate1.ID, CharacterID: existing.CharacterID, ExpectedSessionID: existing.ID}
+		results, err := svc.StartSessions(ctx, caller.ID, []StartSessionTarget{
+			upgrade,
+			{UserID: caller.ID, CharacterID: "new-guardian"},
+			upgrade,
+		}, false)
+		if err != nil || len(results) != 2 {
+			t.Fatalf("mixed results = %+v, %v", results, err)
+		}
+		if got := results[0]; got.Outcome != StartSessionOutcomeCompTrackingEnabled || got.Session.ID != existing.ID || !got.Session.TracksComp() {
+			t.Fatalf("upgrade result = %+v", got)
+		}
+		if got := results[1]; got.Outcome != StartSessionOutcomeStarted || got.Session.TracksComp() ||
+			len(store.createdDocs) != 1 || store.createdDocs[0].UserID != caller.ID {
+			t.Fatalf("legacy start result = %+v, created %+v", got, store.createdDocs)
+		}
+		repeated, err := svc.StartSessions(ctx, caller.ID, []StartSessionTarget{upgrade}, true)
+		if err != nil || len(repeated) != 1 || repeated[0].Outcome != StartSessionOutcomeCompTrackingAlreadyEnabled ||
+			repeated[0].Session.ID != existing.ID || !repeated[0].Session.TracksComp() || store.createCalls != 1 {
+			t.Fatalf("repeated upgrade = %+v, %v, create calls %d", repeated, err, store.createCalls)
+		}
+	})
+
+	t.Run("stale upgrade never starts or changes a replacement", func(t *testing.T) {
+		existing := Session{
+			ID: "expected", UserID: caller.ID, CharacterID: "guardian",
+			Status: SessionStatusPending, StartedAt: fixedNow,
+		}
+		replacement := Session{
+			ID: "replacement", UserID: caller.ID, CharacterID: existing.CharacterID,
+			Status: SessionStatusPending, StartedAt: fixedNow.Add(time.Minute),
+		}
+		for _, tt := range []struct {
+			name    string
+			atWrite []Session
+		}{
+			{name: "deleted"},
+			{name: "ended", atWrite: []Session{{ID: existing.ID, UserID: caller.ID, CharacterID: existing.CharacterID, Status: SessionStatusComplete}}},
+			{name: "replaced", atWrite: []Session{existing, replacement}},
+			{name: "wrong owner", atWrite: []Session{{ID: existing.ID, UserID: mate1.ID, CharacterID: existing.CharacterID, Status: SessionStatusPending}}},
+			{name: "wrong Guardian", atWrite: []Session{{ID: existing.ID, UserID: caller.ID, CharacterID: "other", Status: SessionStatusPending}}},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				store := &fakeSessionStore{activeDocs: []Session{existing}}
+				store.beforeUpgrade = func() { store.activeDocs = tt.atWrite }
+				svc := &service{
+					users:    &fakeUserReader{playersByID: map[string]Player{caller.ID: caller}},
+					sessions: store,
+				}
+				results, err := svc.StartSessions(clog.NewContext(t.Context()), caller.ID, []StartSessionTarget{
+					{UserID: caller.ID, CharacterID: existing.CharacterID, ExpectedSessionID: existing.ID},
+				}, true)
+				if err != nil || len(results) != 1 || results[0].Outcome != StartSessionOutcomeStaleSession ||
+					results[0].Session.ID != "" || store.createCalls != 0 {
+					t.Fatalf("stale upgrade = %+v, %v, create calls %d", results, err, store.createCalls)
+				}
+				for _, ses := range store.activeDocs {
+					if ses.TracksComp() {
+						t.Fatalf("stale upgrade changed session %+v", ses)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("conflicting start and upgrade intents are rejected", func(t *testing.T) {
+		store := &fakeSessionStore{}
+		svc := &service{
+			users:    &fakeUserReader{playersByID: map[string]Player{caller.ID: caller}},
+			sessions: store,
+		}
+		_, err := svc.StartSessions(clog.NewContext(t.Context()), caller.ID, []StartSessionTarget{
+			{UserID: caller.ID, CharacterID: "guardian"},
+			{UserID: caller.ID, CharacterID: "guardian", ExpectedSessionID: "expected"},
+		}, true)
+		if !errors.Is(err, ErrInvalidRequest) || store.createCalls != 0 {
+			t.Fatalf("conflicting targets = %v, create calls %d", err, store.createCalls)
 		}
 	})
 

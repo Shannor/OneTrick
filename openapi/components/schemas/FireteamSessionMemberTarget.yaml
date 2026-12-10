@@ -9,3 +9,8 @@ properties:
   characterId:
     type: string
     x-go-name: CharacterID
+  expectedSessionId:
+    type: string
+    minLength: 1
+    x-go-name: ExpectedSessionID
+    description: Enable Competitive tracking only on this specific active session for the target user and character.

@@ -69,8 +69,9 @@ func newPendingSession(userID, characterID string, startedBy AuditField, started
 }
 
 type StartSessionTarget struct {
-	UserID      string
-	CharacterID string
+	UserID            string
+	CharacterID       string
+	ExpectedSessionID string
 }
 
 func (t StartSessionTarget) Normalized() (StartSessionTarget, error) {
@@ -79,7 +80,11 @@ func (t StartSessionTarget) Normalized() (StartSessionTarget, error) {
 	if uID == "" || cID == "" {
 		return StartSessionTarget{}, fmt.Errorf("%w: each member must include userId and characterId", ErrInvalidRequest)
 	}
-	return StartSessionTarget{UserID: uID, CharacterID: cID}, nil
+	sessionID := strings.TrimSpace(t.ExpectedSessionID)
+	if t.ExpectedSessionID != "" && (sessionID == "" || strings.Contains(sessionID, "/") || sessionID == "." || sessionID == "..") {
+		return StartSessionTarget{}, fmt.Errorf("%w: invalid expectedSessionId", ErrInvalidRequest)
+	}
+	return StartSessionTarget{UserID: uID, CharacterID: cID, ExpectedSessionID: sessionID}, nil
 }
 
 func (t StartSessionTarget) Key() SessionKey {
@@ -89,8 +94,11 @@ func (t StartSessionTarget) Key() SessionKey {
 type StartSessionOutcome string
 
 const (
-	StartSessionOutcomeStarted       StartSessionOutcome = "started"
-	StartSessionOutcomeSkippedActive StartSessionOutcome = "skipped_active"
+	StartSessionOutcomeStarted                    StartSessionOutcome = "started"
+	StartSessionOutcomeSkippedActive              StartSessionOutcome = "skipped_active"
+	StartSessionOutcomeCompTrackingEnabled        StartSessionOutcome = "comp_tracking_enabled"
+	StartSessionOutcomeCompTrackingAlreadyEnabled StartSessionOutcome = "comp_tracking_already_enabled"
+	StartSessionOutcomeStaleSession               StartSessionOutcome = "stale_session"
 )
 
 type StartSessionResult struct {
@@ -125,6 +133,7 @@ type CreateSessionResult struct {
 type SessionStore interface {
 	GetSessionByID(ctx context.Context, sessionID string) (Session, error)
 	EnableCompTrackingIfInactive(ctx context.Context, sessionID string, tracking CompTracking) (Session, bool, error)
+	EnableCompTrackingForActiveSession(ctx context.Context, sessionID string, key SessionKey, tracking CompTracking) (Session, bool, error)
 	GetActiveByUserIDs(ctx context.Context, userIDs []string) ([]ActiveSession, error)
 	GetActiveSessionsByUserIDs(ctx context.Context, userIDs []string) ([]Session, error)
 	CreateSessionsIfInactive(ctx context.Context, sessions []Session) ([]CreateSessionResult, error)
