@@ -2971,57 +2971,28 @@ components:
           description: Name
         estimatedGameMode:
           $ref: '#/components/schemas/GameMode'
-    ConfidenceSource:
-      type: string
-      enum:
-        - system
-        - user
-      x-enum-varnames:
-        - SystemConfidenceSource
-        - UserConfidenceSource
-    SnapshotLink:
+    DetailActivity:
       type: object
       required:
-        - characterId
-        - confidenceLevel
-        - confidenceSource
-        - createdAt
+        - activity
       properties:
-        characterId:
-          x-go-name: characterID
+        activity:
+          $ref: '#/components/schemas/ActivityHistory'
+    Team:
+      type: object
+      required:
+        - id
+        - standing
+        - score
+      properties:
+        id:
           type: string
-        snapshotId:
-          x-go-name: snapshotID
-          description: ID of the snapshot for the user. Can be updated by the user during a merge
+          x-go-name: ID
+        standing:
           type: string
-        originalSnapshotId:
-          x-go-name: originalSnapshotID
-          description: ID of the snapshot that was used to create this link
+        score:
           type: string
-        sessionId:
-          x-go-name: sessionID
-          description: Optional ID of a session if this Snapshot link was added by a session check-in. Will be null in the case, where the link is added after the fact
-          type: string
-        confidenceLevel:
-          $ref: '#/components/schemas/ConfidenceLevel'
-        confidenceSource:
-          $ref: '#/components/schemas/ConfidenceSource'
-        createdAt:
-          type: string
-          format: date-time
-        userId:
-          x-go-name: UserID
-          description: Owner user ID stamped at write time for zero-read participant resolution
-          type: string
-        displayName:
-          description: Owner display name stamped at write time
-          type: string
-        characterClass:
-          description: Character class name stamped at write time
-          type: string
-        emblemUrl:
-          x-go-name: EmblemURL
-          description: Character emblem URL stamped at write time
+        teamName:
           type: string
     Display:
       type: object
@@ -3109,75 +3080,6 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/UniqueStatValue'
-    Aggregate:
-      type: object
-      required:
-        - id
-        - activityId
-        - activityDetails
-        - snapshotLinks
-        - performance
-        - sessionIds
-        - snapshotIds
-        - characterIds
-        - createdAt
-      properties:
-        id:
-          type: string
-          x-go-name: ID
-        activityId:
-          type: string
-          x-go-name: activityID
-        sessionIds:
-          type: array
-          items:
-            type: string
-        characterIds:
-          type: array
-          items:
-            type: string
-        snapshotIds:
-          type: array
-          items:
-            type: string
-        activityDetails:
-          $ref: '#/components/schemas/ActivityHistory'
-        snapshotLinks:
-          type: object
-          additionalProperties:
-            $ref: '#/components/schemas/SnapshotLink'
-        performance:
-          type: object
-          additionalProperties:
-            $ref: '#/components/schemas/InstancePerformance'
-        createdAt:
-          type: string
-          format: date-time
-    DetailActivity:
-      type: object
-      required:
-        - activity
-      properties:
-        activity:
-          $ref: '#/components/schemas/ActivityHistory'
-        aggregate:
-          $ref: '#/components/schemas/Aggregate'
-    Team:
-      type: object
-      required:
-        - id
-        - standing
-        - score
-      properties:
-        id:
-          type: string
-          x-go-name: ID
-        standing:
-          type: string
-        score:
-          type: string
-        teamName:
-          type: string
     ActivityParticipant:
       type: object
       required:

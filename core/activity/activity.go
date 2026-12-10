@@ -14,7 +14,7 @@ import (
 
 type Service interface {
 	GetActivity(ctx context.Context, activityID string) (MatchReport, error)
-	GetActivities(ctx context.Context, query ActivityHistoryQuery) ([]DetailedActivity, error)
+	GetActivities(ctx context.Context, query ActivityHistoryQuery) ([]ActivityInfo, error)
 }
 
 type service struct {
@@ -46,7 +46,7 @@ func NewService(
 	}
 }
 
-func (s *service) GetActivities(ctx context.Context, query ActivityHistoryQuery) ([]DetailedActivity, error) {
+func (s *service) GetActivities(ctx context.Context, query ActivityHistoryQuery) ([]ActivityInfo, error) {
 	normalized, err := query.Normalize()
 	if err != nil {
 		return nil, err
@@ -90,55 +90,11 @@ func (s *service) GetActivities(ctx context.Context, query ActivityHistoryQuery)
 	if err != nil {
 		return nil, err
 	}
-	if len(history) == 0 {
-		clog.WithGroupFields(ctx, "activityService.getActivities", clog.Fields{
-			"activityCount":         0,
-			"matchedAggregateCount": 0,
-		})
-		return []DetailedActivity{}, nil
+	clog.WithGroupField(ctx, "activityService.getActivities", "activityCount", len(history))
+	if history == nil {
+		return []ActivityInfo{}, nil
 	}
-
-	idSet := set.NewOrdered[string]()
-	for _, item := range history {
-		if id := strings.TrimSpace(item.InstanceID); id != "" {
-			idSet.Add(id)
-		}
-	}
-	activityIDs := idSet.ToSlice()
-
-	var aggByActivityID map[string]Aggregate
-	if s.aggregates != nil && len(activityIDs) > 0 {
-		aggregates, err := s.aggregates.GetByActivityIDs(ctx, activityIDs)
-		if err != nil {
-			return nil, fmt.Errorf("load aggregates for activities: %w", err)
-		}
-		aggByActivityID = make(map[string]Aggregate, len(aggregates))
-		for _, agg := range aggregates {
-			if id := strings.TrimSpace(agg.ActivityID); id != "" {
-				aggByActivityID[id] = agg
-			}
-		}
-	}
-
-	result := make([]DetailedActivity, 0, len(history))
-	matchedCount := 0
-	for _, h := range history {
-		item := DetailedActivity{
-			Activity: h,
-		}
-		if agg, ok := aggByActivityID[strings.TrimSpace(h.InstanceID)]; ok {
-			aggCopy := agg
-			item.Aggregate = &aggCopy
-			matchedCount++
-		}
-		result = append(result, item)
-	}
-
-	clog.WithGroupFields(ctx, "activityService.getActivities", clog.Fields{
-		"activityCount":         len(result),
-		"matchedAggregateCount": matchedCount,
-	})
-	return result, nil
+	return history, nil
 }
 
 func (s *service) GetActivity(ctx context.Context, activityID string) (MatchReport, error) {

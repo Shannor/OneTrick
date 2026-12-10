@@ -1,7 +1,0 @@
-type: string
-enum:
-  - system
-  - user
-x-enum-varnames:
-  - SystemConfidenceSource
-  - UserConfidenceSource

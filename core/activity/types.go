@@ -112,11 +112,6 @@ type ActivityHistoryQuery struct {
 	Page         int64
 }
 
-type DetailedActivity struct {
-	Activity  ActivityInfo
-	Aggregate *Aggregate
-}
-
 // CarnageReport represents the live Post-Game Carnage Report returned by the Bungie gateway.
 type CarnageReport struct {
 	Period          time.Time
@@ -182,7 +177,6 @@ type ManifestLookup interface {
 
 type AggregateReader interface {
 	GetByActivityID(ctx context.Context, activityID string) (Aggregate, bool, error)
-	GetByActivityIDs(ctx context.Context, activityIDs []string) ([]Aggregate, error)
 }
 
 type SnapshotReader interface {
