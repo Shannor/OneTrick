@@ -3,10 +3,12 @@ package httpadapter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
+	"strings"
 )
 
 func ToAPIGetFireteamError(ctx context.Context, err error) api.GetFireteamResponseObject {
@@ -85,29 +87,33 @@ func ToAPICharacter(c fireteam.Character) api.Character {
 	}
 }
 
-func ToStartSessionTargets(members []api.FireteamSessionMemberTarget) []fireteam.StartSessionTarget {
+func ToStartSessionTargets(members []api.FireteamSessionMemberTarget) ([]fireteam.StartSessionTarget, error) {
 	out := make([]fireteam.StartSessionTarget, 0, len(members))
 	for _, m := range members {
-		out = append(out, fireteam.StartSessionTarget{
-			UserID:      m.UserID,
-			CharacterID: m.CharacterID,
-		})
+		target := fireteam.StartSessionTarget{UserID: m.UserID, CharacterID: m.CharacterID}
+		if m.ExpectedSessionID != nil {
+			if strings.TrimSpace(*m.ExpectedSessionID) == "" {
+				return nil, fmt.Errorf("%w: invalid expectedSessionId", fireteam.ErrInvalidRequest)
+			}
+			target.ExpectedSessionID = *m.ExpectedSessionID
+		}
+		out = append(out, target)
 	}
-	return out
+	return out, nil
 }
 
 func ToAPIStartFireteamSessionsResponse(results []fireteam.StartSessionResult) api.StartFireteamSessions200JSONResponse {
 	apiResults := make([]api.FireteamSessionResult, 0, len(results))
 	for _, r := range results {
-		outcome := api.FireteamSessionOutcomeStarted
-		if r.Outcome == fireteam.StartSessionOutcomeSkippedActive {
-			outcome = api.FireteamSessionOutcomeSkippedActive
+		var session *api.Session
+		if r.Outcome != fireteam.StartSessionOutcomeStaleSession {
+			session = new(ToAPISession(r.Session))
 		}
 		apiResults = append(apiResults, api.FireteamSessionResult{
 			UserID:      r.UserID,
 			CharacterID: r.CharacterID,
-			Outcome:     outcome,
-			Session:     ToAPISession(r.Session),
+			Outcome:     api.FireteamSessionOutcome(r.Outcome),
+			Session:     session,
 		})
 	}
 	return api.StartFireteamSessions200JSONResponse{

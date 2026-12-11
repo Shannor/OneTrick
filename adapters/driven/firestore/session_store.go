@@ -146,16 +146,20 @@ func (s *SessionStore) GetSessionByID(ctx context.Context, sessionID string) (do
 }
 
 func (s *SessionStore) EnableCompTrackingIfInactive(ctx context.Context, sessionID string, tracking domain.CompTracking) (domain.Session, bool, error) {
-	return s.enableCompTracking(ctx, sessionID, tracking, time.Time{}, time.Time{}, nil)
+	return s.enableCompTracking(ctx, sessionID, domain.SessionKey{}, tracking, time.Time{}, time.Time{}, nil)
+}
+
+func (s *SessionStore) EnableCompTrackingForActiveSession(ctx context.Context, sessionID string, key domain.SessionKey, tracking domain.CompTracking) (domain.Session, bool, error) {
+	return s.enableCompTracking(ctx, sessionID, key, tracking, time.Time{}, time.Time{}, nil)
 }
 
 // EnableCompTrackingAuto records the linked matches and the automatic baseline together.
 func (s *SessionStore) EnableCompTrackingAuto(ctx context.Context, sessionID string, start *domain.CompRankSnapshot, matchPeriod, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
 	tracking := domain.CompTracking{Enabled: true, AutoTriggered: true, Start: start}
-	return s.enableCompTracking(ctx, sessionID, tracking, matchPeriod, completedSince, aggregateIDs)
+	return s.enableCompTracking(ctx, sessionID, domain.SessionKey{}, tracking, matchPeriod, completedSince, aggregateIDs)
 }
 
-func (s *SessionStore) enableCompTracking(ctx context.Context, sessionID string, tracking domain.CompTracking, matchPeriod, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
+func (s *SessionStore) enableCompTracking(ctx context.Context, sessionID string, expectedKey domain.SessionKey, tracking domain.CompTracking, matchPeriod, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error) {
 	if s.db == nil || sessionID == "" {
 		return domain.Session{}, false, domain.ErrSessionNotFound
 	}
@@ -164,11 +168,7 @@ func (s *SessionStore) enableCompTracking(ctx context.Context, sessionID string,
 	var enabled bool
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		enabled = false
-		doc, err := tx.Get(ref)
-		if err != nil {
-			return mapSessionNotFound(err)
-		}
-		ses, err := decodeSessionSnapshot(doc)
+		ses, err := s.readCompTrackingSession(tx, ref, expectedKey)
 		if err != nil {
 			return err
 		}
@@ -202,6 +202,41 @@ func (s *SessionStore) enableCompTracking(ctx context.Context, sessionID string,
 		return domain.Session{}, false, fmt.Errorf("failed to enable comp tracking: %w", err)
 	}
 	return persisted, enabled, nil
+}
+
+// readCompTrackingSession checks the current pending session for the expected
+// owner and Guardian inside the same transaction that enables tracking.
+func (s *SessionStore) readCompTrackingSession(tx *firestore.Transaction, ref *firestore.DocumentRef, expectedKey domain.SessionKey) (domain.Session, error) {
+	if expectedKey == (domain.SessionKey{}) {
+		doc, err := tx.Get(ref)
+		if err != nil {
+			return domain.Session{}, mapSessionNotFound(err)
+		}
+		return decodeSessionSnapshot(doc)
+	}
+
+	query := s.db.Collection(sessionsCollection).
+		Where("userId", "in", []string{expectedKey.UserID}).
+		Where("status", "==", string(domain.SessionStatusPending))
+	docs, err := tx.Documents(query).GetAll()
+	if err != nil {
+		return domain.Session{}, err
+	}
+	var active domain.Session
+	for _, doc := range docs {
+		ses, err := decodeSessionSnapshot(doc)
+		if err != nil {
+			return domain.Session{}, err
+		}
+		ses.ID = doc.Ref.ID
+		if ses.Key() == expectedKey && ses.IsPending() && (active.ID == "" || ses.IsNewerThan(active)) {
+			active = ses
+		}
+	}
+	if active.ID != ref.ID {
+		return domain.Session{}, corefireteam.ErrSessionNotActive
+	}
+	return active, nil
 }
 
 func (s *SessionStore) GetWithMeta(ctx context.Context, sessionID string) (domain.SessionWithMeta, error) {
