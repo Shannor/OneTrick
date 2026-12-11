@@ -81,7 +81,7 @@ type fakeSessionStore struct {
 	createCalls   int
 	createdDocs   []Session
 	nextID        int
-	beforeUpgrade func()
+	beforeUpgrade func(sessionID string) error
 }
 
 func (f *fakeSessionStore) GetSessionByID(_ context.Context, sessionID string) (Session, error) {
@@ -113,7 +113,9 @@ func (f *fakeSessionStore) EnableCompTrackingIfInactive(_ context.Context, sessi
 
 func (f *fakeSessionStore) EnableCompTrackingForActiveSession(ctx context.Context, sessionID string, key SessionKey, tracking CompTracking) (Session, bool, error) {
 	if f.beforeUpgrade != nil {
-		f.beforeUpgrade()
+		if err := f.beforeUpgrade(sessionID); err != nil {
+			return Session{}, false, err
+		}
 	}
 	var active Session
 	for _, session := range f.activeDocs {
@@ -781,6 +783,83 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 		}
 	})
 
+	t.Run("completed legacy row does not hide the starting rank", func(t *testing.T) {
+		pending := Session{
+			ID: "pending", UserID: caller.ID, CharacterID: "guardian",
+			Status: SessionStatusPending, StartedAt: fixedNow,
+		}
+		completed := pending
+		completed.ID = "completed"
+		completed.StartedAt = fixedNow.Add(time.Minute)
+		completed.CompletedAt = new(fixedNow.Add(2 * time.Minute))
+		store := &fakeSessionStore{activeDocs: []Session{pending, completed}}
+		ranks := &fakeCompRankReader{}
+		svc := &service{
+			users:     &fakeUserReader{playersByID: map[string]Player{caller.ID: caller}},
+			sessions:  store,
+			compRanks: ranks,
+		}
+		results, err := svc.StartSessions(clog.NewContext(t.Context()), caller.ID, []StartSessionTarget{
+			{UserID: caller.ID, CharacterID: pending.CharacterID, ExpectedSessionID: pending.ID},
+		}, false)
+		if err != nil || len(results) != 1 {
+			t.Fatalf("upgrade results = %+v, %v", results, err)
+		}
+		got := results[0]
+		if got.Outcome != StartSessionOutcomeCompTrackingEnabled || got.Session.ID != pending.ID ||
+			!got.Session.TracksComp() || got.Session.CompTracking.Start == nil ||
+			got.Session.CompTracking.Start.Points != 5000 || ranks.calls != 1 || store.activeDocs[1].TracksComp() {
+			t.Fatalf("upgrade result = %+v, tracking = %+v, rank calls = %d", got, got.Session.CompTracking, ranks.calls)
+		}
+	})
+
+	t.Run("retry preserves sessions committed before an upgrade write failed", func(t *testing.T) {
+		first := Session{
+			ID: "first", UserID: caller.ID, CharacterID: "first-guardian",
+			Status: SessionStatusPending, StartedAt: fixedNow,
+		}
+		second := first
+		second.ID = "second"
+		second.CharacterID = "second-guardian"
+		store := &fakeSessionStore{activeDocs: []Session{first, second}}
+		writeErr := errors.New("upgrade write failed")
+		store.beforeUpgrade = func(sessionID string) error {
+			if sessionID == second.ID {
+				return writeErr
+			}
+			return nil
+		}
+		svc := &service{
+			users:    &fakeUserReader{playersByID: map[string]Player{caller.ID: caller}},
+			sessions: store,
+		}
+		targets := []StartSessionTarget{
+			{UserID: caller.ID, CharacterID: "new-guardian"},
+			{UserID: caller.ID, CharacterID: first.CharacterID, ExpectedSessionID: first.ID},
+			{UserID: caller.ID, CharacterID: second.CharacterID, ExpectedSessionID: second.ID},
+		}
+		ctx := clog.NewContext(t.Context())
+		results, err := svc.StartSessions(ctx, caller.ID, targets, false)
+		if !errors.Is(err, writeErr) || len(results) != 0 || len(store.createdDocs) != 1 ||
+			!store.activeDocs[0].TracksComp() || store.activeDocs[1].TracksComp() {
+			t.Fatalf("failed request = %+v, %v, created = %+v, active = %+v", results, err, store.createdDocs, store.activeDocs)
+		}
+
+		// Expose the newly committed session to the retry's active read.
+		started := store.createdDocs[0]
+		store.activeDocs = append(store.activeDocs, started)
+		store.beforeUpgrade = nil
+		results, err = svc.StartSessions(ctx, caller.ID, targets, false)
+		if err != nil || len(results) != len(targets) || store.createCalls != 1 {
+			t.Fatalf("retry = %+v, %v, create calls = %d", results, err, store.createCalls)
+		}
+		if results[0].Outcome != StartSessionOutcomeSkippedActive || results[0].Session.ID != started.ID ||
+			results[1].Outcome != StartSessionOutcomeCompTrackingAlreadyEnabled || results[1].Session.ID != first.ID ||
+			results[2].Outcome != StartSessionOutcomeCompTrackingEnabled || results[2].Session.ID != second.ID {
+			t.Fatalf("retry outcomes = %+v", results)
+		}
+	})
+
 	t.Run("stale upgrade never starts or changes a replacement", func(t *testing.T) {
 		existing := Session{
 			ID: "expected", UserID: caller.ID, CharacterID: "guardian",
@@ -802,7 +881,10 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				store := &fakeSessionStore{activeDocs: []Session{existing}}
-				store.beforeUpgrade = func() { store.activeDocs = tt.atWrite }
+				store.beforeUpgrade = func(string) error {
+					store.activeDocs = tt.atWrite
+					return nil
+				}
 				svc := &service{
 					users:    &fakeUserReader{playersByID: map[string]Player{caller.ID: caller}},
 					sessions: store,

@@ -49,7 +49,9 @@ post:
           schema:
             $ref: ../components/schemas/OneTrickError.yaml
     '500':
-      description: Internal Server Error
+      description: >-
+        An internal error interrupted the request. Some sessions may already have started or had Competitive tracking enabled.
+        On retry, targets with expectedSessionId still apply only to the specified session, and unmarked targets skip any sessions that are still active.
       content:
         application/json:
           schema:

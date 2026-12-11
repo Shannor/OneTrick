@@ -70,7 +70,7 @@ func (s *service) StartSession(
 	if err != nil {
 		return Session{}, fmt.Errorf("failed to check active sessions: %w", err)
 	}
-	if _, active := indexLatestActiveSessions(activeSessions)[target.Key()]; active {
+	if _, active := indexLatestActiveSessions(activeSessions, false)[target.Key()]; active {
 		return Session{}, ErrAlreadyActive
 	}
 
@@ -199,16 +199,23 @@ func (s *service) StartSessions(
 		return nil, fmt.Errorf("failed to fetch active sessions: %w", err)
 	}
 
-	activeByPair := indexLatestActiveSessions(activeDocs)
+	activeByPair := indexLatestActiveSessions(activeDocs, false)
 	pendingTargets := filterPendingTargets(canonicalTargets, activeByPair)
 	rankTargets := make([]StartSessionTarget, 0, len(canonicalTargets))
+	var pendingByPair map[SessionKey]Session
 	for _, target := range canonicalTargets {
-		active, found := activeByPair[target.Key()]
 		if target.ExpectedSessionID != "" {
-			if active.ID == target.ExpectedSessionID && active.IsPending() && !active.TracksComp() {
+			if pendingByPair == nil {
+				pendingByPair = indexLatestActiveSessions(activeDocs, true)
+			}
+			active := pendingByPair[target.Key()]
+			if active.ID == target.ExpectedSessionID && !active.TracksComp() {
 				rankTargets = append(rankTargets, target)
 			}
-		} else if trackComp && (!found || (active.IsPending() && !active.TracksComp())) {
+			continue
+		}
+		active, found := activeByPair[target.Key()]
+		if trackComp && (!found || (active.IsPending() && !active.TracksComp())) {
 			rankTargets = append(rankTargets, target)
 		}
 	}
@@ -327,9 +334,12 @@ func (p authorizedParty) canonicalizeTargets(targets []StartSessionTarget) ([]St
 	return canonical, uniqueUserIDs.ToSlice(), nil
 }
 
-func indexLatestActiveSessions(docs []Session) map[SessionKey]Session {
+func indexLatestActiveSessions(docs []Session, pendingOnly bool) map[SessionKey]Session {
 	activeByPair := make(map[SessionKey]Session, len(docs))
 	for _, doc := range docs {
+		if pendingOnly && !doc.IsPending() {
+			continue
+		}
 		if doc.AggregateIDs == nil {
 			doc.AggregateIDs = make([]string, 0)
 		}
