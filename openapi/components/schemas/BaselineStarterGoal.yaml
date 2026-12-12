@@ -1,0 +1,15 @@
+type: object
+required: [type, target]
+properties:
+  type:
+    type: string
+    enum: [rolling_kd, rolling_win_rate, tracked_matches]
+  target:
+    type: number
+    format: double
+    description: K/D ratio, win-rate fraction, or match count according to type.
+  matchWindow:
+    type: integer
+  mapHash:
+    type: integer
+    format: int64

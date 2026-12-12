@@ -5,6 +5,7 @@ import (
 	"oneTrick/core/activity"
 	"oneTrick/core/aggregate"
 	"oneTrick/core/auth"
+	"oneTrick/core/baseline"
 	"oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
@@ -30,6 +31,7 @@ type Server struct {
 	StatsService               stats.Queries
 	TelemetryService           telemetry.Service
 	ActivityService            activity.Service
+	BaselineService            baseline.Queries
 	InternalAPIKey             string
 }
 
@@ -47,6 +49,7 @@ func NewServer(
 	statsService stats.Queries,
 	telemetrySvc telemetry.Service,
 	activitySvc activity.Service,
+	baselineSvc baseline.Queries,
 	internalAPIKey string,
 ) Server {
 	return Server{
@@ -63,6 +66,7 @@ func NewServer(
 		StatsService:               statsService,
 		TelemetryService:           telemetrySvc,
 		ActivityService:            activitySvc,
+		BaselineService:            baselineSvc,
 		InternalAPIKey:             internalAPIKey,
 	}
 }

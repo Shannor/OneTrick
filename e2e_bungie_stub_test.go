@@ -77,10 +77,12 @@ type fakeBungieServer struct {
 	equipped        []fakeBungieEquippedItem
 	activities      []fakeBungieActivity
 	searchResults   []map[string]any
+	requests        map[string]int
 }
 
 func newFakeBungieServer() *fakeBungieServer {
 	fb := &fakeBungieServer{
+		requests:        make(map[string]int),
 		validAuthCode:   "valid-oauth-code",
 		validRefresh:    "valid-refresh-token",
 		accessToken:     "e2e-access-token-1",
@@ -137,6 +139,9 @@ func (fb *fakeBungieServer) setSearchResults(results []map[string]any) {
 
 func (fb *fakeBungieServer) handle(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	fb.mu.Lock()
+	fb.requests[path]++
+	fb.mu.Unlock()
 	switch {
 	case r.Method == http.MethodPost && path == "/App/OAuth/Token":
 		fb.handleOAuthToken(w, r)
@@ -144,6 +149,8 @@ func (fb *fakeBungieServer) handle(w http.ResponseWriter, r *http.Request) {
 		fb.handleMembershipsForCurrentUser(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/User/Search/GlobalName/"):
 		fb.handleGlobalSearch(w, r)
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/Stats/"):
+		fb.handleHistoricalWeaponStats(w)
 	case r.Method == http.MethodGet && strings.Contains(path, "/Stats/Activities/"):
 		fb.handleActivityHistory(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/Destiny2/Stats/PostGameCarnageReport/"):
@@ -394,6 +401,22 @@ func (fb *fakeBungieServer) handleGlobalSearch(w http.ResponseWriter, _ *http.Re
 			"searchResults": fb.searchResults,
 			"page":          0,
 			"hasMore":       false,
+		},
+	})
+}
+
+func (fb *fakeBungieServer) handleHistoricalWeaponStats(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ErrorCode": 1,
+		"Response": map[string]any{
+			"allPvP": map[string]any{"allTime": map[string]any{
+				"weaponKillsHandCannon":               statJSON(80, "80"),
+				"weaponKillsPrecisionKillsHandCannon": statJSON(0.5, "50%"),
+			}},
+			"allPvE": map[string]any{"allTime": map[string]any{
+				"weaponKillsHandCannon": statJSON(9000, "9000"),
+			}},
 		},
 	})
 }

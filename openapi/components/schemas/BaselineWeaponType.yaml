@@ -1,0 +1,17 @@
+type: object
+required: [name, kills, killShare]
+properties:
+  name:
+    type: string
+  kills:
+    type: integer
+  killShare:
+    type: number
+    format: double
+    description: Fraction of the lifetime PvP kills Bungie attributes to the supported weapon families.
+  precisionRate:
+    type: number
+    format: double
+    minimum: 0
+    maximum: 1
+    description: Lifetime PvP precision kill rate reported by Bungie, when available.

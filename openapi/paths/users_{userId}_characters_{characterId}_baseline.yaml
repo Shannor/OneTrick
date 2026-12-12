@@ -1,0 +1,68 @@
+get:
+  operationId: GetCharacterBaseline
+  description: Returns the authenticated owner's cached Crucible diagnostic for the most recent 50 Crucible matches within the last 180 days at computation time.
+  security:
+    - bearerAuth: []
+  parameters:
+    - in: path
+      name: userId
+      x-go-name: UserID
+      required: true
+      description: Internal ID of the authenticated profile owner
+      schema:
+        type: string
+    - in: path
+      name: characterId
+      x-go-name: CharacterID
+      required: true
+      description: Destiny 2 character ID
+      schema:
+        type: string
+    - in: query
+      name: refresh
+      description: Recompute after the 24-hour cooldown. Requests during cooldown return the current report.
+      schema:
+        type: boolean
+        default: false
+  responses:
+    '200':
+      description: Character Crucible baseline
+      headers:
+        Cache-Control:
+          required: true
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/CharacterBaseline.yaml
+    '400':
+      description: Invalid character ID or request parameter
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '401':
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: The caller does not own the profile or the Bungie profile is private
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: User or character not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Unable to load the character baseline
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

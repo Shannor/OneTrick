@@ -686,6 +686,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
+  /users/{userId}/characters/{characterId}/baseline:
+    get:
+      operationId: GetCharacterBaseline
+      description: Returns the authenticated owner's cached Crucible diagnostic for the most recent 50 Crucible matches within the last 180 days at computation time.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: userId
+          x-go-name: UserID
+          required: true
+          description: Internal ID of the authenticated profile owner
+          schema:
+            type: string
+        - in: path
+          name: characterId
+          x-go-name: CharacterID
+          required: true
+          description: Destiny 2 character ID
+          schema:
+            type: string
+        - in: query
+          name: refresh
+          description: Recompute after the 24-hour cooldown. Requests during cooldown return the current report.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: Character Crucible baseline
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CharacterBaseline'
+        '400':
+          description: Invalid character ID or request parameter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: The caller does not own the profile or the Bungie profile is private
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: User or character not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Unable to load the character baseline
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /snapshots:
     post:
       parameters:
@@ -2534,6 +2603,168 @@ components:
           type: integer
         truncated:
           type: boolean
+    BaselineMatchStats:
+      type: object
+      required:
+        - matchesPlayed
+        - wins
+        - losses
+        - kills
+        - deaths
+        - assists
+        - secondsPlayed
+        - kd
+        - kda
+        - winRate
+      properties:
+        matchesPlayed:
+          type: integer
+        wins:
+          type: integer
+        losses:
+          type: integer
+        kills:
+          type: integer
+        deaths:
+          type: integer
+        assists:
+          type: integer
+        secondsPlayed:
+          type: integer
+        kd:
+          x-go-name: KD
+          type: number
+          format: double
+        kda:
+          x-go-name: KDA
+          type: number
+          format: double
+        winRate:
+          type: number
+          format: double
+          description: Wins divided by decided matches, as a fraction from 0 to 1.
+    BaselineMap:
+      type: object
+      required:
+        - hash
+        - name
+        - stats
+      properties:
+        hash:
+          type: integer
+          format: int64
+        name:
+          type: string
+        stats:
+          $ref: '#/components/schemas/BaselineMatchStats'
+    BaselineWeaponType:
+      type: object
+      required:
+        - name
+        - kills
+        - killShare
+      properties:
+        name:
+          type: string
+        kills:
+          type: integer
+        killShare:
+          type: number
+          format: double
+          description: Fraction of the lifetime PvP kills Bungie attributes to the supported weapon families.
+        precisionRate:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+          description: Lifetime PvP precision kill rate reported by Bungie, when available.
+    BaselineStarterGoal:
+      type: object
+      required:
+        - type
+        - target
+      properties:
+        type:
+          type: string
+          enum:
+            - rolling_kd
+            - rolling_win_rate
+            - tracked_matches
+        target:
+          type: number
+          format: double
+          description: K/D ratio, win-rate fraction, or match count according to type.
+        matchWindow:
+          type: integer
+        mapHash:
+          type: integer
+          format: int64
+    CharacterBaseline:
+      type: object
+      required:
+        - windowStart
+        - computedAt
+        - refreshAvailableAt
+        - overall
+        - threeVsThree
+        - sixVsSix
+        - otherMatches
+        - strongestMaps
+        - problemMaps
+        - weaponHistoryScope
+        - topWeaponTypes
+        - starterGoals
+      properties:
+        windowStart:
+          type: string
+          format: date-time
+        oldestMatchAt:
+          type: string
+          format: date-time
+          description: Oldest included match when the sample is nonempty.
+        newestMatchAt:
+          type: string
+          format: date-time
+          description: Newest included match when the sample is nonempty.
+        computedAt:
+          type: string
+          format: date-time
+        refreshAvailableAt:
+          type: string
+          format: date-time
+        overall:
+          $ref: '#/components/schemas/BaselineMatchStats'
+        threeVsThree:
+          $ref: '#/components/schemas/BaselineMatchStats'
+        sixVsSix:
+          $ref: '#/components/schemas/BaselineMatchStats'
+        otherMatches:
+          type: integer
+          description: Matches in other formats or whose team size could not be determined.
+        strongestMaps:
+          type: array
+          description: Maps with at least three decided matches and a win rate of at least 50%.
+          items:
+            $ref: '#/components/schemas/BaselineMap'
+        problemMaps:
+          type: array
+          description: Maps with at least three decided matches and a win rate below 50%.
+          items:
+            $ref: '#/components/schemas/BaselineMap'
+        weaponHistoryScope:
+          type: string
+          enum:
+            - bungieAllTimePvP
+          description: Lifetime PvP weapon family totals from Bungie. They cover a different period than the 180-day match window.
+        topWeaponTypes:
+          type: array
+          description: Lifetime PvP weapon kills grouped by weapon family.
+          items:
+            $ref: '#/components/schemas/BaselineWeaponType'
+        starterGoals:
+          type: array
+          items:
+            $ref: '#/components/schemas/BaselineStarterGoal'
     BaseItemInfo:
       type: object
       required:
