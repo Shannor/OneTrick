@@ -15,6 +15,7 @@ import (
 	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
+	"oneTrick/core/sessionstart"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/stats"
 	"oneTrick/core/telemetry"
@@ -1354,7 +1355,8 @@ func TestStartSessionAndFinalizeSessionsCompHandlers(t *testing.T) {
 			},
 		}
 		server := Server{
-			FireteamService: ftMock,
+			FireteamService:      ftMock,
+			SessionStartWorkflow: sessionstart.NewWorkflow(ftMock, nil, nil),
 		}
 
 		resp, err := server.StartSession(context.Background(), api.StartSessionRequestObject{
@@ -2610,7 +2612,7 @@ func TestStartSessionAndStartUserSessionFireteamGuard(t *testing.T) {
 	swagger.Servers = nil
 
 	newRouter := func(ftMock *mockFireteamService) *gin.Engine {
-		server := Server{FireteamService: ftMock}
+		server := Server{FireteamService: ftMock, SessionStartWorkflow: sessionstart.NewWorkflow(ftMock, nil, nil)}
 		r := gin.New()
 		r.ContextWithFallback = true
 		r.Use(logger.CanonicalLogger())

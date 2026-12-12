@@ -1,11 +1,13 @@
 package snapshot_test
 
 import (
+	"context"
 	"errors"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
 	"oneTrick/core/snapshot"
 	"testing"
+	"time"
 )
 
 func TestGetEquippedBuild(t *testing.T) {
@@ -57,6 +59,7 @@ func TestGetEquippedBuild(t *testing.T) {
 		{name: "legacy match", docs: []domain.CharacterSnapshot{legacy}, want: legacy.ID},
 		{name: "merged match resolves to active target", docs: []domain.CharacterSnapshot{archived, legacy}, want: legacy.ID},
 		{name: "missing merge target is left unchanged", docs: []domain.CharacterSnapshot{brokenArchive}},
+		{name: "legacy match survives missing current merge target", docs: []domain.CharacterSnapshot{brokenArchive, legacy}, want: legacy.ID},
 		{name: "match must belong to owner and character", docs: []domain.CharacterSnapshot{otherOwner, otherCharacter}},
 		{name: "store failure leaves the preview available", matchErr: errors.New("unavailable")},
 	} {
@@ -94,5 +97,31 @@ func TestGetEquippedBuildRejectsViewerAndUnknownCharacterBeforeBungie(t *testing
 	_, err = svc.GetEquippedBuild(t.Context(), owner, owner.ID, "200")
 	if !errors.Is(err, snapshot.ErrEquippedBuildNotFound) {
 		t.Fatalf("unknown character error = %v", err)
+	}
+}
+
+type slowReviewStore struct{ *memSnapshotStore }
+
+func (slowReviewStore) GetByCharacterHashes(ctx context.Context, _, _ string, _ []string) (*domain.CharacterSnapshot, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestEquippedBuildReturnsGearWhenMatchLookupTimesOut(t *testing.T) {
+	owner := domain.User{
+		ID: "player", PrimaryMembershipID: "1234",
+		Memberships: []domain.Membership{{ID: "1234", Type: 3}}, CharacterIDs: []string{"100"},
+	}
+	loadout := domain.Loadout{
+		inventory.KineticKey: {InstanceID: "10001", ItemHash: 101, Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{InstanceID: "10001", Name: "Rose"},
+		}},
+	}
+	svc := snapshot.NewService(slowReviewStore{newMemSnapshotStore()}, nil, &fakeLiveLoadoutReader{loadout: loadout}, nil, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	got, err := svc.GetEquippedBuild(ctx, owner, owner.ID, "100")
+	if err != nil || len(got.Loadout) == 0 || ctx.Err() != nil {
+		t.Fatalf("optional lookup exhausted request deadline: request=%v err=%v gear=%d", ctx.Err(), err, len(got.Loadout))
 	}
 }

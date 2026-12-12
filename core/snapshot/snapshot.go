@@ -520,6 +520,10 @@ func (s *service) SaveSessionCheckIn(ctx context.Context, userID, membershipID, 
 		return SessionCheckInResult{}, fmt.Errorf("failed to build data: %w", err)
 	}
 
+	if opts.RequireEquippedGear && len(data.Loadout) == 0 {
+		return SessionCheckInResult{}, errors.New("no equipped items to record")
+	}
+
 	hash, err := data.Loadout.Hash()
 	if err != nil {
 		return SessionCheckInResult{}, fmt.Errorf("failed to hash loadout: %w", err)

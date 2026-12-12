@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"oneTrick/core/domain"
+	"slices"
 	"strconv"
 	"time"
 
 	clog "github.com/Shannor/canonical-logger"
 )
+
+const equippedMatchTimeout = 750 * time.Millisecond
 
 func (s *service) GetEquippedBuild(ctx context.Context, owner domain.User, userID, characterID string) (EquippedBuild, error) {
 	if owner.ID == "" || owner.ID != userID {
@@ -40,7 +43,9 @@ func (s *service) GetEquippedBuild(ctx context.Context, owner domain.User, userI
 		return build, nil
 	}
 
-	matchID, err := s.findTrackedBuild(ctx, userID, characterID, loadout)
+	matchCtx, cancel := context.WithTimeout(ctx, equippedMatchTimeout)
+	defer cancel()
+	matchID, err := s.findTrackedBuild(matchCtx, userID, characterID, loadout)
 	if err != nil {
 		clog.WithGroupField(ctx, "snapshotService.getEquippedBuild", "matchError", err.Error())
 	}
@@ -53,22 +58,28 @@ func (s *service) findTrackedBuild(ctx context.Context, userID, characterID stri
 	if err != nil {
 		return "", err
 	}
-	match, err := s.store.GetByCharacterHashes(ctx, userID, characterID, loadoutLookupHashes(loadout, hash))
-	if err != nil || match == nil {
-		return "", err
-	}
-	if match.IsArchived() {
-		target, err := s.readMergeTarget(ctx, match.MergedIntoID)
-		if errors.Is(err, ErrNotFound) {
-			return "", nil
-		}
-		if err != nil {
+	hashes := loadoutLookupHashes(loadout, hash)
+	for len(hashes) > 0 {
+		match, err := s.store.GetByCharacterHashes(ctx, userID, characterID, hashes)
+		if err != nil || match == nil {
 			return "", err
 		}
-		match = &target
+		originalHash := match.Hash
+		if match.IsArchived() {
+			target, err := s.readMergeTarget(ctx, match.MergedIntoID)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return "", err
+			}
+			match = &target
+		}
+		if match.UserID == userID && match.IsActiveFor(userID, characterID) {
+			return match.ID, nil
+		}
+		index := slices.Index(hashes, originalHash)
+		if index < 0 {
+			break
+		}
+		hashes = hashes[index+1:]
 	}
-	if match.UserID != userID || !match.IsActiveFor(userID, characterID) {
-		return "", nil
-	}
-	return match.ID, nil
+	return "", nil
 }

@@ -549,6 +549,11 @@ func TestFirestoreEmulatorSessionStore_ListAndCRUD(t *testing.T) {
 		if err := store.SetLastSnapshot(ctx, s5Pending, "snap-55", "hash-55", snapAt); err != nil {
 			t.Fatalf("SetLastSnapshot failed: %v", err)
 		}
+		if err := store.SetInitialSnapshot(ctx, s5Pending, domain.SessionCheckInResult{
+			SnapshotID: "start-snapshot", SnapshotHash: "start-hash", RecordedAt: snapAt.Add(-time.Minute),
+		}); err != nil {
+			t.Fatalf("SetInitialSnapshot failed: %v", err)
+		}
 		if err := store.AddAggregateIDs(ctx, s5Pending, []string{"agg-55"}); err != nil {
 			t.Fatalf("AddAggregateIDs failed: %v", err)
 		}

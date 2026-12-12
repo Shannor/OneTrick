@@ -15,9 +15,13 @@ import (
 // GinValidationErrorHandler writes errors rejected by the OpenAPI request validator.
 func GinValidationErrorHandler(c *gin.Context, message string, status int) {
 	// gin-middleware v1 reports rejected security requirements as 400 with this prefix.
-	if status == http.StatusBadRequest && strings.HasPrefix(message, "error in openapi3filter.SecurityRequirementsError:") {
-		writeRequestError(c, "validate-request", errors.New("Authentication required"), http.StatusUnauthorized, "error")
-		return
+	if status == http.StatusBadRequest && strings.HasPrefix(message, "error in openapi3filter.SecurityRequirementsError:") &&
+		c.Request.Method == http.MethodGet {
+		switch c.FullPath() {
+		case "/users/:userId/characters/:characterId/baseline", "/users/:userId/characters/:characterId/equipped-build":
+			writeRequestError(c, "validate-request", errors.New("Authentication required"), http.StatusUnauthorized, "error")
+			return
+		}
 	}
 	writeRequestError(c, "validate-request", errors.New(message), status, "error")
 }
