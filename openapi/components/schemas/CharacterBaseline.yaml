@@ -1,0 +1,26 @@
+type: object
+required:
+  - windowStart
+  - computedAt
+  - refreshAvailableAt
+  - overall
+properties:
+  windowStart:
+    type: string
+    format: date-time
+  oldestMatchAt:
+    type: string
+    format: date-time
+    description: Oldest included match when the sample is nonempty.
+  newestMatchAt:
+    type: string
+    format: date-time
+    description: Newest included match when the sample is nonempty.
+  computedAt:
+    type: string
+    format: date-time
+  refreshAvailableAt:
+    type: string
+    format: date-time
+  overall:
+    $ref: ./BaselineMatchStats.yaml

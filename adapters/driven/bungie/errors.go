@@ -24,6 +24,7 @@ const (
 	bungieErrorCodePerApplicationAuthenticatedThrottleExceeded int32 = 56
 	bungieErrorCodePerUserThrottleExceeded                     int32 = 57
 	bungieErrorCodeWebAuthRequired                             int32 = 99
+	bungieErrorCodeDestinyCharacterNotFound                    int32 = 1620
 	bungieErrorCodePGCRNotFound                                int32 = 1653
 	bungieErrorCodePrivacyRestriction                          int32 = 1665
 	bungieErrorCodeDestinyThrottledByGameServer                int32 = 1672
@@ -100,6 +101,8 @@ func checkBungieResponse(
 			return domain.ErrDestinyUnavailable
 		case bungieErrorCodePrivacyRestriction:
 			return domain.ErrPrivateProfile
+		case bungieErrorCodeDestinyCharacterNotFound:
+			return domain.ErrDestinyCharacterNotFound
 		case bungieErrorCodePGCRNotFound:
 			return domain.ErrActivityNotFound
 		}

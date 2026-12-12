@@ -35,6 +35,8 @@ paths:
     $ref: paths/users_{userId}_characters_{characterId}_equipped-build.yaml
   /users/{userId}/characters/{characterId}/telemetry:
     $ref: paths/users_{userId}_characters_{characterId}_telemetry.yaml
+  /users/{userId}/characters/{characterId}/baseline:
+    $ref: paths/users_{userId}_characters_{characterId}_baseline.yaml
   /snapshots:
     $ref: paths/snapshots.yaml
   /snapshots/{snapshotId}:

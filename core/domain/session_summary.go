@@ -329,6 +329,12 @@ func (d SessionSummaryDraft) MissingCompanionCharIDs(preResolved map[string]Part
 	return missing.ToSlice()
 }
 
+// KillDeathRatio calculates the rounded K/D used in player summaries.
+func KillDeathRatio(kills, deaths int) float64 {
+	denom := max(float64(deaths), minRatioDenominator)
+	return roundToTwoDecimals(float64(kills) / denom)
+}
+
 func (d SessionSummaryDraft) Build(lookups SessionSummaryLookups) SessionSummary {
 	if d.totalMatches == 0 {
 		return EmptySessionSummary()
@@ -360,7 +366,7 @@ func (d SessionSummaryDraft) Build(lookups SessionSummaryLookups) SessionSummary
 		Kills:        d.kills,
 		Deaths:       d.deaths,
 		Assists:      d.assists,
-		KDRatio:      roundToTwoDecimals(float64(d.kills) / denom),
+		KDRatio:      KillDeathRatio(d.kills, d.deaths),
 		KDARatio:     roundToTwoDecimals((float64(d.kills) + float64(d.assists)*kdaAssistWeight) / denom),
 		ModesPlayed:  modesSet.ToSlice(),
 		TopWeapons:   topWeapons,

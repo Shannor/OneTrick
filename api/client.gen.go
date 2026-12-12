@@ -209,6 +209,9 @@ type ClientInterface interface {
 	// GetUser request
 	GetUser(ctx context.Context, userID string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetCharacterBaseline request
+	GetCharacterBaseline(ctx context.Context, userID string, characterID string, params *GetCharacterBaselineParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetEquippedBuild request
 	GetEquippedBuild(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -742,6 +745,18 @@ func (c *Client) GetSimilarSnapshots(ctx context.Context, snapshotID string, par
 
 func (c *Client) GetUser(ctx context.Context, userID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetUserRequest(c.Server, userID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetCharacterBaseline(ctx context.Context, userID string, characterID string, params *GetCharacterBaselineParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetCharacterBaselineRequest(c.Server, userID, characterID, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2676,6 +2691,69 @@ func NewGetUserRequest(server string, userID string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewGetCharacterBaselineRequest generates requests for GetCharacterBaseline
+func NewGetCharacterBaselineRequest(server string, userID string, characterID string, params *GetCharacterBaselineParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "userId", runtime.ParamLocationPath, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "characterId", runtime.ParamLocationPath, characterID)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/users/%s/characters/%s/baseline", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Refresh != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "refresh", runtime.ParamLocationQuery, *params.Refresh); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetEquippedBuildRequest generates requests for GetEquippedBuild
 func NewGetEquippedBuildRequest(server string, userID string, characterID string) (*http.Request, error) {
 	var err error
@@ -3167,6 +3245,9 @@ type ClientWithResponsesInterface interface {
 
 	// GetUserWithResponse request
 	GetUserWithResponse(ctx context.Context, userID string, reqEditors ...RequestEditorFn) (*GetUserClientResponse, error)
+
+	// GetCharacterBaselineWithResponse request
+	GetCharacterBaselineWithResponse(ctx context.Context, userID string, characterID string, params *GetCharacterBaselineParams, reqEditors ...RequestEditorFn) (*GetCharacterBaselineClientResponse, error)
 
 	// GetEquippedBuildWithResponse request
 	GetEquippedBuildWithResponse(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*GetEquippedBuildClientResponse, error)
@@ -4050,6 +4131,33 @@ func (r GetUserClientResponse) StatusCode() int {
 	return 0
 }
 
+type GetCharacterBaselineClientResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *CharacterBaseline
+	JSON400      *OneTrickError
+	JSON401      *OneTrickError
+	JSON403      *OneTrickError
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetCharacterBaselineClientResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetCharacterBaselineClientResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type GetEquippedBuildClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4538,6 +4646,15 @@ func (c *ClientWithResponses) GetUserWithResponse(ctx context.Context, userID st
 		return nil, err
 	}
 	return ParseGetUserClientResponse(rsp)
+}
+
+// GetCharacterBaselineWithResponse request returning *GetCharacterBaselineClientResponse
+func (c *ClientWithResponses) GetCharacterBaselineWithResponse(ctx context.Context, userID string, characterID string, params *GetCharacterBaselineParams, reqEditors ...RequestEditorFn) (*GetCharacterBaselineClientResponse, error) {
+	rsp, err := c.GetCharacterBaseline(ctx, userID, characterID, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetCharacterBaselineClientResponse(rsp)
 }
 
 // GetEquippedBuildWithResponse request returning *GetEquippedBuildClientResponse
@@ -6173,6 +6290,67 @@ func ParseGetUserClientResponse(rsp *http.Response) (*GetUserClientResponse, err
 			return nil, err
 		}
 		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetCharacterBaselineClientResponse parses an HTTP response from a GetCharacterBaselineWithResponse call
+func ParseGetCharacterBaselineClientResponse(rsp *http.Response) (*GetCharacterBaselineClientResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetCharacterBaselineClientResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CharacterBaseline
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
 
 	}
 
