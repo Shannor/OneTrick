@@ -33,7 +33,8 @@ func TestBaselineGatewayReadsInlineHistoryAndWeapons(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ErrorCode":1,"Response":{"activities":[
 				{"period":"2026-12-08T12:00:00Z","activityDetails":{"instanceId":"123","referenceId":100,"directorActivityHash":200,"mode":12},"values":{
 				 "kills":{"basic":{"value":15}},"deaths":{"basic":{"value":4}},"assists":{"basic":{"value":3}},"timePlayedSeconds":{"basic":{"value":500}},"standing":{"basic":{"value":0}}}},
-				{"period":"2026-12-07T12:00:00Z","activityDetails":{"instanceId":"124","referenceId":102,"mode":48},"values":{"standing":{"basic":{}}}},
+				{"period":"2026-12-07T12:00:00Z","activityDetails":{"instanceId":"124","referenceId":102,"mode":48},"values":{"kills":{"basic":{"value":0}},"deaths":{"basic":{"value":0}},"assists":{"basic":{"value":0}}}},
+				{"period":"2026-12-06T14:00:00Z","activityDetails":{"instanceId":"126","referenceId":102,"mode":12},"values":{"standing":{"basic":{"value":0}}}},
 				{"period":"2026-12-06T12:00:00Z","activityDetails":{"instanceId":"125","referenceId":102,"mode":12,"isPrivate":true}}
 			]}}`))
 		case "/Destiny2/3/Account/1/Character/2/Stats/":

@@ -225,3 +225,76 @@ func TestSummarizeMatchAndWeaponWindow(t *testing.T) {
 		t.Fatalf("unexpected starter goals: %+v", report.StarterGoals)
 	}
 }
+
+type gatedHistory struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (history gatedHistory) CrucibleHistory(ctx context.Context, _ Character, _ int) ([]Match, error) {
+	select {
+	case history.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-history.release:
+		return nil, nil
+	}
+}
+
+type waitingContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (ctx waitingContext) Done() <-chan struct{} {
+	select {
+	case ctx.waiting <- struct{}{}:
+	default:
+	}
+	return ctx.Context.Done()
+}
+
+func TestServiceCanceledCallerDoesNotFailSharedLoad(t *testing.T) {
+	store := &memoryStore{reports: make(map[Key]Report)}
+	history := gatedHistory{entered: make(chan struct{}, 1), release: make(chan struct{}, 1)}
+	svc := NewService(store, history, &fakeBaselineGateway{})
+	firstCtx, cancelFirst := context.WithCancel(t.Context())
+	defer cancelFirst()
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Get(firstCtx, testOwner, "owner", "123", false)
+		firstDone <- err
+	}()
+	select {
+	case <-history.entered:
+	case <-time.After(time.Second):
+		t.Fatal("first caller did not enter shared history load")
+	}
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Get(t.Context(), testOwner, "owner", "123", false)
+		secondDone <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	for store.reads.Load() < 3 {
+		if time.Now().After(deadline) {
+			t.Fatal("second caller did not read the cache")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(25 * time.Millisecond)
+	cancelFirst()
+	<-firstDone
+	select {
+	case err := <-secondDone:
+		t.Fatalf("second caller failed before shared input was released: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(history.release)
+	if err := <-secondDone; err != nil {
+		t.Fatal(err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"oneTrick/validator"
 
 	clog "github.com/Shannor/canonical-logger"
+	"github.com/gin-gonic/gin"
 )
 
 func (s Server) GetCharacterBaseline(ctx context.Context, request api.GetCharacterBaselineRequestObject) (api.GetCharacterBaselineResponseObject, error) {
@@ -28,6 +29,10 @@ func (s Server) GetCharacterBaseline(ctx context.Context, request api.GetCharact
 	}
 
 	clog.WithGroupField(ctx, "actor", "userId", owner.ID)
+	// The shared baseline load can outlive the handler's pooled Gin context.
+	if requestContext, ok := ctx.(*gin.Context); ok {
+		ctx = requestContext.Request.Context()
+	}
 	ctx = bungiedriven.WithAuthCredentials(ctx, bungiedriven.AuthCredentials{AccessToken: access.AccessToken})
 	report, err := s.BaselineService.Get(ctx, owner, request.UserID, request.CharacterID, refresh)
 	if err != nil {

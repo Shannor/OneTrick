@@ -16,6 +16,7 @@ import (
 const (
 	lookback        = 180 * 24 * time.Hour
 	refreshCooldown = 24 * time.Hour
+	loadTimeout     = 15 * time.Second
 	MatchLimit      = 50
 )
 
@@ -90,12 +91,15 @@ func (s *Service) Get(ctx context.Context, owner domain.User, userID, characterI
 
 	target := Character{MembershipID: membershipID, MembershipType: membershipType, ID: id}
 	result := s.refreshes.DoChan(key.UserID+"/"+key.MembershipID+"/"+key.CharacterID, func() (any, error) {
+		// Share the load without tying it to any single caller's connection.
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loadTimeout)
+		defer cancel()
 		// Another request can finish between the first read and joining the refresh.
-		cached, usable, err := s.readCached(ctx, key, refresh)
+		cached, usable, err := s.readCached(loadCtx, key, refresh)
 		if err != nil || usable {
 			return cached, err
 		}
-		return s.compute(ctx, key, target, s.now().UTC())
+		return s.compute(loadCtx, key, target, s.now().UTC())
 	})
 	select {
 	case <-ctx.Done():

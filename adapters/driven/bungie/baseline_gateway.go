@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"oneTrick/clients/bungie"
 	"oneTrick/core/baseline"
 	"oneTrick/core/domain"
@@ -72,6 +73,16 @@ func toBaselineMatch(period bungie.StatsPeriodGroup, defs map[int64]domain.Activ
 	mapHash := int64(ptr.Deref(d.ReferenceId))
 	director := defs[int64(ptr.Deref(d.DirectorActivityHash))]
 	values := ptr.Deref(period.Values)
+	for _, stat := range [...]string{"kills", "deaths", "assists"} {
+		basic := values[stat].Basic
+		if basic == nil || basic.Value == nil {
+			return baseline.Match{}, false
+		}
+		count := *basic.Value
+		if count < 0 || count > math.MaxInt32 || count != math.Trunc(count) {
+			return baseline.Match{}, false
+		}
+	}
 	stats := toDomainPlayerStats(values)
 	match := baseline.Match{
 		ID: *d.InstanceId, PlayedAt: *period.Period,

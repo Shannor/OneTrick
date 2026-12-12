@@ -27,6 +27,10 @@ func TestE2ECharacterBaseline(t *testing.T) {
 	params := &api.GetCharacterBaselineParams{}
 	unauthenticated, err := e.client.GetCharacterBaselineWithResponse(e.ctx, userID, fb.characterID, params)
 	requireStatus(t, "baseline without bearer", http.StatusUnauthorized, unauthenticated, err)
+	fireteam, err := e.client.GetFireteamWithResponse(e.ctx, &api.GetFireteamParams{
+		XUserID: userID, XMembershipID: fb.destinyMemberID,
+	})
+	requireStatus(t, "existing fireteam route without bearer", http.StatusBadRequest, fireteam, err)
 	bearer := withBearer(fb.accessToken)
 	forbidden, err := e.client.GetCharacterBaselineWithResponse(e.ctx, "another-user", fb.characterID, params, bearer)
 	requireStatus(t, "baseline as another owner", http.StatusForbidden, forbidden, err)
