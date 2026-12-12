@@ -77,10 +77,12 @@ type fakeBungieServer struct {
 	equipped        []fakeBungieEquippedItem
 	activities      []fakeBungieActivity
 	searchResults   []map[string]any
+	requests        map[string]int
 }
 
 func newFakeBungieServer() *fakeBungieServer {
 	fb := &fakeBungieServer{
+		requests:        make(map[string]int),
 		validAuthCode:   "valid-oauth-code",
 		validRefresh:    "valid-refresh-token",
 		accessToken:     "e2e-access-token-1",
@@ -137,6 +139,9 @@ func (fb *fakeBungieServer) setSearchResults(results []map[string]any) {
 
 func (fb *fakeBungieServer) handle(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	fb.mu.Lock()
+	fb.requests[path]++
+	fb.mu.Unlock()
 	switch {
 	case r.Method == http.MethodPost && path == "/App/OAuth/Token":
 		fb.handleOAuthToken(w, r)
