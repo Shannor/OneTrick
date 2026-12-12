@@ -68,9 +68,11 @@ func TestE2ERollingGoals(t *testing.T) {
 		t.Fatalf("unexpected persisted starter goal: %+v", adoptedGoal)
 	}
 
-	seedGoalMatch(e, key, "801", now.Add(-time.Hour), "previous-session", 8, 4, 0, false)
-	seedGoalMatch(e, key, "802", now.Add(-20*time.Minute), "", 0, 20, 1, false)
-	seedGoalMatch(e, key, "803", now.Add(-10*time.Minute), "private-session", 0, 20, 1, true)
+	seedGoalMatch(e, key, "801", now.Add(-time.Hour), "previous-session", 8, 4, 0, domain.ActivityInfo{Mode: "Iron Banner Control", Activity: "Iron Banner", IsPrivate: true, HasIsPrivate: true})
+	seedGoalMatch(e, key, "802", now.Add(-20*time.Minute), "", 0, 20, 1, domain.ActivityInfo{})
+	seedGoalMatch(e, key, "803", now.Add(-10*time.Minute), "private-session", 0, 20, 1, domain.ActivityInfo{IsPrivate: true, HasIsPrivate: true})
+
+	seedGoalMatch(e, key, "804", now.Add(-5*time.Minute), "legacy-private-session", 0, 20, 1, domain.ActivityInfo{Mode: "Private Matches Control"})
 
 	custom, err := e.client.CreateCharacterGoalWithResponse(e.ctx, key.UserID, key.CharacterID,
 		api.CreateCharacterGoalJSONRequestBody{Type: api.PlayerGoalType(goal.RollingWinRate), Target: new(.9), Window: new(2)}, bearer)
@@ -130,7 +132,7 @@ func TestE2ERollingGoals(t *testing.T) {
 		t.Fatalf("tick did not record completion across tracked sessions: %+v", completed)
 	}
 
-	seedGoalMatch(e, key, "902", time.Now().UTC(), "next-session", 0, 10, 1, false)
+	seedGoalMatch(e, key, "902", time.Now().UTC(), "next-session", 0, 10, 1, domain.ActivityInfo{})
 	for _, item := range list().Goals {
 		if item.ID == completed.ID && (item.Progress.Value == nil || *item.Progress.Value != 1) {
 			t.Fatalf("completed goal lost its frozen progress: %+v", item)
@@ -142,7 +144,20 @@ func TestE2ERollingGoals(t *testing.T) {
 	updated, err := e.client.UpdateCharacterGoalWithResponse(e.ctx, key.UserID, key.CharacterID, adoptedGoal.ID,
 		api.UpdateCharacterGoalJSONRequestBody{Target: new(2.4)}, bearer)
 	requireStatus(t, "edit an active target", http.StatusNoContent, updated, err)
-	stale, err := e.goals.Complete(e.ctx, key, []goal.Completion{{
+	seedGoalMatch(e, key, "903", time.Now().UTC(), "next-session", 0, 10, 1, domain.ActivityInfo{})
+	checkpoint, err := e.goals.PendingMatches(e.ctx, key)
+	if err != nil || checkpoint.From.IsZero() {
+		t.Fatalf("pending matches = %+v, %v", checkpoint, err)
+	}
+	seedGoalMatch(e, key, "904", time.Now().UTC(), "next-session", 0, 10, 1, domain.ActivityInfo{})
+	if _, err := e.goals.ApplyMatchCheckpoint(e.ctx, key, checkpoint, nil); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := e.goals.PendingMatches(e.ctx, key)
+	if err != nil || !pending.From.Equal(checkpoint.From) || pending.Version.Equal(checkpoint.Version) {
+		t.Fatalf("stale evaluation cleared concurrently saved work: %+v, %v", pending, err)
+	}
+	stale, err := e.goals.ApplyMatchCheckpoint(e.ctx, key, pending, []goal.Completion{{
 		ID: adoptedGoal.ID, Revision: 1, CompletedAt: time.Now(),
 		Progress: goal.Progress{MatchesPlayed: 20, Value: 2.3, HasValue: true},
 	}})
@@ -195,11 +210,103 @@ func TestE2EGoalCapUnderConcurrentCreates(t *testing.T) {
 	}
 }
 
-func seedGoalMatch(e *e2eEnv, key goal.Key, id string, playedAt time.Time, sessionID string, kills, deaths, standing float64, private bool) {
+func TestE2EGoalReplaysEveryWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failFirst bool
+	}{
+		{name: "first tick"},
+		{name: "retry without new matches", failFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newE2EEnv(t)
+			e.seedManifest()
+			fb := e.bungie
+			key := goal.Key{UserID: "goal-batch-owner", CharacterID: fb.characterID}
+			e.seedUser(e2eSeedUser{
+				ID: key.UserID, MemberID: fb.bungieMemberID, PrimaryMembershipID: fb.destinyMemberID,
+				DisplayName: fb.displayName, UniqueName: fb.uniqueName,
+				Characters: []domain.Character{{ID: key.CharacterID, Class: "Hunter"}},
+			})
+			now := time.Now().UTC().Truncate(time.Second)
+			createdAt := now.Add(-2 * time.Minute)
+			item, err := e.goals.Create(e.ctx, key, goal.Goal{
+				Type: goal.RollingWinRate, Source: goal.User, Status: goal.Active, Window: 1, Target: 1,
+				CreatedAt: createdAt, UpdatedAt: createdAt, Revision: 1,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			win := fakeBungieActivity{
+				ActivityID: "911", Mode: 10, ReferenceHash: e2eJavelin4RefHash,
+				Period: now.Add(-time.Minute), Kills: 12, Deaths: 4, Standing: 0,
+				TeamID: 16, FireteamID: 1, WeaponRefHash: e2eRoseItemHash, WeaponKills: 9,
+				CharacterID: key.CharacterID, CharacterClass: "Hunter", MembershipID: fb.destinyMemberID,
+				MembershipType: fb.membershipType, DisplayName: fb.displayName, DisplayCode: 4242,
+			}
+			loss := win
+			loss.ActivityID, loss.Period, loss.Standing = "912", now.Add(-30*time.Second), 1
+			fb.setActivities([]fakeBungieActivity{loss, win})
+			sessionID := e.seedSession(domain.Session{
+				UserID: key.UserID, CharacterID: key.CharacterID, Status: domain.SessionStatusPending,
+				StartedAt: now.Add(-3 * time.Minute),
+			})
+			setTarget := func(target any) {
+				t.Helper()
+				path := "users/" + key.UserID + "/characterGoals/" + key.CharacterID + "/goals"
+				if err := e.setDocument(path, item.ID, map[string]any{
+					"type": item.Type, "source": item.Source, "status": item.Status, "window": item.Window,
+					"createdAt": item.CreatedAt, "updatedAt": item.UpdatedAt, "revision": item.Revision, "target": target,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.failFirst {
+				// Fail goal decoding while allowing match storage and the activity cursor to advance.
+				setTarget("invalid")
+			}
+			tick := func() *api.SessionTickResponse {
+				t.Helper()
+				res, err := e.client.RunSessionTickWithResponse(e.ctx, nil, api.RunSessionTickJSONRequestBody{DryRun: new(false)}, withInternalKey(e2eInternalAPIKey))
+				requireStatus(t, "track the batch", http.StatusOK, res, err)
+				return requirePayload(t, "track the batch", res.Body, res.JSON200)
+			}
+			if result := tick(); result.AggregatesAddedTotal != 2 {
+				t.Fatalf("tick failed to save both the win and the loss: %+v", result)
+			}
+			if tc.failFirst {
+				session, err := e.sessions.Get(e.ctx, sessionID)
+				if err != nil || session.LastSeenActivityID != loss.ActivityID {
+					t.Fatalf("session did not advance past both games: %+v, %v", session, err)
+				}
+				checkpoint, err := e.goals.PendingMatches(e.ctx, key)
+				if err != nil || !checkpoint.From.Equal(win.Period) {
+					t.Fatalf("failed evaluation lost the oldest pending match: %+v, %v", checkpoint, err)
+				}
+				setTarget(item.Target)
+				if result := tick(); result.AggregatesAddedTotal != 0 || result.ActivitiesFoundTotal != 0 {
+					t.Fatalf("retry unexpectedly needed a match write: %+v", result)
+				}
+			}
+
+			stored, err := e.goals.List(e.ctx, key)
+			if err != nil || len(stored) != 1 || stored[0].Status != goal.Completed || stored[0].Progress.Value != 1 {
+				t.Fatalf("earlier winning window did not complete the goal: %+v, %v", stored, err)
+			}
+			checkpoint, err := e.goals.PendingMatches(e.ctx, key)
+			if err != nil || !checkpoint.From.IsZero() {
+				t.Fatalf("successful evaluation retained pending work: %+v, %v", checkpoint, err)
+			}
+		})
+	}
+}
+
+func seedGoalMatch(e *e2eEnv, key goal.Key, id string, playedAt time.Time, sessionID string, kills, deaths, standing float64, activity domain.ActivityInfo) {
 	e.t.Helper()
+	activity.InstanceID, activity.Period = id, playedAt
 	e.seedAggregate(domain.Aggregate{
 		ID: id, ActivityID: id,
-		ActivityDetails: domain.ActivityInfo{InstanceID: id, Period: playedAt, IsPrivate: private, HasIsPrivate: true},
+		ActivityDetails: activity,
 		CharacterIDs:    []string{key.CharacterID},
 		SnapshotLinks: map[string]domain.SnapshotLink{
 			key.CharacterID: {CharacterID: key.CharacterID, SessionID: sessionID, UserID: key.UserID},

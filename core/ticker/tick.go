@@ -290,6 +290,15 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 		return out, err
 	}
 
+	if !r.opts.DryRun && r.workflow.goals != nil {
+		defer func() {
+			if refreshErr := r.workflow.goals.RefreshProgress(iterCtx, cand.Session.UserID, cand.Session.CharacterID); refreshErr != nil {
+				out.errorsTotal++
+				clog.WithGroupField(iterCtx, "goals", "progressError", refreshErr.Error())
+			}
+		}()
+	}
+
 	latestID, histories, err := r.fetchNewActivities(iterCtx, updatedCand, membership)
 	if err != nil {
 		out.sessionsErrored++
@@ -328,13 +337,6 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 	out.aggregatesAdded += progressOut.aggregatesAdded
 	out.aggregatesRefreshed += progressOut.aggregatesRefreshed
 	out.errorsTotal += progressOut.errorsTotal
-	if err == nil && !r.opts.DryRun && r.workflow.goals != nil &&
-		progressOut.aggregatesAdded+progressOut.aggregatesRefreshed > 0 {
-		if refreshErr := r.workflow.goals.RefreshProgress(iterCtx, cand.Session.UserID, cand.Session.CharacterID); refreshErr != nil {
-			out.errorsTotal++
-			clog.WithGroupField(iterCtx, "goals", "progressError", refreshErr.Error())
-		}
-	}
 	return out, err
 }
 
@@ -503,6 +505,8 @@ func (r *tickRunner) fetchNewActivities(ctx context.Context, cand domain.Session
 			histories = append(histories, activity)
 		}
 	}
+	// Link the oldest match first so any reader sees windows in play order while a tick is writing.
+	slices.Reverse(histories)
 	return latestID, histories, nil
 }
 

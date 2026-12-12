@@ -23,7 +23,8 @@ type Store interface {
 	Create(ctx context.Context, key Key, draft Goal) (Goal, error)
 	Update(ctx context.Context, key Key, id string, input UpdateInput, at time.Time) error
 	Delete(ctx context.Context, key Key, id string) error
-	Complete(ctx context.Context, key Key, candidates []Completion) ([]Goal, error)
+	PendingMatches(ctx context.Context, key Key) (MatchCheckpoint, error)
+	ApplyMatchCheckpoint(ctx context.Context, key Key, checkpoint MatchCheckpoint, candidates []Completion) ([]Goal, error)
 }
 
 type BaselineReader interface {
@@ -32,7 +33,8 @@ type BaselineReader interface {
 
 type MatchReader interface {
 	// RecentGoalMatches returns tracked matches in reverse chronological order.
-	RecentGoalMatches(ctx context.Context, key Key, limit int) ([]Match, error)
+	// With a nonzero from, it includes every match from that point and up to limit earlier matches.
+	RecentGoalMatches(ctx context.Context, key Key, limit int, from time.Time) ([]Match, error)
 }
 
 type Service struct {
@@ -50,6 +52,10 @@ func (s *Service) List(ctx context.Context, owner domain.User, key Key) (Overvie
 	if err := authorize(owner, key); err != nil {
 		return Overview{}, err
 	}
+	checkpoint, err := s.store.PendingMatches(ctx, key)
+	if err != nil {
+		return Overview{}, err
+	}
 	goals, err := s.store.List(ctx, key)
 	if err != nil {
 		return Overview{}, err
@@ -62,11 +68,11 @@ func (s *Service) List(ctx context.Context, owner domain.User, key Key) (Overvie
 	if cached.MatchesPlayed == 0 {
 		limit = max(limit, DefaultWindow)
 	}
-	matches, err := s.recentMatches(ctx, key, limit)
+	matches, err := s.recentMatches(ctx, key, limit, checkpoint.From)
 	if err != nil {
 		return Overview{}, err
 	}
-	goals, err = s.withProgress(ctx, key, goals, matches)
+	goals, err = s.withProgress(ctx, key, goals, matches, checkpoint)
 	if err != nil {
 		return Overview{}, err
 	}
@@ -107,7 +113,7 @@ func (s *Service) Create(ctx context.Context, owner domain.User, key Key, input 
 	if err != nil {
 		return Goal{}, err
 	}
-	matches, err := s.recentMatches(ctx, key, window)
+	matches, err := s.recentMatches(ctx, key, window, time.Time{})
 	if err != nil {
 		return Goal{}, err
 	}
@@ -153,45 +159,45 @@ func (s *Service) Delete(ctx context.Context, owner domain.User, key Key, id str
 	return s.store.Delete(ctx, key, id)
 }
 
-// RefreshProgress is driven by the session ticker after tracked activity has been saved.
+// RefreshProgress is driven by the ticker, including ticks with no new tracked activity.
 func (s *Service) RefreshProgress(ctx context.Context, userID, characterID string) error {
 	key := Key{UserID: userID, CharacterID: characterID}
-	goals, err := s.store.ListActive(ctx, key)
-	if err != nil || len(goals) == 0 {
+	checkpoint, err := s.store.PendingMatches(ctx, key)
+	if err != nil || checkpoint.From.IsZero() {
 		return err
 	}
-	matches, err := s.recentMatches(ctx, key, activeWindow(goals))
+	goals, err := s.store.ListActive(ctx, key)
 	if err != nil {
 		return err
 	}
-	_, err = s.withProgress(ctx, key, goals, matches)
+	matches, err := s.recentMatches(ctx, key, activeWindow(goals), checkpoint.From)
+	if err != nil {
+		return err
+	}
+	_, err = s.withProgress(ctx, key, goals, matches, checkpoint)
 	return err
 }
 
-func (s *Service) withProgress(ctx context.Context, key Key, goals []Goal, matches []Match) ([]Goal, error) {
-	if len(matches) == 0 {
-		return goals, nil
-	}
+func (s *Service) withProgress(ctx context.Context, key Key, goals []Goal, matches []Match, checkpoint MatchCheckpoint) ([]Goal, error) {
 	result := slices.Clone(goals)
 	var completions []Completion
+	now := s.now().UTC()
 	for i, item := range result {
 		if item.Status != Active {
 			continue
 		}
-		progress := evaluate(matches, item.Type, item.Window)
-		result[i].Progress = progress
-		// Old matches can contribute to the rolling window after the player starts this goal.
-		if progress.HasValue && progress.MatchesPlayed == item.Window &&
-			progress.Value >= item.Target && matches[0].PlayedAt.After(item.UpdatedAt) {
-			completions = append(completions, Completion{
-				ID: item.ID, Revision: item.Revision, CompletedAt: s.now().UTC(), Progress: progress,
-			})
+		result[i].Progress = evaluate(matches, item.Type, item.Window)
+		if checkpoint.From.IsZero() {
+			continue
+		}
+		if completion, ok := firstCompletion(item, matches, checkpoint.From, now); ok {
+			completions = append(completions, completion)
 		}
 	}
-	if len(completions) == 0 {
+	if checkpoint.From.IsZero() {
 		return result, nil
 	}
-	completed, err := s.store.Complete(ctx, key, completions)
+	completed, err := s.store.ApplyMatchCheckpoint(ctx, key, checkpoint, completions)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +213,23 @@ func (s *Service) withProgress(ctx context.Context, key Key, goals []Goal, match
 	return result, nil
 }
 
+func firstCompletion(item Goal, matches []Match, from, now time.Time) (Completion, bool) {
+	if item.Window < 1 {
+		return Completion{}, false
+	}
+	// Matches are newest first. Visit full windows from oldest to newest.
+	for i := len(matches) - item.Window; i >= 0; i-- {
+		if matches[i].PlayedAt.Before(from) || !matches[i].PlayedAt.After(item.UpdatedAt) {
+			continue
+		}
+		progress := evaluate(matches[i:], item.Type, item.Window)
+		if progress.HasValue && progress.Value >= item.Target {
+			return Completion{ID: item.ID, Revision: item.Revision, CompletedAt: now, Progress: progress}, true
+		}
+	}
+	return Completion{}, false
+}
+
 func (s *Service) readBaseline(ctx context.Context, owner domain.User, key Key) (Baseline, error) {
 	membership, _, err := owner.PrimaryMembership()
 	if err != nil {
@@ -215,11 +238,11 @@ func (s *Service) readBaseline(ctx context.Context, owner domain.User, key Key) 
 	return s.baseline.ReadGoalBaseline(ctx, key, strconv.FormatInt(membership, 10))
 }
 
-func (s *Service) recentMatches(ctx context.Context, key Key, limit int) ([]Match, error) {
+func (s *Service) recentMatches(ctx context.Context, key Key, limit int, from time.Time) ([]Match, error) {
 	if limit == 0 {
 		return nil, nil
 	}
-	return s.matches.RecentGoalMatches(ctx, key, limit)
+	return s.matches.RecentGoalMatches(ctx, key, limit, from)
 }
 
 func activeWindow(goals []Goal) int {

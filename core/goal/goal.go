@@ -122,6 +122,12 @@ type UpdateInput struct {
 	Abandon   bool
 }
 
+// MatchCheckpoint identifies the earliest tracked match requiring reevaluation.
+type MatchCheckpoint struct {
+	From    time.Time
+	Version time.Time
+}
+
 type Completion struct {
 	ID          string
 	Revision    int
@@ -184,7 +190,7 @@ func evaluate(matches []Match, kind Type, window int) Progress {
 	}
 	switch kind {
 	case RollingKD:
-		result.Value = domain.KillDeathRatio(kills, deaths)
+		result.Value = domain.RawKillDeathRatio(kills, deaths)
 		result.HasValue = result.MatchesPlayed > 0
 	case RollingWinRate:
 		result.Value = float64(wins) / float64(max(1, result.DecidedMatches))

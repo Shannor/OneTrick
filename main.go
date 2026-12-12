@@ -136,7 +136,9 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	)
 	baselineStore := firestoredriven.NewBaselineStore(appDB)
 	telemetryMatchStore := firestoredriven.NewTelemetryMatchStore(appDB)
-	goals := goal.NewService(firestoredriven.NewGoalStore(appDB), baselineStore, telemetryMatchStore)
+	goalStore := firestoredriven.NewGoalStore(appDB)
+	aggregateStore.EnableGoalCheckpoints(goalStore)
+	goals := goal.NewService(goalStore, baselineStore, telemetryMatchStore)
 	sessionTicker := ticker.NewTickWorkflow(
 		sessionStore,
 		sessionStore,

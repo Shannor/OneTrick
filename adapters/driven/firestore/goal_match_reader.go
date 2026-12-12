@@ -19,6 +19,7 @@ type projectedGoalMatchDoc struct {
 		InstanceID string    `firestore:"instanceId"`
 		Period     time.Time `firestore:"period"`
 		IsPrivate  *bool     `firestore:"isPrivate"`
+		Mode       string    `firestore:"mode"`
 		Activity   string    `firestore:"activity"`
 		Location   string    `firestore:"location"`
 	} `firestore:"activityHistory"`
@@ -35,13 +36,14 @@ type projectedGoalMatchDoc struct {
 	} `firestore:"performance"`
 }
 
-func (f *TelemetryMatchStore) RecentGoalMatches(ctx context.Context, key goal.Key, limit int) ([]goal.Match, error) {
+func (f *TelemetryMatchStore) RecentGoalMatches(ctx context.Context, key goal.Key, limit int, from time.Time) ([]goal.Match, error) {
 	character := key.CharacterID
 	query := f.buildBaseQuery(character, "", time.Time{}, time.Now()).SelectPaths(
 		firestore.FieldPath{"activityId"},
 		firestore.FieldPath{"activityHistory", "instanceId"},
 		firestore.FieldPath{"activityHistory", "period"},
 		firestore.FieldPath{"activityHistory", "isPrivate"},
+		firestore.FieldPath{"activityHistory", "mode"},
 		firestore.FieldPath{"activityHistory", "activity"},
 		firestore.FieldPath{"activityHistory", "location"},
 		firestore.FieldPath{"snapshotLinks", character, "sessionId"},
@@ -52,8 +54,13 @@ func (f *TelemetryMatchStore) RecentGoalMatches(ctx context.Context, key goal.Ke
 	)
 	matches := make([]goal.Match, 0, limit)
 	seen := set.New[string]()
-	page := query.Limit(limit)
-	for len(matches) < limit {
+	pageSize := limit
+	if !from.IsZero() {
+		pageSize++
+	}
+	page := query.Limit(pageSize)
+	older := 0
+	for {
 		docs, err := page.Documents(ctx).GetAll()
 		if err != nil {
 			return nil, err
@@ -69,14 +76,19 @@ func (f *TelemetryMatchStore) RecentGoalMatches(ctx context.Context, key goal.Ke
 			}
 			seen.Add(id)
 			matches = append(matches, match)
-			if len(matches) == limit {
+			// Retain the lookback needed to evaluate the oldest pending window.
+			if from.IsZero() || match.PlayedAt.Before(from) {
+				older++
+			}
+			if older == limit {
 				return matches, nil
 			}
 		}
-		if len(docs) < limit {
+		if len(docs) < pageSize {
 			break
 		}
-		page = query.StartAfter(docs[len(docs)-1]).Limit(limit)
+		pageSize = goal.MaxWindow
+		page = query.StartAfter(docs[len(docs)-1]).Limit(pageSize)
 	}
 	return matches, nil
 }
@@ -85,7 +97,7 @@ func (d projectedGoalMatchDoc) match(key goal.Key) (string, goal.Match, bool) {
 	link := d.Links[key.CharacterID]
 	id := cmp.Or(d.ActivityID, d.Activity.InstanceID)
 	activity := domain.ActivityInfo{
-		Activity: d.Activity.Activity, Location: d.Activity.Location,
+		Activity: d.Activity.Activity, Location: d.Activity.Location, Mode: d.Activity.Mode,
 		IsPrivate: ptr.Deref(d.Activity.IsPrivate), HasIsPrivate: d.Activity.IsPrivate != nil,
 	}
 	if id == "" || d.Activity.Period.IsZero() || activity.IsPrivateCrucibleMatch() ||

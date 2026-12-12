@@ -67,3 +67,19 @@ func TestGoalUpdatesValidateMetricAndPreserveClosedGoals(t *testing.T) {
 		t.Fatalf("update of abandoned goal = %v", err)
 	}
 }
+
+func TestCompletionUsesUnroundedKD(t *testing.T) {
+	now := time.Now()
+	item := Goal{ID: "kd", Type: RollingKD, Target: 1, Window: 1, UpdatedAt: now.Add(-time.Minute)}
+	match := Match{PlayedAt: now, Kills: 249, Deaths: 250}
+	if got := evaluate([]Match{match}, RollingKD, 1); got.Value != .996 {
+		t.Fatalf("progress lost its precision: %+v", got)
+	}
+	if completion, ok := firstCompletion(item, []Match{match}, now, now); ok {
+		t.Fatalf("below-target K/D completed the goal: %+v", completion)
+	}
+	match.Kills = 250
+	if completion, ok := firstCompletion(item, []Match{match}, now, now); !ok || completion.Progress.Value != 1 {
+		t.Fatalf("exact target failed to complete the goal: %+v, %v", completion, ok)
+	}
+}

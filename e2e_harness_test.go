@@ -91,13 +91,16 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		_ = db.Close()
 	})
 
+	goalStore := firestoredriven.NewGoalStore(db)
+	aggregateStore := firestoredriven.NewAggregateStore(db)
+	aggregateStore.EnableGoalCheckpoints(goalStore)
 	return &e2eEnv{
 		t:          t,
 		ctx:        ctx,
 		sessions:   firestoredriven.NewSessionStore(db),
 		snapshots:  firestoredriven.NewSnapshotStore(db),
-		aggregates: firestoredriven.NewAggregateStore(db),
-		goals:      firestoredriven.NewGoalStore(db),
+		aggregates: aggregateStore,
+		goals:      goalStore,
 		setDocument: func(collection, id string, data map[string]any) error {
 			_, err := db.Collection(collection).Doc(id).Set(ctx, data)
 			return err

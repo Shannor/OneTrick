@@ -3,6 +3,7 @@ package firestore
 import (
 	"context"
 	"errors"
+	"oneTrick/core/domain"
 	"oneTrick/core/goal"
 	"time"
 
@@ -106,37 +107,110 @@ func (s *GoalStore) Delete(ctx context.Context, key goal.Key, id string) error {
 	return err
 }
 
-func (s *GoalStore) Complete(ctx context.Context, key goal.Key, candidates []goal.Completion) ([]goal.Goal, error) {
+const pendingGoalMatchesField = "pendingMatchesFrom"
+
+type goalCheckpointDoc struct {
+	From time.Time `firestore:"pendingMatchesFrom"`
+}
+
+func (s *GoalStore) PendingMatches(ctx context.Context, key goal.Key) (goal.MatchCheckpoint, error) {
+	doc, err := s.scope(key).Get(ctx)
+	if status.Code(err) == codes.NotFound {
+		return goal.MatchCheckpoint{}, nil
+	}
+	if err != nil {
+		return goal.MatchCheckpoint{}, err
+	}
+	var pending goalCheckpointDoc
+	if err := doc.DataTo(&pending); err != nil {
+		return goal.MatchCheckpoint{}, err
+	}
+	return goal.MatchCheckpoint{From: pending.From, Version: doc.UpdateTime}, nil
+}
+
+type goalCheckpointWrite struct {
+	ref  *firestore.DocumentRef
+	from time.Time
+}
+
+// planMatchCheckpoint is read before the aggregate transaction queues its writes.
+func (s *GoalStore) planMatchCheckpoint(tx *firestore.Transaction, characterID string, link domain.SnapshotLink, period time.Time) (goalCheckpointWrite, error) {
+	if s == nil || characterID == "" || link.UserID == "" || link.SessionID == "" || period.IsZero() {
+		return goalCheckpointWrite{}, nil
+	}
+	ref := s.scope(goal.Key{UserID: link.UserID, CharacterID: characterID})
+	doc, err := tx.Get(ref)
+	if status.Code(err) == codes.NotFound {
+		// The character has never created a goal.
+		return goalCheckpointWrite{}, nil
+	}
+	if err != nil {
+		return goalCheckpointWrite{}, err
+	}
+	var pending goalCheckpointDoc
+	if err := doc.DataTo(&pending); err != nil {
+		return goalCheckpointWrite{}, err
+	}
+	if !pending.From.IsZero() && pending.From.Before(period) {
+		period = pending.From
+	}
+	return goalCheckpointWrite{ref: ref, from: period}, nil
+}
+
+func (w goalCheckpointWrite) apply(tx *firestore.Transaction) error {
+	if w.ref == nil {
+		return nil
+	}
+	// UpdateTime must advance even when the oldest pending match stays the same.
+	return tx.Update(w.ref, []firestore.Update{
+		{Path: pendingGoalMatchesField, Value: w.from},
+		{Path: "updatedAt", Value: firestore.ServerTimestamp},
+	})
+}
+
+func (s *GoalStore) ApplyMatchCheckpoint(ctx context.Context, key goal.Key, checkpoint goal.MatchCheckpoint, candidates []goal.Completion) ([]goal.Goal, error) {
+	scope := s.scope(key)
 	refs := make([]*firestore.DocumentRef, 0, len(candidates))
-	collection := s.scope(key).Collection("goals")
+	collection := scope.Collection("goals")
 	for _, candidate := range candidates {
 		refs = append(refs, collection.Doc(candidate.ID))
 	}
 	var completed []goal.Goal
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		snapshots, err := tx.GetAll(refs)
+		completed = nil
+		state, err := tx.Get(scope)
 		if err != nil {
 			return err
 		}
-		completed = make([]goal.Goal, 0, len(snapshots))
-		for i, snapshot := range snapshots {
-			current, err := decodeGoal(snapshot, nil)
-			if errors.Is(err, goal.ErrNotFound) {
-				continue
-			}
+		if !state.UpdateTime.Equal(checkpoint.Version) {
+			// Another write changed the collection of pending matches. Leave it for the next pass.
+			return nil
+		}
+		if len(refs) > 0 {
+			snapshots, err := tx.GetAll(refs)
 			if err != nil {
 				return err
 			}
-			candidate := candidates[i]
-			if current.Status == goal.Active && current.Revision == candidate.Revision {
-				current = current.WithCompletion(candidate)
-				if err := tx.Set(refs[i], toGoalDoc(current)); err != nil {
+			completed = make([]goal.Goal, 0, len(snapshots))
+			for i, snapshot := range snapshots {
+				current, err := decodeGoal(snapshot, nil)
+				if errors.Is(err, goal.ErrNotFound) {
+					continue
+				}
+				if err != nil {
 					return err
 				}
+				candidate := candidates[i]
+				if current.Status == goal.Active && current.Revision == candidate.Revision {
+					current = current.WithCompletion(candidate)
+					if err := tx.Set(refs[i], toGoalDoc(current)); err != nil {
+						return err
+					}
+				}
+				completed = append(completed, current)
 			}
-			completed = append(completed, current)
 		}
-		return nil
+		return tx.Update(scope, []firestore.Update{{Path: pendingGoalMatchesField, Value: firestore.Delete}})
 	})
 	return completed, err
 }
