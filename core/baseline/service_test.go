@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"oneTrick/core/domain"
-	"reflect"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -38,19 +36,9 @@ func (s *memoryStore) Save(_ context.Context, key Key, r Report) (Report, error)
 	return r, nil
 }
 
-type fakeBaselineGateway struct {
-	*historyStub
-	weaponCalls atomic.Int32
-	weaponErr   error
-}
-
-func (g *fakeBaselineGateway) WeaponHistory(context.Context, Character) ([]WeaponHistory, error) {
-	g.weaponCalls.Add(1)
-	return []WeaponHistory{{Name: "Scout Rifle", Kills: 12, PrecisionRate: 0.5, HasPrecisionRate: true}}, g.weaponErr
-}
-
 type historyStub struct {
 	matches []Match
+	err     error
 	calls   atomic.Int32
 }
 
@@ -59,7 +47,7 @@ func (p *historyStub) CrucibleHistory(_ context.Context, _ Character, count int)
 	if count != MatchLimit {
 		return nil, fmt.Errorf("unexpected history limit %d", count)
 	}
-	return p.matches, nil
+	return p.matches, p.err
 }
 
 var testOwner = domain.User{
@@ -69,30 +57,29 @@ var testOwner = domain.User{
 
 func TestServiceCachesBaselineAndHonorsExplicitRefresh(t *testing.T) {
 	now := time.Date(2026, time.December, 9, 16, 0, 0, 0, time.UTC)
-	first := Match{ID: "one", PlayedAt: now.Add(-time.Hour), Outcome: Win, Kills: 10, Deaths: 5, Assists: 2}
+	first := Match{ID: "one", PlayedAt: now.Add(-time.Hour), Outcome: Win, Kills: 10, Deaths: 5}
 	store := &memoryStore{reports: make(map[Key]Report)}
-	gateway := &fakeBaselineGateway{historyStub: &historyStub{matches: []Match{first}}}
-	svc := NewService(store, gateway, gateway)
+	gateway := &historyStub{matches: []Match{first}}
+	svc := NewService(store, gateway)
 	svc.now = func() time.Time { return now }
 
 	firstReport, err := svc.Get(t.Context(), testOwner, "owner", "123", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if firstReport.Overall.KD != 2 || firstReport.Overall.KDA != 2.2 || firstReport.Overall.WinRate != 1 ||
+	if firstReport.Overall.KD != 2 || firstReport.Overall.WinRate != 1 ||
 		!firstReport.RefreshAvailableAt.Equal(now.Add(refreshCooldown)) {
 		t.Fatalf("unexpected baseline: %+v", firstReport)
 	}
 
 	reads := store.reads.Load()
 	cooling, err := svc.Get(t.Context(), testOwner, "owner", "123", true)
-	if err != nil || !reflect.DeepEqual(cooling, firstReport) || store.reads.Load() != reads+1 {
+	if err != nil || cooling != firstReport || store.reads.Load() != reads+1 {
 		t.Fatalf("refresh during cooldown should use one read of the cached report, got %+v, %v", cooling, err)
 	}
 	now = now.Add(refreshCooldown)
 	cached, err := svc.Get(t.Context(), testOwner, "owner", "123", false)
-	if err != nil || !reflect.DeepEqual(cached, firstReport) || gateway.calls.Load() != 1 ||
-		gateway.weaponCalls.Load() != 1 || store.writes.Load() != 1 {
+	if err != nil || cached != firstReport || gateway.calls.Load() != 1 || store.writes.Load() != 1 {
 		t.Fatalf("repeat access should avoid upstream reads and writes, got %+v, %v", cached, err)
 	}
 	updated, err := svc.Get(t.Context(), testOwner, "owner", "123", true)
@@ -103,7 +90,7 @@ func TestServiceCachesBaselineAndHonorsExplicitRefresh(t *testing.T) {
 
 func TestServiceValidatesOwnerAndCharacterBeforeReading(t *testing.T) {
 	store := &memoryStore{}
-	svc := NewService(store, nil, nil)
+	svc := NewService(store, nil)
 	for _, tc := range []struct {
 		userID      string
 		characterID string
@@ -129,8 +116,8 @@ func TestServiceFailedRefreshLeavesCachedBaseline(t *testing.T) {
 	cached := Report{ComputedAt: now.Add(-2 * refreshCooldown), RefreshAvailableAt: now.Add(-refreshCooldown)}
 	store := &memoryStore{reports: map[Key]Report{key: cached}}
 	upstream := errors.New("history unavailable")
-	gateway := &fakeBaselineGateway{historyStub: &historyStub{}, weaponErr: upstream}
-	svc := NewService(store, gateway, gateway)
+	gateway := &historyStub{err: upstream}
+	svc := NewService(store, gateway)
 
 	if _, err := svc.Get(t.Context(), testOwner, "owner", "123", true); !errors.Is(err, upstream) {
 		t.Fatalf("failed refresh returned %v, want %v", err, upstream)
@@ -143,8 +130,8 @@ func TestServiceFailedRefreshLeavesCachedBaseline(t *testing.T) {
 
 func TestServiceCoalescesConcurrentColdReads(t *testing.T) {
 	store := &memoryStore{reports: make(map[Key]Report)}
-	gateway := &fakeBaselineGateway{historyStub: &historyStub{}}
-	svc := NewService(store, gateway, gateway)
+	gateway := &historyStub{}
+	svc := NewService(store, gateway)
 	start := make(chan struct{})
 	var requests sync.WaitGroup
 	for range 20 {
@@ -157,7 +144,7 @@ func TestServiceCoalescesConcurrentColdReads(t *testing.T) {
 	}
 	close(start)
 	requests.Wait()
-	if gateway.calls.Load() != 1 || gateway.weaponCalls.Load() != 1 || store.writes.Load() != 1 {
+	if gateway.calls.Load() != 1 || store.writes.Load() != 1 {
 		t.Fatal("concurrent reads performed redundant data fetches or writes")
 	}
 }
@@ -169,7 +156,7 @@ func TestBaselineSampleCapsMatchCountAndReportsIncludedDates(t *testing.T) {
 	for i := range matches {
 		matches[i] = Match{ID: fmt.Sprint(i), PlayedAt: now.Add(-time.Duration(i) * time.Hour)}
 	}
-	report := summarize(matches, nil, start, now)
+	report := summarize(matches, start, now)
 	if report.Overall.MatchesPlayed != MatchLimit || !report.NewestMatchAt.Equal(now) ||
 		!report.OldestMatchAt.Equal(matches[MatchLimit-1].PlayedAt) {
 		t.Fatalf("unexpected report sample: %+v", report)
@@ -179,50 +166,28 @@ func TestBaselineSampleCapsMatchCountAndReportsIncludedDates(t *testing.T) {
 		{ID: "at-cutoff", PlayedAt: start},
 		{ID: "too-old", PlayedAt: start.Add(-time.Second)},
 	}
-	report = summarize(matches, nil, start, now)
+	report = summarize(matches, start, now)
 	if report.Overall.MatchesPlayed != 1 || !report.NewestMatchAt.Equal(start) || !report.OldestMatchAt.Equal(start) {
 		t.Fatalf("unexpected report at the lookback boundary: %+v", report)
 	}
 }
 
-func TestSummarizeMatchAndWeaponWindow(t *testing.T) {
+func TestSummarizeCountsUniqueRecentMatchesAndUsesDecidedMatchesForWinRate(t *testing.T) {
 	now := time.Now().UTC()
 	start := now.Add(-lookback)
-	wins := Match{PlayedAt: start, MapHash: 10, MapName: "Javelin-4", TeamSize: ThreePlayerTeam, Outcome: Win, Kills: 9, Deaths: 3, Assists: 2}
-	loss := Match{PlayedAt: now, MapHash: 20, MapName: "Endless Vale", TeamSize: SixPlayerTeam, Outcome: Loss, Kills: 1, Deaths: 7, Assists: 2}
-	var matches []Match
-	for i := range 3 {
-		wins.ID, loss.ID = fmt.Sprint("win", i), fmt.Sprint("loss", i)
-		matches = append(matches, wins, loss)
+	win := Match{ID: "win", PlayedAt: start, Outcome: Win, Kills: 9, Deaths: 3}
+	matches := []Match{
+		win,
+		{ID: "loss", PlayedAt: now, Outcome: Loss, Kills: 1, Deaths: 7},
+		win,
+		{ID: "undecided", PlayedAt: now},
+		{ID: "old", PlayedAt: start.Add(-time.Second)},
+		{ID: "future", PlayedAt: now.Add(time.Second)},
+		{PlayedAt: now},
 	}
-	matches = append(matches,
-		wins,
-		Match{ID: "undecided", PlayedAt: now, MapHash: 30},
-		Match{ID: "old", PlayedAt: start.Add(-time.Second)},
-		Match{ID: "future", PlayedAt: now.Add(time.Second)},
-	)
-	weapons := []WeaponHistory{
-		{Name: "Sidearm", Kills: 20, PrecisionRate: 0.25, HasPrecisionRate: true},
-		{Name: "Scout Rifle", Kills: 20, PrecisionRate: 0.75, HasPrecisionRate: true},
-	}
-	report := summarize(matches, weapons, start, now)
-	if report.Overall.MatchesPlayed != 7 || report.Overall.WinRate != 0.5 || report.Overall.KD != 1 ||
-		report.ThreeVsThree.Wins != 3 || report.SixVsSix.Losses != 3 || report.OtherMatches != 1 {
+	report := summarize(matches, start, now)
+	if report.Overall != (Stats{MatchesPlayed: 3, KD: 1, WinRate: 0.5}) {
 		t.Fatalf("unexpected match stats: %+v", report)
-	}
-	if len(report.StrongestMaps) != 1 || report.StrongestMaps[0].Hash != 10 ||
-		len(report.ProblemMaps) != 1 || report.ProblemMaps[0].Hash != 20 {
-		t.Fatalf("unexpected maps: strongest=%+v problem=%+v", report.StrongestMaps, report.ProblemMaps)
-	}
-	if report.TopWeaponTypes[0].Name != "Scout Rifle" || report.TopWeaponTypes[0].KillShare != 0.5 ||
-		report.TopWeaponTypes[0].PrecisionRate != 0.75 || report.TopWeaponTypes[1].Name != "Sidearm" ||
-		report.TopWeaponTypes[1].PrecisionRate != 0.25 {
-		t.Fatalf("unexpected weapon ranks: %+v", report.TopWeaponTypes)
-	}
-	if len(report.StarterGoals) != 3 || !slices.ContainsFunc(report.StarterGoals, func(g Goal) bool {
-		return g.Type == GoalRollingWinRate && g.MapHash == 20
-	}) {
-		t.Fatalf("unexpected starter goals: %+v", report.StarterGoals)
 	}
 }
 
@@ -260,7 +225,7 @@ func (ctx waitingContext) Done() <-chan struct{} {
 func TestServiceCanceledCallerDoesNotFailSharedLoad(t *testing.T) {
 	store := &memoryStore{reports: make(map[Key]Report)}
 	history := gatedHistory{entered: make(chan struct{}, 1), release: make(chan struct{}, 1)}
-	svc := NewService(store, history, &fakeBaselineGateway{})
+	svc := NewService(store, history)
 	firstCtx, cancelFirst := context.WithCancel(t.Context())
 	defer cancelFirst()
 	firstDone := make(chan error, 1)

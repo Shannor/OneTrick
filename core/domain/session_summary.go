@@ -329,11 +329,10 @@ func (d SessionSummaryDraft) MissingCompanionCharIDs(preResolved map[string]Part
 	return missing.ToSlice()
 }
 
-// KillDeathRatios calculates the rounded K/D and KDA used in player summaries.
-func KillDeathRatios(kills, deaths, assists int) (float64, float64) {
+// KillDeathRatio calculates the rounded K/D used in player summaries.
+func KillDeathRatio(kills, deaths int) float64 {
 	denom := max(float64(deaths), minRatioDenominator)
-	return roundToTwoDecimals(float64(kills) / denom),
-		roundToTwoDecimals((float64(kills) + float64(assists)*kdaAssistWeight) / denom)
+	return roundToTwoDecimals(float64(kills) / denom)
 }
 
 func (d SessionSummaryDraft) Build(lookups SessionSummaryLookups) SessionSummary {
@@ -357,7 +356,7 @@ func (d SessionSummaryDraft) Build(lookups SessionSummaryLookups) SessionSummary
 	companions := buildCompanions(d.session, d.companionObs, d.StampedParticipantMeta(), lookups.ParticipantMeta)
 
 	losses := d.totalMatches - d.wins
-	kd, kda := KillDeathRatios(d.kills, d.deaths, d.assists)
+	denom := max(float64(d.deaths), minRatioDenominator)
 
 	return SessionSummary{
 		TotalMatches: d.totalMatches,
@@ -367,8 +366,8 @@ func (d SessionSummaryDraft) Build(lookups SessionSummaryLookups) SessionSummary
 		Kills:        d.kills,
 		Deaths:       d.deaths,
 		Assists:      d.assists,
-		KDRatio:      kd,
-		KDARatio:     kda,
+		KDRatio:      KillDeathRatio(d.kills, d.deaths),
+		KDARatio:     roundToTwoDecimals((float64(d.kills) + float64(d.assists)*kdaAssistWeight) / denom),
 		ModesPlayed:  modesSet.ToSlice(),
 		TopWeapons:   topWeapons,
 		Companions:   companions,

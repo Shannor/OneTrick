@@ -9,7 +9,6 @@ import (
 	"time"
 
 	clog "github.com/Shannor/canonical-logger"
-	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -40,10 +39,6 @@ type HistoryReader interface {
 	CrucibleHistory(ctx context.Context, target Character, count int) ([]Match, error)
 }
 
-type WeaponHistoryReader interface {
-	WeaponHistory(ctx context.Context, target Character) ([]WeaponHistory, error)
-}
-
 type Key struct {
 	UserID       string
 	MembershipID string
@@ -59,13 +54,12 @@ type Character struct {
 type Service struct {
 	store     Store
 	history   HistoryReader
-	weapons   WeaponHistoryReader
 	now       func() time.Time
 	refreshes singleflight.Group
 }
 
-func NewService(store Store, history HistoryReader, weapons WeaponHistoryReader) *Service {
-	return &Service{store: store, history: history, weapons: weapons, now: time.Now}
+func NewService(store Store, history HistoryReader) *Service {
+	return &Service{store: store, history: history, now: time.Now}
 }
 
 func (s *Service) Get(ctx context.Context, owner domain.User, userID, characterID string, refresh bool) (Report, error) {
@@ -126,31 +120,11 @@ func (s *Service) readCached(ctx context.Context, key Key, refresh bool) (Report
 }
 
 func (s *Service) compute(ctx context.Context, key Key, target Character, now time.Time) (Report, error) {
-	start := now.Add(-lookback)
-	group, fetchCtx := errgroup.WithContext(ctx)
-	var matches []Match
-	var weapons []WeaponHistory
-	group.Go(func() error {
-		var err error
-		matches, err = s.history.CrucibleHistory(fetchCtx, target, MatchLimit)
-		if err != nil {
-			return fmt.Errorf("read Crucible history: %w", err)
-		}
-		return nil
-	})
-	group.Go(func() error {
-		var err error
-		weapons, err = s.weapons.WeaponHistory(fetchCtx, target)
-		if err != nil {
-			return fmt.Errorf("read weapon history: %w", err)
-		}
-		return nil
-	})
-	if err := group.Wait(); err != nil {
-		return Report{}, err
+	matches, err := s.history.CrucibleHistory(ctx, target, MatchLimit)
+	if err != nil {
+		return Report{}, fmt.Errorf("read Crucible history: %w", err)
 	}
-
-	report := summarize(matches, weapons, start, now)
+	report := summarize(matches, now.Add(-lookback), now)
 	saved, err := s.store.Save(ctx, key, report)
 	if err != nil {
 		return Report{}, fmt.Errorf("save baseline: %w", err)

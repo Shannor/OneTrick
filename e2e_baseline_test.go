@@ -42,11 +42,9 @@ func TestE2ECharacterBaseline(t *testing.T) {
 	response, err := e.client.GetCharacterBaselineWithResponse(e.ctx, userID, fb.characterID, params, bearer)
 	requireStatus(t, "compute baseline", http.StatusOK, response, err)
 	r := requirePayload(t, "compute baseline", response.Body, response.JSON200)
-	if r.Overall.MatchesPlayed != 2 || r.Overall.KD != 2 || r.Overall.WinRate != 0.5 ||
-		r.ThreeVsThree.MatchesPlayed != 1 || r.SixVsSix.MatchesPlayed != 1 ||
-		r.WeaponHistoryScope != api.BungieAllTimePvP || len(r.TopWeaponTypes) != 1 ||
-		r.TopWeaponTypes[0].Name != "Hand Cannon" || r.TopWeaponTypes[0].Kills != 80 || (r.TopWeaponTypes[0].PrecisionRate == nil || *r.TopWeaponTypes[0].PrecisionRate != 0.5) ||
-		len(r.StarterGoals) < 2 {
+	if r.Overall != (api.BaselineMatchStats{MatchesPlayed: 2, KD: 2, WinRate: 0.5}) ||
+		r.OldestMatchAt == nil || !r.OldestMatchAt.Equal(now.Add(-2*time.Hour).Truncate(time.Second)) ||
+		r.NewestMatchAt == nil || !r.NewestMatchAt.Equal(now.Add(-time.Hour).Truncate(time.Second)) {
 		t.Fatalf("unexpected baseline: %+v", r)
 	}
 	if response.HTTPResponse.Header.Get("Cache-Control") != "private, no-store" {
@@ -64,16 +62,17 @@ func TestE2ECharacterBaseline(t *testing.T) {
 
 	fb.mu.RLock()
 	defer fb.mu.RUnlock()
+	activityCalls := 0
 	for path, calls := range fb.requests {
 		switch {
-		case strings.Contains(path, "/PostGameCarnageReport/"):
-			t.Errorf("unexpected PGCR calls: %d", calls)
-		case strings.Contains(path, "/Profile/"), strings.Contains(path, "/UniqueWeapons/"):
-			t.Errorf("unexpected unscoped request to %s: %d", path, calls)
-		case strings.HasSuffix(path, "/Stats/Activities/"), strings.HasSuffix(path, "/Stats/"):
-			if calls != 1 {
-				t.Errorf("expected one request for %s, got %d", path, calls)
-			}
+		case strings.Contains(path, "/PostGameCarnageReport/"), strings.Contains(path, "/Profile/"),
+			strings.HasSuffix(path, "/Stats/"), strings.Contains(path, "/UniqueWeapons/"):
+			t.Errorf("unexpected request to %s: %d", path, calls)
+		case strings.HasSuffix(path, "/Stats/Activities/"):
+			activityCalls += calls
 		}
+	}
+	if activityCalls != 1 {
+		t.Errorf("expected one Crucible activity history request, got %d", activityCalls)
 	}
 }

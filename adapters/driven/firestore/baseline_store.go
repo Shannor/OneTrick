@@ -61,124 +61,41 @@ func decodeBaseline(snapshot *firestore.DocumentSnapshot, err error) (baseline.R
 	if err := snapshot.DataTo(&doc); err != nil {
 		return baseline.Report{}, err
 	}
-	if doc.WeaponHistoryScope != baselineWeaponHistoryScope || doc.MatchLimit != baseline.MatchLimit {
+	if doc.MatchLimit != baseline.MatchLimit {
 		return baseline.Report{}, baseline.ErrNotFound
 	}
 	return doc.toReport(), nil
 }
 
-const baselineWeaponHistoryScope = "bungieAllTimePvP"
-
 type baselineDoc struct {
-	MatchLimit         int                     `firestore:"matchLimit"`
-	OldestMatchAt      time.Time               `firestore:"oldestMatchAt,omitempty"`
-	NewestMatchAt      time.Time               `firestore:"newestMatchAt,omitempty"`
-	WeaponHistoryScope string                  `firestore:"weaponHistoryScope"`
-	WindowStart        time.Time               `firestore:"windowStart"`
-	ComputedAt         time.Time               `firestore:"computedAt"`
-	RefreshAvailableAt time.Time               `firestore:"refreshAvailableAt"`
-	Overall            baselineStatsDoc        `firestore:"overall"`
-	ThreeVsThree       baselineStatsDoc        `firestore:"threeVsThree"`
-	SixVsSix           baselineStatsDoc        `firestore:"sixVsSix"`
-	OtherMatches       int                     `firestore:"otherMatches"`
-	StrongestMaps      []baselineMapDoc        `firestore:"strongestMaps"`
-	ProblemMaps        []baselineMapDoc        `firestore:"problemMaps"`
-	TopWeaponTypes     []baselineWeaponTypeDoc `firestore:"topWeaponTypes"`
-
-	StarterGoals []baselineGoalDoc `firestore:"starterGoals"`
+	MatchLimit         int              `firestore:"matchLimit"`
+	OldestMatchAt      time.Time        `firestore:"oldestMatchAt,omitempty"`
+	NewestMatchAt      time.Time        `firestore:"newestMatchAt,omitempty"`
+	WindowStart        time.Time        `firestore:"windowStart"`
+	ComputedAt         time.Time        `firestore:"computedAt"`
+	RefreshAvailableAt time.Time        `firestore:"refreshAvailableAt"`
+	Overall            baselineStatsDoc `firestore:"overall"`
 }
 
 type baselineStatsDoc struct {
 	MatchesPlayed int     `firestore:"matchesPlayed"`
-	Wins          int     `firestore:"wins"`
-	Losses        int     `firestore:"losses"`
-	Kills         int     `firestore:"kills"`
-	Deaths        int     `firestore:"deaths"`
-	Assists       int     `firestore:"assists"`
-	SecondsPlayed int     `firestore:"secondsPlayed"`
 	KD            float64 `firestore:"kd"`
-	KDA           float64 `firestore:"kda"`
 	WinRate       float64 `firestore:"winRate"`
 }
 
-type baselineMapDoc struct {
-	Hash  int64            `firestore:"hash"`
-	Name  string           `firestore:"name"`
-	Stats baselineStatsDoc `firestore:"stats"`
-}
-
-type baselineWeaponTypeDoc struct {
-	Name             string  `firestore:"name"`
-	Kills            int     `firestore:"kills"`
-	KillShare        float64 `firestore:"killShare"`
-	HasPrecisionRate bool    `firestore:"hasPrecisionRate"`
-	PrecisionRate    float64 `firestore:"precisionRate"`
-}
-
-type baselineGoalDoc struct {
-	Type        string  `firestore:"type"`
-	Target      float64 `firestore:"target"`
-	MatchWindow int     `firestore:"matchWindow"`
-	MapHash     int64   `firestore:"mapHash"`
-}
-
 func toBaselineDoc(r baseline.Report) baselineDoc {
-	doc := baselineDoc{
-		WeaponHistoryScope: baselineWeaponHistoryScope,
-		MatchLimit:         baseline.MatchLimit,
-		OldestMatchAt:      r.OldestMatchAt, NewestMatchAt: r.NewestMatchAt,
+	return baselineDoc{
+		MatchLimit:    baseline.MatchLimit,
+		OldestMatchAt: r.OldestMatchAt, NewestMatchAt: r.NewestMatchAt,
 		WindowStart: r.WindowStart, ComputedAt: r.ComputedAt, RefreshAvailableAt: r.RefreshAvailableAt,
-		Overall: baselineStatsDoc(r.Overall), ThreeVsThree: baselineStatsDoc(r.ThreeVsThree),
-		SixVsSix: baselineStatsDoc(r.SixVsSix), OtherMatches: r.OtherMatches,
-		StrongestMaps: toBaselineMapDocs(r.StrongestMaps), ProblemMaps: toBaselineMapDocs(r.ProblemMaps),
-
-		TopWeaponTypes: make([]baselineWeaponTypeDoc, 0, len(r.TopWeaponTypes)),
-		StarterGoals:   make([]baselineGoalDoc, 0, len(r.StarterGoals)),
+		Overall: baselineStatsDoc(r.Overall),
 	}
-	for _, w := range r.TopWeaponTypes {
-		doc.TopWeaponTypes = append(doc.TopWeaponTypes, baselineWeaponTypeDoc(w))
-	}
-	for _, g := range r.StarterGoals {
-		doc.StarterGoals = append(doc.StarterGoals, baselineGoalDoc(g))
-	}
-	return doc
 }
 
 func (d baselineDoc) toReport() baseline.Report {
-	report := baseline.Report{
+	return baseline.Report{
 		OldestMatchAt: d.OldestMatchAt, NewestMatchAt: d.NewestMatchAt,
 		WindowStart: d.WindowStart, ComputedAt: d.ComputedAt, RefreshAvailableAt: d.RefreshAvailableAt,
-		Overall: baseline.Stats(d.Overall), ThreeVsThree: baseline.Stats(d.ThreeVsThree),
-		SixVsSix: baseline.Stats(d.SixVsSix), OtherMatches: d.OtherMatches,
-		StrongestMaps: fromBaselineMapDocs(d.StrongestMaps), ProblemMaps: fromBaselineMapDocs(d.ProblemMaps),
-
-		TopWeaponTypes: make([]baseline.WeaponTypeStats, 0, len(d.TopWeaponTypes)),
-		StarterGoals:   make([]baseline.Goal, 0, len(d.StarterGoals)),
+		Overall: baseline.Stats(d.Overall),
 	}
-	for _, w := range d.TopWeaponTypes {
-		report.TopWeaponTypes = append(report.TopWeaponTypes, baseline.WeaponTypeStats(w))
-	}
-	for _, g := range d.StarterGoals {
-		switch g.Type {
-		case baseline.GoalRollingKD, baseline.GoalRollingWinRate, baseline.GoalTrackedMatches:
-			report.StarterGoals = append(report.StarterGoals, baseline.Goal(g))
-		}
-	}
-	return report
-}
-
-func toBaselineMapDocs(maps []baseline.MapStats) []baselineMapDoc {
-	result := make([]baselineMapDoc, 0, len(maps))
-	for _, m := range maps {
-		result = append(result, baselineMapDoc{Hash: m.Hash, Name: m.Name, Stats: baselineStatsDoc(m.Stats)})
-	}
-	return result
-}
-
-func fromBaselineMapDocs(maps []baselineMapDoc) []baseline.MapStats {
-	result := make([]baseline.MapStats, 0, len(maps))
-	for _, m := range maps {
-		result = append(result, baseline.MapStats{Hash: m.Hash, Name: m.Name, Stats: baseline.Stats(m.Stats)})
-	}
-	return result
 }

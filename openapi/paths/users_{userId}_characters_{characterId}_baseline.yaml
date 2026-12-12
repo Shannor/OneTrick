@@ -1,6 +1,6 @@
 get:
   operationId: GetCharacterBaseline
-  description: Returns the authenticated owner's cached Crucible diagnostic for the most recent 50 Crucible matches within the last 180 days at computation time.
+  description: Returns the authenticated owner's cached summary of up to 50 recent Crucible matches within 180 days at computation time.
   security:
     - bearerAuth: []
   parameters:

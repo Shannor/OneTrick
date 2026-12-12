@@ -15,8 +15,6 @@ type ActivityManifest struct {
 	PgcrImageURL           string
 	DirectActivityModeHash int64
 	DirectActivityModeType int
-	MaxParty               int
-	MaxPlayers             int
 	ActivityModeHashes     []int64
 	IsPvP                  bool
 }
@@ -100,9 +98,8 @@ type ItemManifest struct {
 	ItemTypeAndTierDisplayName string
 	BucketHash                 int64
 	TierTypeName               string
-
-	TierType             int32
-	EquipableItemSetHash *int64
+	TierType                   int32
+	EquipableItemSetHash       *int64
 }
 
 func (m ItemManifest) ToWeaponDisplay() WeaponDisplay {

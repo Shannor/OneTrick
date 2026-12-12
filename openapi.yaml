@@ -689,7 +689,7 @@ paths:
   /users/{userId}/characters/{characterId}/baseline:
     get:
       operationId: GetCharacterBaseline
-      description: Returns the authenticated owner's cached Crucible diagnostic for the most recent 50 Crucible matches within the last 180 days at computation time.
+      description: Returns the authenticated owner's cached summary of up to 50 recent Crucible matches within 180 days at computation time.
       security:
         - bearerAuth: []
       parameters:
@@ -2607,98 +2607,19 @@ components:
       type: object
       required:
         - matchesPlayed
-        - wins
-        - losses
-        - kills
-        - deaths
-        - assists
-        - secondsPlayed
         - kd
-        - kda
         - winRate
       properties:
         matchesPlayed:
           type: integer
-        wins:
-          type: integer
-        losses:
-          type: integer
-        kills:
-          type: integer
-        deaths:
-          type: integer
-        assists:
-          type: integer
-        secondsPlayed:
-          type: integer
         kd:
           x-go-name: KD
-          type: number
-          format: double
-        kda:
-          x-go-name: KDA
           type: number
           format: double
         winRate:
           type: number
           format: double
           description: Wins divided by decided matches, as a fraction from 0 to 1.
-    BaselineMap:
-      type: object
-      required:
-        - hash
-        - name
-        - stats
-      properties:
-        hash:
-          type: integer
-          format: int64
-        name:
-          type: string
-        stats:
-          $ref: '#/components/schemas/BaselineMatchStats'
-    BaselineWeaponType:
-      type: object
-      required:
-        - name
-        - kills
-        - killShare
-      properties:
-        name:
-          type: string
-        kills:
-          type: integer
-        killShare:
-          type: number
-          format: double
-          description: Fraction of the lifetime PvP kills Bungie attributes to the supported weapon families.
-        precisionRate:
-          type: number
-          format: double
-          minimum: 0
-          maximum: 1
-          description: Lifetime PvP precision kill rate reported by Bungie, when available.
-    BaselineStarterGoal:
-      type: object
-      required:
-        - type
-        - target
-      properties:
-        type:
-          type: string
-          enum:
-            - rolling_kd
-            - rolling_win_rate
-            - tracked_matches
-        target:
-          type: number
-          format: double
-          description: K/D ratio, win-rate fraction, or match count according to type.
-        matchWindow:
-          type: integer
-        mapHash:
-          type: integer
-          format: int64
     CharacterBaseline:
       type: object
       required:
@@ -2706,14 +2627,6 @@ components:
         - computedAt
         - refreshAvailableAt
         - overall
-        - threeVsThree
-        - sixVsSix
-        - otherMatches
-        - strongestMaps
-        - problemMaps
-        - weaponHistoryScope
-        - topWeaponTypes
-        - starterGoals
       properties:
         windowStart:
           type: string
@@ -2734,37 +2647,6 @@ components:
           format: date-time
         overall:
           $ref: '#/components/schemas/BaselineMatchStats'
-        threeVsThree:
-          $ref: '#/components/schemas/BaselineMatchStats'
-        sixVsSix:
-          $ref: '#/components/schemas/BaselineMatchStats'
-        otherMatches:
-          type: integer
-          description: Matches in other formats or whose team size could not be determined.
-        strongestMaps:
-          type: array
-          description: Maps with at least three decided matches and a win rate of at least 50%.
-          items:
-            $ref: '#/components/schemas/BaselineMap'
-        problemMaps:
-          type: array
-          description: Maps with at least three decided matches and a win rate below 50%.
-          items:
-            $ref: '#/components/schemas/BaselineMap'
-        weaponHistoryScope:
-          type: string
-          enum:
-            - bungieAllTimePvP
-          description: Lifetime PvP weapon family totals from Bungie. They cover a different period than the 180-day match window.
-        topWeaponTypes:
-          type: array
-          description: Lifetime PvP weapon kills grouped by weapon family.
-          items:
-            $ref: '#/components/schemas/BaselineWeaponType'
-        starterGoals:
-          type: array
-          items:
-            $ref: '#/components/schemas/BaselineStarterGoal'
     BaseItemInfo:
       type: object
       required:

@@ -4,14 +4,6 @@ required:
   - computedAt
   - refreshAvailableAt
   - overall
-  - threeVsThree
-  - sixVsSix
-  - otherMatches
-  - strongestMaps
-  - problemMaps
-  - weaponHistoryScope
-  - topWeaponTypes
-  - starterGoals
 properties:
   windowStart:
     type: string
@@ -32,33 +24,3 @@ properties:
     format: date-time
   overall:
     $ref: ./BaselineMatchStats.yaml
-  threeVsThree:
-    $ref: ./BaselineMatchStats.yaml
-  sixVsSix:
-    $ref: ./BaselineMatchStats.yaml
-  otherMatches:
-    type: integer
-    description: Matches in other formats or whose team size could not be determined.
-  strongestMaps:
-    type: array
-    description: Maps with at least three decided matches and a win rate of at least 50%.
-    items:
-      $ref: ./BaselineMap.yaml
-  problemMaps:
-    type: array
-    description: Maps with at least three decided matches and a win rate below 50%.
-    items:
-      $ref: ./BaselineMap.yaml
-  weaponHistoryScope:
-    type: string
-    enum: [bungieAllTimePvP]
-    description: Lifetime PvP weapon family totals from Bungie. They cover a different period than the 180-day match window.
-  topWeaponTypes:
-    type: array
-    description: Lifetime PvP weapon kills grouped by weapon family.
-    items:
-      $ref: ./BaselineWeaponType.yaml
-  starterGoals:
-    type: array
-    items:
-      $ref: ./BaselineStarterGoal.yaml
