@@ -36,10 +36,14 @@ func (s Server) StartFireteamSessions(ctx context.Context, request api.StartFire
 		"trackComp":   trackComp,
 	})
 
+	targets, err := httpadapter.ToStartSessionTargets(request.Body.Members)
+	if err != nil {
+		return httpadapter.ToAPIStartFireteamSessionsError(err), nil
+	}
 	results, err := s.FireteamService.StartSessions(
 		ctx,
 		request.Params.XUserID,
-		httpadapter.ToStartSessionTargets(request.Body.Members),
+		targets,
 		trackComp,
 	)
 	if err != nil {

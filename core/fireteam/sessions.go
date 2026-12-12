@@ -70,7 +70,7 @@ func (s *service) StartSession(
 	if err != nil {
 		return Session{}, fmt.Errorf("failed to check active sessions: %w", err)
 	}
-	if _, active := indexLatestActiveSessions(activeSessions)[target.Key()]; active {
+	if _, active := indexLatestActiveSessions(activeSessions, false)[target.Key()]; active {
 		return Session{}, ErrAlreadyActive
 	}
 
@@ -189,27 +189,40 @@ func (s *service) StartSessions(
 		return nil, err
 	}
 
-	canonicalTargets, canonicalUserIDs := party.canonicalizeTargets(normalized)
+	canonicalTargets, canonicalUserIDs, err := party.canonicalizeTargets(normalized)
+	if err != nil {
+		return nil, err
+	}
 
 	activeDocs, err := s.sessions.GetActiveSessionsByUserIDs(ctx, canonicalUserIDs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch active sessions: %w", err)
 	}
 
-	activeByPair := indexLatestActiveSessions(activeDocs)
+	activeByPair := indexLatestActiveSessions(activeDocs, false)
 	pendingTargets := filterPendingTargets(canonicalTargets, activeByPair)
-	var compRanks map[SessionKey]compRankLookup
-	var compRankFailedCount int
-	if trackComp {
-		rankTargets := make([]StartSessionTarget, 0, len(canonicalTargets))
-		for _, target := range canonicalTargets {
-			if active, ok := activeByPair[target.Key()]; !ok || (active.IsPending() && !active.TracksComp()) {
+	rankTargets := make([]StartSessionTarget, 0, len(canonicalTargets))
+	var pendingByPair map[SessionKey]Session
+	for _, target := range canonicalTargets {
+		if target.ExpectedSessionID != "" {
+			if pendingByPair == nil {
+				pendingByPair = indexLatestActiveSessions(activeDocs, true)
+			}
+			active := pendingByPair[target.Key()]
+			if active.ID == target.ExpectedSessionID && !active.TracksComp() {
 				rankTargets = append(rankTargets, target)
 			}
+			continue
 		}
-		if len(rankTargets) > 0 {
-			compRanks, compRankFailedCount = s.fetchBulkStartingCompRanks(ctx, rankTargets, party)
+		active, found := activeByPair[target.Key()]
+		if trackComp && (!found || (active.IsPending() && !active.TracksComp())) {
+			rankTargets = append(rankTargets, target)
 		}
+	}
+	var compRanks map[SessionKey]compRankLookup
+	var compRankFailedCount int
+	if len(rankTargets) > 0 {
+		compRanks, compRankFailedCount = s.fetchBulkStartingCompRanks(ctx, rankTargets, party)
 	}
 
 	var writeResults []CreateSessionResult
@@ -225,23 +238,40 @@ func (s *service) StartSessions(
 	}
 
 	results, startedCount, skippedCount := buildStartSessionResults(canonicalTargets, activeByPair, writeResults)
-	if trackComp {
-		for i, result := range results {
-			ses := result.Session
-			if result.Outcome != StartSessionOutcomeSkippedActive || !ses.IsPending() || ses.TracksComp() {
-				continue
-			}
-			tracking := CompTracking{Enabled: true, Start: compRanks[ses.Key()].start()}
-			updated, _, err := s.sessions.EnableCompTrackingIfInactive(ctx, ses.ID, tracking)
+	for i, target := range canonicalTargets {
+		result := results[i]
+		if target.ExpectedSessionID != "" {
+			tracking := CompTracking{Enabled: true, Start: compRanks[target.Key()].start()}
+			updated, enabled, err := s.sessions.EnableCompTrackingForActiveSession(ctx, target.ExpectedSessionID, target.Key(), tracking)
 			if errors.Is(err, ErrSessionNotActive) || errors.Is(err, ErrSessionNotFound) {
-				// The session ended or was deleted between the active read and the upgrade.
 				continue
 			}
 			if err != nil {
-				return nil, fmt.Errorf("failed to upgrade fireteam session %s: %w", ses.ID, err)
+				return nil, fmt.Errorf("failed to upgrade fireteam session %s: %w", target.ExpectedSessionID, err)
 			}
-			results[i].Session = updated
+			result.Outcome = StartSessionOutcomeCompTrackingAlreadyEnabled
+			if enabled {
+				result.Outcome = StartSessionOutcomeCompTrackingEnabled
+			}
+			result.Session = updated
+			results[i] = result
+			continue
 		}
+
+		ses := result.Session
+		if !trackComp || result.Outcome != StartSessionOutcomeSkippedActive || !ses.IsPending() || ses.TracksComp() {
+			continue
+		}
+		tracking := CompTracking{Enabled: true, Start: compRanks[target.Key()].start()}
+		updated, _, err := s.sessions.EnableCompTrackingIfInactive(ctx, ses.ID, tracking)
+		if errors.Is(err, ErrSessionNotActive) || errors.Is(err, ErrSessionNotFound) {
+			// The session ended or was deleted between the active read and the upgrade.
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to upgrade fireteam session %s: %w", ses.ID, err)
+		}
+		results[i].Session = updated
 	}
 
 	clog.WithGroupFields(ctx, "fireteamService.startSessions", clog.Fields{
@@ -253,7 +283,7 @@ func (s *service) StartSessions(
 }
 
 func normalizeStartTargets(actorID string, targets []StartSessionTarget) ([]StartSessionTarget, []string, int, error) {
-	seenPairs := set.New[SessionKey]()
+	seenTargets := set.New[StartSessionTarget]()
 	normalized := make([]StartSessionTarget, 0, len(targets))
 	uniqueUserIDs := set.NewOrdered[string]()
 	nonSelfUserIDs := set.New[string]()
@@ -263,11 +293,10 @@ func normalizeStartTargets(actorID string, targets []StartSessionTarget) ([]Star
 		if err != nil {
 			return nil, nil, 0, err
 		}
-		key := target.Key()
-		if seenPairs.Contains(key) {
+		if seenTargets.Contains(target) {
 			continue
 		}
-		seenPairs.Add(key)
+		seenTargets.Add(target)
 		normalized = append(normalized, target)
 		uniqueUserIDs.Add(target.UserID)
 		if target.UserID != actorID {
@@ -284,27 +313,33 @@ func (p authorizedParty) canonicalizeTarget(target StartSessionTarget) StartSess
 	return target
 }
 
-func (p authorizedParty) canonicalizeTargets(targets []StartSessionTarget) ([]StartSessionTarget, []string) {
-	seenPairs := set.New[SessionKey]()
+func (p authorizedParty) canonicalizeTargets(targets []StartSessionTarget) ([]StartSessionTarget, []string, error) {
+	expectedByPair := make(map[SessionKey]string, len(targets))
 	canonical := make([]StartSessionTarget, 0, len(targets))
 	uniqueUserIDs := set.NewOrdered[string]()
 
 	for _, target := range targets {
 		resolved := p.canonicalizeTarget(target)
 		key := resolved.Key()
-		if seenPairs.Contains(key) {
+		if expected, seen := expectedByPair[key]; seen {
+			if expected != resolved.ExpectedSessionID {
+				return nil, nil, fmt.Errorf("%w: conflicting targets for the same user and character", ErrInvalidRequest)
+			}
 			continue
 		}
-		seenPairs.Add(key)
+		expectedByPair[key] = resolved.ExpectedSessionID
 		canonical = append(canonical, resolved)
 		uniqueUserIDs.Add(resolved.UserID)
 	}
-	return canonical, uniqueUserIDs.ToSlice()
+	return canonical, uniqueUserIDs.ToSlice(), nil
 }
 
-func indexLatestActiveSessions(docs []Session) map[SessionKey]Session {
+func indexLatestActiveSessions(docs []Session, pendingOnly bool) map[SessionKey]Session {
 	activeByPair := make(map[SessionKey]Session, len(docs))
 	for _, doc := range docs {
+		if pendingOnly && !doc.IsPending() {
+			continue
+		}
 		if doc.AggregateIDs == nil {
 			doc.AggregateIDs = make([]string, 0)
 		}
@@ -323,6 +358,9 @@ func filterPendingTargets(
 ) []StartSessionTarget {
 	pending := make([]StartSessionTarget, 0, len(targets))
 	for _, target := range targets {
+		if target.ExpectedSessionID != "" {
+			continue
+		}
 		if _, active := activeByPair[target.Key()]; active {
 			continue
 		}
@@ -411,6 +449,14 @@ func buildStartSessionResults(
 	startedCount := 0
 	skippedCount := 0
 	for _, target := range targets {
+		if target.ExpectedSessionID != "" {
+			results = append(results, StartSessionResult{
+				UserID:      target.UserID,
+				CharacterID: target.CharacterID,
+				Outcome:     StartSessionOutcomeStaleSession,
+			})
+			continue
+		}
 		if existing, active := activeByPair[target.Key()]; active {
 			results = append(results, StartSessionResult{
 				UserID:      target.UserID,

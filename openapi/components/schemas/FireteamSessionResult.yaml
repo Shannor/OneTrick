@@ -3,7 +3,6 @@ required:
   - userId
   - characterId
   - outcome
-  - session
 properties:
   userId:
     type: string
@@ -14,4 +13,6 @@ properties:
   outcome:
     $ref: ./FireteamSessionOutcome.yaml
   session:
-    $ref: ./Session.yaml
+    description: The resulting session. Omitted when the upgrade target is stale.
+    allOf:
+      - $ref: ./Session.yaml

@@ -696,3 +696,94 @@ func TestFirestoreEmulatorSessionStore_EnableCompTracking(t *testing.T) {
 		}
 	})
 }
+
+func TestFirestoreEmulatorSessionStore_EnableCompTrackingForActiveSession(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST not set")
+	}
+	ctx := t.Context()
+	db, err := firestore.NewClient(ctx, "demo-onetrick-ot91")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := NewSessionStore(db)
+	now := time.Now()
+	seed := func(t *testing.T, ses domain.Session) *firestore.DocumentRef {
+		t.Helper()
+		ref := db.Collection(sessionsCollection).NewDoc()
+		ses.ID = ref.ID
+		if _, err := ref.Set(ctx, toSessionDoc(ses)); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = ref.Delete(context.Background()) })
+		return ref
+	}
+	tracking := domain.CompTracking{Enabled: true, Start: &domain.CompRankSnapshot{Points: 5100}}
+
+	t.Run("replaced, ended, missing, or mismatched sessions cannot be upgraded", func(t *testing.T) {
+		original := domain.Session{
+			UserID: "stale-owner", CharacterID: "guardian",
+			Status: domain.SessionStatusPending, StartedAt: now.Add(-time.Minute),
+		}
+		originalRef := seed(t, original)
+		replacement := original
+		replacement.StartedAt = now
+		replacementRef := seed(t, replacement)
+		ended := original
+		ended.CharacterID = "ended-guardian"
+		ended.CompletedAt = new(now)
+		endedRef := seed(t, ended)
+		missingID := db.Collection(sessionsCollection).NewDoc().ID
+		for _, target := range []struct {
+			id  string
+			key domain.SessionKey
+		}{
+			{id: originalRef.ID, key: original.Key()},
+			{id: endedRef.ID, key: ended.Key()},
+			{id: missingID, key: original.Key()},
+			{id: replacementRef.ID, key: domain.SessionKey{UserID: "other-owner", CharacterID: original.CharacterID}},
+			{id: replacementRef.ID, key: domain.SessionKey{UserID: original.UserID, CharacterID: "other-guardian"}},
+		} {
+			got, enabled, err := store.EnableCompTrackingForActiveSession(ctx, target.id, target.key, tracking)
+			if !errors.Is(err, corefireteam.ErrSessionNotActive) || enabled || got.ID != "" {
+				t.Fatalf("upgrade %s for %+v = %+v, %v, %v", target.id, target.key, got, enabled, err)
+			}
+		}
+		for _, ref := range []*firestore.DocumentRef{originalRef, replacementRef, endedRef} {
+			ses, err := store.GetSessionByID(ctx, ref.ID)
+			if err != nil || ses.TracksComp() {
+				t.Fatalf("session %s changed: %+v, %v", ref.ID, ses, err)
+			}
+		}
+	})
+
+	t.Run("concurrent exact upgrades report one new activation", func(t *testing.T) {
+		pending := domain.Session{
+			UserID: "concurrent-owner", CharacterID: "guardian",
+			Status: domain.SessionStatusPending, StartedAt: now,
+		}
+		ref := seed(t, pending)
+		type result struct {
+			session domain.Session
+			enabled bool
+			err     error
+		}
+		results := make(chan result, 2)
+		var writers sync.WaitGroup
+		for _, points := range []int{5100, 5300} {
+			writers.Go(func() {
+				input := domain.CompTracking{Enabled: true, Start: &domain.CompRankSnapshot{Points: points}}
+				ses, enabled, err := store.EnableCompTrackingForActiveSession(ctx, ref.ID, pending.Key(), input)
+				results <- result{session: ses, enabled: enabled, err: err}
+			})
+		}
+		writers.Wait()
+		a, b := <-results, <-results
+		if a.err != nil || b.err != nil || a.enabled == b.enabled || !a.session.TracksComp() || !b.session.TracksComp() ||
+			a.session.CompTracking.Start == nil || b.session.CompTracking.Start == nil ||
+			a.session.CompTracking.Start.Points != b.session.CompTracking.Start.Points {
+			t.Fatalf("concurrent exact upgrades = %+v and %+v", a, b)
+		}
+	})
+}
