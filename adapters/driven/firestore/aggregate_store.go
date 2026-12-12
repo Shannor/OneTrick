@@ -28,6 +28,7 @@ const aggregateInBatchLimit = 30
 type AggregateStore struct {
 	db                   *firestore.Client
 	snapshotMetricsEpoch string
+	goalCheckpoints      *GoalStore
 }
 
 var (
@@ -42,6 +43,11 @@ var (
 
 func NewAggregateStore(db *firestore.Client) *AggregateStore {
 	return &AggregateStore{db: db}
+}
+
+// EnableGoalCheckpoints includes goal replay work in tracked aggregate writes.
+func (s *AggregateStore) EnableGoalCheckpoints(goals *GoalStore) {
+	s.goalCheckpoints = goals
 }
 
 // aggregateDoc preserves the exact Firestore wire schema (notably "activityHistory",
@@ -334,11 +340,26 @@ func (s *AggregateStore) Create(ctx context.Context, agg domain.Aggregate) (doma
 		if err != nil && status.Code(err) != codes.NotFound {
 			return err
 		}
+		var checkpoints []goalCheckpointWrite
+		if s.goalCheckpoints != nil && !agg.ActivityDetails.IsPrivateCrucibleMatch() {
+			for characterID, link := range agg.SnapshotLinks {
+				checkpoint, err := s.goalCheckpoints.planMatchCheckpoint(tx, characterID, link, agg.ActivityDetails.Period)
+				if err != nil {
+					return err
+				}
+				checkpoints = append(checkpoints, checkpoint)
+			}
+		}
 		raw := toAggregateDoc(agg)
 		if err := s.changeSnapshotMetrics(tx, doc, func(p *projectedStatsAggregateDoc) {
 			*p = projectAggregateMetrics(raw)
 		}); err != nil {
 			return err
+		}
+		for _, checkpoint := range checkpoints {
+			if err := checkpoint.apply(tx); err != nil {
+				return err
+			}
 		}
 		return tx.Set(ref, raw)
 	})
@@ -390,6 +411,15 @@ func (s *AggregateStore) MergeSessionActivity(
 		if err != nil && status.Code(err) != codes.NotFound {
 			return err
 		}
+		var checkpoint goalCheckpointWrite
+		if s.goalCheckpoints != nil && doc != nil && doc.Exists() {
+			value, _ := doc.DataAt("activityHistory.period")
+			period, _ := value.(time.Time)
+			checkpoint, err = s.goalCheckpoints.planMatchCheckpoint(tx, characterID, link, period)
+			if err != nil {
+				return err
+			}
+		}
 		if err := s.changeSnapshotMetrics(tx, doc, func(p *projectedStatsAggregateDoc) {
 			p.CharacterIDs = utils.UnionNonZero(p.CharacterIDs, characterIDs)
 			if estimatedGameMode != "" {
@@ -404,6 +434,9 @@ func (s *AggregateStore) MergeSessionActivity(
 			}
 			p.Performance[characterID] = projectMetricsPerformance(perfDoc.PlayerStats)
 		}); err != nil {
+			return err
+		}
+		if err := checkpoint.apply(tx); err != nil {
 			return err
 		}
 		return tx.Set(ref, updates, firestore.MergeAll)

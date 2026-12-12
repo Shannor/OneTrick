@@ -40,6 +40,10 @@ type CompFinalizer interface {
 	FinalizeSession(ctx context.Context, sessionID string) error
 }
 
+type GoalProgressRefresher interface {
+	RefreshProgress(ctx context.Context, userID, characterID string) error
+}
+
 type EmptySessionCleaner interface {
 	CleanupEmptyCompleted(ctx context.Context, dryRun bool) (int, error)
 }
@@ -115,6 +119,7 @@ type TickWorkflow struct {
 	compRanks       CompRankReader
 	compFinalizer   CompFinalizer
 	cleaner         EmptySessionCleaner
+	goals           GoalProgressRefresher
 }
 
 func NewTickWorkflow(
@@ -130,6 +135,7 @@ func NewTickWorkflow(
 	compRanks CompRankReader,
 	compFinalizer CompFinalizer,
 	cleaner EmptySessionCleaner,
+	goals GoalProgressRefresher,
 ) *TickWorkflow {
 	return &TickWorkflow{
 		store:           store,
@@ -144,5 +150,6 @@ func NewTickWorkflow(
 		compRanks:       compRanks,
 		compFinalizer:   compFinalizer,
 		cleaner:         cleaner,
+		goals:           goals,
 	}
 }

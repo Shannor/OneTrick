@@ -1,0 +1,116 @@
+parameters:
+  - in: path
+    name: userId
+    x-go-name: UserID
+    required: true
+    description: Internal ID of the authenticated profile owner.
+    schema:
+      type: string
+  - in: path
+    name: characterId
+    x-go-name: CharacterID
+    required: true
+    description: Destiny 2 character ID.
+    schema:
+      type: string
+get:
+  operationId: ListCharacterGoals
+  description: List the authenticated owner's goals, rolling progress, and starter suggestions.
+  security:
+    - bearerAuth: []
+  responses:
+    '200':
+      description: Character goals
+      headers:
+        Cache-Control:
+          required: true
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/CharacterGoals.yaml
+    '400':
+      description: Invalid path or goal input
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '401':
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: Only the profile owner can manage goals
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: User, character, or goal not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Unable to process the goal
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+post:
+  operationId: CreateCharacterGoal
+  description: Create a rolling goal or adopt a system suggestion.
+  security:
+    - bearerAuth: []
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../components/schemas/CreatePlayerGoal.yaml
+  responses:
+    '201':
+      description: Goal created
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/PlayerGoal.yaml
+    '400':
+      description: Invalid path or goal input
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '401':
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: Only the profile owner can manage goals
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: User, character, or goal not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '409':
+      description: The character already has three active goals
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Unable to process the goal
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

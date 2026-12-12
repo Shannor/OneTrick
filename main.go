@@ -15,6 +15,7 @@ import (
 	"oneTrick/core/auth"
 	"oneTrick/core/baseline"
 	"oneTrick/core/fireteam"
+	"oneTrick/core/goal"
 	coresession "oneTrick/core/session"
 	"oneTrick/core/sessionstart"
 	"oneTrick/core/snapshot"
@@ -133,6 +134,11 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		userStore,
 		manifestCache,
 	)
+	baselineStore := firestoredriven.NewBaselineStore(appDB)
+	telemetryMatchStore := firestoredriven.NewTelemetryMatchStore(appDB)
+	goalStore := firestoredriven.NewGoalStore(appDB)
+	aggregateStore.EnableGoalCheckpoints(goalStore)
+	goals := goal.NewService(goalStore, baselineStore, telemetryMatchStore)
 	sessionTicker := ticker.NewTickWorkflow(
 		sessionStore,
 		sessionStore,
@@ -146,6 +152,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		compRankGateway,
 		compFinalizationWorkflow,
 		sessionMaintenanceWorkflow,
+		goals,
 	)
 	fireteamService := fireteam.NewService(
 		userStore,
@@ -157,7 +164,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	telemetryService := telemetry.NewService(
 		userStore,
 		snapshotStore,
-		firestoredriven.NewTelemetryMatchStore(appDB),
+		telemetryMatchStore,
 	)
 	var activityReports activity.CarnageReportGateway = carnageGateway
 	if cfg.previewFixtures {
@@ -172,7 +179,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		userStore,
 	)
 	baselineGateway := bungiedriven.NewBaselineGateway(bungieClient)
-	baselineService := baseline.NewService(firestoredriven.NewBaselineStore(appDB), baselineGateway)
+	baselineService := baseline.NewService(baselineStore, baselineGateway)
 	authWorkflow := auth.NewLoginWorkflow(oauthGateway, characterGateway, userService)
 	server := NewServer(
 		authWorkflow,
@@ -190,6 +197,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		telemetryService,
 		activityService,
 		baselineService,
+		goals,
 		cfg.internalAPIKey,
 	)
 
