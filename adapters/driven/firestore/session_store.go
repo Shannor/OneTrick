@@ -643,25 +643,43 @@ func (s *SessionStore) TouchLastSeen(ctx context.Context, sessionID string, seen
 	return mapSessionNotFound(err)
 }
 
+// SetInitialSnapshot leaves a check-in from a concurrent tick or completion intact.
+func (s *SessionStore) SetInitialSnapshot(ctx context.Context, sessionID string, capture domain.SessionCheckInResult) error {
+	if s.db == nil || sessionID == "" {
+		return domain.ErrSessionNotFound
+	}
+	ref := s.db.Collection(sessionsCollection).Doc(sessionID)
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		doc, err := tx.Get(ref)
+		if err != nil {
+			return err
+		}
+		var session sessionDoc
+		if err := doc.DataTo(&session); err != nil {
+			return err
+		}
+		if session.LastSnapshotID != "" || session.Status == nil || *session.Status != string(domain.SessionStatusPending) {
+			return nil
+		}
+		return tx.Update(ref, sessionSnapshotUpdates(capture.SnapshotID, capture.SnapshotHash, capture.RecordedAt))
+	})
+	return mapSessionNotFound(err)
+}
+
 func (s *SessionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error {
 	if s.db == nil || sessionID == "" {
 		return domain.ErrSessionNotFound
 	}
-	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, []firestore.Update{
-		{
-			Path:  "lastSnapshotId",
-			Value: snapshotID,
-		},
-		{
-			Path:  "lastSnapshotHash",
-			Value: snapshotHash,
-		},
-		{
-			Path:  "lastSnapshotRecordedAt",
-			Value: recordedAt,
-		},
-	})
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, sessionSnapshotUpdates(snapshotID, snapshotHash, recordedAt))
 	return mapSessionNotFound(err)
+}
+
+func sessionSnapshotUpdates(snapshotID, snapshotHash string, recordedAt time.Time) []firestore.Update {
+	return []firestore.Update{
+		{Path: "lastSnapshotId", Value: snapshotID},
+		{Path: "lastSnapshotHash", Value: snapshotHash},
+		{Path: "lastSnapshotRecordedAt", Value: recordedAt},
+	}
 }
 
 func (s *SessionStore) Delete(ctx context.Context, sessionID string) error {

@@ -75,8 +75,9 @@ var peerServiceCorePackages = map[string]struct{}{
 }
 
 var workflowCorePackages = map[string]struct{}{
-	"oneTrick/core/auth":   {},
-	"oneTrick/core/ticker": {},
+	"oneTrick/core/auth":         {},
+	"oneTrick/core/sessionstart": {},
+	"oneTrick/core/ticker":       {},
 }
 
 type listedPackage struct {

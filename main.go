@@ -16,6 +16,7 @@ import (
 	"oneTrick/core/baseline"
 	"oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
+	"oneTrick/core/sessionstart"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/stats"
 	"oneTrick/core/telemetry"
@@ -180,6 +181,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		aggregateService,
 		sessionService,
 		sessionCompletionWorkflow,
+		sessionstart.NewWorkflow(fireteamService, snapshotService, sessionStore),
 		compFinalizationWorkflow,
 		sessionMaintenanceWorkflow,
 		sessionTicker,

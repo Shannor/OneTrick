@@ -1951,6 +1951,67 @@ type DestinyQuestsDestinyQuestStatus struct {
 	VendorHash *uint32 `json:"vendorHash"`
 }
 
+// DestinyResponsesDestinyCharacterResponse The response contract for GetDestinyCharacter, with components that can be returned for character and item-level data.
+type DestinyResponsesDestinyCharacterResponse struct {
+	// Activities Activity data - info about current activities available to the player.
+	// COMPONENT TYPE: CharacterActivities
+	Activities *SingleComponentResponseOfDestinyCharacterActivitiesComponent `json:"activities,omitempty"`
+
+	// Character Base information about the character in question.
+	// COMPONENT TYPE: Characters
+	Character *SingleComponentResponseOfDestinyCharacterComponent `json:"character,omitempty"`
+
+	// Collectibles COMPONENT TYPE: Collectibles
+	Collectibles *SingleComponentResponseOfDestinyCollectiblesComponent `json:"collectibles,omitempty"`
+
+	// CurrencyLookups A "lookup" convenience component that can be used to quickly check if the character has access to items that can be used for purchasing.
+	// COMPONENT TYPE: CurrencyLookups
+	CurrencyLookups *SingleComponentResponseOfDestinyCurrenciesComponent `json:"currencyLookups,omitempty"`
+
+	// Equipment Equipped items on the character.
+	// COMPONENT TYPE: CharacterEquipment
+	Equipment *SingleComponentResponseOfDestinyInventoryComponent `json:"equipment,omitempty"`
+
+	// Inventory The character-level non-equipped inventory items.
+	// COMPONENT TYPE: CharacterInventories
+	Inventory *SingleComponentResponseOfDestinyInventoryComponent `json:"inventory,omitempty"`
+
+	// ItemComponents The set of components belonging to the player's instanced items.
+	// COMPONENT TYPE: [See inside the DestinyItemComponentSet contract for component types.]
+	ItemComponents *DestinyItemComponentSetOfint64 `json:"itemComponents,omitempty"`
+
+	// Kiosks Items available from Kiosks that are available to this specific character.
+	// COMPONENT TYPE: Kiosks
+	Kiosks *SingleComponentResponseOfDestinyKiosksComponent `json:"kiosks,omitempty"`
+
+	// Loadouts The loadouts available to the character.
+	// COMPONENT TYPE: CharacterLoadouts
+	Loadouts *SingleComponentResponseOfDestinyLoadoutsComponent `json:"loadouts,omitempty"`
+
+	// PlugSets When sockets refer to reusable Plug Sets (see DestinyPlugSetDefinition for more info), this is the set of plugs and their states that are scoped to this character.
+	// This comes back with ItemSockets, as it is needed for a complete picture of the sockets on requested items.
+	// COMPONENT TYPE: ItemSockets
+	PlugSets *SingleComponentResponseOfDestinyPlugSetsComponent `json:"plugSets,omitempty"`
+
+	// PresentationNodes COMPONENT TYPE: PresentationNodes
+	PresentationNodes *SingleComponentResponseOfDestinyPresentationNodesComponent `json:"presentationNodes,omitempty"`
+
+	// Progressions Character progression data, including Milestones.
+	// COMPONENT TYPE: CharacterProgressions
+	Progressions *SingleComponentResponseOfDestinyCharacterProgressionComponent `json:"progressions,omitempty"`
+
+	// Records COMPONENT TYPE: Records
+	Records *SingleComponentResponseOfDestinyCharacterRecordsComponent `json:"records,omitempty"`
+
+	// RenderData Character rendering data - a minimal set of information about equipment and dyes used for rendering.
+	// COMPONENT TYPE: CharacterRenderData
+	RenderData *SingleComponentResponseOfDestinyCharacterRenderComponent `json:"renderData,omitempty"`
+
+	// UninstancedItemComponents The set of components belonging to the player's UNinstanced items. Because apparently now those too can have information relevant to the character's state.
+	// COMPONENT TYPE: [See inside the DestinyItemComponentSet contract for component types.]
+	UninstancedItemComponents *DestinyBaseItemComponentSetOfuint32 `json:"uninstancedItemComponents,omitempty"`
+}
+
 // DestinyItem The response object for retrieving an individual instanced item. None of these components are relevant for an item that doesn't have an "itemInstanceId": for those, get your information from the DestinyInventoryDefinition.
 type DestinyItem struct {
 	// CharacterId If the item is on a character, this will return the ID of the character that is holding the item.
@@ -2516,6 +2577,77 @@ type IgnoresIgnoreResponse struct {
 	IsIgnored   *bool  `json:"isIgnored,omitempty"`
 }
 
+// SingleComponentResponseOfDestinyCharacterActivitiesComponent defines model for SingleComponentResponseOfDestinyCharacterActivitiesComponent.
+type SingleComponentResponseOfDestinyCharacterActivitiesComponent struct {
+	// Data This component holds activity data for a character. It will tell you about the character's current activity status, as well as activities that are available to the user.
+	Data *DestinyEntitiesCharactersDestinyCharacterActivitiesComponent `json:"data,omitempty"`
+
+	// Disabled If true, this component is disabled.
+	Disabled *bool  `json:"disabled"`
+	Privacy  *int32 `json:"privacy,omitempty"`
+}
+
+// SingleComponentResponseOfDestinyCharacterComponent defines model for SingleComponentResponseOfDestinyCharacterComponent.
+type SingleComponentResponseOfDestinyCharacterComponent struct {
+	// CharacterComponent This component contains base properties of the character. You'll probably want to always request this component, but hey you do you.
+	CharacterComponent *CharacterComponent `json:"data,omitempty"`
+
+	// Disabled If true, this component is disabled.
+	Disabled *bool  `json:"disabled"`
+	Privacy  *int32 `json:"privacy,omitempty"`
+}
+
+// SingleComponentResponseOfDestinyCharacterProgressionComponent defines model for SingleComponentResponseOfDestinyCharacterProgressionComponent.
+type SingleComponentResponseOfDestinyCharacterProgressionComponent struct {
+	// Data This component returns anything that could be considered "Progression" on a user: data where the user is gaining levels, reputation, completions, rewards, etc...
+	Data *DestinyEntitiesCharactersDestinyCharacterProgressionComponent `json:"data,omitempty"`
+
+	// Disabled If true, this component is disabled.
+	Disabled *bool  `json:"disabled"`
+	Privacy  *int32 `json:"privacy,omitempty"`
+}
+
+// SingleComponentResponseOfDestinyCharacterRecordsComponent defines model for SingleComponentResponseOfDestinyCharacterRecordsComponent.
+type SingleComponentResponseOfDestinyCharacterRecordsComponent struct {
+	Data *DestinyComponentsRecordsDestinyCharacterRecordsComponent `json:"data,omitempty"`
+
+	// Disabled If true, this component is disabled.
+	Disabled *bool  `json:"disabled"`
+	Privacy  *int32 `json:"privacy,omitempty"`
+}
+
+// SingleComponentResponseOfDestinyCharacterRenderComponent defines model for SingleComponentResponseOfDestinyCharacterRenderComponent.
+type SingleComponentResponseOfDestinyCharacterRenderComponent struct {
+	// Data Only really useful if you're attempting to render the character's current appearance in 3D, this returns a bare minimum of information, pre-aggregated, that you'll need to perform that rendering. Note that you need to combine this with other 3D assets and data from our servers.
+	// Examine the Javascript returned by https://bungie.net/sharedbundle/spasm to see how we use this data, but be warned: the rabbit hole goes pretty deep.
+	Data *DestinyEntitiesCharactersDestinyCharacterRenderComponent `json:"data,omitempty"`
+
+	// Disabled If true, this component is disabled.
+	Disabled *bool  `json:"disabled"`
+	Privacy  *int32 `json:"privacy,omitempty"`
+}
+
+// SingleComponentResponseOfDestinyCollectiblesComponent defines model for SingleComponentResponseOfDestinyCollectiblesComponent.
+type SingleComponentResponseOfDestinyCollectiblesComponent struct {
+	Data *DestinyComponentsCollectiblesDestinyCollectiblesComponent `json:"data,omitempty"`
+
+	// Disabled If true, this component is disabled.
+	Disabled *bool  `json:"disabled"`
+	Privacy  *int32 `json:"privacy,omitempty"`
+}
+
+// SingleComponentResponseOfDestinyCurrenciesComponent defines model for SingleComponentResponseOfDestinyCurrenciesComponent.
+type SingleComponentResponseOfDestinyCurrenciesComponent struct {
+	// Data This component provides a quick lookup of every item the requested character has and how much of that item they have.
+	// Requesting this component will allow you to circumvent manually putting together the list of which currencies you have for the purpose of testing currency requirements on an item being purchased, or operations that have costs.
+	// You *could* figure this out yourself by doing a GetCharacter or GetProfile request and forming your own lookup table, but that is inconvenient enough that this feels like a worthwhile (and optional) redundancy. Don't bother requesting it if you have already created your own lookup from prior GetCharacter/GetProfile calls.
+	Data *DestinyComponentsInventoryDestinyCurrenciesComponent `json:"data,omitempty"`
+
+	// Disabled If true, this component is disabled.
+	Disabled *bool  `json:"disabled"`
+	Privacy  *int32 `json:"privacy,omitempty"`
+}
+
 // SingleComponentResponseOfDestinyInventoryComponent defines model for SingleComponentResponseOfDestinyInventoryComponent.
 type SingleComponentResponseOfDestinyInventoryComponent struct {
 	// Data A list of minimal information for items in an inventory: be it a character's inventory, or a Profile's inventory. (Note that the Vault is a collection of inventory buckets in the Profile's inventory)
@@ -2644,6 +2776,15 @@ type SingleComponentResponseOfDestinyKiosksComponent struct {
 	// This component returns information about what Kiosk items are available to you on a *Profile* level. It is theoretically possible for Kiosks to have items gated by specific Character as well. If you ever have those, you will find them on the individual character's DestinyCharacterKiosksComponent.
 	// Note that, because this component returns vendorItemIndexes (that is to say, indexes into the Kiosk Vendor's itemList property), these results are necessarily content version dependent. Make sure that you have the latest version of the content manifest databases before using this data.
 	Data *DestinyComponentsKiosksDestinyKiosksComponent `json:"data,omitempty"`
+
+	// Disabled If true, this component is disabled.
+	Disabled *bool  `json:"disabled"`
+	Privacy  *int32 `json:"privacy,omitempty"`
+}
+
+// SingleComponentResponseOfDestinyLoadoutsComponent defines model for SingleComponentResponseOfDestinyLoadoutsComponent.
+type SingleComponentResponseOfDestinyLoadoutsComponent struct {
+	Data *DestinyComponentsLoadoutsDestinyLoadoutsComponent `json:"data,omitempty"`
 
 	// Disabled If true, this component is disabled.
 	Disabled *bool  `json:"disabled"`
@@ -2945,6 +3086,19 @@ type DestinyHistoricalStatsDestinyPostGameCarnageReportData struct {
 	ThrottleSeconds           *int32                     `json:"ThrottleSeconds,omitempty"`
 }
 
+// DestinyCharacterResponse defines model for Destiny.Responses.DestinyCharacterResponse.
+type DestinyCharacterResponse struct {
+	DetailedErrorTrace *string            `json:"DetailedErrorTrace,omitempty"`
+	ErrorCode          *int32             `json:"ErrorCode,omitempty"`
+	ErrorStatus        *string            `json:"ErrorStatus,omitempty"`
+	Message            *string            `json:"Message,omitempty"`
+	MessageData        *map[string]string `json:"MessageData,omitempty"`
+
+	// Response The response contract for GetDestinyCharacter, with components that can be returned for character and item-level data.
+	Response        *DestinyResponsesDestinyCharacterResponse `json:"Response,omitempty"`
+	ThrottleSeconds *int32                                    `json:"ThrottleSeconds,omitempty"`
+}
+
 // DestinyItemResponse defines model for Destiny.Responses.DestinyItemResponse.
 type DestinyItemResponse struct {
 	DetailedErrorTrace *string            `json:"DetailedErrorTrace,omitempty"`
@@ -3018,6 +3172,12 @@ type Destiny2GetActivityHistoryParams struct {
 
 // Destiny2GetProfileParams defines parameters for Destiny2GetProfile.
 type Destiny2GetProfileParams struct {
+	// Components A comma separated list of components to return (as strings or numeric values). See the DestinyComponentType enum for valid components to request. You must request at least one component to receive results.
+	Components *[]int32 `form:"components,omitempty" json:"components,omitempty"`
+}
+
+// Destiny2GetCharacterParams defines parameters for Destiny2GetCharacter.
+type Destiny2GetCharacterParams struct {
 	// Components A comma separated list of components to return (as strings or numeric values). See the DestinyComponentType enum for valid components to request. You must request at least one component to receive results.
 	Components *[]int32 `form:"components,omitempty" json:"components,omitempty"`
 }
@@ -3121,6 +3281,9 @@ type ClientInterface interface {
 	// Destiny2GetProfile request
 	Destiny2GetProfile(ctx context.Context, membershipType int32, destinyMembershipId int64, params *Destiny2GetProfileParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// Destiny2GetCharacter request
+	Destiny2GetCharacter(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetCharacterParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// Destiny2GetItem request
 	Destiny2GetItem(ctx context.Context, membershipType int32, destinyMembershipId int64, itemInstanceId int64, params *Destiny2GetItemParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -3183,6 +3346,18 @@ func (c *Client) Destiny2GetActivityHistory(ctx context.Context, membershipType 
 
 func (c *Client) Destiny2GetProfile(ctx context.Context, membershipType int32, destinyMembershipId int64, params *Destiny2GetProfileParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDestiny2GetProfileRequest(c.Server, membershipType, destinyMembershipId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) Destiny2GetCharacter(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetCharacterParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDestiny2GetCharacterRequest(c.Server, membershipType, destinyMembershipId, characterId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3487,6 +3662,76 @@ func NewDestiny2GetProfileRequest(server string, membershipType int32, destinyMe
 	return req, nil
 }
 
+// NewDestiny2GetCharacterRequest generates requests for Destiny2GetCharacter
+func NewDestiny2GetCharacterRequest(server string, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetCharacterParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "membershipType", runtime.ParamLocationPath, membershipType)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "destinyMembershipId", runtime.ParamLocationPath, destinyMembershipId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithLocation("simple", false, "characterId", runtime.ParamLocationPath, characterId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/Destiny2/%s/Profile/%s/Character/%s/", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Components != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "components", runtime.ParamLocationQuery, *params.Components); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewDestiny2GetItemRequest generates requests for Destiny2GetItem
 func NewDestiny2GetItemRequest(server string, membershipType int32, destinyMembershipId int64, itemInstanceId int64, params *Destiny2GetItemParams) (*http.Request, error) {
 	var err error
@@ -3688,6 +3933,9 @@ type ClientWithResponsesInterface interface {
 	// Destiny2GetProfileWithResponse request
 	Destiny2GetProfileWithResponse(ctx context.Context, membershipType int32, destinyMembershipId int64, params *Destiny2GetProfileParams, reqEditors ...RequestEditorFn) (*Destiny2GetProfileResponse, error)
 
+	// Destiny2GetCharacterWithResponse request
+	Destiny2GetCharacterWithResponse(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetCharacterParams, reqEditors ...RequestEditorFn) (*Destiny2GetCharacterResponse, error)
+
 	// Destiny2GetItemWithResponse request
 	Destiny2GetItemWithResponse(ctx context.Context, membershipType int32, destinyMembershipId int64, itemInstanceId int64, params *Destiny2GetItemParams, reqEditors ...RequestEditorFn) (*Destiny2GetItemResponse, error)
 
@@ -3782,6 +4030,28 @@ func (r Destiny2GetProfileResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r Destiny2GetProfileResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type Destiny2GetCharacterResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *DestinyCharacterResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r Destiny2GetCharacterResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r Destiny2GetCharacterResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -3896,6 +4166,15 @@ func (c *ClientWithResponses) Destiny2GetProfileWithResponse(ctx context.Context
 		return nil, err
 	}
 	return ParseDestiny2GetProfileResponse(rsp)
+}
+
+// Destiny2GetCharacterWithResponse request returning *Destiny2GetCharacterResponse
+func (c *ClientWithResponses) Destiny2GetCharacterWithResponse(ctx context.Context, membershipType int32, destinyMembershipId int64, characterId int64, params *Destiny2GetCharacterParams, reqEditors ...RequestEditorFn) (*Destiny2GetCharacterResponse, error) {
+	rsp, err := c.Destiny2GetCharacter(ctx, membershipType, destinyMembershipId, characterId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDestiny2GetCharacterResponse(rsp)
 }
 
 // Destiny2GetItemWithResponse request returning *Destiny2GetItemResponse
@@ -4027,6 +4306,32 @@ func ParseDestiny2GetProfileResponse(rsp *http.Response) (*Destiny2GetProfileRes
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest DestinyProfileResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDestiny2GetCharacterResponse parses an HTTP response from a Destiny2GetCharacterWithResponse call
+func ParseDestiny2GetCharacterResponse(rsp *http.Response) (*Destiny2GetCharacterResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &Destiny2GetCharacterResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DestinyCharacterResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

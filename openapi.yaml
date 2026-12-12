@@ -606,6 +606,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
+  /users/{userId}/characters/{characterId}/equipped-build:
+    get:
+      operationId: GetEquippedBuild
+      description: Read the owner's selected character's equipped build from Bungie's saved equipment, including while offline. This operation leaves snapshots and tracking history untouched.
+      parameters:
+        - in: path
+          name: userId
+          x-go-name: UserID
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: path
+          name: characterId
+          x-go-name: CharacterID
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Equipped build and optional tracked match
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EquippedBuild'
+        '400':
+          description: Invalid character ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '401':
+          description: Missing, invalid, or expired Bungie credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Access to the equipped build is forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: User, character, or equipped build unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '503':
+          description: Bungie is unavailable or throttling requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /users/{userId}/characters/{characterId}/telemetry:
     get:
       operationId: GetCharacterTelemetry
@@ -2499,6 +2568,55 @@ components:
         - primaryMembershipId
         - id
         - timestamp
+    EquippedBuildItem:
+      type: object
+      required:
+        - itemHash
+        - bucketHash
+        - name
+        - isExotic
+      properties:
+        itemHash:
+          type: integer
+          format: int64
+        bucketHash:
+          type: integer
+          format: int64
+        name:
+          type: string
+        iconUrl:
+          x-go-name: IconURL
+          type: string
+        itemType:
+          type: string
+        isExotic:
+          type: boolean
+    EquippedBuild:
+      type: object
+      required:
+        - checkedAt
+        - weapons
+        - exoticArmor
+      properties:
+        checkedAt:
+          type: string
+          format: date-time
+          description: When One Trick checked the equipped gear.
+        subclass:
+          $ref: '#/components/schemas/EquippedBuildItem'
+        weapons:
+          type: array
+          items:
+            $ref: '#/components/schemas/EquippedBuildItem'
+          description: Equipped weapons in kinetic, energy, and power slot order.
+        exoticArmor:
+          type: array
+          items:
+            $ref: '#/components/schemas/EquippedBuildItem'
+        matchedSnapshotId:
+          x-go-name: MatchedSnapshotID
+          type: string
+          description: The active tracked loadout to show when the equipped build matches a snapshot on this character.
     GameMode:
       type: string
       enum:

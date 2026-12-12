@@ -3,14 +3,18 @@ package main
 import (
 	"context"
 	"strings"
+	"time"
 
+	bungiedriven "oneTrick/adapters/driven/bungie"
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
+	"oneTrick/validator"
 
 	clog "github.com/Shannor/canonical-logger"
+	"github.com/gin-gonic/gin"
 )
 
 func (s Server) GetSessions(ctx context.Context, request api.GetSessionsRequestObject) (api.GetSessionsResponseObject, error) {
@@ -95,14 +99,15 @@ func (s Server) StartSession(ctx context.Context, request api.StartSessionReques
 		"trackComp":   trackComp,
 	})
 
-	result, err := s.FireteamService.StartSession(
+	ctx, owner := s.sessionStartOwner(ctx, request.Params.XUserID, request.Body.UserID)
+	result, err := s.SessionStartWorkflow.Start(
 		ctx,
 		request.Params.XUserID,
 		fireteam.StartSessionTarget{
 			UserID:      request.Body.UserID,
 			CharacterID: request.Body.CharacterID,
 		},
-		trackComp,
+		trackComp, owner,
 	)
 	if err != nil {
 		return httpadapter.ToAPIStartSessionError(err), nil
@@ -127,19 +132,40 @@ func (s Server) StartUserSession(ctx context.Context, request api.StartUserSessi
 		"trackComp":   trackComp,
 	})
 
-	result, err := s.FireteamService.StartSession(
+	ctx, owner := s.sessionStartOwner(ctx, request.Params.XUserID, targetUserID)
+	result, err := s.SessionStartWorkflow.Start(
 		ctx,
 		request.Params.XUserID,
 		fireteam.StartSessionTarget{
 			UserID:      targetUserID,
 			CharacterID: request.Body.CharacterID,
 		},
-		trackComp,
+		trackComp, owner,
 	)
 	if err != nil {
 		return httpadapter.ToAPIStartUserSessionError(err), nil
 	}
 	return api.StartUserSession201JSONResponse(httpadapter.ToAPISession(result)), nil
+}
+
+func (s Server) sessionStartOwner(ctx context.Context, actorID, targetID string) (context.Context, domain.User) {
+	requestContext, ok := ctx.(*gin.Context)
+	if !ok || s.AuthWorkflow == nil || strings.TrimSpace(actorID) != strings.TrimSpace(targetID) {
+		return ctx, domain.User{}
+	}
+	token, err := validator.GetJWSFromRequest(requestContext.Request)
+	if err != nil || token == "" {
+		return ctx, domain.User{}
+	}
+
+	const verifyStartingOwnerTimeout = 2 * time.Second
+	authCtx, cancel := context.WithTimeout(ctx, verifyStartingOwnerTimeout)
+	defer cancel()
+	owner, err := s.AuthWorkflow.VerifyPrincipal(authCtx, token)
+	if err != nil || owner.ID != strings.TrimSpace(actorID) {
+		return ctx, domain.User{}
+	}
+	return bungiedriven.WithAuthCredentials(ctx, bungiedriven.AuthCredentials{AccessToken: token}), owner
 }
 
 func (s Server) CompleteSession(ctx context.Context, request api.CompleteSessionRequestObject) (api.CompleteSessionResponseObject, error) {
