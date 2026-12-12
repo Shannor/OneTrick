@@ -16,6 +16,7 @@ import (
 )
 
 type Service interface {
+	GetEquippedBuild(ctx context.Context, owner domain.User, userID, characterID string) (EquippedBuild, error)
 	Save(ctx context.Context, userID, membershipID, characterID string) (domain.CharacterSnapshot, error)
 	SaveSessionCheckIn(ctx context.Context, userID, membershipID, characterID string, opts SessionCheckInOptions) (SessionCheckInResult, error)
 	GetAllByCharacter(ctx context.Context, userID, characterID string, count, offset int) ([]domain.CharacterSnapshot, error)
@@ -70,12 +71,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 		"hash":   snap.Hash,
 	})
 
-	lookupHashes := []string{snap.Hash}
-	if legacyHash, err := snap.Loadout.LegacyHash(); err == nil && legacyHash != "" && legacyHash != snap.Hash {
-		lookupHashes = append(lookupHashes, legacyHash)
-	}
-
-	existingSnapshot, err := s.store.GetByHashes(ctx, lookupHashes)
+	existingSnapshot, err := s.store.GetByHashes(ctx, loadoutLookupHashes(snap.Loadout, snap.Hash))
 	if err != nil {
 		return domain.CharacterSnapshot{}, err
 	}
@@ -140,11 +136,7 @@ func (s *service) resolveAutoForwardTarget(ctx context.Context, group string, ar
 		return nil, nil
 	}
 	targetID := archived.MergedIntoID
-	targetSnap, err := s.store.Get(ctx, targetID)
-	if err == nil && targetSnap.IsArchived() {
-		// Defensive 1-hop follow in case a merge chain was not yet flattened.
-		targetSnap, err = s.store.Get(ctx, targetSnap.MergedIntoID)
-	}
+	targetSnap, err := s.readMergeTarget(ctx, targetID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			clog.WithGroupFields(ctx, group, clog.Fields{
@@ -163,6 +155,23 @@ func (s *service) resolveAutoForwardTarget(ctx context.Context, group string, ar
 		return nil, nil
 	}
 	return &targetSnap, nil
+}
+
+func loadoutLookupHashes(loadout domain.Loadout, hash string) []string {
+	hashes := []string{hash}
+	if legacyHash, err := loadout.LegacyHash(); err == nil && legacyHash != "" && legacyHash != hash {
+		hashes = append(hashes, legacyHash)
+	}
+	return hashes
+}
+
+func (s *service) readMergeTarget(ctx context.Context, targetID string) (domain.CharacterSnapshot, error) {
+	target, err := s.store.Get(ctx, targetID)
+	if err == nil && target.IsArchived() {
+		// Follow one extra hop in case a merge chain was not flattened.
+		return s.store.Get(ctx, target.MergedIntoID)
+	}
+	return target, err
 }
 
 func (s *service) createHistoryEntry(ctx context.Context, og domain.CharacterSnapshot) (domain.CharacterSnapshot, error) {

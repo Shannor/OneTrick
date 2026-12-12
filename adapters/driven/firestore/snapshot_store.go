@@ -108,6 +108,17 @@ func (s *SnapshotStore) Create(ctx context.Context, snap domain.CharacterSnapsho
 }
 
 func (s *SnapshotStore) GetByHashes(ctx context.Context, hashes []string) (*domain.CharacterSnapshot, error) {
+	return getSnapshotByHashes(ctx, s.db.Collection(snapshotsCollection).Query, hashes)
+}
+
+func (s *SnapshotStore) GetByCharacterHashes(ctx context.Context, userID, characterID string, hashes []string) (*domain.CharacterSnapshot, error) {
+	query := s.db.Collection(snapshotsCollection).
+		Where("userId", "==", userID).
+		Where("characterId", "==", characterID)
+	return getSnapshotByHashes(ctx, query, hashes)
+}
+
+func getSnapshotByHashes(ctx context.Context, query firestore.Query, hashes []string) (*domain.CharacterSnapshot, error) {
 	if len(hashes) == 0 {
 		return nil, nil
 	}
@@ -117,11 +128,10 @@ func (s *SnapshotStore) GetByHashes(ctx context.Context, hashes []string) (*doma
 		docs []*firestore.DocumentSnapshot
 		err  error
 	)
-	col := s.db.Collection(snapshotsCollection)
 	if len(hashes) == 1 {
-		docs, err = col.Where("hash", "==", hashes[0]).Limit(1).Documents(ctx).GetAll()
+		docs, err = query.Where("hash", "==", hashes[0]).Limit(1).Documents(ctx).GetAll()
 	} else {
-		docs, err = col.Where("hash", "in", hashes).Documents(ctx).GetAll()
+		docs, err = query.Where("hash", "in", hashes).Documents(ctx).GetAll()
 	}
 	if err != nil {
 		return nil, err

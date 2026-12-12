@@ -1,0 +1,25 @@
+type: object
+required:
+  - checkedAt
+  - weapons
+  - exoticArmor
+properties:
+  checkedAt:
+    type: string
+    format: date-time
+    description: When One Trick checked the equipped gear.
+  subclass:
+    $ref: ./EquippedBuildItem.yaml
+  weapons:
+    type: array
+    items:
+      $ref: ./EquippedBuildItem.yaml
+    description: Equipped weapons in kinetic, energy, and power slot order.
+  exoticArmor:
+    type: array
+    items:
+      $ref: ./EquippedBuildItem.yaml
+  matchedSnapshotId:
+    x-go-name: MatchedSnapshotID
+    type: string
+    description: The active tracked loadout to show when the equipped build matches a snapshot on this character.

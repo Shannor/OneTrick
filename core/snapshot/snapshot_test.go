@@ -16,10 +16,11 @@ import (
 )
 
 type memSnapshotStore struct {
-	docs        map[string]domain.CharacterSnapshot
-	histories   map[string][]domain.HistoryEntry
-	nextSeq     int
-	lookupDelay time.Duration
+	docs               map[string]domain.CharacterSnapshot
+	histories          map[string][]domain.HistoryEntry
+	nextSeq            int
+	lookupDelay        time.Duration
+	characterLookupErr error
 }
 
 func newMemSnapshotStore(initial ...domain.CharacterSnapshot) *memSnapshotStore {
@@ -74,6 +75,20 @@ func (m *memSnapshotStore) GetByHashes(_ context.Context, hashes []string) (*dom
 			if doc.Hash == h {
 				cp := cloneSnap(doc)
 				return &cp, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (m *memSnapshotStore) GetByCharacterHashes(_ context.Context, userID, characterID string, hashes []string) (*domain.CharacterSnapshot, error) {
+	if m.characterLookupErr != nil {
+		return nil, m.characterLookupErr
+	}
+	for _, hash := range hashes {
+		for _, doc := range m.docs {
+			if doc.UserID == userID && doc.CharacterID == characterID && doc.Hash == hash {
+				return new(cloneSnap(doc)), nil
 			}
 		}
 	}

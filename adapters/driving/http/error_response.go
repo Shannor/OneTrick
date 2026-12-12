@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"oneTrick/api"
 
@@ -13,6 +14,11 @@ import (
 
 // GinValidationErrorHandler writes errors rejected by the OpenAPI request validator.
 func GinValidationErrorHandler(c *gin.Context, message string, status int) {
+	// gin-middleware v1 reports rejected security requirements as 400 with this prefix.
+	if status == http.StatusBadRequest && strings.HasPrefix(message, "error in openapi3filter.SecurityRequirementsError:") {
+		writeRequestError(c, "validate-request", errors.New("Authentication required"), http.StatusUnauthorized, "error")
+		return
+	}
 	writeRequestError(c, "validate-request", errors.New(message), status, "error")
 }
 
@@ -25,7 +31,7 @@ func writeRequestError(c *gin.Context, event string, err error, status int, lega
 	_ = clog.Run(c.Request.Context(), event, func(context.Context) error { return err })
 	message := err.Error()
 	body := gin.H{legacyField: message}
-	if status == http.StatusBadRequest {
+	if status == http.StatusBadRequest || status == http.StatusUnauthorized {
 		body["message"] = message
 		body["status"] = api.ErrUnknownError
 	}

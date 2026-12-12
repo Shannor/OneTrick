@@ -1,0 +1,22 @@
+type: object
+required:
+  - itemHash
+  - bucketHash
+  - name
+  - isExotic
+properties:
+  itemHash:
+    type: integer
+    format: int64
+  bucketHash:
+    type: integer
+    format: int64
+  name:
+    type: string
+  iconUrl:
+    x-go-name: IconURL
+    type: string
+  itemType:
+    type: string
+  isExotic:
+    type: boolean

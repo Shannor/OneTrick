@@ -8,14 +8,22 @@ import (
 )
 
 var (
-	ErrNotFound            = domain.ErrSnapshotNotFound
-	ErrUnauthorized        = domain.ErrSnapshotUnauthorized
-	ErrInvalidMerge        = domain.ErrInvalidSnapshotMerge
-	ErrInvalidMembershipID = errors.New("invalid membership id")
+	ErrNotFound              = domain.ErrSnapshotNotFound
+	ErrUnauthorized          = domain.ErrSnapshotUnauthorized
+	ErrInvalidMerge          = domain.ErrInvalidSnapshotMerge
+	ErrInvalidMembershipID   = errors.New("invalid membership id")
+	ErrInvalidCharacterID    = errors.New("invalid character id")
+	ErrEquippedBuildNotFound = errors.New("equipped build not found")
 )
 
 type SessionCheckInOptions = domain.SessionCheckInOptions
 type SessionCheckInResult = domain.SessionCheckInResult
+
+type EquippedBuild struct {
+	Loadout           domain.Loadout
+	CheckedAt         time.Time
+	MatchedSnapshotID string
+}
 
 type UpdateInput struct {
 	Name           string
@@ -32,6 +40,7 @@ type BackfillResult struct {
 type Store interface {
 	Create(ctx context.Context, snap domain.CharacterSnapshot) (domain.CharacterSnapshot, error)
 	GetByHashes(ctx context.Context, hashes []string) (*domain.CharacterSnapshot, error)
+	GetByCharacterHashes(ctx context.Context, userID, characterID string, hashes []string) (*domain.CharacterSnapshot, error)
 	Get(ctx context.Context, snapshotID string) (domain.CharacterSnapshot, error)
 	ListByCharacter(ctx context.Context, userID, characterID string) ([]domain.CharacterSnapshot, error)
 	ListAll(ctx context.Context) ([]domain.CharacterSnapshot, error)
