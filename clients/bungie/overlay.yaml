@@ -220,6 +220,9 @@ actions:
   - target: '$.components.responses["User.UserSearchResponse"]'
     update:
       x-go-name: "UserSearchResponse"
+  - target: '$.components.responses["Destiny.Responses.DestinyCharacterResponse"]'
+    update:
+      x-go-name: "DestinyCharacterResponse"
   - target: '$.components.responses["Destiny.Responses.DestinyProfileResponse"]'
     update:
       x-go-name: "DestinyProfileResponse"

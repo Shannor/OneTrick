@@ -1,0 +1,68 @@
+get:
+  operationId: GetEquippedBuild
+  description: Read the owner's selected character's equipped build from Bungie's saved equipment, including while offline. This operation leaves snapshots and tracking history untouched.
+  parameters:
+    - in: path
+      name: userId
+      x-go-name: UserID
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    - in: path
+      name: characterId
+      x-go-name: CharacterID
+      required: true
+      schema:
+        type: string
+        minLength: 1
+  security:
+    - bearerAuth: []
+  responses:
+    '200':
+      description: Equipped build and optional tracked match
+      headers:
+        Cache-Control:
+          required: true
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/EquippedBuild.yaml
+    '400':
+      description: Invalid character ID
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '401':
+      description: Missing, invalid, or expired Bungie credentials
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: Access to the equipped build is forbidden
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: User, character, or equipped build unavailable
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '503':
+      description: Bungie is unavailable or throttling requests
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

@@ -16,10 +16,11 @@ import (
 )
 
 type memSnapshotStore struct {
-	docs        map[string]domain.CharacterSnapshot
-	histories   map[string][]domain.HistoryEntry
-	nextSeq     int
-	lookupDelay time.Duration
+	docs               map[string]domain.CharacterSnapshot
+	histories          map[string][]domain.HistoryEntry
+	nextSeq            int
+	lookupDelay        time.Duration
+	characterLookupErr error
 }
 
 func newMemSnapshotStore(initial ...domain.CharacterSnapshot) *memSnapshotStore {
@@ -74,6 +75,20 @@ func (m *memSnapshotStore) GetByHashes(_ context.Context, hashes []string) (*dom
 			if doc.Hash == h {
 				cp := cloneSnap(doc)
 				return &cp, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (m *memSnapshotStore) GetByCharacterHashes(_ context.Context, userID, characterID string, hashes []string) (*domain.CharacterSnapshot, error) {
+	if m.characterLookupErr != nil {
+		return nil, m.characterLookupErr
+	}
+	for _, hash := range hashes {
+		for _, doc := range m.docs {
+			if doc.UserID == userID && doc.CharacterID == characterID && doc.Hash == hash {
+				return new(cloneSnap(doc)), nil
 			}
 		}
 	}
@@ -278,11 +293,16 @@ func (f *fakeUserReader) GetUser(_ context.Context, userID string) (domain.User,
 }
 
 type fakeLiveLoadoutReader struct {
-	loadout            domain.Loadout
-	stats              map[string]domain.ClassStat
-	bonuses            []domain.ArmorSetBonus
-	ts                 *time.Time
-	lastMembershipType int64
+	loadout              domain.Loadout
+	stats                map[string]domain.ClassStat
+	bonuses              []domain.ArmorSetBonus
+	ts                   *time.Time
+	lastMembershipType   int64
+	missingEquippedPerks bool
+}
+
+func (f *fakeLiveLoadoutReader) GetEquippedLoadout(context.Context, int64, int64, int64) (domain.Loadout, bool, error) {
+	return f.loadout, !f.missingEquippedPerks, nil
 }
 
 func (f *fakeLiveLoadoutReader) GetLiveLoadout(_ context.Context, _ int64, membershipType int64, _ string) (domain.LiveLoadout, error) {

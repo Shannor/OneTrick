@@ -8,6 +8,7 @@ import (
 	"oneTrick/core/baseline"
 	"oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
+	"oneTrick/core/sessionstart"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/stats"
 	"oneTrick/core/telemetry"
@@ -24,6 +25,7 @@ type Server struct {
 	AggregateService           aggregate.Service
 	SessionService             coresession.Service
 	SessionCompletionWorkflow  coresession.CompletionWorkflow
+	SessionStartWorkflow       sessionstart.Workflow
 	CompFinalizationWorkflow   coresession.CompFinalizationWorkflow
 	SessionMaintenanceWorkflow coresession.MaintenanceWorkflow
 	SessionTicker              ticker.Runner
@@ -42,6 +44,7 @@ func NewServer(
 	aggregateService aggregate.Service,
 	sessionService coresession.Service,
 	sessionCompletionWorkflow coresession.CompletionWorkflow,
+	sessionStartWorkflow sessionstart.Workflow,
 	compFinalizationWorkflow coresession.CompFinalizationWorkflow,
 	sessionMaintenanceWorkflow coresession.MaintenanceWorkflow,
 	sessionTicker ticker.Runner,
@@ -59,6 +62,7 @@ func NewServer(
 		AggregateService:           aggregateService,
 		SessionService:             sessionService,
 		SessionCompletionWorkflow:  sessionCompletionWorkflow,
+		SessionStartWorkflow:       sessionStartWorkflow,
 		CompFinalizationWorkflow:   compFinalizationWorkflow,
 		SessionMaintenanceWorkflow: sessionMaintenanceWorkflow,
 		SessionTicker:              sessionTicker,

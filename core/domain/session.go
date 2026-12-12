@@ -143,6 +143,7 @@ type SessionWithMeta struct {
 }
 
 type SessionCheckInOptions struct {
+	RequireEquippedGear    bool
 	MembershipType         int64
 	LastSnapshotID         string
 	LastSnapshotHash       string
