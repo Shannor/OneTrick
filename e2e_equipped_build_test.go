@@ -28,6 +28,9 @@ func TestE2E_EquippedBuild(t *testing.T) {
 	raw, err = env.client.GetEquippedBuildWithResponse(env.ctx, ownerID, characterID, ownerToken)
 	resp := requireStatus(t, "build with no tracking history", http.StatusOK, raw, err)
 	build := requirePayload(t, "equipped build", resp.Body, resp.JSON200)
+	if characterCalls, profileCalls, itemCalls := env.bungie.equippedCharacterCalls.Load(), env.bungie.profileCalls.Load(), env.bungie.itemCalls.Load(); characterCalls != 1 || profileCalls != 0 || itemCalls != 0 {
+		t.Fatalf("expected a single GetCharacter read, got character=%d profile=%d item=%d", characterCalls, profileCalls, itemCalls)
+	}
 	if build.MatchedSnapshotID != nil || build.CheckedAt.IsZero() || resp.HTTPResponse.Header.Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("unexpected unmatched build %+v", build)
 	}

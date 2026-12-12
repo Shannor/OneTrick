@@ -128,6 +128,10 @@ type staticLiveLoadout struct {
 	ts      time.Time
 }
 
+func (s *staticLiveLoadout) GetEquippedLoadout(context.Context, int64, int64, int64) (domain.Loadout, bool, error) {
+	return s.loadout, true, nil
+}
+
 func (s *staticLiveLoadout) GetLiveLoadout(_ context.Context, _ int64, _ int64, _ string) (domain.LiveLoadout, error) {
 	return domain.LiveLoadout{
 		Loadout:  s.loadout,

@@ -293,11 +293,16 @@ func (f *fakeUserReader) GetUser(_ context.Context, userID string) (domain.User,
 }
 
 type fakeLiveLoadoutReader struct {
-	loadout            domain.Loadout
-	stats              map[string]domain.ClassStat
-	bonuses            []domain.ArmorSetBonus
-	ts                 *time.Time
-	lastMembershipType int64
+	loadout              domain.Loadout
+	stats                map[string]domain.ClassStat
+	bonuses              []domain.ArmorSetBonus
+	ts                   *time.Time
+	lastMembershipType   int64
+	missingEquippedPerks bool
+}
+
+func (f *fakeLiveLoadoutReader) GetEquippedLoadout(context.Context, int64, int64, int64) (domain.Loadout, bool, error) {
+	return f.loadout, !f.missingEquippedPerks, nil
 }
 
 func (f *fakeLiveLoadoutReader) GetLiveLoadout(_ context.Context, _ int64, membershipType int64, _ string) (domain.LiveLoadout, error) {

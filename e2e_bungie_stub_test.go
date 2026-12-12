@@ -8,6 +8,7 @@ import (
 	"oneTrick/core/inventory"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -59,6 +60,10 @@ type fakeBungieEquippedItem struct {
 
 type fakeBungieServer struct {
 	server *httptest.Server
+
+	equippedCharacterCalls atomic.Int64
+	profileCalls           atomic.Int64
+	itemCalls              atomic.Int64
 
 	mu              sync.RWMutex
 	validAuthCode   string
@@ -149,8 +154,13 @@ func (fb *fakeBungieServer) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/Destiny2/Stats/PostGameCarnageReport/"):
 		fb.handlePGCR(w, r)
 	case r.Method == http.MethodGet && strings.Contains(path, "/Item/"):
+		fb.itemCalls.Add(1)
 		fb.handleGetItem(w, r)
+	case r.Method == http.MethodGet && strings.Contains(path, "/Profile/") && strings.Contains(path, "/Character/"):
+		fb.equippedCharacterCalls.Add(1)
+		fb.handleGetCharacter(w, r)
 	case r.Method == http.MethodGet && strings.Contains(path, "/Profile/"):
+		fb.profileCalls.Add(1)
 		fb.handleGetProfile(w, r)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -254,11 +264,7 @@ func (fb *fakeBungieServer) handleGetProfile(w http.ResponseWriter, r *http.Requ
 
 	equipItems := make([]map[string]any, 0, len(fb.equipped))
 	for _, item := range fb.equipped {
-		equipItems = append(equipItems, map[string]any{
-			"itemHash":       item.ItemHash,
-			"itemInstanceId": item.InstanceID,
-			"bucketHash":     item.BucketHash,
-		})
+		equipItems = append(equipItems, item.component())
 	}
 
 	party := make([]map[string]any, 0, len(fb.partyMembers))
@@ -319,6 +325,47 @@ func (fb *fakeBungieServer) handleGetProfile(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+func (fb *fakeBungieServer) handleGetCharacter(w http.ResponseWriter, r *http.Request) {
+	fb.mu.RLock()
+	defer fb.mu.RUnlock()
+
+	if !strings.HasSuffix(r.URL.Path, "/Character/"+fb.characterID+"/") {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	items := make([]map[string]any, 0, len(fb.equipped))
+	perks := make(map[string]any, len(fb.equipped))
+	for _, item := range fb.equipped {
+		items = append(items, item.component())
+		perks[item.InstanceID] = fakeEquippedItemPerks()
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ErrorCode": 1,
+		"Response": map[string]any{
+			"equipment": map[string]any{"data": map[string]any{"items": items}},
+			"itemComponents": map[string]any{
+				"perks": map[string]any{"data": perks},
+			},
+		},
+	})
+}
+
+func (item fakeBungieEquippedItem) component() map[string]any {
+	return map[string]any{
+		"itemHash": item.ItemHash, "itemInstanceId": item.InstanceID, "bucketHash": item.BucketHash,
+	}
+}
+
+func fakeEquippedItemPerks() map[string]any {
+	return map[string]any{
+		"perks": []map[string]any{
+			{"perkHash": e2eSlideshotPerkHash, "iconPath": "/icons/slideshot.png", "isActive": true, "visible": true},
+		},
+	}
+}
+
 func (fb *fakeBungieServer) handleGetItem(w http.ResponseWriter, r *http.Request) {
 	fb.mu.RLock()
 	defer fb.mu.RUnlock()
@@ -344,26 +391,14 @@ func (fb *fakeBungieServer) handleGetItem(w http.ResponseWriter, r *http.Request
 		"ErrorCode": 1,
 		"Response": map[string]any{
 			"characterId": fb.characterID,
-			"item": map[string]any{
-				"data": map[string]any{
-					"itemHash":       found.ItemHash,
-					"bucketHash":     found.BucketHash,
-					"itemInstanceId": found.InstanceID,
-				},
-			},
+			"item":        map[string]any{"data": found.component()},
 			"instance": map[string]any{
 				"data": map[string]any{
 					"damageTypeHash": e2eKineticDamageHash,
 					"primaryStat":    map[string]any{"value": 2020},
 				},
 			},
-			"perks": map[string]any{
-				"data": map[string]any{
-					"perks": []map[string]any{
-						{"perkHash": e2eSlideshotPerkHash, "iconPath": "/icons/slideshot.png", "isActive": true, "visible": true},
-					},
-				},
-			},
+			"perks": map[string]any{"data": fakeEquippedItemPerks()},
 			"sockets": map[string]any{
 				"data": map[string]any{
 					"sockets": []map[string]any{},

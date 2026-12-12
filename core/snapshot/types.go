@@ -64,6 +64,7 @@ type UserReader interface {
 }
 
 type LiveLoadoutReader interface {
+	GetEquippedLoadout(ctx context.Context, membershipID, membershipType, characterID int64) (loadout domain.Loadout, matchReady bool, err error)
 	GetLiveLoadout(ctx context.Context, membershipID int64, membershipType int64, characterID string) (domain.LiveLoadout, error)
 }
 

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"oneTrick/core/domain"
-	"strings"
+	"strconv"
 	"time"
 
 	clog "github.com/Shannor/canonical-logger"
@@ -15,7 +15,8 @@ func (s *service) GetEquippedBuild(ctx context.Context, owner domain.User, userI
 	if owner.ID == "" || owner.ID != userID {
 		return EquippedBuild{}, ErrUnauthorized
 	}
-	if strings.TrimSpace(characterID) == "" {
+	bungieCharacterID, err := strconv.ParseInt(characterID, 10, 64)
+	if err != nil || bungieCharacterID <= 0 {
 		return EquippedBuild{}, ErrInvalidCharacterID
 	}
 	if !owner.OwnsCharacter(characterID) {
@@ -26,16 +27,20 @@ func (s *service) GetEquippedBuild(ctx context.Context, owner domain.User, userI
 	if err != nil {
 		return EquippedBuild{}, err
 	}
-	live, err := s.liveLoadout.GetLiveLoadout(ctx, membershipID, membershipType, characterID)
+	loadout, matchReady, err := s.liveLoadout.GetEquippedLoadout(ctx, membershipID, membershipType, bungieCharacterID)
 	if err != nil {
 		return EquippedBuild{}, fmt.Errorf("read equipped loadout: %w", err)
 	}
-	if len(live.Loadout) == 0 {
+	if len(loadout) == 0 {
 		return EquippedBuild{}, ErrEquippedBuildNotFound
 	}
 
-	build := EquippedBuild{Loadout: live.Loadout, CheckedAt: time.Now().UTC()}
-	matchID, err := s.findTrackedBuild(ctx, userID, characterID, live.Loadout)
+	build := EquippedBuild{Loadout: loadout, CheckedAt: time.Now().UTC()}
+	if !matchReady {
+		return build, nil
+	}
+
+	matchID, err := s.findTrackedBuild(ctx, userID, characterID, loadout)
 	if err != nil {
 		clog.WithGroupField(ctx, "snapshotService.getEquippedBuild", "matchError", err.Error())
 	}

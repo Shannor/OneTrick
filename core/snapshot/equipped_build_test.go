@@ -11,7 +11,7 @@ import (
 func TestGetEquippedBuild(t *testing.T) {
 	owner := domain.User{
 		ID: "player", PrimaryMembershipID: "1234",
-		Memberships: []domain.Membership{{ID: "1234", Type: 3}}, CharacterIDs: []string{"hunter"},
+		Memberships: []domain.Membership{{ID: "1234", Type: 3}}, CharacterIDs: []string{"100"},
 	}
 	loadout := domain.Loadout{
 		inventory.KineticKey: {
@@ -31,8 +31,8 @@ func TestGetEquippedBuild(t *testing.T) {
 	if err != nil || legacyHash == hash {
 		t.Fatalf("expected a distinct legacy hash, got %q and %v", legacyHash, err)
 	}
-	exact := domain.CharacterSnapshot{ID: "exact", Hash: hash, UserID: owner.ID, CharacterID: "hunter"}
-	legacy := domain.CharacterSnapshot{ID: "legacy", Hash: legacyHash, UserID: owner.ID, CharacterID: "hunter"}
+	exact := domain.CharacterSnapshot{ID: "exact", Hash: hash, UserID: owner.ID, CharacterID: "100"}
+	legacy := domain.CharacterSnapshot{ID: "legacy", Hash: legacyHash, UserID: owner.ID, CharacterID: "100"}
 	archived := exact
 	archived.MergedIntoID = legacy.ID
 	brokenArchive := exact
@@ -42,16 +42,18 @@ func TestGetEquippedBuild(t *testing.T) {
 	otherOwner.UserID = "viewer"
 	otherCharacter := exact
 	otherCharacter.ID = "other-character"
-	otherCharacter.CharacterID = "titan"
+	otherCharacter.CharacterID = "200"
 
 	for _, tc := range []struct {
-		name     string
-		docs     []domain.CharacterSnapshot
-		matchErr error
-		want     string
+		name         string
+		docs         []domain.CharacterSnapshot
+		matchErr     error
+		missingPerks bool
+		want         string
 	}{
 		{name: "new player"},
 		{name: "exact match takes priority over legacy", docs: []domain.CharacterSnapshot{exact, legacy}, want: exact.ID},
+		{name: "missing perks leaves the preview without a match", docs: []domain.CharacterSnapshot{exact}, missingPerks: true},
 		{name: "legacy match", docs: []domain.CharacterSnapshot{legacy}, want: legacy.ID},
 		{name: "merged match resolves to active target", docs: []domain.CharacterSnapshot{archived, legacy}, want: legacy.ID},
 		{name: "missing merge target is left unchanged", docs: []domain.CharacterSnapshot{brokenArchive}},
@@ -61,9 +63,9 @@ func TestGetEquippedBuild(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newMemSnapshotStore(tc.docs...)
 			store.characterLookupErr = tc.matchErr
-			gateway := &fakeLiveLoadoutReader{loadout: loadout}
+			gateway := &fakeLiveLoadoutReader{loadout: loadout, missingEquippedPerks: tc.missingPerks}
 			svc := snapshot.NewService(store, nil, gateway, nil, nil)
-			got, err := svc.GetEquippedBuild(t.Context(), owner, owner.ID, "hunter")
+			got, err := svc.GetEquippedBuild(t.Context(), owner, owner.ID, "100")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -84,12 +86,12 @@ func TestGetEquippedBuild(t *testing.T) {
 
 func TestGetEquippedBuildRejectsViewerAndUnknownCharacterBeforeBungie(t *testing.T) {
 	svc := snapshot.NewService(nil, nil, nil, nil, nil)
-	owner := domain.User{ID: "player", CharacterIDs: []string{"hunter"}}
-	_, err := svc.GetEquippedBuild(t.Context(), owner, "another-player", "hunter")
+	owner := domain.User{ID: "player", CharacterIDs: []string{"100"}}
+	_, err := svc.GetEquippedBuild(t.Context(), owner, "another-player", "100")
 	if !errors.Is(err, snapshot.ErrUnauthorized) {
 		t.Fatalf("viewer error = %v", err)
 	}
-	_, err = svc.GetEquippedBuild(t.Context(), owner, owner.ID, "titan")
+	_, err = svc.GetEquippedBuild(t.Context(), owner, owner.ID, "200")
 	if !errors.Is(err, snapshot.ErrEquippedBuildNotFound) {
 		t.Fatalf("unknown character error = %v", err)
 	}
