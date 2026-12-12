@@ -1,0 +1,109 @@
+parameters:
+  - in: path
+    name: userId
+    x-go-name: UserID
+    required: true
+    description: Internal ID of the authenticated profile owner.
+    schema:
+      type: string
+  - in: path
+    name: characterId
+    x-go-name: CharacterID
+    required: true
+    description: Destiny 2 character ID.
+    schema:
+      type: string
+  - in: path
+    name: goalId
+    x-go-name: GoalID
+    required: true
+    schema:
+      type: string
+patch:
+  operationId: UpdateCharacterGoal
+  description: Change the target of an active goal or abandon it.
+  security:
+    - bearerAuth: []
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: ../components/schemas/UpdatePlayerGoal.yaml
+  responses:
+    '204':
+      description: Goal updated
+    '400':
+      description: Invalid path or goal input
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '401':
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: Only the profile owner can manage goals
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: User, character, or goal not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '409':
+      description: The goal is already closed
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Unable to process the goal
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+delete:
+  operationId: DeleteCharacterGoal
+  description: Permanently delete one goal.
+  security:
+    - bearerAuth: []
+  responses:
+    '204':
+      description: Goal deleted
+    '400':
+      description: Invalid path or goal input
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '401':
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: Only the profile owner can manage goals
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: User, character, or goal not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Unable to process the goal
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

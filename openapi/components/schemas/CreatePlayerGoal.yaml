@@ -1,0 +1,17 @@
+type: object
+additionalProperties: false
+required: [type]
+properties:
+  type:
+    $ref: ./PlayerGoalType.yaml
+  source:
+    $ref: ./PlayerGoalSource.yaml
+  window:
+    type: integer
+    minimum: 1
+    maximum: 50
+    description: Defaults to 20 matches. System suggestions use 20 matches.
+  target:
+    type: number
+    format: double
+    description: Required for a user-defined goal. Omit it to adopt the current system suggestion for the selected type.

@@ -932,7 +932,7 @@ func (s *service) Run(ctx context.Context, opts Options) (Result, error) {
 	if compStore != nil && compUser != nil && s.compRanks != nil {
 		compFinalizer = coresession.NewCompFinalizationWorkflow(compStore, compUser, s.compRanks)
 	}
-	t := NewTickWorkflow(tickStore, maintenance, aggReader, aggSvc, tickUser, s.activityHistory, s.performances, snapSvc, summaries, s.compRanks, compFinalizer, cleaner)
+	t := NewTickWorkflow(tickStore, maintenance, aggReader, aggSvc, tickUser, s.activityHistory, s.performances, snapSvc, summaries, s.compRanks, compFinalizer, cleaner, nil)
 	return t.Run(ctx, opts)
 }
 

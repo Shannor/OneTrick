@@ -33,6 +33,7 @@ type e2eEnv struct {
 	sessions    *firestoredriven.SessionStore
 	snapshots   *firestoredriven.SnapshotStore
 	aggregates  *firestoredriven.AggregateStore
+	goals       *firestoredriven.GoalStore
 	setDocument func(collection, id string, data map[string]any) error
 	bungie      *fakeBungieServer
 	server      *httptest.Server
@@ -96,6 +97,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		sessions:   firestoredriven.NewSessionStore(db),
 		snapshots:  firestoredriven.NewSnapshotStore(db),
 		aggregates: firestoredriven.NewAggregateStore(db),
+		goals:      firestoredriven.NewGoalStore(db),
 		setDocument: func(collection, id string, data map[string]any) error {
 			_, err := db.Collection(collection).Doc(id).Set(ctx, data)
 			return err

@@ -67,6 +67,7 @@ var peerServiceCorePackages = map[string]struct{}{
 	"oneTrick/core/aggregate": {},
 	"oneTrick/core/baseline":  {},
 	"oneTrick/core/fireteam":  {},
+	"oneTrick/core/goal":      {},
 	"oneTrick/core/session":   {},
 	"oneTrick/core/snapshot":  {},
 	"oneTrick/core/stats":     {},

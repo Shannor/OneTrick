@@ -1,0 +1,2 @@
+type: string
+enum: [rolling_kd, rolling_win_rate]

@@ -15,15 +15,24 @@ import (
 // GinValidationErrorHandler writes errors rejected by the OpenAPI request validator.
 func GinValidationErrorHandler(c *gin.Context, message string, status int) {
 	// gin-middleware v1 reports rejected security requirements as 400 with this prefix.
-	if status == http.StatusBadRequest && strings.HasPrefix(message, "error in openapi3filter.SecurityRequirementsError:") &&
-		c.Request.Method == http.MethodGet {
-		switch c.FullPath() {
-		case "/users/:userId/characters/:characterId/baseline", "/users/:userId/characters/:characterId/equipped-build":
-			writeRequestError(c, "validate-request", errors.New("Authentication required"), http.StatusUnauthorized, "error")
-			return
-		}
+	if status == http.StatusBadRequest && strings.HasPrefix(message, "error in openapi3filter.SecurityRequirementsError:") && usesOwnerRouteUnauthorized(c) {
+		writeRequestError(c, "validate-request", errors.New("Authentication required"), http.StatusUnauthorized, "error")
+		return
 	}
 	writeRequestError(c, "validate-request", errors.New(message), status, "error")
+}
+
+func usesOwnerRouteUnauthorized(c *gin.Context) bool {
+	switch c.FullPath() {
+	case "/users/:userId/characters/:characterId/baseline", "/users/:userId/characters/:characterId/equipped-build":
+		return c.Request.Method == http.MethodGet
+	case "/users/:userId/characters/:characterId/goals":
+		return c.Request.Method == http.MethodGet || c.Request.Method == http.MethodPost
+	case "/users/:userId/characters/:characterId/goals/:goalId":
+		return c.Request.Method == http.MethodPatch || c.Request.Method == http.MethodDelete
+	default:
+		return false
+	}
 }
 
 // GinParamErrorHandler writes errors rejected by the generated parameter binder.

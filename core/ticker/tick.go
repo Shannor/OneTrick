@@ -11,7 +11,6 @@ import (
 	"oneTrick/utils"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -329,6 +328,13 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 	out.aggregatesAdded += progressOut.aggregatesAdded
 	out.aggregatesRefreshed += progressOut.aggregatesRefreshed
 	out.errorsTotal += progressOut.errorsTotal
+	if err == nil && !r.opts.DryRun && r.workflow.goals != nil &&
+		progressOut.aggregatesAdded+progressOut.aggregatesRefreshed > 0 {
+		if refreshErr := r.workflow.goals.RefreshProgress(iterCtx, cand.Session.UserID, cand.Session.CharacterID); refreshErr != nil {
+			out.errorsTotal++
+			clog.WithGroupField(iterCtx, "goals", "progressError", refreshErr.Error())
+		}
+	}
 	return out, err
 }
 
@@ -1002,16 +1008,8 @@ func needsPerformanceRefresh(agg domain.Aggregate, characterID string, now time.
 func filterTickActivities(activities []domain.ActivityInfo) []domain.ActivityInfo {
 	filtered := make([]domain.ActivityInfo, 0, len(activities))
 	for _, a := range activities {
-		if a.HasIsPrivate && a.IsPrivate {
-			actLower := strings.ToLower(a.Activity)
-			locLower := strings.ToLower(a.Location)
-			isTributeOrIB := strings.Contains(actLower, "tribute") ||
-				strings.Contains(actLower, "iron banner") ||
-				strings.Contains(locLower, "tribute") ||
-				strings.Contains(locLower, "iron banner")
-			if !isTributeOrIB {
-				continue
-			}
+		if a.IsPrivateCrucibleMatch() {
+			continue
 		}
 		filtered = append(filtered, a)
 	}

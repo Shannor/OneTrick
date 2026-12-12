@@ -339,6 +339,20 @@ type ActivityInfo struct {
 	EstimatedGameMode string
 }
 
+// IsPrivateCrucibleMatch preserves the tracking exception for Iron Banner activities Bungie flags as private.
+func (a ActivityInfo) IsPrivateCrucibleMatch() bool {
+	if !a.HasIsPrivate || !a.IsPrivate {
+		return false
+	}
+	for _, name := range [...]string{a.Activity, a.Location} {
+		lower := strings.ToLower(name)
+		if strings.Contains(lower, "tribute") || strings.Contains(lower, "iron banner") {
+			return false
+		}
+	}
+	return true
+}
+
 func (a ActivityInfo) IsCompetitive() bool {
 	if a.EstimatedGameMode != "" {
 		return a.EstimatedGameMode == gamemode.Competitive
