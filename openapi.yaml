@@ -3040,7 +3040,7 @@ components:
         baselineValue:
           type: number
           format: double
-          description: Value from the cached recent Crucible baseline, or tracked matches when a baseline is unavailable.
+          description: Reference value captured at creation. Starter goals prefer a full tracked window and fall back to the cached recent Crucible baseline when available.
         createdAt:
           type: string
           format: date-time
@@ -3084,6 +3084,7 @@ components:
         baselineValue:
           type: number
           format: double
+          description: Value from the full tracked window, the cached recent Crucible baseline, or the available tracked matches if no baseline exists.
     CharacterGoals:
       type: object
       required:
