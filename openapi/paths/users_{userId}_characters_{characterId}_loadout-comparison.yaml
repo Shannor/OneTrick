@@ -1,0 +1,81 @@
+get:
+  operationId: GetLoadoutComparison
+  description: Compare two or three active loadouts owned by the authenticated player on the selected character, in selection order.
+  security:
+    - bearerAuth: []
+  parameters:
+    - in: path
+      name: userId
+      x-go-name: UserID
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    - in: path
+      name: characterId
+      x-go-name: CharacterID
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    - in: query
+      name: snapshotIds
+      x-go-name: SnapshotIDs
+      required: true
+      style: form
+      explode: true
+      schema:
+        type: array
+        minItems: 2
+        maxItems: 3
+        uniqueItems: true
+        items:
+          type: string
+          minLength: 1
+          maxLength: 1500
+    - in: query
+      name: gameMode
+      schema:
+        $ref: ../components/schemas/GameMode.yaml
+  responses:
+    '200':
+      description: Selected loadouts and their tracked history for the requested playlist.
+      headers:
+        Cache-Control:
+          required: true
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/LoadoutComparison.yaml
+    '400':
+      description: Invalid character, selection, or playlist.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '401':
+      description: Authentication required.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: Only the profile owner can compare their loadouts.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: User or character unavailable.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

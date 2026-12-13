@@ -54,6 +54,51 @@ func ToStatsGameMode(mode *api.GameMode) string {
 	return string(ptr.Deref(mode))
 }
 
+func ToLoadoutComparisonParams(request api.GetLoadoutComparisonRequestObject) stats.LoadoutComparisonParams {
+	return stats.LoadoutComparisonParams{
+		UserID: request.UserID, CharacterID: request.CharacterID,
+		SnapshotIDs: request.Params.SnapshotIDs,
+		GameMode:    ToStatsGameMode(request.Params.GameMode),
+	}
+}
+
+func ToAPILoadoutComparisonResponse(comparison stats.LoadoutComparison) api.GetLoadoutComparison200JSONResponse {
+	items := make([]api.ComparedLoadout, len(comparison.Items))
+	for i, item := range comparison.Items {
+		items[i] = api.ComparedLoadout{
+			Snapshot:      ToAPICharacterSnapshot(item.Snapshot),
+			MatchesPlayed: item.MatchesPlayed,
+		}
+		if item.MatchesPlayed > 0 {
+			items[i].KD = new(item.KD)
+			items[i].WinRate = new(item.WinRate)
+		}
+	}
+	return api.GetLoadoutComparison200JSONResponse{
+		Body: api.LoadoutComparison{
+			Items: items, UnavailableSnapshotIDs: comparison.UnavailableSnapshotIDs,
+		},
+		Headers: api.GetLoadoutComparison200ResponseHeaders{CacheControl: "private, no-store"},
+	}
+}
+
+func ToAPILoadoutComparisonError(ctx context.Context, err error) api.GetLoadoutComparisonResponseObject {
+	switch {
+	case errors.Is(err, domain.ErrInvalidCredentials):
+		return api.GetLoadoutComparison401JSONResponse{Message: "Authentication required", Status: api.ErrUnknownError}
+	case errors.Is(err, stats.ErrComparisonForbidden):
+		return api.GetLoadoutComparison403JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	case errors.Is(err, domain.ErrUserNotFound), errors.Is(err, domain.ErrDestinyCharacterNotFound):
+		return api.GetLoadoutComparison404JSONResponse{Message: "User or character not found", Status: api.ErrUnknownError}
+	case errors.Is(err, stats.ErrCharacterIDRequired):
+		return api.GetLoadoutComparison400JSONResponse{Message: "Invalid character ID", Status: api.ErrUnknownError}
+	case errors.Is(err, stats.ErrInvalidComparison), errors.Is(err, stats.ErrInvalidGameMode):
+		return api.GetLoadoutComparison400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	default:
+		return api.GetLoadoutComparison500JSONResponse(ToAPIInternalError(ctx, err))
+	}
+}
+
 func toAPIStatsMap(values map[string]domain.PlayerStats) map[string]api.PlayerStats {
 	if values == nil {
 		return nil

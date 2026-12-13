@@ -464,6 +464,10 @@ type mockStatsService struct {
 	capturedSimilarParams stats.SimilarSnapshotsParams
 }
 
+func (m *mockStatsService) GetLoadoutComparison(context.Context, domain.User, stats.LoadoutComparisonParams) (stats.LoadoutComparison, error) {
+	return stats.LoadoutComparison{}, nil
+}
+
 func (m *mockStatsService) GetBestPerformingLoadouts(
 	ctx context.Context,
 	characterID string,

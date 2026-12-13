@@ -1,0 +1,15 @@
+type: object
+required:
+  - items
+  - unavailableSnapshotIds
+properties:
+  items:
+    type: array
+    items:
+      $ref: ComparedLoadout.yaml
+  unavailableSnapshotIds:
+    type: array
+    x-go-name: UnavailableSnapshotIDs
+    description: Requested IDs that are missing, archived, or outside the player's selected character.
+    items:
+      type: string
