@@ -1,0 +1,103 @@
+package main
+
+import (
+	"net/http"
+	"oneTrick/api"
+	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
+	"slices"
+	"testing"
+	"time"
+)
+
+const comparisonOwnerID = "comparison-owner"
+
+func seedLoadoutComparison(env *e2eEnv) {
+	characterID := env.bungie.characterID
+	env.seedUser(e2eSeedUser{
+		ID: comparisonOwnerID, MemberID: env.bungie.bungieMemberID,
+		PrimaryMembershipID: env.bungie.destinyMemberID,
+		DisplayName:         "Comparison Guardian", UniqueName: "Comparison Guardian#1234",
+		Characters: []domain.Character{{ID: characterID, Class: "Hunter", Light: 2020}},
+	})
+	now := time.Now().UTC()
+	for i, build := range []struct {
+		id, name, kinetic, heavy string
+		kineticHash, heavyHash   int64
+	}{
+		{"rose", "Rose + Matador", "Rose", "Cataphract GL3", e2eRoseItemHash, e2eCataphractItemHash},
+		{"heavy-swap", "Rose + Apex Predator", "Rose", "Apex Predator", e2eRoseItemHash, 1851777734},
+		{"pulse", "Pulse Rifle Build", "Messenger", "Cataphract GL3", 1053105955, e2eCataphractItemHash},
+	} {
+		snapshot := domain.CharacterSnapshot{
+			ID: build.id, Name: build.name, UserID: comparisonOwnerID, CharacterID: characterID,
+			CreatedAt: now.Add(-time.Duration(i+1) * time.Hour), UpdatedAt: now,
+			Loadout: buildE2ELoadout(characterID,
+				"k", build.kinetic, build.kineticHash,
+				"e", "Matador 64", e2eMatadorItemHash,
+				"p", build.heavy, build.heavyHash,
+				"s", "Nightstalker", e2eNightstalkerHash,
+				"x", "St0mp-EE5", e2eStompeesItemHash,
+			),
+			Stats: map[string]domain.ClassStat{"health": {Name: "Health", Value: int32(60 + 5*i)}},
+		}
+		env.seedSnapshot(snapshot)
+		if build.id == "pulse" {
+			continue
+		}
+		mode := gamemode.Trials
+		if build.id == "heavy-swap" {
+			mode = gamemode.QuickPlay
+		}
+		env.seedAggregate(domain.Aggregate{
+			ID: "agg-" + build.id, ActivityID: "activity-" + build.id,
+			CharacterIDs: []string{characterID}, SnapshotIDs: []string{build.id}, CreatedAt: now,
+			ActivityDetails: domain.ActivityInfo{EstimatedGameMode: mode, Period: now},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				characterID: {CharacterID: characterID, SnapshotID: build.id, UserID: comparisonOwnerID},
+			},
+			Performance: map[string]domain.Performance{characterID: buildE2EPerformance(12, 6, 3, 0)},
+		})
+	}
+}
+
+func TestE2E_LoadoutComparison(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	seedLoadoutComparison(env)
+	characterID := env.bungie.characterID
+	params := &api.GetLoadoutComparisonParams{
+		SnapshotIDs: []string{"pulse", "rose", "heavy-swap"},
+		GameMode:    new(api.GameModeTrials),
+	}
+	bearer := withBearer("e2e-bearer")
+
+	anonymous, err := env.client.GetLoadoutComparisonWithResponse(env.ctx, comparisonOwnerID, characterID, params)
+	requireStatus(t, "GetLoadoutComparison(anonymous)", http.StatusUnauthorized, anonymous, err)
+	forbidden, err := env.client.GetLoadoutComparisonWithResponse(env.ctx, "other-owner", characterID, params, bearer)
+	requireStatus(t, "GetLoadoutComparison(other owner)", http.StatusForbidden, forbidden, err)
+
+	raw, err := env.client.GetLoadoutComparisonWithResponse(env.ctx, comparisonOwnerID, characterID, params, bearer)
+	response := requireStatus(t, "GetLoadoutComparison(Trials)", http.StatusOK, raw, err)
+	body := requirePayload(t, "GetLoadoutComparison(Trials)", response.Body, response.JSON200)
+	items := body.Items
+	if response.HTTPResponse.Header.Get("Cache-Control") != "private, no-store" ||
+		len(items) != 3 || items[0].Snapshot.ID != "pulse" || items[1].Snapshot.ID != "rose" || items[2].Snapshot.ID != "heavy-swap" ||
+		items[0].MatchesPlayed != 0 || items[0].KD != nil || items[0].WinRate != nil ||
+		items[1].MatchesPlayed != 1 || items[1].KD == nil || *items[1].KD != 2 || items[1].WinRate == nil || *items[1].WinRate != 1 ||
+		items[2].MatchesPlayed != 0 || items[2].KD != nil || items[2].WinRate != nil {
+		t.Fatalf("unexpected comparison: %s", response.Body)
+	}
+
+	params.SnapshotIDs = []string{"rose", "removed"}
+	raw, err = env.client.GetLoadoutComparisonWithResponse(env.ctx, comparisonOwnerID, characterID, params, bearer)
+	response = requireStatus(t, "GetLoadoutComparison(removed)", http.StatusOK, raw, err)
+	body = requirePayload(t, "GetLoadoutComparison(removed)", response.Body, response.JSON200)
+	if len(body.Items) != 1 || !slices.Equal(body.UnavailableSnapshotIDs, []string{"removed"}) {
+		t.Fatalf("unexpected incomplete comparison: %s", response.Body)
+	}
+
+	params.SnapshotIDs = []string{"rose", "rose"}
+	duplicate, err := env.client.GetLoadoutComparisonWithResponse(env.ctx, comparisonOwnerID, characterID, params, bearer)
+	requireStatus(t, "GetLoadoutComparison(duplicate)", http.StatusBadRequest, duplicate, err)
+}

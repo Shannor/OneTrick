@@ -18,7 +18,9 @@ func GinValidationErrorHandler(c *gin.Context, message string, status int) {
 	if status == http.StatusBadRequest && strings.HasPrefix(message, "error in openapi3filter.SecurityRequirementsError:") &&
 		c.Request.Method == http.MethodGet {
 		switch c.FullPath() {
-		case "/users/:userId/characters/:characterId/baseline", "/users/:userId/characters/:characterId/equipped-build":
+		case "/users/:userId/characters/:characterId/baseline",
+			"/users/:userId/characters/:characterId/equipped-build",
+			"/users/:userId/characters/:characterId/loadout-comparison":
 			writeRequestError(c, "validate-request", errors.New("Authentication required"), http.StatusUnauthorized, "error")
 			return
 		}

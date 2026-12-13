@@ -1,0 +1,22 @@
+type: object
+required:
+  - snapshot
+  - matchesPlayed
+  - kd
+  - winRate
+properties:
+  snapshot:
+    $ref: CharacterSnapshot.yaml
+  matchesPlayed:
+    type: integer
+  kd:
+    type: number
+    format: double
+    x-go-name: KD
+    nullable: true
+    description: Kill/death ratio, null when no matches were tracked.
+  winRate:
+    type: number
+    format: double
+    nullable: true
+    description: Fraction of tracked matches won, null when no matches were tracked.

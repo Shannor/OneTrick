@@ -67,6 +67,8 @@ paths:
     $ref: paths/metrics_best-performing-loadouts.yaml
   /metrics/featured-loadouts:
     $ref: paths/metrics_featured-loadouts.yaml
+  /users/{userId}/characters/{characterId}/loadout-comparison:
+    $ref: paths/users_{userId}_characters_{characterId}_loadout-comparison.yaml
 components:
   securitySchemes:
     bearerAuth:
