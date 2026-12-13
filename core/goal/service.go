@@ -59,17 +59,18 @@ func (s *Service) List(ctx context.Context, owner domain.User, key Key) (Overvie
 	if err != nil {
 		return Overview{}, err
 	}
-	cached, err := s.readBaseline(ctx, owner, key)
-	if err != nil {
-		return Overview{}, err
-	}
-	limit := activeWindow(goals)
-	if cached.MatchesPlayed == 0 {
-		limit = max(limit, DefaultWindow)
-	}
+	limit := max(activeWindow(goals), DefaultWindow)
 	matches, err := s.recentMatches(ctx, key, limit, checkpoint.From)
 	if err != nil {
 		return Overview{}, err
+	}
+	var cached Baseline
+	// Every eligible match contributes to K/D. A win-rate sample also needs a decided match.
+	if !evaluate(matches, RollingWinRate, DefaultWindow).hasStarterWindow() {
+		cached, err = s.readBaseline(ctx, owner, key)
+		if err != nil {
+			return Overview{}, err
+		}
 	}
 	goals, err = s.withProgress(ctx, key, goals, matches, checkpoint)
 	if err != nil {
@@ -108,24 +109,28 @@ func (s *Service) Create(ctx context.Context, owner domain.User, key Key, input 
 		return Goal{}, ErrInvalid
 	}
 
-	cached, err := s.readBaseline(ctx, owner, key)
-	if err != nil {
-		return Goal{}, err
-	}
 	matches, err := s.recentMatches(ctx, key, window, time.Time{})
 	if err != nil {
 		return Goal{}, err
 	}
-	if source == System {
-		options := suggestions(cached, matches)
-		i := slices.IndexFunc(options, func(option Suggestion) bool { return option.Type == input.Type })
-		if i < 0 {
-			return Goal{}, fmt.Errorf("%w: no starter target for this metric", ErrInvalid)
+	progress := evaluate(matches, input.Type, window)
+	var cached Baseline
+	if source == User || !progress.hasStarterWindow() {
+		cached, err = s.readBaseline(ctx, owner, key)
+		if err != nil {
+			return Goal{}, err
 		}
-		target = options[i].Target
 	}
 
-	value, hasValue := baselineValue(input.Type, cached, matches, window)
+	value, hasValue := baselineValue(input.Type, cached, progress)
+	if source == System {
+		option, ok := starterSuggestion(input.Type, cached, progress)
+		if !ok {
+			return Goal{}, fmt.Errorf("%w: no starter target for this metric", ErrInvalid)
+		}
+		target, value, hasValue = option.Target, option.BaselineValue, true
+	}
+
 	now := time.Now().UTC()
 	created, err := s.store.Create(ctx, key, Goal{
 		Type: input.Type, Target: target, Window: window, Source: source, Status: Active,
@@ -134,7 +139,7 @@ func (s *Service) Create(ctx context.Context, owner domain.User, key Key, input 
 	if err != nil {
 		return Goal{}, err
 	}
-	created.Progress = evaluate(matches, created.Type, created.Window)
+	created.Progress = progress
 	return created, nil
 }
 

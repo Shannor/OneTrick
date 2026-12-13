@@ -6,6 +6,7 @@ import (
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/goal"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -176,6 +177,52 @@ func TestE2ERollingGoals(t *testing.T) {
 	requireStatus(t, "delete a goal", http.StatusNoContent, deleted, err)
 	retry, err := e.client.DeleteCharacterGoalWithResponse(e.ctx, key.UserID, key.CharacterID, adoptedGoal.ID, bearer)
 	requireStatus(t, "delete nonexistent goal", http.StatusNotFound, retry, err)
+}
+
+func TestE2EStarterGoalUsesTrackedWindowWithoutAnActiveGoal(t *testing.T) {
+	e := newE2EEnv(t)
+	fb := e.bungie
+	key := goal.Key{UserID: "starter-window-owner", CharacterID: fb.characterID}
+	e.seedUser(e2eSeedUser{
+		ID: key.UserID, MemberID: fb.bungieMemberID, PrimaryMembershipID: fb.destinyMemberID,
+		DisplayName: fb.displayName, UniqueName: fb.uniqueName,
+		Characters: []domain.Character{{ID: key.CharacterID, Class: "Hunter"}},
+	})
+	now := time.Now().UTC()
+	fb.setActivities([]fakeBungieActivity{
+		{ActivityID: "701", Mode: 10, Period: now.Add(-48 * time.Hour), Kills: 12, Deaths: 6, Standing: 0},
+		{ActivityID: "700", Mode: 10, Period: now.Add(-72 * time.Hour), Kills: 8, Deaths: 4, Standing: 1},
+	})
+	bearer := withBearer(fb.accessToken)
+	cached, err := e.client.GetCharacterBaselineWithResponse(e.ctx, key.UserID, key.CharacterID, &api.GetCharacterBaselineParams{}, bearer)
+	requireStatus(t, "cache recent Crucible baseline", http.StatusOK, cached, err)
+	for i := range goal.DefaultWindow {
+		standing := 1.0
+		if i < 12 {
+			standing = 0
+		}
+		seedGoalMatch(e, key, strconv.Itoa(1000+i), now.Add(-time.Hour-time.Duration(i)*time.Minute),
+			"tracked-session", 3, 4, standing, domain.ActivityInfo{Mode: "Control"})
+	}
+	response, err := e.client.ListCharacterGoalsWithResponse(e.ctx, key.UserID, key.CharacterID, bearer)
+	requireStatus(t, "list starters with no active goal", http.StatusOK, response, err)
+	overview := requirePayload(t, "list starters", response.Body, response.JSON200)
+	if len(overview.Goals) != 0 || overview.NeedsTrackedMatches || len(overview.Suggestions) != 2 ||
+		overview.Suggestions[0].Target != .85 || overview.Suggestions[1].Target != .65 {
+		t.Fatalf("starters should use the tracked window: %+v", overview)
+	}
+
+	for _, suggestion := range overview.Suggestions {
+		created, err := e.client.CreateCharacterGoalWithResponse(e.ctx, key.UserID, key.CharacterID,
+			api.CreateCharacterGoalJSONRequestBody{Type: suggestion.Type, Source: new(api.PlayerGoalSource(goal.System))}, bearer)
+		requireStatus(t, "adopt tracked-window starter", http.StatusCreated, created, err)
+		item := requirePayload(t, "adopt starter", created.Body, created.JSON201)
+		if item.Target != suggestion.Target || item.BaselineValue == nil || *item.BaselineValue != suggestion.BaselineValue ||
+			item.Progress.Value == nil || *item.Progress.Value != suggestion.BaselineValue ||
+			item.Progress.MatchesPlayed != goal.DefaultWindow {
+			t.Fatalf("stored starter and progress should share one window: %+v, suggestion %+v", item, suggestion)
+		}
+	}
 }
 
 func TestE2EGoalCapUnderConcurrentCreates(t *testing.T) {

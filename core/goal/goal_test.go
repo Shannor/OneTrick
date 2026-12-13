@@ -3,6 +3,7 @@ package goal
 import (
 	"errors"
 	"math"
+	"slices"
 	"testing"
 	"time"
 )
@@ -27,7 +28,34 @@ func TestRollingStatsUseNewestWindow(t *testing.T) {
 	}
 }
 
-func TestStarterSuggestionsPreferBaselineAndFallBackToTrackedMatches(t *testing.T) {
+func TestStarterSuggestionsUseTheNewestFullTrackedWindow(t *testing.T) {
+	cached := Baseline{KD: 1.95, WinRate: .8, MatchesPlayed: 50}
+	matches := make([]Match, DefaultWindow+1)
+	for i := range DefaultWindow {
+		matches[i] = Match{Kills: 3, Deaths: 4, Outcome: Loss}
+		if i < 12 {
+			matches[i].Outcome = Win
+		}
+	}
+	matches[DefaultWindow] = Match{Kills: 100, Deaths: 1, Outcome: Win}
+	want := []Suggestion{
+		{Type: RollingKD, Target: .85, Window: DefaultWindow, BaselineValue: .75},
+		{Type: RollingWinRate, Target: .65, Window: DefaultWindow, BaselineValue: .6},
+	}
+	if got := suggestions(cached, matches); !slices.Equal(got, want) {
+		t.Fatalf("full tracked window = %+v, want %+v", got, want)
+	}
+
+	for i := range DefaultWindow {
+		matches[i].Outcome = Unknown
+	}
+	want[1] = Suggestion{Type: RollingWinRate, Target: .85, Window: DefaultWindow, BaselineValue: .8}
+	if got := suggestions(cached, matches); !slices.Equal(got, want) {
+		t.Fatalf("tracked window without decided matches = %+v, want %+v", got, want)
+	}
+}
+
+func TestStarterSuggestionsFallBackWhenTheTrackedWindowIsIncomplete(t *testing.T) {
 	matches := []Match{{Kills: 2, Deaths: 8, Outcome: Loss}}
 	got := suggestions(Baseline{KD: 1.75, WinRate: 0.74, MatchesPlayed: 50}, matches)
 	if len(got) != 2 || got[0] != (Suggestion{RollingKD, 1.85, DefaultWindow, 1.75}) ||

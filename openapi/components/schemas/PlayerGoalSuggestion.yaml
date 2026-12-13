@@ -11,3 +11,4 @@ properties:
   baselineValue:
     type: number
     format: double
+    description: Value from the full tracked window, the cached recent Crucible baseline, or the available tracked matches if no baseline exists.
