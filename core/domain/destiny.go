@@ -309,9 +309,10 @@ type WeaponMetrics struct {
 }
 
 type Performance struct {
-	PlayerStats PlayerStats
-	Weapons     map[string]WeaponMetrics
-	Extra       map[string]UniqueStatValue
+	FireteamContext FireteamContext
+	PlayerStats     PlayerStats
+	Weapons         map[string]WeaponMetrics
+	Extra           map[string]UniqueStatValue
 }
 
 type ActivityQueryMode string

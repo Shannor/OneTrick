@@ -37,6 +37,11 @@ get:
       name: gameMode
       schema:
         $ref: ../components/schemas/GameMode.yaml
+    - in: query
+      name: includeContext
+      description: Include additive match totals by map, playlist, and fireteam status.
+      schema:
+        type: boolean
   responses:
     '200':
       description: Selected loadouts and their tracked history for the requested playlist.

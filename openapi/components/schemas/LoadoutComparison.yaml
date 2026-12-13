@@ -13,3 +13,8 @@ properties:
     description: Requested IDs that are missing, archived, or outside the player's selected character.
     items:
       type: string
+  splits:
+    description: Match totals for each observed combination of loadout, map, playlist, and fireteam status. Present when includeContext is true.
+    type: array
+    items:
+      $ref: LoadoutComparisonSplit.yaml

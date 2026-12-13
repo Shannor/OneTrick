@@ -2297,6 +2297,11 @@ paths:
           name: gameMode
           schema:
             $ref: '#/components/schemas/GameMode'
+        - in: query
+          name: includeContext
+          description: Include additive match totals by map, playlist, and fireteam status.
+          schema:
+            type: boolean
       responses:
         '200':
           description: Selected loadouts and their tracked history for the requested playlist.
@@ -4272,6 +4277,40 @@ components:
           format: double
           nullable: true
           description: Fraction of tracked matches won, null when no matches were tracked.
+    LoadoutComparisonSplit:
+      type: object
+      required:
+        - snapshotId
+        - map
+        - fireteamContext
+        - matchesPlayed
+        - wins
+        - kills
+        - deaths
+      properties:
+        snapshotId:
+          type: string
+          x-go-name: SnapshotID
+        map:
+          type: string
+          description: Map name, or empty when the map was unavailable.
+        gameMode:
+          $ref: '#/components/schemas/GameMode'
+        fireteamContext:
+          type: string
+          enum:
+            - solo
+            - fireteam
+            - unknown
+          description: Unknown means the available match data did not establish how the player queued.
+        matchesPlayed:
+          type: integer
+        wins:
+          type: integer
+        kills:
+          type: integer
+        deaths:
+          type: integer
     LoadoutComparison:
       type: object
       required:
@@ -4288,6 +4327,11 @@ components:
           description: Requested IDs that are missing, archived, or outside the player's selected character.
           items:
             type: string
+        splits:
+          description: Match totals for each observed combination of loadout, map, playlist, and fireteam status. Present when includeContext is true.
+          type: array
+          items:
+            $ref: '#/components/schemas/LoadoutComparisonSplit'
   parameters:
     X-User-ID:
       name: X-User-ID

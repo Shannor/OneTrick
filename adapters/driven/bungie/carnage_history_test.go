@@ -423,3 +423,26 @@ func TestActivityHistoryGateway(t *testing.T) {
 		}
 	})
 }
+
+func TestExtractPerformancesClassifiesTheFullRoster(t *testing.T) {
+	team := int32(7)
+	fireteamID := float64(123)
+	teamEntry := bungie.HistoricalStatsValue{Basic: &bungie.HistoricalStatsValuePair{
+		Value: new(float64(team)),
+	}}
+	fireteamEntry := bungie.HistoricalStatsValue{Basic: &bungie.HistoricalStatsValuePair{
+		Value: &fireteamID, DisplayValue: new("123"),
+	}}
+	values := map[string]bungie.HistoricalStatsValue{
+		"team": teamEntry, "fireteamId": fireteamEntry,
+	}
+	entries := []bungie.PostGameCarnageReportEntry{
+		{CharacterId: new("owner"), Values: &values},
+		{CharacterId: new("teammate"), Values: &values},
+	}
+	gateway := NewCarnageGateway(&fakeCarnageBungieClient{}, nil)
+	perfs := gateway.extractPerformances(t.Context(), &bungie.PostGameCarnageReportData{Entries: &entries}, []string{"owner"})
+	if len(perfs) != 1 || perfs["owner"].FireteamContext != domain.FireteamGrouped {
+		t.Fatalf("fireteam context should use the full roster while returning only the tracked player: %+v", perfs)
+	}
+}

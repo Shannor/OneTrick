@@ -39,6 +39,7 @@ func (t SnapshotMatchTotals) adjustMatch(match CharacterMatchStat, direction int
 }
 
 type Store interface {
+	StreamComparisonMatches(ctx context.Context, characterID string, snapshotIDs []string, visit func(ComparisonMatch)) error
 	ListCharacterMatchStats(ctx context.Context, characterID string, gameMode string) ([]CharacterMatchStat, error)
 	GetSnapshotMatchTotals(ctx context.Context, characterID, gameMode string) (map[string]SnapshotMatchTotals, error)
 }

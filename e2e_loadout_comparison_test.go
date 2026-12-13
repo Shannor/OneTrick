@@ -45,18 +45,23 @@ func seedLoadoutComparison(env *e2eEnv) {
 		if build.id == "pulse" {
 			continue
 		}
+		performance := buildE2EPerformance(12, 6, 3, 0)
+		performance.FireteamContext = domain.FireteamSolo
 		mode := gamemode.Trials
+		activity := ""
 		if build.id == "heavy-swap" {
-			mode = gamemode.QuickPlay
+			mode = ""
+			activity = "Control: Matchmade"
+			performance.FireteamContext = ""
 		}
 		env.seedAggregate(domain.Aggregate{
 			ID: "agg-" + build.id, ActivityID: "activity-" + build.id,
 			CharacterIDs: []string{characterID}, SnapshotIDs: []string{build.id}, CreatedAt: now,
-			ActivityDetails: domain.ActivityInfo{EstimatedGameMode: mode, Period: now},
+			ActivityDetails: domain.ActivityInfo{EstimatedGameMode: mode, Activity: activity, Location: "Eventide Labs", Period: now},
 			SnapshotLinks: map[string]domain.SnapshotLink{
 				characterID: {CharacterID: characterID, SnapshotID: build.id, UserID: comparisonOwnerID},
 			},
-			Performance: map[string]domain.Performance{characterID: buildE2EPerformance(12, 6, 3, 0)},
+			Performance: map[string]domain.Performance{characterID: performance},
 		})
 	}
 }
@@ -87,6 +92,19 @@ func TestE2E_LoadoutComparison(t *testing.T) {
 		items[1].MatchesPlayed != 1 || items[1].KD == nil || *items[1].KD != 2 || items[1].WinRate == nil || *items[1].WinRate != 1 ||
 		items[2].MatchesPlayed != 0 || items[2].KD != nil || items[2].WinRate != nil {
 		t.Fatalf("unexpected comparison: %s", response.Body)
+	}
+
+	params.IncludeContext = new(true)
+	params.GameMode = nil
+	raw, err = env.client.GetLoadoutComparisonWithResponse(env.ctx, comparisonOwnerID, characterID, params, bearer)
+	response = requireStatus(t, "GetLoadoutComparison(context)", http.StatusOK, raw, err)
+	body = requirePayload(t, "GetLoadoutComparison(context)", response.Body, response.JSON200)
+	if body.Splits == nil || len(*body.Splits) != 2 ||
+		(*body.Splits)[0].SnapshotID != "heavy-swap" || string((*body.Splits)[0].FireteamContext) != "unknown" ||
+		(*body.Splits)[0].GameMode == nil || *(*body.Splits)[0].GameMode != api.GameModeQuickPlay ||
+		(*body.Splits)[1].SnapshotID != "rose" || string((*body.Splits)[1].FireteamContext) != "solo" ||
+		(*body.Splits)[1].Map != "Eventide Labs" || (*body.Splits)[1].Kills != 12 || (*body.Splits)[1].Deaths != 6 {
+		t.Fatalf("unexpected context splits: %s", response.Body)
 	}
 
 	params.SnapshotIDs = []string{"rose", "removed"}

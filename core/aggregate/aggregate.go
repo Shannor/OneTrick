@@ -132,6 +132,10 @@ func (s *service) UpsertSessionActivity(
 	}
 
 	if found {
+		if !perf.FireteamContext.Known() {
+			previous, _ := existing.PerformanceFor(characterID)
+			perf.FireteamContext = previous.FireteamContext
+		}
 		backfillMode := ""
 		if history.EstimatedGameMode != "" && existing.ActivityDetails.EstimatedGameMode == "" {
 			backfillMode = history.EstimatedGameMode
