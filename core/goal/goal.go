@@ -79,6 +79,10 @@ type Progress struct {
 	HasValue       bool
 }
 
+func (p Progress) hasStarterWindow() bool {
+	return p.MatchesPlayed == DefaultWindow && p.HasValue
+}
+
 type Goal struct {
 	ID            string
 	Type          Type
@@ -202,28 +206,37 @@ func evaluate(matches []Match, kind Type, window int) Progress {
 func suggestions(baseline Baseline, matches []Match) []Suggestion {
 	result := make([]Suggestion, 0, 2)
 	for _, kind := range [...]Type{RollingKD, RollingWinRate} {
-		value, ok := baselineValue(kind, baseline, matches, DefaultWindow)
-		if !ok {
-			continue
-		}
-		target := math.Round((value+suggestedKDIncrease)*100) / 100
-		if kind == RollingWinRate {
-			target = min(1, math.Round((value+suggestedWinRateIncrease)*100)/100)
-		}
-		if target > value && kind.validTarget(target) {
-			result = append(result, Suggestion{Type: kind, Target: target, Window: DefaultWindow, BaselineValue: value})
+		if option, ok := starterSuggestion(kind, baseline, evaluate(matches, kind, DefaultWindow)); ok {
+			result = append(result, option)
 		}
 	}
 	return result
 }
 
-func baselineValue(kind Type, cached Baseline, matches []Match, window int) (float64, bool) {
+func starterSuggestion(kind Type, cached Baseline, progress Progress) (Suggestion, bool) {
+	value, ok := progress.Value, progress.HasValue
+	if !progress.hasStarterWindow() {
+		value, ok = baselineValue(kind, cached, progress)
+	}
+	if !ok {
+		return Suggestion{}, false
+	}
+	target := math.Round((value+suggestedKDIncrease)*100) / 100
+	if kind == RollingWinRate {
+		target = min(1, math.Round((value+suggestedWinRateIncrease)*100)/100)
+	}
+	if target <= value || !kind.validTarget(target) {
+		return Suggestion{}, false
+	}
+	return Suggestion{Type: kind, Target: target, Window: DefaultWindow, BaselineValue: value}, true
+}
+
+func baselineValue(kind Type, cached Baseline, progress Progress) (float64, bool) {
 	if cached.MatchesPlayed > 0 {
 		if kind == RollingKD {
 			return cached.KD, true
 		}
 		return cached.WinRate, true
 	}
-	progress := evaluate(matches, kind, window)
 	return progress.Value, progress.HasValue
 }
