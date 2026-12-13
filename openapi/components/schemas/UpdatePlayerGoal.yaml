@@ -1,0 +1,10 @@
+type: object
+additionalProperties: false
+description: Provide exactly one of target or status.
+properties:
+  target:
+    type: number
+    format: double
+  status:
+    type: string
+    enum: [abandoned]

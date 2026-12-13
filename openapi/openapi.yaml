@@ -37,6 +37,10 @@ paths:
     $ref: paths/users_{userId}_characters_{characterId}_telemetry.yaml
   /users/{userId}/characters/{characterId}/baseline:
     $ref: paths/users_{userId}_characters_{characterId}_baseline.yaml
+  /users/{userId}/characters/{characterId}/goals:
+    $ref: paths/users_{userId}_characters_{characterId}_goals.yaml
+  /users/{userId}/characters/{characterId}/goals/{goalId}:
+    $ref: paths/users_{userId}_characters_{characterId}_goals_{goalId}.yaml
   /snapshots:
     $ref: paths/snapshots.yaml
   /snapshots/{snapshotId}:

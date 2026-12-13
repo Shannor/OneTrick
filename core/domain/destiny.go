@@ -339,6 +339,24 @@ type ActivityInfo struct {
 	EstimatedGameMode string
 }
 
+// IsPrivateCrucibleMatch recognizes explicit private modes and preserves the exception for flagged Iron Banner activities.
+func (a ActivityInfo) IsPrivateCrucibleMatch() bool {
+	mode := strings.ToLower(strings.TrimSpace(a.Mode))
+	if mode == "private matches" || strings.HasPrefix(mode, "private matches ") {
+		return true
+	}
+	if !a.HasIsPrivate || !a.IsPrivate {
+		return false
+	}
+	for _, name := range [...]string{a.Activity, a.Location} {
+		lower := strings.ToLower(name)
+		if strings.Contains(lower, "tribute") || strings.Contains(lower, "iron banner") {
+			return false
+		}
+	}
+	return true
+}
+
 func (a ActivityInfo) IsCompetitive() bool {
 	if a.EstimatedGameMode != "" {
 		return a.EstimatedGameMode == gamemode.Competitive

@@ -1,0 +1,13 @@
+type: object
+required: [type, target, window, baselineValue]
+properties:
+  type:
+    $ref: ./PlayerGoalType.yaml
+  target:
+    type: number
+    format: double
+  window:
+    type: integer
+  baselineValue:
+    type: number
+    format: double

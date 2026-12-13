@@ -1,0 +1,14 @@
+type: object
+required: [goals, suggestions, needsTrackedMatches]
+properties:
+  goals:
+    type: array
+    items:
+      $ref: ./PlayerGoal.yaml
+  suggestions:
+    type: array
+    items:
+      $ref: ./PlayerGoalSuggestion.yaml
+  needsTrackedMatches:
+    type: boolean
+    description: True when no recent baseline or tracked matches can inform a starter goal.

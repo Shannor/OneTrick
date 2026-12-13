@@ -215,6 +215,22 @@ type ClientInterface interface {
 	// GetEquippedBuild request
 	GetEquippedBuild(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListCharacterGoals request
+	ListCharacterGoals(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateCharacterGoalWithBody request with any body
+	CreateCharacterGoalWithBody(ctx context.Context, userID string, characterID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CreateCharacterGoal(ctx context.Context, userID string, characterID string, body CreateCharacterGoalJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteCharacterGoal request
+	DeleteCharacterGoal(ctx context.Context, userID string, characterID string, goalID string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateCharacterGoalWithBody request with any body
+	UpdateCharacterGoalWithBody(ctx context.Context, userID string, characterID string, goalID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UpdateCharacterGoal(ctx context.Context, userID string, characterID string, goalID string, body UpdateCharacterGoalJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetCharacterTelemetry request
 	GetCharacterTelemetry(ctx context.Context, userID string, characterID string, params *GetCharacterTelemetryParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -769,6 +785,78 @@ func (c *Client) GetCharacterBaseline(ctx context.Context, userID string, charac
 
 func (c *Client) GetEquippedBuild(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetEquippedBuildRequest(c.Server, userID, characterID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ListCharacterGoals(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListCharacterGoalsRequest(c.Server, userID, characterID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateCharacterGoalWithBody(ctx context.Context, userID string, characterID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateCharacterGoalRequestWithBody(c.Server, userID, characterID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateCharacterGoal(ctx context.Context, userID string, characterID string, body CreateCharacterGoalJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateCharacterGoalRequest(c.Server, userID, characterID, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) DeleteCharacterGoal(ctx context.Context, userID string, characterID string, goalID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteCharacterGoalRequest(c.Server, userID, characterID, goalID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateCharacterGoalWithBody(ctx context.Context, userID string, characterID string, goalID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateCharacterGoalRequestWithBody(c.Server, userID, characterID, goalID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UpdateCharacterGoal(ctx context.Context, userID string, characterID string, goalID string, body UpdateCharacterGoalJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateCharacterGoalRequest(c.Server, userID, characterID, goalID, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2795,6 +2883,210 @@ func NewGetEquippedBuildRequest(server string, userID string, characterID string
 	return req, nil
 }
 
+// NewListCharacterGoalsRequest generates requests for ListCharacterGoals
+func NewListCharacterGoalsRequest(server string, userID string, characterID string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "userId", runtime.ParamLocationPath, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "characterId", runtime.ParamLocationPath, characterID)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/users/%s/characters/%s/goals", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateCharacterGoalRequest calls the generic CreateCharacterGoal builder with application/json body
+func NewCreateCharacterGoalRequest(server string, userID string, characterID string, body CreateCharacterGoalJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateCharacterGoalRequestWithBody(server, userID, characterID, "application/json", bodyReader)
+}
+
+// NewCreateCharacterGoalRequestWithBody generates requests for CreateCharacterGoal with any type of body
+func NewCreateCharacterGoalRequestWithBody(server string, userID string, characterID string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "userId", runtime.ParamLocationPath, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "characterId", runtime.ParamLocationPath, characterID)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/users/%s/characters/%s/goals", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDeleteCharacterGoalRequest generates requests for DeleteCharacterGoal
+func NewDeleteCharacterGoalRequest(server string, userID string, characterID string, goalID string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "userId", runtime.ParamLocationPath, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "characterId", runtime.ParamLocationPath, characterID)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithLocation("simple", false, "goalId", runtime.ParamLocationPath, goalID)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/users/%s/characters/%s/goals/%s", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdateCharacterGoalRequest calls the generic UpdateCharacterGoal builder with application/json body
+func NewUpdateCharacterGoalRequest(server string, userID string, characterID string, goalID string, body UpdateCharacterGoalJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateCharacterGoalRequestWithBody(server, userID, characterID, goalID, "application/json", bodyReader)
+}
+
+// NewUpdateCharacterGoalRequestWithBody generates requests for UpdateCharacterGoal with any type of body
+func NewUpdateCharacterGoalRequestWithBody(server string, userID string, characterID string, goalID string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "userId", runtime.ParamLocationPath, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "characterId", runtime.ParamLocationPath, characterID)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithLocation("simple", false, "goalId", runtime.ParamLocationPath, goalID)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/users/%s/characters/%s/goals/%s", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewGetCharacterTelemetryRequest generates requests for GetCharacterTelemetry
 func NewGetCharacterTelemetryRequest(server string, userID string, characterID string, params *GetCharacterTelemetryParams) (*http.Request, error) {
 	var err error
@@ -3251,6 +3543,22 @@ type ClientWithResponsesInterface interface {
 
 	// GetEquippedBuildWithResponse request
 	GetEquippedBuildWithResponse(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*GetEquippedBuildClientResponse, error)
+
+	// ListCharacterGoalsWithResponse request
+	ListCharacterGoalsWithResponse(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*ListCharacterGoalsClientResponse, error)
+
+	// CreateCharacterGoalWithBodyWithResponse request with any body
+	CreateCharacterGoalWithBodyWithResponse(ctx context.Context, userID string, characterID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateCharacterGoalClientResponse, error)
+
+	CreateCharacterGoalWithResponse(ctx context.Context, userID string, characterID string, body CreateCharacterGoalJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateCharacterGoalClientResponse, error)
+
+	// DeleteCharacterGoalWithResponse request
+	DeleteCharacterGoalWithResponse(ctx context.Context, userID string, characterID string, goalID string, reqEditors ...RequestEditorFn) (*DeleteCharacterGoalClientResponse, error)
+
+	// UpdateCharacterGoalWithBodyWithResponse request with any body
+	UpdateCharacterGoalWithBodyWithResponse(ctx context.Context, userID string, characterID string, goalID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateCharacterGoalClientResponse, error)
+
+	UpdateCharacterGoalWithResponse(ctx context.Context, userID string, characterID string, goalID string, body UpdateCharacterGoalJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateCharacterGoalClientResponse, error)
 
 	// GetCharacterTelemetryWithResponse request
 	GetCharacterTelemetryWithResponse(ctx context.Context, userID string, characterID string, params *GetCharacterTelemetryParams, reqEditors ...RequestEditorFn) (*GetCharacterTelemetryClientResponse, error)
@@ -4186,6 +4494,114 @@ func (r GetEquippedBuildClientResponse) StatusCode() int {
 	return 0
 }
 
+type ListCharacterGoalsClientResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *CharacterGoals
+	JSON400      *OneTrickError
+	JSON401      *OneTrickError
+	JSON403      *OneTrickError
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
+}
+
+// Status returns HTTPResponse.Status
+func (r ListCharacterGoalsClientResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListCharacterGoalsClientResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type CreateCharacterGoalClientResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON201      *PlayerGoal
+	JSON400      *OneTrickError
+	JSON401      *OneTrickError
+	JSON403      *OneTrickError
+	JSON404      *OneTrickError
+	JSON409      *OneTrickError
+	JSON500      *OneTrickError
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateCharacterGoalClientResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateCharacterGoalClientResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type DeleteCharacterGoalClientResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON400      *OneTrickError
+	JSON401      *OneTrickError
+	JSON403      *OneTrickError
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteCharacterGoalClientResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteCharacterGoalClientResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UpdateCharacterGoalClientResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON400      *OneTrickError
+	JSON401      *OneTrickError
+	JSON403      *OneTrickError
+	JSON404      *OneTrickError
+	JSON409      *OneTrickError
+	JSON500      *OneTrickError
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateCharacterGoalClientResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateCharacterGoalClientResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type GetCharacterTelemetryClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -4664,6 +5080,58 @@ func (c *ClientWithResponses) GetEquippedBuildWithResponse(ctx context.Context, 
 		return nil, err
 	}
 	return ParseGetEquippedBuildClientResponse(rsp)
+}
+
+// ListCharacterGoalsWithResponse request returning *ListCharacterGoalsClientResponse
+func (c *ClientWithResponses) ListCharacterGoalsWithResponse(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*ListCharacterGoalsClientResponse, error) {
+	rsp, err := c.ListCharacterGoals(ctx, userID, characterID, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListCharacterGoalsClientResponse(rsp)
+}
+
+// CreateCharacterGoalWithBodyWithResponse request with arbitrary body returning *CreateCharacterGoalClientResponse
+func (c *ClientWithResponses) CreateCharacterGoalWithBodyWithResponse(ctx context.Context, userID string, characterID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateCharacterGoalClientResponse, error) {
+	rsp, err := c.CreateCharacterGoalWithBody(ctx, userID, characterID, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateCharacterGoalClientResponse(rsp)
+}
+
+func (c *ClientWithResponses) CreateCharacterGoalWithResponse(ctx context.Context, userID string, characterID string, body CreateCharacterGoalJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateCharacterGoalClientResponse, error) {
+	rsp, err := c.CreateCharacterGoal(ctx, userID, characterID, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateCharacterGoalClientResponse(rsp)
+}
+
+// DeleteCharacterGoalWithResponse request returning *DeleteCharacterGoalClientResponse
+func (c *ClientWithResponses) DeleteCharacterGoalWithResponse(ctx context.Context, userID string, characterID string, goalID string, reqEditors ...RequestEditorFn) (*DeleteCharacterGoalClientResponse, error) {
+	rsp, err := c.DeleteCharacterGoal(ctx, userID, characterID, goalID, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteCharacterGoalClientResponse(rsp)
+}
+
+// UpdateCharacterGoalWithBodyWithResponse request with arbitrary body returning *UpdateCharacterGoalClientResponse
+func (c *ClientWithResponses) UpdateCharacterGoalWithBodyWithResponse(ctx context.Context, userID string, characterID string, goalID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateCharacterGoalClientResponse, error) {
+	rsp, err := c.UpdateCharacterGoalWithBody(ctx, userID, characterID, goalID, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateCharacterGoalClientResponse(rsp)
+}
+
+func (c *ClientWithResponses) UpdateCharacterGoalWithResponse(ctx context.Context, userID string, characterID string, goalID string, body UpdateCharacterGoalJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateCharacterGoalClientResponse, error) {
+	rsp, err := c.UpdateCharacterGoal(ctx, userID, characterID, goalID, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateCharacterGoalClientResponse(rsp)
 }
 
 // GetCharacterTelemetryWithResponse request returning *GetCharacterTelemetryClientResponse
@@ -6419,6 +6887,250 @@ func ParseGetEquippedBuildClientResponse(rsp *http.Response) (*GetEquippedBuildC
 			return nil, err
 		}
 		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListCharacterGoalsClientResponse parses an HTTP response from a ListCharacterGoalsWithResponse call
+func ParseListCharacterGoalsClientResponse(rsp *http.Response) (*ListCharacterGoalsClientResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListCharacterGoalsClientResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CharacterGoals
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateCharacterGoalClientResponse parses an HTTP response from a CreateCharacterGoalWithResponse call
+func ParseCreateCharacterGoalClientResponse(rsp *http.Response) (*CreateCharacterGoalClientResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateCharacterGoalClientResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest PlayerGoal
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteCharacterGoalClientResponse parses an HTTP response from a DeleteCharacterGoalWithResponse call
+func ParseDeleteCharacterGoalClientResponse(rsp *http.Response) (*DeleteCharacterGoalClientResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteCharacterGoalClientResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateCharacterGoalClientResponse parses an HTTP response from a UpdateCharacterGoalWithResponse call
+func ParseUpdateCharacterGoalClientResponse(rsp *http.Response) (*UpdateCharacterGoalClientResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateCharacterGoalClientResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
 
 	}
 

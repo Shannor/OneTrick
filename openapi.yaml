@@ -824,6 +824,233 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
+  /users/{userId}/characters/{characterId}/goals:
+    parameters:
+      - in: path
+        name: userId
+        x-go-name: UserID
+        required: true
+        description: Internal ID of the authenticated profile owner.
+        schema:
+          type: string
+      - in: path
+        name: characterId
+        x-go-name: CharacterID
+        required: true
+        description: Destiny 2 character ID.
+        schema:
+          type: string
+    get:
+      operationId: ListCharacterGoals
+      description: List the authenticated owner's goals, rolling progress, and starter suggestions.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Character goals
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CharacterGoals'
+        '400':
+          description: Invalid path or goal input
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Only the profile owner can manage goals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: User, character, or goal not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Unable to process the goal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+    post:
+      operationId: CreateCharacterGoal
+      description: Create a rolling goal or adopt a system suggestion.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePlayerGoal'
+      responses:
+        '201':
+          description: Goal created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlayerGoal'
+        '400':
+          description: Invalid path or goal input
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Only the profile owner can manage goals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: User, character, or goal not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '409':
+          description: The character already has three active goals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Unable to process the goal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+  /users/{userId}/characters/{characterId}/goals/{goalId}:
+    parameters:
+      - in: path
+        name: userId
+        x-go-name: UserID
+        required: true
+        description: Internal ID of the authenticated profile owner.
+        schema:
+          type: string
+      - in: path
+        name: characterId
+        x-go-name: CharacterID
+        required: true
+        description: Destiny 2 character ID.
+        schema:
+          type: string
+      - in: path
+        name: goalId
+        x-go-name: GoalID
+        required: true
+        schema:
+          type: string
+    patch:
+      operationId: UpdateCharacterGoal
+      description: Change the target of an active goal or abandon it.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePlayerGoal'
+      responses:
+        '204':
+          description: Goal updated
+        '400':
+          description: Invalid path or goal input
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Only the profile owner can manage goals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: User, character, or goal not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '409':
+          description: The goal is already closed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Unable to process the goal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+    delete:
+      operationId: DeleteCharacterGoal
+      description: Permanently delete one goal.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Goal deleted
+        '400':
+          description: Invalid path or goal input
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Only the profile owner can manage goals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: User, character, or goal not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Unable to process the goal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /snapshots:
     post:
       parameters:
@@ -2765,6 +2992,147 @@ components:
           format: date-time
         overall:
           $ref: '#/components/schemas/BaselineMatchStats'
+    PlayerGoalType:
+      type: string
+      enum:
+        - rolling_kd
+        - rolling_win_rate
+    PlayerGoalSource:
+      type: string
+      enum:
+        - system
+        - user
+    PlayerGoal:
+      type: object
+      required:
+        - id
+        - type
+        - source
+        - status
+        - window
+        - target
+        - createdAt
+        - updatedAt
+        - progress
+      properties:
+        id:
+          type: string
+          x-go-name: ID
+        type:
+          $ref: '#/components/schemas/PlayerGoalType'
+        source:
+          $ref: '#/components/schemas/PlayerGoalSource'
+        status:
+          type: string
+          enum:
+            - active
+            - completed
+            - abandoned
+        window:
+          type: integer
+          minimum: 1
+          maximum: 50
+          description: Number of tracked Crucible matches in the rolling window.
+        target:
+          type: number
+          format: double
+          description: Target K/D ratio or win rate between zero and one, exclusive of zero.
+        baselineValue:
+          type: number
+          format: double
+          description: Value from the cached recent Crucible baseline, or tracked matches when a baseline is unavailable.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+        progress:
+          type: object
+          required:
+            - matchesPlayed
+            - decidedMatches
+          properties:
+            matchesPlayed:
+              type: integer
+              minimum: 0
+            decidedMatches:
+              type: integer
+              minimum: 0
+            value:
+              type: number
+              format: double
+              description: Current rolling value for an active goal or the value recorded at completion. Omitted when there is no eligible sample.
+    PlayerGoalSuggestion:
+      type: object
+      required:
+        - type
+        - target
+        - window
+        - baselineValue
+      properties:
+        type:
+          $ref: '#/components/schemas/PlayerGoalType'
+        target:
+          type: number
+          format: double
+        window:
+          type: integer
+        baselineValue:
+          type: number
+          format: double
+    CharacterGoals:
+      type: object
+      required:
+        - goals
+        - suggestions
+        - needsTrackedMatches
+      properties:
+        goals:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerGoal'
+        suggestions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlayerGoalSuggestion'
+        needsTrackedMatches:
+          type: boolean
+          description: True when no recent baseline or tracked matches can inform a starter goal.
+    CreatePlayerGoal:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/PlayerGoalType'
+        source:
+          $ref: '#/components/schemas/PlayerGoalSource'
+        window:
+          type: integer
+          minimum: 1
+          maximum: 50
+          description: Defaults to 20 matches. System suggestions use 20 matches.
+        target:
+          type: number
+          format: double
+          description: Required for a user-defined goal. Omit it to adopt the current system suggestion for the selected type.
+    UpdatePlayerGoal:
+      type: object
+      additionalProperties: false
+      description: Provide exactly one of target or status.
+      properties:
+        target:
+          type: number
+          format: double
+        status:
+          type: string
+          enum:
+            - abandoned
     BaseItemInfo:
       type: object
       required:

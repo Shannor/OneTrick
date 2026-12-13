@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"oneTrick/core/baseline"
+	"oneTrick/core/goal"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -98,4 +99,17 @@ func (d baselineDoc) toReport() baseline.Report {
 		WindowStart: d.WindowStart, ComputedAt: d.ComputedAt, RefreshAvailableAt: d.RefreshAvailableAt,
 		Overall: baseline.Stats(d.Overall),
 	}
+}
+
+func (s *BaselineStore) ReadGoalBaseline(ctx context.Context, key goal.Key, membershipID string) (goal.Baseline, error) {
+	report, err := s.Get(ctx, baseline.Key{UserID: key.UserID, CharacterID: key.CharacterID, MembershipID: membershipID})
+	if errors.Is(err, baseline.ErrNotFound) {
+		return goal.Baseline{}, nil
+	}
+	if err != nil {
+		return goal.Baseline{}, err
+	}
+	return goal.Baseline{
+		KD: report.Overall.KD, WinRate: report.Overall.WinRate, MatchesPlayed: report.Overall.MatchesPlayed,
+	}, nil
 }

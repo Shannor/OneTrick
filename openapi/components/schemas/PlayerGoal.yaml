@@ -1,0 +1,49 @@
+type: object
+required: [id, type, source, status, window, target, createdAt, updatedAt, progress]
+properties:
+  id:
+    type: string
+    x-go-name: ID
+  type:
+    $ref: ./PlayerGoalType.yaml
+  source:
+    $ref: ./PlayerGoalSource.yaml
+  status:
+    type: string
+    enum: [active, completed, abandoned]
+  window:
+    type: integer
+    minimum: 1
+    maximum: 50
+    description: Number of tracked Crucible matches in the rolling window.
+  target:
+    type: number
+    format: double
+    description: Target K/D ratio or win rate between zero and one, exclusive of zero.
+  baselineValue:
+    type: number
+    format: double
+    description: Value from the cached recent Crucible baseline, or tracked matches when a baseline is unavailable.
+  createdAt:
+    type: string
+    format: date-time
+  updatedAt:
+    type: string
+    format: date-time
+  completedAt:
+    type: string
+    format: date-time
+  progress:
+    type: object
+    required: [matchesPlayed, decidedMatches]
+    properties:
+      matchesPlayed:
+        type: integer
+        minimum: 0
+      decidedMatches:
+        type: integer
+        minimum: 0
+      value:
+        type: number
+        format: double
+        description: Current rolling value for an active goal or the value recorded at completion. Omitted when there is no eligible sample.

@@ -331,8 +331,12 @@ func (d SessionSummaryDraft) MissingCompanionCharIDs(preResolved map[string]Part
 
 // KillDeathRatio calculates the rounded K/D used in player summaries.
 func KillDeathRatio(kills, deaths int) float64 {
-	denom := max(float64(deaths), minRatioDenominator)
-	return roundToTwoDecimals(float64(kills) / denom)
+	return roundToTwoDecimals(RawKillDeathRatio(kills, deaths))
+}
+
+// RawKillDeathRatio is the unrounded ratio used when comparing performance to a target.
+func RawKillDeathRatio(kills, deaths int) float64 {
+	return float64(kills) / max(float64(deaths), minRatioDenominator)
 }
 
 func (d SessionSummaryDraft) Build(lookups SessionSummaryLookups) SessionSummary {
