@@ -100,4 +100,8 @@ func TestE2E_LoadoutComparison(t *testing.T) {
 	params.SnapshotIDs = []string{"rose", "rose"}
 	duplicate, err := env.client.GetLoadoutComparisonWithResponse(env.ctx, comparisonOwnerID, characterID, params, bearer)
 	requireStatus(t, "GetLoadoutComparison(duplicate)", http.StatusBadRequest, duplicate, err)
+
+	params.SnapshotIDs = []string{"rose", "invalid-\xff"}
+	invalid, err := env.client.GetLoadoutComparisonWithResponse(env.ctx, comparisonOwnerID, characterID, params, bearer)
+	requireStatus(t, "GetLoadoutComparison(invalid UTF-8)", http.StatusBadRequest, invalid, err)
 }

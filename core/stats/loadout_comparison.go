@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
@@ -110,7 +111,8 @@ func validateComparisonSelection(ids []string) error {
 		return ErrInvalidComparison
 	}
 	for _, id := range ids {
-		if id == "" || id == "." || id == ".." || len(id) > maxSnapshotIDBytes || strings.TrimSpace(id) != id || strings.ContainsRune(id, '/') {
+		if id == "" || id == "." || id == ".." || len(id) > maxSnapshotIDBytes ||
+			!utf8.ValidString(id) || strings.TrimSpace(id) != id || strings.ContainsRune(id, '/') {
 			return ErrInvalidComparison
 		}
 	}

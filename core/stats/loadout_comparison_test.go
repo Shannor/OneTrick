@@ -117,6 +117,7 @@ func TestLoadoutComparisonRejectsInvalidRequestsBeforeReading(t *testing.T) {
 		{"one build", LoadoutComparisonParams{UserID: owner.ID, CharacterID: "100", SnapshotIDs: []string{"a"}}, ErrInvalidComparison},
 		{"four builds", LoadoutComparisonParams{UserID: owner.ID, CharacterID: "100", SnapshotIDs: []string{"a", "b", "c", "d"}}, ErrInvalidComparison},
 		{"document path", LoadoutComparisonParams{UserID: owner.ID, CharacterID: "100", SnapshotIDs: []string{"a", "b/c"}}, ErrInvalidComparison},
+		{"invalid UTF-8", LoadoutComparisonParams{UserID: owner.ID, CharacterID: "100", SnapshotIDs: []string{"a", "invalid-\xff"}}, ErrInvalidComparison},
 		{"unknown mode", LoadoutComparisonParams{UserID: owner.ID, CharacterID: "100", SnapshotIDs: []string{"a", "b"}, GameMode: "unknown"}, ErrInvalidGameMode},
 	}
 	for _, test := range tests {
