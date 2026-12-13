@@ -2,12 +2,15 @@ package goal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"oneTrick/core/domain"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	clog "github.com/Shannor/canonical-logger"
 )
 
 type Commands interface {
@@ -62,7 +65,19 @@ func (s *Service) List(ctx context.Context, owner domain.User, key Key) (Overvie
 	limit := max(activeWindow(goals), DefaultWindow)
 	matches, err := s.recentMatches(ctx, key, limit, checkpoint.From)
 	if err != nil {
-		return Overview{}, err
+		if slices.ContainsFunc(goals, func(item Goal) bool { return item.Status == Active }) {
+			return Overview{}, err
+		}
+		cached, baselineErr := s.readBaseline(ctx, owner, key)
+		if baselineErr != nil {
+			return Overview{}, errors.Join(err, baselineErr)
+		}
+		if cached.MatchesPlayed <= 0 {
+			return Overview{}, err
+		}
+		clog.WithGroupField(ctx, "goalService.list", "trackedMatchReadError", err.Error())
+		// Leave the checkpoint pending so the failed match read can be retried.
+		return Overview{Goals: goals, Suggestions: suggestions(cached, nil)}, nil
 	}
 	var cached Baseline
 	// Every eligible match contributes to K/D. A win-rate sample also needs a decided match.
