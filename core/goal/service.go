@@ -41,11 +41,10 @@ type Service struct {
 	store    Store
 	baseline BaselineReader
 	matches  MatchReader
-	now      func() time.Time
 }
 
 func NewService(store Store, baseline BaselineReader, matches MatchReader) *Service {
-	return &Service{store: store, baseline: baseline, matches: matches, now: time.Now}
+	return &Service{store: store, baseline: baseline, matches: matches}
 }
 
 func (s *Service) List(ctx context.Context, owner domain.User, key Key) (Overview, error) {
@@ -127,7 +126,7 @@ func (s *Service) Create(ctx context.Context, owner domain.User, key Key, input 
 	}
 
 	value, hasValue := baselineValue(input.Type, cached, matches, window)
-	now := s.now().UTC()
+	now := time.Now().UTC()
 	created, err := s.store.Create(ctx, key, Goal{
 		Type: input.Type, Target: target, Window: window, Source: source, Status: Active,
 		BaselineValue: value, HasBaseline: hasValue, CreatedAt: now, UpdatedAt: now, Revision: 1,
@@ -146,7 +145,7 @@ func (s *Service) Update(ctx context.Context, owner domain.User, key Key, id str
 	if !validID(id) || input.SetTarget == input.Abandon {
 		return ErrInvalid
 	}
-	return s.store.Update(ctx, key, id, input, s.now().UTC())
+	return s.store.Update(ctx, key, id, input, time.Now().UTC())
 }
 
 func (s *Service) Delete(ctx context.Context, owner domain.User, key Key, id string) error {
@@ -181,7 +180,7 @@ func (s *Service) RefreshProgress(ctx context.Context, userID, characterID strin
 func (s *Service) withProgress(ctx context.Context, key Key, goals []Goal, matches []Match, checkpoint MatchCheckpoint) ([]Goal, error) {
 	result := slices.Clone(goals)
 	var completions []Completion
-	now := s.now().UTC()
+	now := time.Now().UTC()
 	for i, item := range result {
 		if item.Status != Active {
 			continue
