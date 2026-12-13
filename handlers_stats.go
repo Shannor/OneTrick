@@ -5,7 +5,9 @@ import (
 
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
+	"oneTrick/core/domain"
 	"oneTrick/core/stats"
+	"oneTrick/validator"
 
 	clog "github.com/Shannor/canonical-logger"
 )
@@ -14,6 +16,29 @@ const (
 	DefaultMinimumGames = 5
 	DefaultLoadoutCount = 10
 )
+
+func (s Server) GetLoadoutComparison(ctx context.Context, request api.GetLoadoutComparisonRequestObject) (api.GetLoadoutComparisonResponseObject, error) {
+	params := httpadapter.ToLoadoutComparisonParams(request)
+	clog.WithGroupFields(ctx, "request", clog.Fields{
+		"userId": params.UserID, "characterId": params.CharacterID,
+		"snapshotCount": len(params.SnapshotIDs), "gameMode": params.GameMode,
+	})
+	access, ok := validator.FromContext(ctx)
+	if !ok {
+		return httpadapter.ToAPILoadoutComparisonError(ctx, domain.ErrInvalidCredentials), nil
+	}
+	owner, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
+	if err != nil {
+		return httpadapter.ToAPILoadoutComparisonError(ctx, err), nil
+	}
+	clog.WithGroupField(ctx, "actor", "userId", owner.ID)
+
+	comparison, err := s.StatsService.GetLoadoutComparison(ctx, owner, params)
+	if err != nil {
+		return httpadapter.ToAPILoadoutComparisonError(ctx, err), nil
+	}
+	return httpadapter.ToAPILoadoutComparisonResponse(comparison), nil
+}
 
 func (s Server) GetBestPerformingLoadouts(ctx context.Context, request api.GetBestPerformingLoadoutsRequestObject) (api.GetBestPerformingLoadoutsResponseObject, error) {
 	characterID := request.Params.CharacterID

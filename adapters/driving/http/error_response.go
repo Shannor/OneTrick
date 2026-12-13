@@ -24,7 +24,9 @@ func GinValidationErrorHandler(c *gin.Context, message string, status int) {
 
 func usesOwnerRouteUnauthorized(c *gin.Context) bool {
 	switch c.FullPath() {
-	case "/users/:userId/characters/:characterId/baseline", "/users/:userId/characters/:characterId/equipped-build":
+	case "/users/:userId/characters/:characterId/baseline",
+		"/users/:userId/characters/:characterId/equipped-build",
+		"/users/:userId/characters/:characterId/loadout-comparison":
 		return c.Request.Method == http.MethodGet
 	case "/users/:userId/characters/:characterId/goals":
 		return c.Request.Method == http.MethodGet || c.Request.Method == http.MethodPost

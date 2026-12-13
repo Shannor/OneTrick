@@ -36,6 +36,7 @@ type Queries interface {
 	GetFeaturedLoadouts(ctx context.Context, count int, gameMode string) ([]FeaturedLoadout, error)
 	GetSnapshotsWithMetrics(ctx context.Context, userID, characterID, gameMode string, minimumGames int, sortBy string, includeStats bool, count, offset int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error)
 	GetSimilarSnapshots(ctx context.Context, params SimilarSnapshotsParams) (domain.CharacterSnapshot, []SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error)
+	GetLoadoutComparison(ctx context.Context, owner domain.User, params LoadoutComparisonParams) (LoadoutComparison, error)
 }
 
 type ItemManifestReader interface {
