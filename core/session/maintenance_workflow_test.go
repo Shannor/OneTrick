@@ -203,14 +203,11 @@ func TestMaintenanceWorkflow_BackfillSessionSummaries(t *testing.T) {
 				staleSession := solo
 				want := expected
 				if field == "missingZero" {
-					for _, weapon := range owner.Weapons {
-						delete(weapon.Stats, "uniqueWeaponKills")
-						delete(weapon.Stats, "uniqueWeaponPrecisionKills")
-					}
+					owner.Weapons = nil
+					owner.HasWeaponStats = true
+					agg.Performance["char-S"] = owner
 					zero := *expected
-					zero.TopWeapons = slices.Clone(expected.TopWeapons)
-					zero.TopWeapons[0].Kills = 0
-					zero.TopWeapons[0].PrecisionKills = 0
+					zero.TopWeapons = nil
 					zero.WeaponKills = 0
 					want = &zero
 				}

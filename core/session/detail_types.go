@@ -90,25 +90,26 @@ type SessionWeaponMetadata struct {
 }
 
 type SessionMatch struct {
-	ID                string
-	ActivityID        string
-	Period            time.Time
-	Location          string
-	Activity          string
-	Mode              string
-	EstimatedGameMode string
-	ImageURL          string
-	ActivityIcon      string
-	IsPrivate         bool
-	HasPerformance    bool
-	Kills             int
-	WeaponKills       map[int64]domain.WeaponKillTally
-	Deaths            int
-	Assists           int
-	Won               bool
-	SnapshotID        string
-	ConfidenceLevel   domain.ConfidenceLevel
-	Companions        []SessionMatchCompanion
+	ID                      string
+	ActivityID              string
+	Period                  time.Time
+	Location                string
+	Activity                string
+	Mode                    string
+	EstimatedGameMode       string
+	ImageURL                string
+	ActivityIcon            string
+	IsPrivate               bool
+	HasPerformance          bool
+	Kills                   int
+	WeaponKills             map[int64]domain.WeaponKillTally
+	UnattributedWeaponKills int
+	Deaths                  int
+	Assists                 int
+	Won                     bool
+	SnapshotID              string
+	ConfidenceLevel         domain.ConfidenceLevel
+	Companions              []SessionMatchCompanion
 }
 
 type SessionDetailResult struct {

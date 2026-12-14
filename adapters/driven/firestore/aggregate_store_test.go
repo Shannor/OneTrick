@@ -149,6 +149,16 @@ func sampleDomainAggregate(id, activityID string, createdAt time.Time) domain.Ag
 	}
 }
 
+func TestInstancePerformanceWeaponStatsPresence(t *testing.T) {
+	for _, hasStats := range []bool{false, true} {
+		performance := domain.Performance{HasWeaponStats: hasStats}
+		roundTrip := fromInstancePerformanceDoc(toInstancePerformanceDoc(performance))
+		if roundTrip.HasWeaponStats != hasStats || len(roundTrip.Weapons) != 0 {
+			t.Fatalf("could not distinguish missing and confirmed empty weapon stats: %+v", roundTrip)
+		}
+	}
+}
+
 func TestAggregateDocRoundTrip(t *testing.T) {
 	now := time.Date(2026, 3, 15, 14, 30, 0, 0, time.UTC)
 	orig := sampleDomainAggregate("agg-1", "act-1", now)

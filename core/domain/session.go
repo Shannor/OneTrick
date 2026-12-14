@@ -67,7 +67,7 @@ type SessionSummary struct {
 	Losses       int
 	Kills        int
 	WeaponKills  int
-	// HasWeaponKills distinguishes legacy summaries from computed zero totals.
+	// HasWeaponKills indicates that all matches have weapon tallies.
 	HasWeaponKills bool
 	Deaths         int
 	Assists        int

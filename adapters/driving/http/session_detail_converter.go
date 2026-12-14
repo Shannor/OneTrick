@@ -58,16 +58,6 @@ func toAPISessionMatch(m coresession.SessionMatch) api.SessionMatch {
 		})
 	}
 
-	weaponKills := make(map[string]int, len(m.WeaponKills))
-	precisionKills := make(map[string]int, len(m.WeaponKills))
-	for hash, tally := range m.WeaponKills {
-		key := strconv.FormatInt(hash, 10)
-		weaponKills[key] = tally.Kills
-		if tally.PrecisionKills != 0 {
-			precisionKills[key] = tally.PrecisionKills
-		}
-	}
-
 	out := api.SessionMatch{
 		ID:             m.ID,
 		ActivityID:     m.ActivityID,
@@ -80,13 +70,27 @@ func toAPISessionMatch(m coresession.SessionMatch) api.SessionMatch {
 		IsPrivate:      m.IsPrivate,
 		HasPerformance: m.HasPerformance,
 		Kills:          m.Kills,
-		WeaponKills:    weaponKills,
-		PrecisionKills: precisionKills,
 		Deaths:         m.Deaths,
 		Assists:        m.Assists,
 		Won:            m.Won,
 		SnapshotID:     ptr.NonEmpty(m.SnapshotID),
 		Companions:     companions,
+	}
+	if m.WeaponKills != nil {
+		weaponKills := make(map[string]int, len(m.WeaponKills))
+		precisionKills := make(map[string]int, len(m.WeaponKills))
+		for hash, tally := range m.WeaponKills {
+			key := strconv.FormatInt(hash, 10)
+			weaponKills[key] = tally.Kills
+			if tally.PrecisionKills != 0 {
+				precisionKills[key] = tally.PrecisionKills
+			}
+		}
+		out.WeaponKills = &weaponKills
+		out.PrecisionKills = &precisionKills
+		if m.UnattributedWeaponKills != 0 {
+			out.UnattributedWeaponKills = new(m.UnattributedWeaponKills)
+		}
 	}
 	if m.EstimatedGameMode != "" {
 		out.EstimatedGameMode = new(api.GameMode(m.EstimatedGameMode))

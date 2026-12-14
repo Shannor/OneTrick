@@ -11,7 +11,7 @@ func TestSessionSummaryWeaponKills(t *testing.T) {
 	ses := Session{CharacterID: owner}
 	report := func(kills float64, weapons map[string]WeaponMetrics) Aggregate {
 		return Aggregate{Performance: map[string]Performance{
-			owner: {PlayerStats: PlayerStats{Kills: StatValuePair{Value: kills, Present: true}}, Weapons: weapons},
+			owner: {PlayerStats: PlayerStats{Kills: StatValuePair{Value: kills, Present: true}}, Weapons: weapons, HasWeaponStats: weapons != nil},
 		}}
 	}
 
@@ -42,10 +42,16 @@ func TestSessionSummaryWeaponKills(t *testing.T) {
 			summary.TopWeapons[0].PrecisionKills != 3 || summary.TopWeapons[sessionTopWeaponsLimit-1].Kills != 2 {
 			t.Fatalf("unexpected top weapons: %+v", summary.TopWeapons)
 		}
+
+		incomplete := PrepareSessionSummary(ses, []Aggregate{report(30, weapons), report(5, nil)}).
+			Build(SessionSummaryLookups{})
+		if incomplete.HasWeaponKills || incomplete.WeaponKills != 0 || incomplete.Kills != 35 || len(incomplete.TopWeapons) != 5 {
+			t.Fatalf("partial report should suppress the exact weapon total while retaining basic kills: %+v", incomplete)
+		}
 	})
 
 	t.Run("counts zero weapon kills in an abilities-only match", func(t *testing.T) {
-		summary := PrepareSessionSummary(ses, []Aggregate{report(10, nil)}).Build(SessionSummaryLookups{})
+		summary := PrepareSessionSummary(ses, []Aggregate{report(10, map[string]WeaponMetrics{})}).Build(SessionSummaryLookups{})
 		if !summary.HasWeaponKills || summary.WeaponKills != 0 || summary.Kills != 10 || len(summary.TopWeapons) != 0 {
 			t.Fatalf("unexpected abilities-only summary: %+v", summary)
 		}
@@ -218,6 +224,7 @@ func TestPrepareAndBuildSessionSummary(t *testing.T) {
 			},
 			Performance: map[string]Performance{
 				"char-a": {
+					HasWeaponStats: true,
 					PlayerStats: PlayerStats{
 						Kills:    StatValuePair{Value: 10, Present: true},
 						Deaths:   StatValuePair{Value: 10, Present: true},

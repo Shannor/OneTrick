@@ -24,17 +24,19 @@ func (w WeaponMetrics) ItemHash(mapKey string) int64 {
 	return hash
 }
 
-func (w WeaponMetrics) KillTally() WeaponKillTally {
+func (w WeaponMetrics) KillTally() (WeaponKillTally, bool) {
 	var tally WeaponKillTally
+	hasKills := false
 	for key, stat := range w.Stats {
 		switch {
 		case key == uniqueWeaponKillsKey || stat.Name == uniqueWeaponKillsKey:
 			tally.Kills += stat.Basic.IntValue()
+			hasKills = hasKills || stat.Basic.Present
 		case key == uniqueWeaponPrecisionKillsKey || stat.Name == uniqueWeaponPrecisionKillsKey:
 			tally.PrecisionKills += stat.Basic.IntValue()
 		}
 	}
-	return tally
+	return tally, hasKills
 }
 
 func (w WeaponDisplay) IconURL() string {

@@ -254,13 +254,11 @@ func carnageEntryToPerformance(
 			result.Extra = toDomainUniqueStats(*entry.Extended.Values)
 		}
 		if entry.Extended.Weapons != nil {
+			result.HasWeaponStats = true
 			rawWeapons := *entry.Extended.Weapons
 			weapons := make(map[string]domain.WeaponMetrics, len(rawWeapons))
-			for _, w := range rawWeapons {
-				if w.ReferenceId == nil || *w.ReferenceId == 0 {
-					continue
-				}
-				ref := int64(*w.ReferenceId)
+			for i, w := range rawWeapons {
+				ref := int64(ptr.Deref(w.ReferenceId))
 				wm := domain.WeaponMetrics{
 					ReferenceID: ref,
 				}
@@ -274,7 +272,11 @@ func carnageEntryToPerformance(
 					wm.BucketHash = def.BucketHash
 					wm.ItemTypeDisplayName = def.ItemTypeDisplayName
 				}
-				weapons[strconv.FormatInt(ref, 10)] = wm
+				key := strconv.FormatInt(ref, 10)
+				if ref == 0 {
+					key = "unattributed-" + strconv.Itoa(i)
+				}
+				weapons[key] = wm
 			}
 			result.Weapons = weapons
 		}

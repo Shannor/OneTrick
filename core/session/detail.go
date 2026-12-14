@@ -60,26 +60,28 @@ func projectSessionMatch(agg domain.Aggregate, ownerID string, links []domain.Ve
 	ownerLink := agg.SnapshotLinks[ownerID]
 	performance, hasPerformance := agg.Performance[ownerID]
 	stats := performance.PlayerStats
+	weaponKills, unattributedWeaponKills := projectMatchWeaponKills(performance)
 	match := SessionMatch{
-		ID:                agg.ID,
-		ActivityID:        cmp.Or(agg.ActivityID, details.InstanceID),
-		Period:            details.Period,
-		Location:          details.Location,
-		Activity:          details.Activity,
-		Mode:              details.Mode,
-		EstimatedGameMode: details.EstimatedGameMode,
-		ImageURL:          details.ImageURL,
-		ActivityIcon:      details.ActivityIcon,
-		IsPrivate:         details.IsPrivate,
-		HasPerformance:    hasPerformance,
-		Kills:             stats.Kills.IntValue(),
-		WeaponKills:       projectMatchWeaponKills(performance.Weapons),
-		Deaths:            stats.Deaths.IntValue(),
-		Assists:           stats.Assists.IntValue(),
-		Won:               stats.IsWin(),
-		SnapshotID:        ownerLink.SnapshotID,
-		ConfidenceLevel:   ownerLink.ConfidenceLevel,
-		Companions:        make([]SessionMatchCompanion, 0, len(links)),
+		ID:                      agg.ID,
+		ActivityID:              cmp.Or(agg.ActivityID, details.InstanceID),
+		Period:                  details.Period,
+		Location:                details.Location,
+		Activity:                details.Activity,
+		Mode:                    details.Mode,
+		EstimatedGameMode:       details.EstimatedGameMode,
+		ImageURL:                details.ImageURL,
+		ActivityIcon:            details.ActivityIcon,
+		IsPrivate:               details.IsPrivate,
+		HasPerformance:          hasPerformance,
+		Kills:                   stats.Kills.IntValue(),
+		WeaponKills:             weaponKills,
+		UnattributedWeaponKills: unattributedWeaponKills,
+		Deaths:                  stats.Deaths.IntValue(),
+		Assists:                 stats.Assists.IntValue(),
+		Won:                     stats.IsWin(),
+		SnapshotID:              ownerLink.SnapshotID,
+		ConfidenceLevel:         ownerLink.ConfidenceLevel,
+		Companions:              make([]SessionMatchCompanion, 0, len(links)),
 	}
 	for _, link := range links {
 		if _, ok := participants[link.CharacterID]; !ok {

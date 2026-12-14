@@ -9,20 +9,28 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
-func projectMatchWeaponKills(weapons map[string]domain.WeaponMetrics) map[int64]domain.WeaponKillTally {
-	out := make(map[int64]domain.WeaponKillTally, len(weapons))
-	for key, weapon := range weapons {
+func projectMatchWeaponKills(perf domain.Performance) (map[int64]domain.WeaponKillTally, int) {
+	if len(perf.Weapons) == 0 && !perf.HasWeaponStats {
+		return nil, 0
+	}
+	out := make(map[int64]domain.WeaponKillTally, len(perf.Weapons))
+	unattributed := 0
+	for key, weapon := range perf.Weapons {
+		counts, hasKills := weapon.KillTally()
+		if !hasKills {
+			return nil, 0
+		}
 		hash := weapon.ItemHash(key)
 		if hash == 0 {
+			unattributed += counts.Kills
 			continue
 		}
 		tally := out[hash]
-		counts := weapon.KillTally()
 		tally.Kills += counts.Kills
 		tally.PrecisionKills += counts.PrecisionKills
 		out[hash] = tally
 	}
-	return out
+	return out, unattributed
 }
 
 func (s *service) resolveSessionWeaponMetadata(ctx context.Context, aggregates []domain.Aggregate, ownerID, logGroup string) map[int64]SessionWeaponMetadata {

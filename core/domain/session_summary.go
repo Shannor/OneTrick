@@ -142,17 +142,18 @@ type weaponTally struct {
 }
 
 type SessionSummaryDraft struct {
-	session           Session
-	totalMatches      int
-	wins              int
-	kills             int
-	weaponKills       int
-	deaths            int
-	assists           int
-	modes             []string
-	missingModeHashes []int64
-	weapons           map[int64]weaponTally
-	companionObs      []companionObservation
+	session               Session
+	totalMatches          int
+	wins                  int
+	kills                 int
+	weaponKills           int
+	weaponKillsIncomplete bool
+	deaths                int
+	assists               int
+	modes                 []string
+	missingModeHashes     []int64
+	weapons               map[int64]weaponTally
+	companionObs          []companionObservation
 }
 
 type SessionSummaryLookups struct {
@@ -198,10 +199,11 @@ func (d SessionSummaryDraft) recordMatch(matchIndex int, agg Aggregate) (Session
 
 	perf, ok := agg.Performance[d.session.CharacterID]
 	if !ok {
+		d.weaponKillsIncomplete = true
 		return d, mode
 	}
 	d = d.recordCombatStats(perf.PlayerStats)
-	d = d.recordWeapons(perf.Weapons)
+	d = d.recordWeapons(perf)
 	d = d.recordCompanions(matchIndex, agg, perf.PlayerStats)
 	return d, mode
 }
@@ -228,9 +230,13 @@ func (d SessionSummaryDraft) recordCombatStats(stats PlayerStats) SessionSummary
 	return d
 }
 
-func (d SessionSummaryDraft) recordWeapons(weapons map[string]WeaponMetrics) SessionSummaryDraft {
-	for mapKey, metrics := range weapons {
-		counts := metrics.KillTally()
+func (d SessionSummaryDraft) recordWeapons(perf Performance) SessionSummaryDraft {
+	if len(perf.Weapons) == 0 && !perf.HasWeaponStats {
+		d.weaponKillsIncomplete = true
+	}
+	for mapKey, metrics := range perf.Weapons {
+		counts, hasKills := metrics.KillTally()
+		d.weaponKillsIncomplete = d.weaponKillsIncomplete || !hasKills
 		d.weaponKills += counts.Kills
 		refID := metrics.ItemHash(mapKey)
 		if refID == 0 {
@@ -356,6 +362,12 @@ func (d SessionSummaryDraft) Build(lookups SessionSummaryLookups) SessionSummary
 	}
 
 	topWeapons := buildTopWeapons(d.weapons, lookups.ItemDefs)
+	if d.weaponKillsIncomplete {
+		d.weaponKills = 0
+		for i := range topWeapons {
+			topWeapons[i].PrecisionKills = 0
+		}
+	}
 	companions := buildCompanions(d.session, d.companionObs, d.StampedParticipantMeta(), lookups.ParticipantMeta)
 
 	losses := d.totalMatches - d.wins
@@ -368,7 +380,7 @@ func (d SessionSummaryDraft) Build(lookups SessionSummaryLookups) SessionSummary
 		WinRate:        roundToTwoDecimals(float64(d.wins) / float64(d.totalMatches)),
 		Kills:          d.kills,
 		WeaponKills:    d.weaponKills,
-		HasWeaponKills: true,
+		HasWeaponKills: !d.weaponKillsIncomplete,
 		Deaths:         d.deaths,
 		Assists:        d.assists,
 		KDRatio:        KillDeathRatio(d.kills, d.deaths),

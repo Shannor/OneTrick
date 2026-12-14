@@ -15,7 +15,7 @@ properties:
     type: integer
     description: >
       Owner weapon final blows across all weapons, including those outside topWeapons.
-      Older summaries may omit this field until backfilled. Calculate non-weapon kills
+      Omitted when weapon tallies are unavailable or the summary needs backfill. Calculate non-weapon kills
       as max(0, kills - weaponKills).
   deaths:
     type: integer
