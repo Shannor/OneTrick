@@ -483,3 +483,137 @@ func TestExtractPerformancesClassifiesTheFullRoster(t *testing.T) {
 		t.Fatalf("fireteam context should use the full roster while returning only the tracked player: %+v", perfs)
 	}
 }
+
+func TestExtractPerformancesDistinguishesMissingFireteamIDFromExplicitZero(t *testing.T) {
+	team := bungie.HistoricalStatsValue{Basic: &bungie.HistoricalStatsValuePair{
+		Value: new(16.0),
+	}}
+	for _, tc := range []struct {
+		name    string
+		entries []bungie.PostGameCarnageReportEntry
+		want    domain.FireteamContext
+	}{
+		{
+			name: "empty fireteamId basic object stays unknown",
+			entries: []bungie.PostGameCarnageReportEntry{
+				{
+					CharacterId: new("owner"),
+					Values: &map[string]bungie.HistoricalStatsValue{
+						"team":       team,
+						"fireteamId": {Basic: &bungie.HistoricalStatsValuePair{}},
+					},
+				},
+				{
+					CharacterId: new("other"),
+					Values: &map[string]bungie.HistoricalStatsValue{
+						"team":       team,
+						"fireteamId": {Basic: &bungie.HistoricalStatsValuePair{Value: new(123.0), DisplayValue: new("123")}},
+					},
+				},
+			},
+			want: "",
+		},
+		{
+			name: "unusable fireteamId displayValue without numeric value stays unknown",
+			entries: []bungie.PostGameCarnageReportEntry{
+				{
+					CharacterId: new("owner"),
+					Values: &map[string]bungie.HistoricalStatsValue{
+						"team":       team,
+						"fireteamId": {Basic: &bungie.HistoricalStatsValuePair{DisplayValue: new("N/A")}},
+					},
+				},
+				{
+					CharacterId: new("other"),
+					Values: &map[string]bungie.HistoricalStatsValue{
+						"team":       team,
+						"fireteamId": {Basic: &bungie.HistoricalStatsValuePair{Value: new(123.0), DisplayValue: new("123")}},
+					},
+				},
+			},
+			want: "",
+		},
+		{
+			name: "teammate with empty fireteamId basic keeps unique owner unknown",
+			entries: []bungie.PostGameCarnageReportEntry{
+				{
+					CharacterId: new("owner"),
+					Values: &map[string]bungie.HistoricalStatsValue{
+						"team":       team,
+						"fireteamId": {Basic: &bungie.HistoricalStatsValuePair{Value: new(123.0), DisplayValue: new("123")}},
+					},
+				},
+				{
+					CharacterId: new("teammate"),
+					Values: &map[string]bungie.HistoricalStatsValue{
+						"team":       team,
+						"fireteamId": {Basic: &bungie.HistoricalStatsValuePair{}},
+					},
+				},
+			},
+			want: "",
+		},
+		{
+			name: "explicit numeric zero classifies as solo",
+			entries: []bungie.PostGameCarnageReportEntry{
+				{
+					CharacterId: new("owner"),
+					Values: &map[string]bungie.HistoricalStatsValue{
+						"team":       team,
+						"fireteamId": {Basic: &bungie.HistoricalStatsValuePair{Value: new(0.0)}},
+					},
+				},
+				{
+					CharacterId: new("other"),
+					Values: &map[string]bungie.HistoricalStatsValue{
+						"team":       team,
+						"fireteamId": {Basic: &bungie.HistoricalStatsValuePair{}},
+					},
+				},
+			},
+			want: domain.FireteamSolo,
+		},
+		{
+			name: "explicit zero displayValue without numeric value classifies as solo",
+			entries: []bungie.PostGameCarnageReportEntry{
+				{
+					CharacterId: new("owner"),
+					Values: &map[string]bungie.HistoricalStatsValue{
+						"team":       team,
+						"fireteamId": {Basic: &bungie.HistoricalStatsValuePair{DisplayValue: new("0")}},
+					},
+				},
+			},
+			want: domain.FireteamSolo,
+		},
+		{
+			name: "displayValue-only 64-bit fireteamId groups matching teammates",
+			entries: []bungie.PostGameCarnageReportEntry{
+				{
+					CharacterId: new("owner"),
+					Values: &map[string]bungie.HistoricalStatsValue{
+						"team":       team,
+						"fireteamId": {Basic: &bungie.HistoricalStatsValuePair{DisplayValue: new("1152921504606846980")}},
+					},
+				},
+				{
+					CharacterId: new("teammate"),
+					Values: &map[string]bungie.HistoricalStatsValue{
+						"team":       team,
+						"fireteamId": {Basic: &bungie.HistoricalStatsValuePair{DisplayValue: new("1152921504606846980")}},
+					},
+				},
+			},
+			want: domain.FireteamGrouped,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := NewCarnageGateway(&fakeCarnageBungieClient{}, nil)
+			entries := tc.entries
+			perfs := gateway.extractPerformances(t.Context(), &bungie.PostGameCarnageReportData{Entries: &entries}, []string{"owner"})
+			if got := perfs["owner"].FireteamContext; got != tc.want {
+				t.Fatalf("FireteamContext = %q, want %q (perf=%+v)", got, tc.want, perfs["owner"])
+			}
+		})
+	}
+}

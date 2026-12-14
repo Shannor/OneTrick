@@ -519,6 +519,28 @@ func toDomainStatPair(pair *bungie.HistoricalStatsValuePair) domain.StatValuePai
 	}
 }
 
+func toDomainFireteamStatPair(pair *bungie.HistoricalStatsValuePair) domain.StatValuePair {
+	if pair == nil {
+		return domain.StatValuePair{}
+	}
+	if pair.Value != nil {
+		return toDomainStatPair(pair)
+	}
+	if pair.DisplayValue == nil {
+		return domain.StatValuePair{}
+	}
+	disp := strings.TrimSpace(*pair.DisplayValue)
+	parsed, err := strconv.ParseUint(disp, 10, 64)
+	if err != nil {
+		return domain.StatValuePair{}
+	}
+	return domain.StatValuePair{
+		Value:        float64(parsed),
+		DisplayValue: disp,
+		Present:      true,
+	}
+}
+
 func toDomainPlayerStats(vals map[string]bungie.HistoricalStatsValue) domain.PlayerStats {
 	var ps domain.PlayerStats
 	for key, val := range vals {
@@ -538,11 +560,15 @@ func toDomainPlayerStats(vals map[string]bungie.HistoricalStatsValue) domain.Pla
 		case "killsDeathsAssists":
 			ps.KDA = pair
 		case "standing":
-			ps.Standing = pair
+			if val.Basic.Value != nil {
+				ps.Standing = pair
+			}
 		case "team":
-			ps.Team = pair
+			if val.Basic.Value != nil {
+				ps.Team = pair
+			}
 		case "fireteamId":
-			ps.FireteamID = pair
+			ps.FireteamID = toDomainFireteamStatPair(val.Basic)
 		case "timePlayedSeconds":
 			ps.TimePlayed = pair
 		}

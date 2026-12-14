@@ -592,7 +592,7 @@ func (f *fakeStatsStore) ListCharacterMatchStats(ctx context.Context, characterI
 	return f.matches, nil
 }
 
-func (f *fakeStatsStore) StreamComparisonMatches(_ context.Context, _ string, _ []string, visit func(ComparisonMatch)) error {
+func (f *fakeStatsStore) StreamComparisonMatches(_ context.Context, _, _ string, _ []string, visit func(ComparisonMatch)) error {
 	for _, match := range f.comparisonMatches {
 		visit(match)
 	}

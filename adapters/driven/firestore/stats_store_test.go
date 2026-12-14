@@ -387,4 +387,50 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	if perfStats[snapGood].Standing.Value != 1.0 {
 		t.Fatalf("expected 1.0 win rate for snapGood, got %v", perfStats[snapGood].Standing.Value)
 	}
+
+	// 7. Legacy aggregate with stale/missing snapshotIds must still be returned by StreamComparisonMatches.
+	legacyDocID := runID + "-agg-legacy-stale-snapshot-ids"
+	if _, err := db.Collection("aggregates").Doc(legacyDocID).Set(ctx, map[string]any{
+		"id":           legacyDocID,
+		"activityId":   "act-legacy",
+		"characterIds": []string{charID},
+		"snapshotIds":  []string{"stale-snapshot-id"},
+		"createdAt":    now,
+		"activityHistory": map[string]any{
+			"instanceId":        "act-legacy",
+			"period":            now,
+			"location":          "Burnout",
+			"estimatedGameMode": string(api.GameModeTrials),
+		},
+		"snapshotLinks": map[string]any{
+			charID: map[string]any{
+				"characterId": charID,
+				"snapshotId":  snapGood,
+			},
+		},
+		"performance": map[string]any{
+			charID: map[string]any{
+				"fireteamContext": string(domain.FireteamSolo),
+				"playerStats": map[string]any{
+					"kills":    map[string]any{"value": 10.0},
+					"deaths":   map[string]any{"value": 2.0},
+					"assists":  map[string]any{"value": 1.0},
+					"standing": map[string]any{"value": 0.0},
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("failed seeding legacy stale-snapshotIds aggregate: %v", err)
+	}
+	aggIDs = append(aggIDs, legacyDocID)
+
+	var streamed []stats.ComparisonMatch
+	if err := store.StreamComparisonMatches(ctx, charID, string(api.GameModeTrials), []string{snapGood}, func(match stats.ComparisonMatch) {
+		streamed = append(streamed, match)
+	}); err != nil {
+		t.Fatalf("StreamComparisonMatches failed: %v", err)
+	}
+	if len(streamed) != 2 {
+		t.Fatalf("expected 2 Trials comparison matches including legacy stale snapshotIds doc, got %d: %+v", len(streamed), streamed)
+	}
 }

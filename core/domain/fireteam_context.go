@@ -67,8 +67,8 @@ func fireteamIdentifier(id StatValuePair) string {
 		return ""
 	}
 	display := strings.TrimSpace(id.DisplayValue)
-	if _, err := strconv.ParseUint(display, 10, 64); err == nil && display != "0" {
-		return display
+	if parsed, err := strconv.ParseUint(display, 10, 64); err == nil && parsed != 0 {
+		return strconv.FormatUint(parsed, 10)
 	}
 	const largestExactInteger = 1<<53 - 1
 	if id.Value > largestExactInteger || math.Trunc(id.Value) != id.Value {

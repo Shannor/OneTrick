@@ -44,3 +44,53 @@ func TestContextualComparisonReturnsOrderedIndividualMatches(t *testing.T) {
 		t.Fatalf("unexpected match sequence: %+v", result.TrendMatches)
 	}
 }
+
+func TestContextualComparisonUsesStoredGameModeOnly(t *testing.T) {
+	store := &fakeStatsStore{comparisonMatches: []ComparisonMatch{
+		{
+			CharacterMatchStat: CharacterMatchStat{SnapshotID: "rose", Kills: 12, Deaths: 6, Won: true},
+			ActivityID:         "act-trials",
+			Map:                "Eventide Labs",
+			GameMode:           gamemode.Trials,
+			FireteamContext:    domain.FireteamSolo,
+		},
+		{
+			CharacterMatchStat: CharacterMatchStat{SnapshotID: "heavy-swap", Kills: 10, Deaths: 5, Won: true},
+			ActivityID:         "act-unclassified",
+			Map:                "Eventide Labs",
+			GameMode:           "",
+		},
+		{
+			CharacterMatchStat: CharacterMatchStat{SnapshotID: "heavy-swap", Kills: 6, Deaths: 6, Won: false},
+			ActivityID:         "act-non-canonical",
+			Map:                "Eventide Labs",
+			GameMode:           "control",
+		},
+	}}
+	service := NewService(store, nil, nil, nil, nil)
+	input := LoadoutComparison{Items: []ComparedLoadout{
+		{Snapshot: domain.CharacterSnapshot{ID: "rose"}},
+		{Snapshot: domain.CharacterSnapshot{ID: "heavy-swap"}},
+	}}
+
+	quickplay, err := service.contextualComparison(t.Context(), input, "hunter", gamemode.QuickPlay, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quickplay.Items[0].MatchesPlayed != 0 || quickplay.Items[1].MatchesPlayed != 0 || len(quickplay.Splits) != 0 {
+		t.Fatalf("expected unclassified matches excluded from quickplay, got %+v", quickplay)
+	}
+
+	allModes, err := service.contextualComparison(t.Context(), input, "hunter", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allModes.Items[0].MatchesPlayed != 1 || allModes.Items[1].MatchesPlayed != 2 {
+		t.Fatalf("unexpected all-mode totals: %+v", allModes.Items)
+	}
+	if len(allModes.Splits) != 2 ||
+		allModes.Splits[0].SnapshotID != "heavy-swap" || allModes.Splits[0].GameMode != "" || allModes.Splits[0].Games != 2 ||
+		allModes.Splits[1].SnapshotID != "rose" || allModes.Splits[1].GameMode != gamemode.Trials || allModes.Splits[1].Games != 1 {
+		t.Fatalf("unexpected splits: %+v", allModes.Splits)
+	}
+}

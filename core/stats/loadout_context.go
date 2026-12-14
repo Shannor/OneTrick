@@ -18,8 +18,6 @@ type ComparisonMatch struct {
 	Period          time.Time
 	ActivityID      string
 	Map             string
-	ModeName        string
-	ActivityName    string
 	GameMode        string
 	FireteamContext domain.FireteamContext
 }
@@ -65,9 +63,9 @@ func (s *Service) contextualComparison(ctx context.Context, result LoadoutCompar
 	}
 
 	byContext := make(map[ComparisonContext]SnapshotMatchTotals)
-	err := s.store.StreamComparisonMatches(ctx, characterID, activeIDs, func(match ComparisonMatch) {
+	err := s.store.StreamComparisonMatches(ctx, characterID, gameMode, activeIDs, func(match ComparisonMatch) {
 		total, selected := totals[match.SnapshotID]
-		mode := gamemode.ResolveName(match.GameMode, match.ModeName, match.ActivityName)
+		mode := gamemode.Canonical(match.GameMode)
 		if !selected || gameMode != "" && mode != gameMode {
 			return
 		}
