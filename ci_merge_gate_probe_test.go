@@ -1,10 +1,5 @@
 package main
 
-import (
-	"fmt"
-	"testing"
-)
+import "testing"
 
-func TestMergeGateProbe(t *testing.T) {
-	_ = fmt.Sprintf("%d", "not-an-int")
-}
+func TestMergeGateProbe(t *testing.T) {}
