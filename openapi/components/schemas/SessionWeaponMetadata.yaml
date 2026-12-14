@@ -1,0 +1,15 @@
+type: object
+required:
+  - name
+  - tierType
+properties:
+  name:
+    type: string
+  icon:
+    type: string
+  itemTypeDisplayName:
+    type: string
+  tierType:
+    type: integer
+    format: int32
+    description: Item rarity tier. Zero indicates unknown rarity.

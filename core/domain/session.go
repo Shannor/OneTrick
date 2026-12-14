@@ -27,11 +27,12 @@ type CompTracking struct {
 }
 
 type SessionWeaponSummary struct {
-	Name         string
-	Icon         string
-	Kills        int
-	TierType     int32
-	TierTypeName string
+	Name           string
+	Icon           string
+	Kills          int
+	PrecisionKills int
+	TierType       int32
+	TierTypeName   string
 }
 
 type CompanionInstance struct {
@@ -65,14 +66,17 @@ type SessionSummary struct {
 	Wins         int
 	Losses       int
 	Kills        int
-	Deaths       int
-	Assists      int
-	WinRate      float64
-	KDRatio      float64
-	KDARatio     float64
-	ModesPlayed  []string
-	TopWeapons   []SessionWeaponSummary
-	Companions   []SessionCompanion
+	WeaponKills  int
+	// HasWeaponKills distinguishes legacy summaries from computed zero totals.
+	HasWeaponKills bool
+	Deaths         int
+	Assists        int
+	WinRate        float64
+	KDRatio        float64
+	KDARatio       float64
+	ModesPlayed    []string
+	TopWeapons     []SessionWeaponSummary
+	Companions     []SessionCompanion
 }
 
 func (s SessionSummary) statsEqual(other SessionSummary) bool {
@@ -81,6 +85,8 @@ func (s SessionSummary) statsEqual(other SessionSummary) bool {
 		s.Losses == other.Losses &&
 		s.WinRate == other.WinRate &&
 		s.Kills == other.Kills &&
+		s.WeaponKills == other.WeaponKills &&
+		s.HasWeaponKills == other.HasWeaponKills &&
 		s.Deaths == other.Deaths &&
 		s.Assists == other.Assists &&
 		s.KDRatio == other.KDRatio &&

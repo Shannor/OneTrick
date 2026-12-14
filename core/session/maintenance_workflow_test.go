@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"oneTrick/core/domain"
+	"slices"
 	"testing"
 	"time"
 
@@ -174,6 +175,71 @@ func TestMaintenanceWorkflow_BackfillSessionSummaries(t *testing.T) {
 		}
 		if store.writes.Load() != writesBefore || aggStore.writes.Load() != aggWritesBefore {
 			t.Fatal("expected 0 writes on idempotent run 2")
+		}
+	})
+
+	t.Run("backfills weapon-only summary differences", func(t *testing.T) {
+		store, aggStore, users := seedHistoricalFireteam()
+		agg := aggStore.byID["agg-solo-S"]
+		owner := agg.Performance["char-S"]
+		for _, weapon := range owner.Weapons {
+			weapon.Stats["uniqueWeaponPrecisionKills"] = domain.UniqueStatValue{Basic: statVal(4)}
+		}
+		agg.Performance["char-S"] = owner
+
+		ctx := clog.NewContext(t.Context())
+		wf := NewMaintenanceWorkflow(store, aggStore, users, nil)
+		if _, err := wf.BackfillSessionSummaries(ctx, false); err != nil {
+			t.Fatal(err)
+		}
+		solo := store.docs["ses-solo-only"]
+		expected := solo.Summary
+		if !expected.HasWeaponKills || expected.WeaponKills == 0 || expected.TopWeapons[0].PrecisionKills != 4 {
+			t.Fatalf("expected computed weapon totals: %+v", expected)
+		}
+
+		for _, field := range []string{"weaponKills", "precisionKills", "missingZero"} {
+			t.Run(field, func(t *testing.T) {
+				staleSession := solo
+				want := expected
+				if field == "missingZero" {
+					for _, weapon := range owner.Weapons {
+						delete(weapon.Stats, "uniqueWeaponKills")
+						delete(weapon.Stats, "uniqueWeaponPrecisionKills")
+					}
+					zero := *expected
+					zero.TopWeapons = slices.Clone(expected.TopWeapons)
+					zero.TopWeapons[0].Kills = 0
+					zero.TopWeapons[0].PrecisionKills = 0
+					zero.WeaponKills = 0
+					want = &zero
+				}
+				stale := *want
+				stale.TopWeapons = slices.Clone(want.TopWeapons)
+				switch field {
+				case "weaponKills":
+					stale.WeaponKills--
+				case "precisionKills":
+					stale.TopWeapons[0].PrecisionKills = 0
+				case "missingZero":
+					stale.HasWeaponKills = false
+				}
+				staleSession.Summary = &stale
+				store.docs[solo.ID] = staleSession
+
+				dryRun, err := wf.BackfillSessionSummaries(ctx, true)
+				if err != nil || dryRun.SessionsUpdated != 1 || !store.docs[solo.ID].Summary.Equal(&stale) {
+					t.Fatalf("expected a dry-run diff without writes, got %+v, err=%v", dryRun, err)
+				}
+				applied, err := wf.BackfillSessionSummaries(ctx, false)
+				if err != nil || applied.SessionsUpdated != 1 || !store.docs[solo.ID].Summary.Equal(want) {
+					t.Fatalf("expected one summary updated, got %+v, err=%v, summary=%+v", applied, err, store.docs[solo.ID].Summary)
+				}
+				rerun, err := wf.BackfillSessionSummaries(ctx, false)
+				if err != nil || rerun.SessionsUpdated != 0 {
+					t.Fatalf("expected an idempotent rerun, got %+v, err=%v", rerun, err)
+				}
+			})
 		}
 	})
 

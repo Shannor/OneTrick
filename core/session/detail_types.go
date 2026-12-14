@@ -82,6 +82,13 @@ type SessionMatchCompanion struct {
 	Assists        int
 }
 
+type SessionWeaponMetadata struct {
+	Name                string
+	Icon                string
+	ItemTypeDisplayName string
+	TierType            int32
+}
+
 type SessionMatch struct {
 	ID                string
 	ActivityID        string
@@ -95,6 +102,7 @@ type SessionMatch struct {
 	IsPrivate         bool
 	HasPerformance    bool
 	Kills             int
+	WeaponKills       map[int64]domain.WeaponKillTally
 	Deaths            int
 	Assists           int
 	Won               bool
@@ -109,4 +117,5 @@ type SessionDetailResult struct {
 	Loadouts          map[string]SessionLoadout
 	CompanionLoadouts map[string]SessionCompanionLoadout
 	Participants      map[string]SessionParticipant
+	WeaponMetadata    map[int64]SessionWeaponMetadata
 }

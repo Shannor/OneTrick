@@ -10,6 +10,8 @@ required:
   - isPrivate
   - hasPerformance
   - kills
+  - weaponKills
+  - precisionKills
   - deaths
   - assists
   - won
@@ -43,6 +45,16 @@ properties:
     type: boolean
   kills:
     type: integer
+  weaponKills:
+    type: object
+    description: Owner weapon final blows keyed by the decimal weapon item hash.
+    additionalProperties:
+      type: integer
+  precisionKills:
+    type: object
+    description: Owner weapon precision final blows keyed by the decimal weapon item hash. Missing keys have zero precision kills.
+    additionalProperties:
+      type: integer
   deaths:
     type: integer
   assists:

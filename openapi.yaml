@@ -2605,6 +2605,9 @@ components:
           type: string
         kills:
           type: integer
+        precisionKills:
+          type: integer
+          description: Weapon precision final blows. Older summaries may omit this field until backfilled.
         tierType:
           type: integer
           format: int32
@@ -2669,6 +2672,10 @@ components:
           format: double
         kills:
           type: integer
+        weaponKills:
+          type: integer
+          description: |
+            Owner weapon final blows across all weapons, including those outside topWeapons. Older summaries may omit this field until backfilled. Calculate non-weapon kills as max(0, kills - weaponKills).
         deaths:
           type: integer
         assists:
@@ -3940,6 +3947,8 @@ components:
         - isPrivate
         - hasPerformance
         - kills
+        - weaponKills
+        - precisionKills
         - deaths
         - assists
         - won
@@ -3973,6 +3982,16 @@ components:
           type: boolean
         kills:
           type: integer
+        weaponKills:
+          type: object
+          description: Owner weapon final blows keyed by the decimal weapon item hash.
+          additionalProperties:
+            type: integer
+        precisionKills:
+          type: object
+          description: Owner weapon precision final blows keyed by the decimal weapon item hash. Missing keys have zero precision kills.
+          additionalProperties:
+            type: integer
         deaths:
           type: integer
         assists:
@@ -4149,6 +4168,22 @@ components:
         emblemUrl:
           type: string
           x-go-name: EmblemURL
+    SessionWeaponMetadata:
+      type: object
+      required:
+        - name
+        - tierType
+      properties:
+        name:
+          type: string
+        icon:
+          type: string
+        itemTypeDisplayName:
+          type: string
+        tierType:
+          type: integer
+          format: int32
+          description: Item rarity tier. Zero indicates unknown rarity.
     SessionDetailResponse:
       type: object
       required:
@@ -4157,6 +4192,7 @@ components:
         - loadouts
         - companionLoadouts
         - participants
+        - weaponMetadata
       properties:
         session:
           $ref: '#/components/schemas/Session'
@@ -4176,6 +4212,11 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/SessionParticipant'
+        weaponMetadata:
+          type: object
+          description: Metadata for weapons in matches, keyed by the decimal weapon item hash.
+          additionalProperties:
+            $ref: '#/components/schemas/SessionWeaponMetadata'
     SessionTickResponse:
       type: object
       description: Summary counters and runtime metrics from a session tick execution

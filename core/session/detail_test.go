@@ -91,3 +91,52 @@ func TestGetSessionDetailEmptyAndInvalid(t *testing.T) {
 		t.Fatalf("expected initialized empty collections, got %+v", empty)
 	}
 }
+
+func TestGetSessionDetailWeaponMetadata(t *testing.T) {
+	store := newFakeSessionStore()
+	store.docs["session"] = domain.Session{CharacterID: "owner", AggregateIDs: []string{"one", "two"}}
+	aggregates := newFakeAggregateStore()
+	for _, id := range []string{"one", "two"} {
+		seen := weaponMetrics(0, 5, "Stored Rose", "/rose.png")
+		seen.Stats["uniqueWeaponPrecisionKills"] = domain.UniqueStatValue{Basic: statVal(3)}
+		aggregates.seed(domain.Aggregate{
+			ID: id,
+			Performance: map[string]domain.Performance{
+				"owner":     {Weapons: map[string]domain.WeaponMetrics{"101": seen, "102": weaponMetrics(102, 2, "", "")}},
+				"companion": {Weapons: map[string]domain.WeaponMetrics{"103": weaponMetrics(103, 7, "Companion weapon", "")}},
+			},
+		})
+	}
+
+	manifest := &fakeManifestReader{items: map[int64]domain.ItemManifest{
+		101: {Name: "Rose", IconURL: "/manifest-rose.png", ItemTypeDisplayName: "Hand Cannon", TierType: 5},
+	}}
+	service := NewService(store, aggregates, nil, nil, manifest)
+	detail, err := service.GetSessionDetail(t.Context(), "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.itemBatches) != 1 || !slices.Equal(manifest.itemBatches[0], []int64{101, 102}) {
+		t.Fatalf("expected one manifest batch for the owner weapon hashes, got %v", manifest.itemBatches)
+	}
+	if len(detail.Matches) != 2 || len(detail.WeaponMetadata) != 2 {
+		t.Fatalf("unexpected matches or metadata: %+v", detail)
+	}
+	for _, match := range detail.Matches {
+		if want := (domain.WeaponKillTally{Kills: 5, PrecisionKills: 3}); len(match.WeaponKills) != 2 ||
+			match.WeaponKills[101] != want || match.WeaponKills[102].Kills != 2 {
+			t.Fatalf("unexpected owner weapon tallies: %+v", match.WeaponKills)
+		}
+	}
+	want := SessionWeaponMetadata{Name: "Rose", Icon: "https://www.bungie.net/manifest-rose.png", ItemTypeDisplayName: "Hand Cannon", TierType: 5}
+	if detail.WeaponMetadata[101] != want || detail.WeaponMetadata[102].Name != "Unknown Weapon" {
+		t.Fatalf("unexpected weapon metadata: %+v", detail.WeaponMetadata)
+	}
+
+	manifest.getItemsErr = errors.New("manifest unavailable")
+	detail, err = service.GetSessionDetail(t.Context(), "session")
+	if err != nil || detail.WeaponMetadata[101].Name != "Stored Rose" ||
+		detail.WeaponMetadata[101].Icon != "https://www.bungie.net/rose.png" {
+		t.Fatalf("expected stored metadata fallback, got %+v, err=%v", detail.WeaponMetadata, err)
+	}
+}

@@ -47,18 +47,20 @@ func TestSessionStoreDocRoundTrip(t *testing.T) {
 			},
 		},
 		Summary: &domain.SessionSummary{
-			TotalMatches: 3,
-			Wins:         2,
-			Losses:       1,
-			Kills:        42,
-			Deaths:       21,
-			Assists:      10,
-			WinRate:      0.66,
-			KDRatio:      2.0,
-			KDARatio:     2.24,
-			ModesPlayed:  []string{"Competitive"},
+			TotalMatches:   3,
+			Wins:           2,
+			Losses:         1,
+			Kills:          42,
+			HasWeaponKills: true,
+			WeaponKills:    24,
+			Deaths:         21,
+			Assists:        10,
+			WinRate:        0.66,
+			KDRatio:        2.0,
+			KDARatio:       2.24,
+			ModesPlayed:    []string{"Competitive"},
 			TopWeapons: []domain.SessionWeaponSummary{
-				{Name: "Rose", Icon: "/img/rose.png", Kills: 18, TierType: 5, TierTypeName: "Legendary"},
+				{Name: "Rose", Icon: "/img/rose.png", Kills: 18, PrecisionKills: 12, TierType: 5, TierTypeName: "Legendary"},
 			},
 			Companions: []domain.SessionCompanion{
 				{
@@ -103,7 +105,7 @@ func TestSessionStoreDocRoundTrip(t *testing.T) {
 	if got.CompTracking == nil || !got.CompTracking.Enabled || got.CompTracking.Start == nil || got.CompTracking.Start.Points != 5800 || *got.CompTracking.Start.StepIndex != 4 {
 		t.Fatalf("compTracking mismatch: %+v", got.CompTracking)
 	}
-	if got.Summary == nil || got.Summary.TotalMatches != 3 || len(got.Summary.TopWeapons) != 1 || got.Summary.TopWeapons[0] != orig.Summary.TopWeapons[0] {
+	if !got.Summary.Equal(orig.Summary) {
 		t.Fatalf("summary mismatch: %+v", got.Summary)
 	}
 	if len(got.Summary.Companions) != 1 || got.Summary.Companions[0].UserID != "u-2" || len(got.Summary.Companions[0].Sessions) != 1 || got.Summary.Companions[0].Sessions[0].Class != "Titan" {
@@ -562,7 +564,7 @@ func TestFirestoreEmulatorSessionStore_ListAndCRUD(t *testing.T) {
 		if err := store.UpdateCompTrackingEnd(ctx, s5Pending, endSnap, &delta); err != nil {
 			t.Fatalf("UpdateCompTrackingEnd failed: %v", err)
 		}
-		sum := &domain.SessionSummary{TotalMatches: 1, Wins: 1, ModesPlayed: []string{"Competitive"}}
+		sum := &domain.SessionSummary{TotalMatches: 1, Wins: 1, HasWeaponKills: true, ModesPlayed: []string{"Competitive"}}
 		if err := store.UpdateSummary(ctx, s5Pending, sum, snapAt); err != nil {
 			t.Fatalf("UpdateSummary failed: %v", err)
 		}
@@ -583,7 +585,7 @@ func TestFirestoreEmulatorSessionStore_ListAndCRUD(t *testing.T) {
 		if withMeta.Session.CompTracking == nil || withMeta.Session.CompTracking.End == nil || withMeta.Session.CompTracking.End.Points != 6100 {
 			t.Fatalf("compTracking end mismatch: %+v", withMeta.Session.CompTracking)
 		}
-		if withMeta.Session.Summary == nil || withMeta.Session.Summary.TotalMatches != 1 {
+		if !withMeta.Session.Summary.Equal(sum) {
 			t.Fatalf("summary mismatch: %+v", withMeta.Session.Summary)
 		}
 

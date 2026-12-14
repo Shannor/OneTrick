@@ -108,12 +108,17 @@ func toAPISessionSummary(sum *domain.SessionSummary) *api.SessionSummary {
 		if w.TierType != 0 {
 			tierType = new(w.TierType)
 		}
+		var precisionKills *int
+		if sum.HasWeaponKills {
+			precisionKills = new(w.PrecisionKills)
+		}
 		weapons = append(weapons, api.SessionWeaponSummary{
-			Name:         ptr.NonEmpty(w.Name),
-			Icon:         ptr.NonEmpty(w.Icon),
-			Kills:        new(w.Kills),
-			TierType:     tierType,
-			TierTypeName: ptr.NonEmpty(w.TierTypeName),
+			Name:           ptr.NonEmpty(w.Name),
+			Icon:           ptr.NonEmpty(w.Icon),
+			Kills:          new(w.Kills),
+			PrecisionKills: precisionKills,
+			TierType:       tierType,
+			TierTypeName:   ptr.NonEmpty(w.TierTypeName),
 		})
 	}
 	companions := make([]api.SessionCompanion, 0, len(sum.Companions))
@@ -137,7 +142,7 @@ func toAPISessionSummary(sum *domain.SessionSummary) *api.SessionSummary {
 			Sessions:      sessions,
 		})
 	}
-	return &api.SessionSummary{
+	out := &api.SessionSummary{
 		TotalMatches: new(sum.TotalMatches),
 		Wins:         new(sum.Wins),
 		Losses:       new(sum.Losses),
@@ -151,6 +156,10 @@ func toAPISessionSummary(sum *domain.SessionSummary) *api.SessionSummary {
 		TopWeapons:   &weapons,
 		Companions:   &companions,
 	}
+	if sum.HasWeaponKills {
+		out.WeaponKills = new(sum.WeaponKills)
+	}
+	return out
 }
 
 func ToAPIGetSessionError(err error) api.GetSessionResponseObject {

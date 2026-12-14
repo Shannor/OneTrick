@@ -80,6 +80,14 @@ func TestSessionDetailHTTP(t *testing.T) {
 		latest.Kills != 12 || latest.Deaths != 5 || latest.Assists != 2 || len(latest.Companions) != 2 {
 		t.Fatalf("unexpected latest match: %+v", latest)
 	}
+	if len(latest.WeaponKills) != 8 || len(latest.PrecisionKills) != 5 ||
+		latest.WeaponKills["1001"] != 1 || latest.PrecisionKills["1001"] != 1 {
+		t.Fatalf("unexpected latest owner weapon tallies: %+v / %+v", latest.WeaponKills, latest.PrecisionKills)
+	}
+	if m := result.WeaponMetadata["1001"]; len(result.WeaponMetadata) != 8 ||
+		m.Name != "Exotic Pulse Rifle" || ptr.Deref(m.ItemTypeDisplayName) != "Pulse Rifle" || m.TierType != 6 {
+		t.Fatalf("unexpected weapon metadata: %+v", result.WeaponMetadata)
+	}
 	companion := latest.Companions[0]
 	if companion.CharacterID != "companion-a" || !companion.HasPerformance || companion.Kills != 12 ||
 		ptr.Deref(companion.SessionID) != "session-companion-a" || ptr.Deref(companion.SnapshotID) != "snapshot-companion-a" {
@@ -138,7 +146,7 @@ func TestSessionDetailHTTPErrorsAndEmptySession(t *testing.T) {
 				t.Fatal(err)
 			}
 			if result.Session.ID != "empty" || result.Session.AggregateIDs == nil || result.Matches == nil ||
-				result.Loadouts == nil || result.CompanionLoadouts == nil || result.Participants == nil {
+				result.Loadouts == nil || result.CompanionLoadouts == nil || result.Participants == nil || result.WeaponMetadata == nil {
 				t.Fatalf("expected empty arrays and maps: %s", response.Body)
 			}
 		})

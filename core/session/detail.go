@@ -29,6 +29,7 @@ func (s *service) GetSessionDetail(ctx context.Context, sessionID string) (Sessi
 		Loadouts:          make(map[string]SessionLoadout),
 		CompanionLoadouts: make(map[string]SessionCompanionLoadout),
 		Participants:      hydrated.participants,
+		WeaponMetadata:    s.resolveSessionWeaponMetadata(ctx, hydrated.aggregates, hydrated.session.CharacterID, logGroup),
 	}
 	for i, agg := range hydrated.aggregates {
 		match := projectSessionMatch(agg, hydrated.session.CharacterID, hydrated.verifiedByAggregate[i], hydrated.participants)
@@ -72,6 +73,7 @@ func projectSessionMatch(agg domain.Aggregate, ownerID string, links []domain.Ve
 		IsPrivate:         details.IsPrivate,
 		HasPerformance:    hasPerformance,
 		Kills:             stats.Kills.IntValue(),
+		WeaponKills:       projectMatchWeaponKills(performance.Weapons),
 		Deaths:            stats.Deaths.IntValue(),
 		Assists:           stats.Assists.IntValue(),
 		Won:               stats.IsWin(),
