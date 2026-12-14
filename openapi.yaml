@@ -2302,6 +2302,11 @@ paths:
           description: Include additive match totals by map, playlist, and fireteam status.
           schema:
             type: boolean
+        - in: query
+          name: includeTrend
+          description: Include context splits and dated match totals for performance trends.
+          schema:
+            type: boolean
       responses:
         '200':
           description: Selected loadouts and their tracked history for the requested playlist.
@@ -4311,6 +4316,18 @@ components:
           type: integer
         deaths:
           type: integer
+    LoadoutComparisonDay:
+      type: object
+      required:
+        - day
+        - split
+      properties:
+        day:
+          type: string
+          format: date-time
+          description: Start of the UTC day containing these matches.
+        split:
+          $ref: '#/components/schemas/LoadoutComparisonSplit'
     LoadoutComparison:
       type: object
       required:
@@ -4328,10 +4345,15 @@ components:
           items:
             type: string
         splits:
-          description: Match totals for each observed combination of loadout, map, playlist, and fireteam status. Present when includeContext is true.
+          description: Match totals for each observed combination of loadout, map, playlist, and fireteam status. Present when includeContext or includeTrend is true.
           type: array
           items:
             $ref: '#/components/schemas/LoadoutComparisonSplit'
+        dailySplits:
+          description: Match totals by UTC day, loadout, map, playlist, and fireteam status. Present when includeTrend is true.
+          type: array
+          items:
+            $ref: '#/components/schemas/LoadoutComparisonDay'
   parameters:
     X-User-ID:
       name: X-User-ID

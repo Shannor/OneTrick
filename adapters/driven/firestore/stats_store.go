@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"oneTrick/core/domain"
 	"oneTrick/core/stats"
+	"time"
 
 	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
@@ -31,10 +32,11 @@ type projectedStatsAggregateDoc struct {
 }
 
 type projectedStatsActivityDoc struct {
-	Mode              string `firestore:"mode"`
-	Activity          string `firestore:"activity"`
-	Location          string `firestore:"location"`
-	EstimatedGameMode string `firestore:"estimatedGameMode"`
+	Period            time.Time `firestore:"period"`
+	Mode              string    `firestore:"mode"`
+	Activity          string    `firestore:"activity"`
+	Location          string    `firestore:"location"`
+	EstimatedGameMode string    `firestore:"estimatedGameMode"`
 }
 
 type projectedStatsLinkDoc struct {
@@ -179,6 +181,7 @@ func (f *StatsStore) StreamComparisonMatches(ctx context.Context, characterID st
 			firestore.FieldPath{"performance", characterID, "playerStats"},
 			firestore.FieldPath{"performance", characterID, "fireteamContext"},
 			firestore.FieldPath{"activityHistory", "location"},
+			firestore.FieldPath{"activityHistory", "period"},
 			firestore.FieldPath{"activityHistory", "mode"},
 			firestore.FieldPath{"activityHistory", "activity"},
 			firestore.FieldPath{"activityHistory", "estimatedGameMode"},
@@ -201,6 +204,7 @@ func (f *StatsStore) StreamComparisonMatches(ctx context.Context, characterID st
 		if status == statsDecodeStatusOK {
 			visit(stats.ComparisonMatch{
 				CharacterMatchStat: match,
+				Period:             aggregate.Activity.Period,
 				Map:                aggregate.Activity.Location,
 				ModeName:           aggregate.Activity.Mode,
 				ActivityName:       aggregate.Activity.Activity,

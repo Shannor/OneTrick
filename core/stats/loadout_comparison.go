@@ -31,6 +31,7 @@ type LoadoutComparisonParams struct {
 	SnapshotIDs    []string
 	GameMode       string
 	IncludeContext bool
+	IncludeTrend   bool
 }
 
 type ComparedLoadout struct {
@@ -44,6 +45,7 @@ type LoadoutComparison struct {
 	Items                  []ComparedLoadout
 	UnavailableSnapshotIDs []string
 	Splits                 []ComparisonSplit
+	DailySplits            []ComparisonDay
 }
 
 func (s *Service) GetLoadoutComparison(ctx context.Context, owner domain.User, params LoadoutComparisonParams) (LoadoutComparison, error) {
@@ -89,8 +91,8 @@ func (s *Service) GetLoadoutComparison(ctx context.Context, owner domain.User, p
 			result.UnavailableSnapshotIDs = append(result.UnavailableSnapshotIDs, id)
 		}
 	}
-	if params.IncludeContext {
-		return s.contextualComparison(ctx, result, params.CharacterID, mode)
+	if params.IncludeContext || params.IncludeTrend {
+		return s.contextualComparison(ctx, result, params.CharacterID, mode, params.IncludeTrend)
 	}
 	if len(result.Items) == 0 {
 		return result, nil

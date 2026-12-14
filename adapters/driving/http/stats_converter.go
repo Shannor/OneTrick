@@ -60,6 +60,7 @@ func ToLoadoutComparisonParams(request api.GetLoadoutComparisonRequestObject) st
 		SnapshotIDs:    request.Params.SnapshotIDs,
 		GameMode:       ToStatsGameMode(request.Params.GameMode),
 		IncludeContext: ptr.Deref(request.Params.IncludeContext),
+		IncludeTrend:   ptr.Deref(request.Params.IncludeTrend),
 	}
 }
 
@@ -78,7 +79,8 @@ func ToAPILoadoutComparisonResponse(comparison stats.LoadoutComparison) api.GetL
 	return api.GetLoadoutComparison200JSONResponse{
 		Body: api.LoadoutComparison{
 			Items: items, UnavailableSnapshotIDs: comparison.UnavailableSnapshotIDs,
-			Splits: toAPIComparisonSplits(comparison.Splits),
+			Splits:      toAPIComparisonSplits(comparison.Splits),
+			DailySplits: toAPIComparisonDays(comparison.DailySplits),
 		},
 		Headers: api.GetLoadoutComparison200ResponseHeaders{CacheControl: "private, no-store"},
 	}
@@ -90,21 +92,37 @@ func toAPIComparisonSplits(splits []stats.ComparisonSplit) *[]api.LoadoutCompari
 	}
 	result := make([]api.LoadoutComparisonSplit, len(splits))
 	for i, split := range splits {
-		result[i] = api.LoadoutComparisonSplit{
-			SnapshotID:      split.SnapshotID,
-			Map:             split.Map,
-			FireteamContext: api.LoadoutComparisonSplitFireteamContext(split.FireteamContext),
-			MatchesPlayed:   split.Games,
-			Wins:            split.Wins,
-			Kills:           split.Kills,
-			Deaths:          split.Deaths,
-		}
-		switch api.GameMode(split.GameMode) {
-		case api.GameModeQuickPlay, api.GameModeCompetitive, api.GameModeTrials, api.GameModeIronBanner:
-			result[i].GameMode = new(api.GameMode(split.GameMode))
-		}
+		result[i] = toAPIComparisonSplit(split)
 	}
 	return &result
+}
+
+func toAPIComparisonDays(days []stats.ComparisonDay) *[]api.LoadoutComparisonDay {
+	if days == nil {
+		return nil
+	}
+	result := make([]api.LoadoutComparisonDay, len(days))
+	for i, day := range days {
+		result[i] = api.LoadoutComparisonDay{Day: day.Day, Split: toAPIComparisonSplit(day.ComparisonSplit)}
+	}
+	return &result
+}
+
+func toAPIComparisonSplit(split stats.ComparisonSplit) api.LoadoutComparisonSplit {
+	result := api.LoadoutComparisonSplit{
+		SnapshotID:      split.SnapshotID,
+		Map:             split.Map,
+		FireteamContext: api.LoadoutComparisonSplitFireteamContext(split.FireteamContext),
+		MatchesPlayed:   split.Games,
+		Wins:            split.Wins,
+		Kills:           split.Kills,
+		Deaths:          split.Deaths,
+	}
+	switch api.GameMode(split.GameMode) {
+	case api.GameModeQuickPlay, api.GameModeCompetitive, api.GameModeTrials, api.GameModeIronBanner:
+		result.GameMode = new(api.GameMode(split.GameMode))
+	}
+	return result
 }
 
 func ToAPILoadoutComparisonError(ctx context.Context, err error) api.GetLoadoutComparisonResponseObject {

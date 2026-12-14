@@ -107,6 +107,24 @@ func TestE2E_LoadoutComparison(t *testing.T) {
 		t.Fatalf("unexpected context splits: %s", response.Body)
 	}
 
+	if body.DailySplits != nil {
+		t.Fatalf("daily splits should require includeTrend: %s", response.Body)
+	}
+	params.IncludeTrend = new(true)
+	params.IncludeContext = nil
+	raw, err = env.client.GetLoadoutComparisonWithResponse(env.ctx, comparisonOwnerID, characterID, params, bearer)
+	response = requireStatus(t, "GetLoadoutComparison(trend)", http.StatusOK, raw, err)
+	body = requirePayload(t, "GetLoadoutComparison(trend)", response.Body, response.JSON200)
+	if body.Splits == nil || body.DailySplits == nil || len(*body.DailySplits) != 2 {
+		t.Fatalf("unexpected trend splits: %s", response.Body)
+	}
+	for _, date := range *body.DailySplits {
+		if date.Day.IsZero() || date.Day != date.Day.UTC().Truncate(24*time.Hour) ||
+			date.Split.Map != "Eventide Labs" || date.Split.MatchesPlayed != 1 {
+			t.Fatalf("unexpected dated split: %+v", date)
+		}
+	}
+
 	params.SnapshotIDs = []string{"rose", "removed"}
 	raw, err = env.client.GetLoadoutComparisonWithResponse(env.ctx, comparisonOwnerID, characterID, params, bearer)
 	response = requireStatus(t, "GetLoadoutComparison(removed)", http.StatusOK, raw, err)

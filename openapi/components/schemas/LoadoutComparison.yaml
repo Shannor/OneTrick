@@ -14,7 +14,12 @@ properties:
     items:
       type: string
   splits:
-    description: Match totals for each observed combination of loadout, map, playlist, and fireteam status. Present when includeContext is true.
+    description: Match totals for each observed combination of loadout, map, playlist, and fireteam status. Present when includeContext or includeTrend is true.
     type: array
     items:
       $ref: LoadoutComparisonSplit.yaml
+  dailySplits:
+    description: Match totals by UTC day, loadout, map, playlist, and fireteam status. Present when includeTrend is true.
+    type: array
+    items:
+      $ref: LoadoutComparisonDay.yaml

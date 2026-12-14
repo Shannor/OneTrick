@@ -42,6 +42,11 @@ get:
       description: Include additive match totals by map, playlist, and fireteam status.
       schema:
         type: boolean
+    - in: query
+      name: includeTrend
+      description: Include context splits and dated match totals for performance trends.
+      schema:
+        type: boolean
   responses:
     '200':
       description: Selected loadouts and their tracked history for the requested playlist.
