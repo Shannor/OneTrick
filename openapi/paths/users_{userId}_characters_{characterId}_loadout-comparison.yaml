@@ -44,7 +44,7 @@ get:
         type: boolean
     - in: query
       name: includeTrend
-      description: Include context splits and dated match totals for performance trends.
+      description: Include context splits and ordered match results for performance trends.
       schema:
         type: boolean
   responses:

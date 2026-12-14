@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -8,24 +9,20 @@ import (
 	"oneTrick/core/gamemode"
 )
 
-func TestContextualComparisonGroupsTrendByUTCDateAndContext(t *testing.T) {
+func TestContextualComparisonReturnsOrderedIndividualMatches(t *testing.T) {
 	start := time.Date(2026, time.November, 9, 0, 0, 0, 0, time.UTC)
-	slot := ComparisonMatch{
-		CharacterMatchStat: CharacterMatchStat{SnapshotID: "rose", Kills: 4, Deaths: 2, Won: true},
-		Map:                "Midtown", GameMode: gamemode.Competitive, FireteamContext: domain.FireteamSolo,
-	}
-	sample := func(period time.Time, queue domain.FireteamContext) ComparisonMatch {
-		result := slot
-		result.Period = period
-		result.FireteamContext = queue
-		return result
+	sample := func(id string, period time.Time, kills int, queue domain.FireteamContext) ComparisonMatch {
+		return ComparisonMatch{
+			CharacterMatchStat: CharacterMatchStat{SnapshotID: "rose", Kills: kills, Deaths: 2, Won: true},
+			ActivityID:         id, Period: period, Map: "Midtown", GameMode: gamemode.Competitive, FireteamContext: queue,
+		}
 	}
 	store := &fakeStatsStore{comparisonMatches: []ComparisonMatch{
-		sample(start.Add(25*time.Hour), domain.FireteamSolo),
-		sample(start.Add(20*time.Hour), domain.FireteamSolo),
-		sample(start.Add(time.Hour), domain.FireteamSolo),
-		sample(start.Add(10*time.Hour), domain.FireteamGrouped),
-		slot,
+		sample("401", start.AddDate(0, 1, 0), 9, domain.FireteamSolo),
+		sample("302", start, 5, domain.FireteamSolo),
+		sample("301", start, 3, domain.FireteamGrouped),
+		sample("200", start.Add(-time.Hour), 2, domain.FireteamSolo),
+		sample("100", time.Time{}, 8, domain.FireteamSolo),
 	}}
 	service := NewService(store, nil, nil, nil, nil)
 	input := LoadoutComparison{Items: []ComparedLoadout{{Snapshot: domain.CharacterSnapshot{ID: "rose"}}}}
@@ -33,13 +30,17 @@ func TestContextualComparisonGroupsTrendByUTCDateAndContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Items[0].MatchesPlayed != 5 || len(result.DailySplits) != 3 {
+	if result.Items[0].MatchesPlayed != 5 || len(result.TrendMatches) != 4 {
 		t.Fatalf("unexpected totals: %+v", result)
 	}
-	first, second, third := result.DailySplits[0], result.DailySplits[1], result.DailySplits[2]
-	if first.Day != start || first.FireteamContext != domain.FireteamGrouped || first.Games != 1 ||
-		second.Day != start || second.FireteamContext != domain.FireteamSolo || second.Games != 2 ||
-		second.Kills != 8 || third.Day != start.Add(24*time.Hour) || third.Games != 1 {
-		t.Fatalf("unexpected dated splits: %+v", result.DailySplits)
+	var kills []int
+	for _, match := range result.TrendMatches {
+		kills = append(kills, match.Kills)
+	}
+	first := result.TrendMatches[1]
+	if !slices.Equal(kills, []int{2, 3, 5, 9}) ||
+		first.FireteamContext != domain.FireteamGrouped || first.Map != "Midtown" ||
+		first.GameMode != gamemode.Competitive || !first.Won || first.Deaths != 2 {
+		t.Fatalf("unexpected match sequence: %+v", result.TrendMatches)
 	}
 }

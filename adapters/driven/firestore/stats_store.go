@@ -205,6 +205,7 @@ func (f *StatsStore) StreamComparisonMatches(ctx context.Context, characterID st
 			visit(stats.ComparisonMatch{
 				CharacterMatchStat: match,
 				Period:             aggregate.Activity.Period,
+				ActivityID:         doc.Ref.ID,
 				Map:                aggregate.Activity.Location,
 				ModeName:           aggregate.Activity.Mode,
 				ActivityName:       aggregate.Activity.Activity,

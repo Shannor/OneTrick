@@ -16,6 +16,7 @@ import (
 type ComparisonMatch struct {
 	CharacterMatchStat
 	Period          time.Time
+	ActivityID      string
 	Map             string
 	ModeName        string
 	ActivityName    string
@@ -35,22 +36,19 @@ type ComparisonSplit struct {
 	SnapshotMatchTotals
 }
 
-type ComparisonDay struct {
-	ComparisonSplit
-	Day time.Time
-}
-
-type comparisonDayKey struct {
+type ComparisonTrendMatch struct {
 	ComparisonContext
-	Day time.Time
+	Period     time.Time
+	ActivityID string
+	Kills      int
+	Deaths     int
+	Won        bool
 }
 
 func (s *Service) contextualComparison(ctx context.Context, result LoadoutComparison, characterID, gameMode string, includeTrend bool) (LoadoutComparison, error) {
 	result.Splits = make([]ComparisonSplit, 0)
-	var byDay map[comparisonDayKey]SnapshotMatchTotals
 	if includeTrend {
-		result.DailySplits = make([]ComparisonDay, 0)
-		byDay = make(map[comparisonDayKey]SnapshotMatchTotals)
+		result.TrendMatches = make([]ComparisonTrendMatch, 0)
 	}
 	if len(result.Items) == 0 {
 		return result, nil
@@ -85,8 +83,14 @@ func (s *Service) contextualComparison(ctx context.Context, result LoadoutCompar
 		}
 		byContext[key] = byContext[key].WithMatch(match.CharacterMatchStat)
 		if includeTrend && !match.Period.IsZero() {
-			day := comparisonDayKey{ComparisonContext: key, Day: match.Period.UTC().Truncate(24 * time.Hour)}
-			byDay[day] = byDay[day].WithMatch(match.CharacterMatchStat)
+			result.TrendMatches = append(result.TrendMatches, ComparisonTrendMatch{
+				ComparisonContext: key,
+				Period:            match.Period,
+				ActivityID:        match.ActivityID,
+				Kills:             match.Kills,
+				Deaths:            match.Deaths,
+				Won:               match.Won,
+			})
 		}
 		totals[match.SnapshotID] = total.WithMatch(match.CharacterMatchStat)
 	})
@@ -96,21 +100,11 @@ func (s *Service) contextualComparison(ctx context.Context, result LoadoutCompar
 	for _, key := range slices.SortedFunc(maps.Keys(byContext), compareComparisonContexts) {
 		result.Splits = append(result.Splits, ComparisonSplit{key, byContext[key]})
 	}
-	for _, key := range slices.SortedFunc(maps.Keys(byDay), compareComparisonDays) {
-		result.DailySplits = append(result.DailySplits, ComparisonDay{
-			ComparisonSplit: ComparisonSplit{key.ComparisonContext, byDay[key]},
-			Day:             key.Day,
-		})
-	}
+	slices.SortFunc(result.TrendMatches, func(a, b ComparisonTrendMatch) int {
+		return cmp.Or(a.Period.Compare(b.Period), cmp.Compare(a.ActivityID, b.ActivityID))
+	})
 	result.Items = withComparisonTotals(result.Items, totals)
 	return result, nil
-}
-
-func compareComparisonDays(a, b comparisonDayKey) int {
-	if order := a.Day.Compare(b.Day); order != 0 {
-		return order
-	}
-	return compareComparisonContexts(a.ComparisonContext, b.ComparisonContext)
 }
 
 func compareComparisonContexts(a, b ComparisonContext) int {

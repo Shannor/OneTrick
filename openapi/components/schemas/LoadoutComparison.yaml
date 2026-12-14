@@ -18,8 +18,8 @@ properties:
     type: array
     items:
       $ref: LoadoutComparisonSplit.yaml
-  dailySplits:
-    description: Match totals by UTC day, loadout, map, playlist, and fireteam status. Present when includeTrend is true.
+  trendMatches:
+    description: Individual matches ordered oldest first for the selected loadouts. Matches with unknown chronology are omitted. Present when includeTrend is true.
     type: array
     items:
-      $ref: LoadoutComparisonDay.yaml
+      $ref: LoadoutComparisonMatch.yaml

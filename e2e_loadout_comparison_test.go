@@ -107,22 +107,22 @@ func TestE2E_LoadoutComparison(t *testing.T) {
 		t.Fatalf("unexpected context splits: %s", response.Body)
 	}
 
-	if body.DailySplits != nil {
-		t.Fatalf("daily splits should require includeTrend: %s", response.Body)
+	if body.TrendMatches != nil {
+		t.Fatalf("trend matches should require includeTrend: %s", response.Body)
 	}
 	params.IncludeTrend = new(true)
 	params.IncludeContext = nil
 	raw, err = env.client.GetLoadoutComparisonWithResponse(env.ctx, comparisonOwnerID, characterID, params, bearer)
 	response = requireStatus(t, "GetLoadoutComparison(trend)", http.StatusOK, raw, err)
 	body = requirePayload(t, "GetLoadoutComparison(trend)", response.Body, response.JSON200)
-	if body.Splits == nil || body.DailySplits == nil || len(*body.DailySplits) != 2 {
-		t.Fatalf("unexpected trend splits: %s", response.Body)
+	if body.Splits == nil || body.TrendMatches == nil || len(*body.TrendMatches) != 2 {
+		t.Fatalf("unexpected trend matches: %s", response.Body)
 	}
-	for _, date := range *body.DailySplits {
-		if date.Day.IsZero() || date.Day != date.Day.UTC().Truncate(24*time.Hour) ||
-			date.Split.Map != "Eventide Labs" || date.Split.MatchesPlayed != 1 {
-			t.Fatalf("unexpected dated split: %+v", date)
-		}
+	rose, heavy := (*body.TrendMatches)[1], (*body.TrendMatches)[0]
+	if rose.SnapshotID != "rose" || rose.Map != "Eventide Labs" || rose.Kills != 12 || rose.Deaths != 6 ||
+		!rose.Won || string(rose.FireteamContext) != "solo" || heavy.SnapshotID != "heavy-swap" ||
+		heavy.GameMode == nil || *heavy.GameMode != api.GameModeQuickPlay {
+		t.Fatalf("unexpected match results: %s", response.Body)
 	}
 
 	params.SnapshotIDs = []string{"rose", "removed"}

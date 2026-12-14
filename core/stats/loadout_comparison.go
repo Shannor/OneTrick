@@ -45,7 +45,7 @@ type LoadoutComparison struct {
 	Items                  []ComparedLoadout
 	UnavailableSnapshotIDs []string
 	Splits                 []ComparisonSplit
-	DailySplits            []ComparisonDay
+	TrendMatches           []ComparisonTrendMatch
 }
 
 func (s *Service) GetLoadoutComparison(ctx context.Context, owner domain.User, params LoadoutComparisonParams) (LoadoutComparison, error) {
