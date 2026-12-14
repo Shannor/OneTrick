@@ -37,3 +37,31 @@ jobs:
           cache: true
       - run: go mod download
       - run: make build
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go mod download
+      - name: Run Go tests
+        env:
+          FIRESTORE_EMULATOR_HOST: ''
+        run: |
+          mkdir -p test-results
+          go run gotest.tools/gotestsum@v1.13.0 \
+            --format pkgname-and-test-fails \
+            --junitfile test-results/go-test.xml \
+            -- ./...
+      - name: Upload Go test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-test-report
+          path: test-results/go-test.xml
