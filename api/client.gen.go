@@ -3166,6 +3166,38 @@ func NewGetLoadoutComparisonRequest(server string, userID string, characterID st
 
 		}
 
+		if params.IncludeContext != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "includeContext", runtime.ParamLocationQuery, *params.IncludeContext); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.IncludeTrend != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "includeTrend", runtime.ParamLocationQuery, *params.IncludeTrend); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		queryURL.RawQuery = queryValues.Encode()
 	}
 

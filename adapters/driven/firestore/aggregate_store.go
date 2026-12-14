@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	coreactivity "oneTrick/core/activity"
 	coreaggregate "oneTrick/core/aggregate"
 	"oneTrick/core/domain"
@@ -95,10 +96,11 @@ type snapshotLinkDoc struct {
 }
 
 type instancePerformanceDoc struct {
-	PlayerStats    playerStatsDoc                      `firestore:"playerStats"`
-	Weapons        map[string]weaponInstanceMetricsDoc `firestore:"weapons"`
-	Extra          *map[string]uniqueStatValueDoc      `firestore:"extra,omitempty"`
-	HasWeaponStats bool                                `firestore:"hasWeaponStats,omitempty"`
+	FireteamContext domain.FireteamContext              `firestore:"fireteamContext,omitempty"`
+	PlayerStats     playerStatsDoc                      `firestore:"playerStats"`
+	Weapons         map[string]weaponInstanceMetricsDoc `firestore:"weapons"`
+	Extra           *map[string]uniqueStatValueDoc      `firestore:"extra,omitempty"`
+	HasWeaponStats  bool                                `firestore:"hasWeaponStats,omitempty"`
 }
 
 type playerStatsDoc struct {
@@ -412,6 +414,17 @@ func (s *AggregateStore) MergeSessionActivity(
 		if err != nil && status.Code(err) != codes.NotFound {
 			return err
 		}
+		transactionUpdates := updates
+		if !perf.FireteamContext.Known() && doc != nil && doc.Exists() {
+			value, _ := doc.DataAtPath(firestore.FieldPath{"performance", characterID, "fireteamContext"})
+			saved, _ := value.(string)
+			if previous := domain.FireteamContext(saved); previous.Known() {
+				savedPerformance := perfDoc
+				savedPerformance.FireteamContext = previous
+				transactionUpdates = maps.Clone(updates)
+				transactionUpdates["performance"] = map[string]any{characterID: savedPerformance}
+			}
+		}
 		var checkpoint goalCheckpointWrite
 		if s.goalCheckpoints != nil && doc != nil && doc.Exists() {
 			value, _ := doc.DataAt("activityHistory.period")
@@ -440,7 +453,7 @@ func (s *AggregateStore) MergeSessionActivity(
 		if err := checkpoint.apply(tx); err != nil {
 			return err
 		}
-		return tx.Set(ref, updates, firestore.MergeAll)
+		return tx.Set(ref, transactionUpdates, firestore.MergeAll)
 	})
 }
 
@@ -1106,10 +1119,11 @@ func toInstancePerformanceDoc(perf domain.Performance) instancePerformanceDoc {
 		extra = &m
 	}
 	return instancePerformanceDoc{
-		PlayerStats:    toPlayerStatsDoc(perf.PlayerStats),
-		Weapons:        weapons,
-		Extra:          extra,
-		HasWeaponStats: perf.HasWeaponStats,
+		FireteamContext: perf.FireteamContext,
+		PlayerStats:     toPlayerStatsDoc(perf.PlayerStats),
+		Weapons:         weapons,
+		Extra:           extra,
+		HasWeaponStats:  perf.HasWeaponStats,
 	}
 }
 
@@ -1123,10 +1137,11 @@ func fromInstancePerformanceDoc(raw instancePerformanceDoc) domain.Performance {
 		extra = fromUniqueStatsDocMap(*raw.Extra)
 	}
 	return domain.Performance{
-		PlayerStats:    fromPlayerStatsDoc(raw.PlayerStats),
-		Weapons:        weapons,
-		Extra:          extra,
-		HasWeaponStats: raw.HasWeaponStats,
+		FireteamContext: raw.FireteamContext,
+		PlayerStats:     fromPlayerStatsDoc(raw.PlayerStats),
+		Weapons:         weapons,
+		Extra:           extra,
+		HasWeaponStats:  raw.HasWeaponStats,
 	}
 }
 

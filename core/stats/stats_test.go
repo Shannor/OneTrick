@@ -568,12 +568,13 @@ func TestComputeSimilarCountsSkipsArchivedAndIncomplete(t *testing.T) {
 }
 
 type fakeStatsStore struct {
-	matches          []CharacterMatchStat
-	err              error
-	fn               func(ctx context.Context, characterID string, gameMode string) ([]CharacterMatchStat, error)
-	calls            atomic.Int32
-	capturedCharID   string
-	capturedGameMode string
+	comparisonMatches []ComparisonMatch
+	matches           []CharacterMatchStat
+	err               error
+	fn                func(ctx context.Context, characterID string, gameMode string) ([]CharacterMatchStat, error)
+	calls             atomic.Int32
+	capturedCharID    string
+	capturedGameMode  string
 }
 
 var _ Store = (*fakeStatsStore)(nil)
@@ -589,6 +590,13 @@ func (f *fakeStatsStore) ListCharacterMatchStats(ctx context.Context, characterI
 		return nil, f.err
 	}
 	return f.matches, nil
+}
+
+func (f *fakeStatsStore) StreamComparisonMatches(_ context.Context, _, _ string, _ []string, visit func(ComparisonMatch)) error {
+	for _, match := range f.comparisonMatches {
+		visit(match)
+	}
+	return f.err
 }
 
 func (f *fakeStatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, gameMode string) (map[string]SnapshotMatchTotals, error) {

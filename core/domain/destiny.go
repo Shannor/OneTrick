@@ -309,10 +309,11 @@ type WeaponMetrics struct {
 }
 
 type Performance struct {
-	PlayerStats    PlayerStats
-	Weapons        map[string]WeaponMetrics
-	Extra          map[string]UniqueStatValue
-	HasWeaponStats bool // The source explicitly supplied its weapon list, possibly empty.
+	FireteamContext FireteamContext
+	PlayerStats     PlayerStats
+	Weapons         map[string]WeaponMetrics
+	Extra           map[string]UniqueStatValue
+	HasWeaponStats  bool // The source explicitly supplied its weapon list, possibly empty.
 }
 
 type ActivityQueryMode string

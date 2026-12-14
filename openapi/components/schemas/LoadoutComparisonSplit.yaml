@@ -1,0 +1,30 @@
+type: object
+required:
+  - snapshotId
+  - map
+  - fireteamContext
+  - matchesPlayed
+  - wins
+  - kills
+  - deaths
+properties:
+  snapshotId:
+    type: string
+    x-go-name: SnapshotID
+  map:
+    type: string
+    description: Map name, or empty when the map was unavailable.
+  gameMode:
+    $ref: GameMode.yaml
+  fireteamContext:
+    type: string
+    enum: [solo, fireteam, unknown]
+    description: Unknown means the available match data did not establish how the player queued.
+  matchesPlayed:
+    type: integer
+  wins:
+    type: integer
+  kills:
+    type: integer
+  deaths:
+    type: integer

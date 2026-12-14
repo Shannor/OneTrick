@@ -33,6 +33,24 @@ func NormalizeModeName(mode, activity string) string {
 	return mode
 }
 
+// Canonical returns stored when it is one of the canonical playlist game modes, and "" otherwise.
+func Canonical(stored string) string {
+	switch stored {
+	case QuickPlay, Competitive, Trials, IronBanner:
+		return stored
+	default:
+		return ""
+	}
+}
+
+// ResolveName uses a stored canonical mode when available and classifies legacy activity labels otherwise.
+func ResolveName(stored, mode, activity string) string {
+	if canonical := Canonical(stored); canonical != "" {
+		return canonical
+	}
+	return EstimateName(mode, activity)
+}
+
 // EstimateName classifies an activity into a canonical game mode string using the priority order:
 // ironBanner -> trials -> competitive -> quickplay, returning "" if unclassifiable.
 func EstimateName(mode, activity string) string {

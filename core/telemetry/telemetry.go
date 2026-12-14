@@ -260,10 +260,7 @@ func (s *service) resolveSnapshots(ctx context.Context, matches []Match, preload
 }
 
 func resolveEstimatedGameMode(raw RawMatch) GameMode {
-	if raw.StoredEstimatedGameMode != "" && raw.StoredEstimatedGameMode != GameModeAll && raw.StoredEstimatedGameMode.IsValid() {
-		return raw.StoredEstimatedGameMode
-	}
-	return GameMode(gamemode.EstimateName(raw.Mode, raw.Activity))
+	return GameMode(gamemode.ResolveName(string(raw.StoredEstimatedGameMode), raw.Mode, raw.Activity))
 }
 
 func toDomainMatch(raw RawMatch, estMode GameMode) Match {
