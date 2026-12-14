@@ -88,7 +88,7 @@ jobs:
             --host=0.0.0.0 --port=8080
 
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8081/ >/dev/null 2>&1; then
+            if curl -fsS --connect-timeout 1 --max-time 2 http://127.0.0.1:8081/ >/dev/null 2>&1; then
               echo "Firestore emulator is ready"
               exit 0
             fi
