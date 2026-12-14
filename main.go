@@ -165,6 +165,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		userStore,
 		snapshotStore,
 		telemetryMatchStore,
+		manifestCache,
 	)
 	var activityReports activity.CarnageReportGateway = carnageGateway
 	if cfg.previewFixtures {

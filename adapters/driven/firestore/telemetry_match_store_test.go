@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
+	"oneTrick/core/inventory"
 	coretelemetry "oneTrick/core/telemetry"
 	"os"
 	"testing"
@@ -12,6 +13,66 @@ import (
 
 	"cloud.google.com/go/firestore"
 )
+
+func TestExtractRawWeaponKills(t *testing.T) {
+	weapons := map[string]projectedWeaponDoc{
+		"1001": {
+			ReferenceID:         new(int64(1001)),
+			BucketHash:          new(int64(inventory.Kinetic)),
+			ItemTypeDisplayName: new("Hand Cannon"),
+			Display:             &projectedWeaponDisplayDoc{Name: "  ", Icon: new("https://www.bungie.net")},
+			ItemProperties: &projectedWeaponPropsDoc{
+				BaseItemInfo: projectedWeaponBaseInfoDoc{
+					ItemHash:                   1001,
+					Name:                       "Rose",
+					Icon:                       new("/rose.png"),
+					ItemTypeAndTierDisplayName: "Legendary Hand Cannon",
+				},
+			},
+			Stats: map[string]projectedWeaponStatDoc{
+				"uniqueWeaponKills": {Basic: projectedStatValueDoc{Value: 8}},
+			},
+		},
+		"2002": {
+			Display: &projectedWeaponDisplayDoc{Name: "Fallback Key Shotgun"},
+			ItemProperties: &projectedWeaponPropsDoc{
+				BaseItemInfo: projectedWeaponBaseInfoDoc{
+					ItemHash: 9999, // mismatched hash should be ignored
+					Name:     "Wrong Weapon",
+					TierType: 6,
+				},
+			},
+			Stats: map[string]projectedWeaponStatDoc{
+				"stat0": {Name: "uniqueWeaponKills", Basic: projectedStatValueDoc{Value: 3}},
+			},
+		},
+		"3003": {
+			ReferenceID: new(int64(3003)),
+			Stats: map[string]projectedWeaponStatDoc{
+				"uniqueWeaponKills": {Basic: projectedStatValueDoc{Value: 0}},
+			},
+		},
+	}
+
+	got := extractRawWeaponKills(weapons)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 positive weapon kills, got %+v", got)
+	}
+	byHash := make(map[int64]coretelemetry.RawWeaponKill, len(got))
+	for _, wk := range got {
+		byHash[wk.ItemHash] = wk
+	}
+	w1 := byHash[1001]
+	if w1.Kills != 8 || w1.Name != "Rose" || w1.Icon != "https://www.bungie.net/rose.png" ||
+		w1.BucketHash != inventory.Kinetic || w1.ItemTypeDisplayName != "Hand Cannon" ||
+		w1.TierType != domain.LegendaryTierType {
+		t.Fatalf("unexpected weapon 1001: %+v", w1)
+	}
+	w2 := byHash[2002]
+	if w2.Kills != 3 || w2.Name != "Fallback Key Shotgun" || w2.TierType != 0 {
+		t.Fatalf("unexpected weapon 2002 (mismatched baseInfo should be ignored): %+v", w2)
+	}
+}
 
 func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
@@ -134,7 +195,18 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 					TimePlayed: statVal(512.0),
 				},
 				Weapons: map[string]domain.WeaponMetrics{
-					"12345": {ReferenceID: 12345},
+					"12345": {
+						ReferenceID:         12345,
+						BucketHash:          inventory.Kinetic,
+						ItemTypeDisplayName: "Hand Cannon",
+						Display: domain.WeaponDisplay{
+							Name: "Ace of Spades",
+							Icon: "/icons/ace.png",
+						},
+						Stats: map[string]domain.UniqueStatValue{
+							"uniqueWeaponKills": {Basic: statVal(9.0)},
+						},
+					},
 				},
 				Extra: map[string]domain.UniqueStatValue{
 					"precisionKills": {Basic: statVal(9.0)},
@@ -255,7 +327,8 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 
 	userStore := NewUserStore(db)
 	store := NewTelemetryMatchStore(db)
-	svc := coretelemetry.NewService(userStore, snapStore, store)
+	manifestStore := NewManifestStore(db)
+	svc := coretelemetry.NewService(userStore, snapStore, store, manifestStore)
 
 	t.Run("character-wide fast path non-truncated skips corrupt doc and normalizes archived snapshot", func(t *testing.T) {
 		res, err := svc.GetCharacterTelemetry(ctx, coretelemetry.Query{
@@ -278,14 +351,17 @@ func TestFirestoreEmulatorTelemetryStoreAndService(t *testing.T) {
 		if res.Matches[0].SnapshotID != "" || res.Matches[0].SnapshotConfidence != coretelemetry.ConfidenceNoMatch || !res.Matches[0].Won {
 			t.Fatalf("unexpected act-3: %+v", res.Matches[0])
 		}
-		if res.Matches[1].EstimatedGameMode != coretelemetry.GameModeTrials || res.Matches[1].SnapshotID != snapTargetID || res.Matches[1].HasTimePlayedSeconds || res.Matches[1].Won {
+		if res.Matches[1].EstimatedGameMode != coretelemetry.GameModeTrials || res.Matches[1].SnapshotID != snapTargetID || res.Matches[1].OriginalSnapshotID != snapArchivedID || res.Matches[1].HasTimePlayedSeconds || res.Matches[1].Won {
 			t.Fatalf("unexpected act-2: %+v", res.Matches[1])
 		}
-		if res.Matches[2].SnapshotID != snapActiveID || res.Matches[2].TimePlayedSeconds != 512 || !res.Matches[2].HasTimePlayedSeconds || res.Matches[2].SessionID != "sess-1" || !res.Matches[2].Won {
+		if res.Matches[2].SnapshotID != snapActiveID || res.Matches[2].TimePlayedSeconds != 512 || !res.Matches[2].HasTimePlayedSeconds || res.Matches[2].SessionID != "sess-1" || !res.Matches[2].Won || res.Matches[2].WeaponKills[12345] != 9 {
 			t.Fatalf("unexpected act-1: %+v", res.Matches[2])
 		}
-		if len(res.Snapshots) != 2 || res.Snapshots[snapActiveID].Name != "Solar Hand Cannon" || res.Snapshots[snapTargetID].Name != "Void Pulse Target" {
+		if len(res.Snapshots) != 3 || res.Snapshots[snapActiveID].Name != "Solar Hand Cannon" || res.Snapshots[snapTargetID].Name != "Void Pulse Target" || res.Snapshots[snapArchivedID].Name != "Archived Void Pulse" {
 			t.Fatalf("unexpected snapshots map: %+v", res.Snapshots)
+		}
+		if w, ok := res.Weapons[12345]; !ok || w.Name != "Ace of Spades" || w.BucketHash != inventory.Kinetic || w.ItemTypeDisplayName != "Hand Cannon" {
+			t.Fatalf("unexpected weapons dictionary: %+v", res.Weapons)
 		}
 	})
 

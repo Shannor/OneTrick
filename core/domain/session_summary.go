@@ -653,10 +653,7 @@ func buildCompanions(
 }
 
 func formatBungieIconURL(icon string) string {
-	if icon != "" && !strings.HasPrefix(icon, httpSchemePrefix) {
-		return bungieAssetBaseURL + icon
-	}
-	return icon
+	return NormalizeBungieIconURL(icon)
 }
 
 func roundToTwoDecimals(v float64) float64 {

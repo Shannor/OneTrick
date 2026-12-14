@@ -58,6 +58,32 @@ func TestBucketKeyAcrossIntegerTypes(t *testing.T) {
 	}
 }
 
+func TestBucketHashForKey(t *testing.T) {
+	cases := []struct {
+		key  string
+		want int64
+	}{
+		{key: KineticKey, want: Kinetic},
+		{key: EnergyKey, want: Energy},
+		{key: PowerKey, want: Power},
+		{key: SubClassKey, want: SubClass},
+		{key: HelmetArmorKey, want: HelmetArmor},
+		{key: GauntletsArmorKey, want: GauntletsArmor},
+		{key: ChestArmorKey, want: ChestArmor},
+		{key: LegArmorKey, want: LegArmor},
+		{key: ClassArmorKey, want: ClassArmor},
+		{key: "4023194814", want: 4023194814},
+		{key: "", want: 0},
+		{key: "-1", want: 0},
+		{key: "invalid", want: 0},
+	}
+	for _, tc := range cases {
+		if got := BucketHashForKey(tc.key); got != tc.want {
+			t.Errorf("BucketHashForKey(%q) = %d, want %d", tc.key, got, tc.want)
+		}
+	}
+}
+
 func TestArmorBucketKeysOrderAndImmutability(t *testing.T) {
 	want := [5]string{
 		HelmetArmorKey,

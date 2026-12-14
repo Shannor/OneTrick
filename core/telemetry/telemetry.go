@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
 	"oneTrick/set"
@@ -22,15 +23,22 @@ type service struct {
 	users     UserReader
 	snapshots SnapshotReader
 	matches   MatchStore
+	manifests ItemManifestReader
 }
 
 var _ Service = (*service)(nil)
 
-func NewService(users UserReader, snapshots SnapshotReader, matches MatchStore) Service {
+func NewService(
+	users UserReader,
+	snapshots SnapshotReader,
+	matches MatchStore,
+	manifests ItemManifestReader,
+) Service {
 	return &service{
 		users:     users,
 		snapshots: snapshots,
 		matches:   matches,
+		manifests: manifests,
 	}
 }
 
@@ -100,10 +108,20 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 
 	var (
 		selected     []Match
+		weaponHints  = make(map[int64]weaponHint)
 		totalCount   int
 		truncated    bool
 		usedFastPath bool
 	)
+
+	recordWeaponHints := func(rawKills []RawWeaponKill) {
+		for _, wk := range rawKills {
+			if wk.ItemHash == 0 || wk.Kills <= 0 {
+				continue
+			}
+			weaponHints[wk.ItemHash] = mergeWeaponHint(weaponHints[wk.ItemHash], wk)
+		}
+	}
 
 	if q.GameMode == GameModeAll && effectiveSnapshotID == "" {
 		usedFastPath = true
@@ -114,6 +132,7 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 		selected = make([]Match, 0, len(rawMatches))
 		for _, raw := range rawMatches {
 			selected = append(selected, toDomainMatch(raw, resolveEstimatedGameMode(raw)))
+			recordWeaponHints(raw.WeaponKills)
 		}
 		totalCount = total
 		truncated = isTruncated
@@ -132,6 +151,7 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 			totalCount++
 			if len(selected) < q.Limit {
 				selected = append(selected, toDomainMatch(raw, estMode))
+				recordWeaponHints(raw.WeaponKills)
 			}
 			return nil
 		})
@@ -148,53 +168,83 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 		return cmp.Compare(a.ActivityID, b.ActivityID)
 	})
 
-	snapshotsMap, err := s.resolveSnapshots(ctx, selected, preloadedSnapshots)
+	resolvedMatches, referencedSnaps, err := s.resolveSnapshots(ctx, u.ID, q.CharacterID, selected, preloadedSnapshots)
 	if err != nil {
 		return Result{}, err
 	}
 
+	weaponHints = enrichWeaponHintsFromSnapshots(weaponHints, referencedSnaps)
+
+	var itemDefs map[int64]domain.ItemManifest
+	if missingHashes := collectMissingManifestHashes(referencedSnaps, weaponHints); len(missingHashes) > 0 && s.manifests != nil {
+		itemDefs, err = s.manifests.GetItemsByIDs(ctx, missingHashes)
+		if err != nil {
+			clog.WithGroupField(ctx, "telemetryService.getCharacterTelemetry", "itemManifestLookupError", err.Error())
+		}
+	}
+
+	snapshotsMap := buildSnapshotSummaries(referencedSnaps, itemDefs)
+	weaponsMap := buildWeaponSummaries(weaponHints, itemDefs)
+
 	clog.WithGroupFields(ctx, "telemetryService.getCharacterTelemetry", clog.Fields{
 		"resolvedUserId": u.ID,
-		"matchCount":     len(selected),
+		"matchCount":     len(resolvedMatches),
 		"totalCount":     totalCount,
 		"truncated":      truncated,
 		"snapshotCount":  len(snapshotsMap),
+		"weaponCount":    len(weaponsMap),
 		"usedFastPath":   usedFastPath,
 	})
 
 	return Result{
-		Matches:    selected,
+		Matches:    resolvedMatches,
 		Snapshots:  snapshotsMap,
+		Weapons:    weaponsMap,
 		TotalCount: totalCount,
 		Truncated:  truncated,
 	}, nil
 }
 
-func (s *service) resolveSnapshots(ctx context.Context, matches []Match, preloaded map[string]Snapshot) (map[string]SnapshotSummary, error) {
+func (s *service) resolveSnapshots(
+	ctx context.Context,
+	userID, characterID string,
+	matches []Match,
+	preloaded map[string]Snapshot,
+) ([]Match, map[string]Snapshot, error) {
 	if len(matches) == 0 {
-		return make(map[string]SnapshotSummary), nil
+		return matches, make(map[string]Snapshot), nil
 	}
 
-	fetched := make(map[string]Snapshot, len(preloaded))
-	for id, snap := range preloaded {
-		fetched[id] = snap
+	fetched := maps.Clone(preloaded)
+	if fetched == nil {
+		fetched = make(map[string]Snapshot)
 	}
 
-	neededSet := set.NewOrdered[string]()
-	var missingIDs []string
+	neededPrimary := set.NewOrdered[string]()
+	missingSet := set.NewOrdered[string]()
+	collectMissing := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, alreadyLoaded := fetched[id]; !alreadyLoaded {
+			missingSet.Add(id)
+		}
+	}
 	for _, m := range matches {
-		if m.SnapshotID == "" || !neededSet.Add(m.SnapshotID) {
+		if m.SnapshotID == "" {
 			continue
 		}
-		if _, alreadyLoaded := fetched[m.SnapshotID]; !alreadyLoaded {
-			missingIDs = append(missingIDs, m.SnapshotID)
+		neededPrimary.Add(m.SnapshotID)
+		collectMissing(m.SnapshotID)
+		if m.OriginalSnapshotID != "" && m.OriginalSnapshotID != m.SnapshotID {
+			collectMissing(m.OriginalSnapshotID)
 		}
 	}
 
-	if len(missingIDs) > 0 {
-		snaps, err := s.snapshots.GetByIDs(ctx, missingIDs)
+	if missingSet.Size() > 0 {
+		snaps, err := s.snapshots.GetByIDs(ctx, missingSet.ToSlice())
 		if err != nil {
-			return nil, fmt.Errorf("fetch referenced snapshots: %w", err)
+			return nil, nil, fmt.Errorf("fetch referenced snapshots: %w", err)
 		}
 		for _, snap := range snaps {
 			fetched[snap.ID] = snap
@@ -202,9 +252,9 @@ func (s *service) resolveSnapshots(ctx context.Context, matches []Match, preload
 	}
 
 	// Follow 1-hop soft-archive merges so matches normalize to their active target snapshot.
-	neededIDs := neededSet.ToSlice()
+	primaryIDs := neededPrimary.ToSlice()
 	missingTargets := set.NewOrdered[string]()
-	for _, id := range neededIDs {
+	for _, id := range primaryIDs {
 		snap, ok := fetched[id]
 		if !ok || !snap.IsArchived() {
 			continue
@@ -218,15 +268,20 @@ func (s *service) resolveSnapshots(ctx context.Context, matches []Match, preload
 	if missingTargets.Size() > 0 {
 		targets, err := s.snapshots.GetByIDs(ctx, missingTargets.ToSlice())
 		if err != nil {
-			return nil, fmt.Errorf("fetch merged target snapshots: %w", err)
+			return nil, nil, fmt.Errorf("fetch merged target snapshots: %w", err)
 		}
 		for _, snap := range targets {
 			fetched[snap.ID] = snap
 		}
 	}
 
-	resolvedByOrigID := make(map[string]SnapshotSummary, len(neededIDs))
-	for _, id := range neededIDs {
+	type resolvedPrimary struct {
+		canonical     Snapshot
+		archiveSource string
+	}
+
+	resolvedByRawID := make(map[string]resolvedPrimary, len(primaryIDs))
+	for _, id := range primaryIDs {
 		snap, ok := fetched[id]
 		if !ok {
 			continue
@@ -236,27 +291,50 @@ func (s *service) resolveSnapshots(ctx context.Context, matches []Match, preload
 			if !ok || target.IsArchived() {
 				continue
 			}
-			resolvedByOrigID[id] = SnapshotSummary{ID: target.ID, Name: target.Name}
+			resolvedByRawID[id] = resolvedPrimary{
+				canonical:     target,
+				archiveSource: snap.ID,
+			}
 			continue
 		}
-		resolvedByOrigID[id] = SnapshotSummary{ID: snap.ID, Name: snap.Name}
+		resolvedByRawID[id] = resolvedPrimary{canonical: snap}
 	}
 
-	snapshotsMap := make(map[string]SnapshotSummary, len(resolvedByOrigID))
-	for i := range matches {
-		if matches[i].SnapshotID == "" {
+	resolvedMatches := slices.Clone(matches)
+	referencedSnaps := make(map[string]Snapshot, len(resolvedByRawID))
+	for i := range resolvedMatches {
+		m := resolvedMatches[i]
+		if m.SnapshotID == "" {
+			m.OriginalSnapshotID = ""
+			resolvedMatches[i] = m
 			continue
 		}
-		summary, ok := resolvedByOrigID[matches[i].SnapshotID]
+		resolved, ok := resolvedByRawID[m.SnapshotID]
 		if !ok {
-			matches[i].SnapshotID = ""
+			m.SnapshotID = ""
+			m.OriginalSnapshotID = ""
+			resolvedMatches[i] = m
 			continue
 		}
-		matches[i].SnapshotID = summary.ID
-		snapshotsMap[summary.ID] = summary
+		m.SnapshotID = resolved.canonical.ID
+		referencedSnaps[resolved.canonical.ID] = resolved.canonical
+
+		origID := m.OriginalSnapshotID
+		if origID == "" && resolved.archiveSource != "" {
+			origID = resolved.archiveSource
+		}
+		if origID == "" || origID == m.SnapshotID {
+			m.OriginalSnapshotID = ""
+		} else if origSnap, exists := fetched[origID]; exists && origSnap.BelongsTo(userID, characterID) {
+			m.OriginalSnapshotID = origSnap.ID
+			referencedSnaps[origSnap.ID] = origSnap
+		} else {
+			m.OriginalSnapshotID = ""
+		}
+		resolvedMatches[i] = m
 	}
 
-	return snapshotsMap, nil
+	return resolvedMatches, referencedSnaps, nil
 }
 
 func resolveEstimatedGameMode(raw RawMatch) GameMode {
@@ -268,8 +346,22 @@ func resolveEstimatedGameMode(raw RawMatch) GameMode {
 
 func toDomainMatch(raw RawMatch, estMode GameMode) Match {
 	snapshotID := ""
+	originalSnapshotID := ""
 	if raw.SnapshotConfidence.IsValidSnapshotLink() && raw.RawSnapshotID != "" {
 		snapshotID = raw.RawSnapshotID
+		if raw.RawOriginalSnapshotID != "" && raw.RawOriginalSnapshotID != raw.RawSnapshotID {
+			originalSnapshotID = raw.RawOriginalSnapshotID
+		}
+	}
+	var weaponKills map[int64]int
+	for _, wk := range raw.WeaponKills {
+		if wk.ItemHash == 0 || wk.Kills <= 0 {
+			continue
+		}
+		if weaponKills == nil {
+			weaponKills = make(map[int64]int, len(raw.WeaponKills))
+		}
+		weaponKills[wk.ItemHash] += wk.Kills
 	}
 	return Match{
 		ActivityID:           raw.ActivityID,
@@ -285,6 +377,8 @@ func toDomainMatch(raw RawMatch, estMode GameMode) Match {
 		HasTimePlayedSeconds: raw.HasTimePlayedSeconds,
 		SessionID:            raw.SessionID,
 		SnapshotID:           snapshotID,
+		OriginalSnapshotID:   originalSnapshotID,
 		SnapshotConfidence:   raw.SnapshotConfidence,
+		WeaponKills:          weaponKills,
 	}
 }

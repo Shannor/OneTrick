@@ -103,9 +103,50 @@ func (q Query) NormalizeAndValidate() (Query, error) {
 type User = domain.User
 type Snapshot = domain.CharacterSnapshot
 
+type WeaponSummary struct {
+	ItemHash            int64
+	Name                string
+	Icon                string
+	BucketHash          int64
+	ItemTypeDisplayName string
+	TierType            int32
+}
+
+type ExoticArmorSummary struct {
+	ItemHash            int64
+	Name                string
+	Icon                string
+	BucketHash          int64
+	ItemTypeDisplayName string
+	TierType            int32
+	PerkHashes          []int64
+}
+
+type SubclassSummary struct {
+	ItemHash int64
+	Name     string
+	Icon     string
+}
+
 type SnapshotSummary struct {
-	ID   string
-	Name string
+	ID          string
+	Name        string
+	Kinetic     *WeaponSummary
+	Energy      *WeaponSummary
+	Power       *WeaponSummary
+	ExoticArmor *ExoticArmorSummary
+	Subclass    *SubclassSummary
+}
+
+type RawWeaponKill struct {
+	ItemHash            int64
+	Kills               int
+	Name                string
+	Icon                string
+	BucketHash          int64
+	ItemTypeDisplayName string
+	TierType            int32
+	TierTypeName        string
 }
 
 type RawMatch struct {
@@ -123,7 +164,9 @@ type RawMatch struct {
 	HasTimePlayedSeconds    bool
 	SessionID               string
 	RawSnapshotID           string
+	RawOriginalSnapshotID   string
 	SnapshotConfidence      ConfidenceLevel
+	WeaponKills             []RawWeaponKill
 }
 
 type Match struct {
@@ -140,12 +183,15 @@ type Match struct {
 	HasTimePlayedSeconds bool
 	SessionID            string
 	SnapshotID           string
+	OriginalSnapshotID   string
 	SnapshotConfidence   ConfidenceLevel
+	WeaponKills          map[int64]int
 }
 
 type Result struct {
 	Matches    []Match
 	Snapshots  map[string]SnapshotSummary
+	Weapons    map[int64]WeaponSummary
 	TotalCount int
 	Truncated  bool
 }
@@ -162,4 +208,8 @@ type SnapshotReader interface {
 type MatchStore interface {
 	ListRecentUnfiltered(ctx context.Context, characterID string, from, to time.Time, limit int) (matches []RawMatch, totalCount int, truncated bool, err error)
 	StreamMatches(ctx context.Context, characterID, snapshotID string, from, to time.Time, fn func(RawMatch) error) error
+}
+
+type ItemManifestReader interface {
+	GetItemsByIDs(ctx context.Context, ids []int64) (map[int64]domain.ItemManifest, error)
 }

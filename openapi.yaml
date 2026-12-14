@@ -3002,11 +3002,94 @@ components:
         snapshotId:
           type: string
           x-go-name: SnapshotID
+        originalSnapshotId:
+          type: string
+          x-go-name: OriginalSnapshotID
+          description: Pre-merge source snapshot ID when this match's loadout was merged into snapshotId.
         snapshotConfidence:
           $ref: '#/components/schemas/ConfidenceLevel'
+        weaponKills:
+          type: object
+          description: Positive per-weapon final blow counts keyed by decimal weapon item hash. Omitted when no positive weapon kills were recorded.
+          additionalProperties:
+            type: integer
+    TelemetryWeaponSummary:
+      type: object
+      description: Slim weapon metadata used in telemetry snapshot slots and the top-level weapons dictionary
+      required:
+        - itemHash
+        - name
+        - tierType
+      properties:
+        itemHash:
+          type: integer
+          format: int64
+          x-go-name: ItemHash
+        name:
+          type: string
+        icon:
+          type: string
+        bucketHash:
+          type: integer
+          format: int64
+          x-go-name: BucketHash
+        itemTypeDisplayName:
+          type: string
+        tierType:
+          type: integer
+          format: int32
+          description: Item rarity tier. Zero indicates unknown rarity.
+    TelemetryExoticArmorSummary:
+      type: object
+      description: Slim equipped Exotic armor metadata on a telemetry snapshot summary
+      required:
+        - itemHash
+        - name
+        - bucketHash
+        - tierType
+      properties:
+        itemHash:
+          type: integer
+          format: int64
+          x-go-name: ItemHash
+        name:
+          type: string
+        icon:
+          type: string
+        bucketHash:
+          type: integer
+          format: int64
+          x-go-name: BucketHash
+        itemTypeDisplayName:
+          type: string
+        tierType:
+          type: integer
+          format: int32
+          description: Item rarity tier (6 for Exotic).
+        perkHashes:
+          type: array
+          description: Sorted active sandbox perk hashes for Prismatic Exotic Class Items when available.
+          items:
+            type: integer
+            format: int64
+    TelemetrySubclassSummary:
+      type: object
+      description: Slim equipped subclass metadata on a telemetry snapshot summary
+      required:
+        - itemHash
+        - name
+      properties:
+        itemHash:
+          type: integer
+          format: int64
+          x-go-name: ItemHash
+        name:
+          type: string
+        icon:
+          type: string
     TelemetrySnapshotSummary:
       type: object
-      description: Lightweight snapshot metadata referenced by telemetry matches
+      description: Lightweight snapshot metadata and equipped gear summaries referenced by telemetry matches
       required:
         - id
         - name
@@ -3016,12 +3099,23 @@ components:
           x-go-name: ID
         name:
           type: string
+        kinetic:
+          $ref: '#/components/schemas/TelemetryWeaponSummary'
+        energy:
+          $ref: '#/components/schemas/TelemetryWeaponSummary'
+        power:
+          $ref: '#/components/schemas/TelemetryWeaponSummary'
+        exoticArmor:
+          $ref: '#/components/schemas/TelemetryExoticArmorSummary'
+        subclass:
+          $ref: '#/components/schemas/TelemetrySubclassSummary'
     CharacterTelemetryResponse:
       type: object
-      description: Character-scoped chronological match telemetry and referenced snapshot summaries
+      description: Character-scoped chronological match telemetry, referenced snapshot summaries, and weapon metadata
       required:
         - matches
         - snapshots
+        - weapons
         - totalCount
         - truncated
       properties:
@@ -3033,6 +3127,11 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/TelemetrySnapshotSummary'
+        weapons:
+          type: object
+          description: Weapon metadata dictionary keyed by decimal weapon item hash for kill-share breakdowns and un-snapshotted weapon filtering.
+          additionalProperties:
+            $ref: '#/components/schemas/TelemetryWeaponSummary'
         totalCount:
           type: integer
         truncated:

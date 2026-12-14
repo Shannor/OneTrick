@@ -1,5 +1,5 @@
 type: object
-description: Lightweight snapshot metadata referenced by telemetry matches
+description: Lightweight snapshot metadata and equipped gear summaries referenced by telemetry matches
 required:
   - id
   - name
@@ -9,3 +9,13 @@ properties:
     x-go-name: ID
   name:
     type: string
+  kinetic:
+    $ref: ./TelemetryWeaponSummary.yaml
+  energy:
+    $ref: ./TelemetryWeaponSummary.yaml
+  power:
+    $ref: ./TelemetryWeaponSummary.yaml
+  exoticArmor:
+    $ref: ./TelemetryExoticArmorSummary.yaml
+  subclass:
+    $ref: ./TelemetrySubclassSummary.yaml

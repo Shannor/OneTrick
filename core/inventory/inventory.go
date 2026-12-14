@@ -64,6 +64,36 @@ func BucketKey[T Hash](bucket T) string {
 	}
 }
 
+// BucketHashForKey returns the numeric Destiny inventory bucket hash for a canonical decimal bucket key.
+func BucketHashForKey(key string) int64 {
+	switch key {
+	case KineticKey:
+		return Kinetic
+	case EnergyKey:
+		return Energy
+	case PowerKey:
+		return Power
+	case SubClassKey:
+		return SubClass
+	case HelmetArmorKey:
+		return HelmetArmor
+	case GauntletsArmorKey:
+		return GauntletsArmor
+	case ChestArmorKey:
+		return ChestArmor
+	case LegArmorKey:
+		return LegArmor
+	case ClassArmorKey:
+		return ClassArmor
+	default:
+		parsed, err := strconv.ParseInt(key, 10, 64)
+		if err != nil || parsed < 0 {
+			return 0
+		}
+		return parsed
+	}
+}
+
 // ArmorBucketKeys returns the five equipped armor bucket map keys in canonical slot order.
 func ArmorBucketKeys() [5]string {
 	return [5]string{

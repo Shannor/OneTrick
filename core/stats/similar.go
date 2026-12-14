@@ -24,14 +24,12 @@ type SimilarSnapshotsParams struct {
 }
 
 const (
-	exoticTierType    int32 = 6
-	legendaryTierType int32 = 5
+	exoticTierType    int32 = domain.ExoticTierType
+	legendaryTierType int32 = domain.LegendaryTierType
 	powerStatHash           = "1935470627"
 
-	exoticTierName    = "exotic"
-	legendaryTierName = "legendary"
-	powerStatLabel    = "Power"
-	legacyPowerLabel  = "Light"
+	powerStatLabel   = "Power"
+	legacyPowerLabel = "Light"
 )
 
 // ComputeDomainSimilarCounts groups all active (non-archived) snapshots by their BaseIdentityKey
@@ -127,32 +125,11 @@ func CompareSimilarLoadout(target, candidate *domain.CharacterSnapshot, tierLook
 }
 
 func resolveInlineItemTierType(item domain.ItemSnapshot) int32 {
-	if item.Details.BaseInfo.TierType != 0 {
-		return item.Details.BaseInfo.TierType
-	}
-	tierName := strings.TrimSpace(item.Details.BaseInfo.TierTypeName)
-	displayTypeAndTier := strings.ToLower(strings.TrimSpace(item.Details.BaseInfo.ItemTypeAndTierDisplayName))
-
-	if strings.EqualFold(tierName, exoticTierName) || strings.HasPrefix(displayTypeAndTier, exoticTierName+" ") {
-		return exoticTierType
-	}
-	if strings.EqualFold(tierName, legendaryTierName) || strings.HasPrefix(displayTypeAndTier, legendaryTierName+" ") {
-		return legendaryTierType
-	}
-	return 0
+	return item.InlineTierType()
 }
 
 func findInlineExoticArmor(loadout domain.Loadout) (string, domain.ItemSnapshot, bool) {
-	for _, bucketKey := range inventory.ArmorBucketKeys() {
-		item, ok := loadout[bucketKey]
-		if !ok {
-			continue
-		}
-		if resolveInlineItemTierType(item) == exoticTierType {
-			return bucketKey, item, true
-		}
-	}
-	return "", domain.ItemSnapshot{}, false
+	return loadout.FindInlineExoticArmor()
 }
 
 func collectMissingArmorTierHashes(target *domain.CharacterSnapshot, candidates []domain.CharacterSnapshot) []int64 {
@@ -166,14 +143,18 @@ func collectMissingArmorTierHashes(target *domain.CharacterSnapshot, candidates 
 		}
 		for _, bucketKey := range inventory.ArmorBucketKeys() {
 			item, ok := loadout[bucketKey]
-			if !ok || item.ItemHash == 0 {
+			if !ok {
+				continue
+			}
+			hash := item.EffectiveItemHash()
+			if hash == 0 {
 				continue
 			}
 			if resolveInlineItemTierType(item) == 0 {
 				if missing == nil {
 					missing = set.NewOrdered[int64]()
 				}
-				missing.Add(item.ItemHash)
+				missing.Add(hash)
 			}
 		}
 	}
@@ -191,25 +172,7 @@ func collectMissingArmorTierHashes(target *domain.CharacterSnapshot, candidates 
 }
 
 func findEquippedExoticArmor(loadout domain.Loadout, tierLookup func(int64) int32) (string, domain.ItemSnapshot, bool) {
-	if loadout == nil {
-		return "", domain.ItemSnapshot{}, false
-	}
-	if bucketKey, item, ok := findInlineExoticArmor(loadout); ok {
-		return bucketKey, item, true
-	}
-	if tierLookup == nil {
-		return "", domain.ItemSnapshot{}, false
-	}
-	for _, bucketKey := range inventory.ArmorBucketKeys() {
-		item, ok := loadout[bucketKey]
-		if !ok || item.ItemHash == 0 {
-			continue
-		}
-		if resolveInlineItemTierType(item) == 0 && tierLookup(item.ItemHash) == exoticTierType {
-			return bucketKey, item, true
-		}
-	}
-	return "", domain.ItemSnapshot{}, false
+	return loadout.FindExoticArmor(tierLookup)
 }
 
 func exoticArmorMatches(target, candidate domain.Loadout, tierLookup func(int64) int32) bool {

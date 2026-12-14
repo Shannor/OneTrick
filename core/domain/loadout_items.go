@@ -18,10 +18,14 @@ const (
 )
 
 const (
+	ExoticTierType    int32 = 6
+	LegendaryTierType int32 = 5
+
 	ornamentSocketType = "ornament"
 	superSocketType    = "super"
 	exoticTierName     = "exotic"
-	exoticTierType     = 6
+	legendaryTierName  = "legendary"
+	exoticTierType     = ExoticTierType
 
 	emptyEnhancementSocketHash     = 253922071
 	emptyGearTierUpgradeSocketHash = 780815822
@@ -81,7 +85,99 @@ func (i ItemSnapshot) CatalystState() CatalystState {
 }
 
 func (info BaseItemInfo) IsExotic() bool {
-	return info.TierType == exoticTierType || strings.EqualFold(info.TierTypeName, exoticTierName)
+	return info.TierType == ExoticTierType || strings.EqualFold(info.TierTypeName, exoticTierName)
+}
+
+func ResolveTierType(tierType int32, tierTypeName, itemTypeAndTierDisplayName string) int32 {
+	if tierType != 0 {
+		return tierType
+	}
+	trimmedName := strings.TrimSpace(tierTypeName)
+	displayTypeAndTier := strings.ToLower(strings.TrimSpace(itemTypeAndTierDisplayName))
+
+	if strings.EqualFold(trimmedName, exoticTierName) || strings.HasPrefix(displayTypeAndTier, exoticTierName+" ") {
+		return ExoticTierType
+	}
+	if strings.EqualFold(trimmedName, legendaryTierName) || strings.HasPrefix(displayTypeAndTier, legendaryTierName+" ") {
+		return LegendaryTierType
+	}
+	return 0
+}
+
+func (i ItemSnapshot) InlineTierType() int32 {
+	base := i.Details.BaseInfo
+	return ResolveTierType(base.TierType, base.TierTypeName, base.ItemTypeAndTierDisplayName)
+}
+
+// UniquePerkHashes returns sorted, deduplicated non-zero sandbox perk hashes for the item.
+func (i ItemSnapshot) UniquePerkHashes() []int64 {
+	if len(i.Details.Perks) == 0 {
+		return nil
+	}
+	hashes := make([]int64, 0, len(i.Details.Perks))
+	for _, perk := range i.Details.Perks {
+		if perk.Hash != 0 {
+			hashes = append(hashes, perk.Hash)
+		}
+	}
+	if len(hashes) == 0 {
+		return nil
+	}
+	slices.Sort(hashes)
+	return slices.Clip(slices.Compact(hashes))
+}
+
+func (l Loadout) FindInlineExoticArmor() (string, ItemSnapshot, bool) {
+	for _, bucketKey := range inventory.ArmorBucketKeys() {
+		item, ok := l[bucketKey]
+		if !ok {
+			continue
+		}
+		if item.InlineTierType() == ExoticTierType {
+			return bucketKey, item, true
+		}
+	}
+	return "", ItemSnapshot{}, false
+}
+
+func (l Loadout) FindExoticArmor(tierLookup func(int64) int32) (string, ItemSnapshot, bool) {
+	if l == nil {
+		return "", ItemSnapshot{}, false
+	}
+	if bucketKey, item, ok := l.FindInlineExoticArmor(); ok {
+		return bucketKey, item, true
+	}
+	if tierLookup == nil {
+		return "", ItemSnapshot{}, false
+	}
+	for _, bucketKey := range inventory.ArmorBucketKeys() {
+		item, ok := l[bucketKey]
+		if !ok {
+			continue
+		}
+		hash := item.EffectiveItemHash()
+		if hash == 0 {
+			continue
+		}
+		if item.InlineTierType() == 0 && tierLookup(hash) == ExoticTierType {
+			return bucketKey, item, true
+		}
+	}
+	return "", ItemSnapshot{}, false
+}
+
+func NormalizeBungieIconURL(raw string) string {
+	path := cleanAssetPath(raw)
+	if path == "" {
+		return ""
+	}
+	if strings.HasPrefix(path, httpSchemePrefix) {
+		return path
+	}
+	if strings.HasPrefix(path, "/") {
+		return bungieAssetBaseURL + path
+	}
+	return bungieAssetBaseURL + "/" + path
 }
 
 func (info BaseItemInfo) IconPath() string {

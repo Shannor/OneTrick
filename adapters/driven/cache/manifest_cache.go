@@ -5,6 +5,7 @@ import (
 	"oneTrick/core/activity"
 	"oneTrick/core/domain"
 	"oneTrick/core/snapshot"
+	"oneTrick/core/telemetry"
 	"oneTrick/utils"
 	"sync"
 
@@ -251,6 +252,7 @@ type ManifestCache struct {
 var (
 	_ activity.ManifestLookup       = (*ManifestCache)(nil)
 	_ snapshot.ItemDefinitionReader = (*ManifestCache)(nil)
+	_ telemetry.ItemManifestReader  = (*ManifestCache)(nil)
 )
 
 func NewManifestCache(inner ManifestReader) *ManifestCache {

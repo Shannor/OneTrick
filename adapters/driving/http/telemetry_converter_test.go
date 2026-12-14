@@ -2,7 +2,9 @@ package httpadapter
 
 import (
 	"oneTrick/api"
+	"oneTrick/core/inventory"
 	"oneTrick/core/telemetry"
+	"slices"
 	"testing"
 	"time"
 )
@@ -55,7 +57,9 @@ func TestToAPITelemetryResponse(t *testing.T) {
 				HasTimePlayedSeconds: true,
 				SessionID:            "sess-1",
 				SnapshotID:           "snap-1",
+				OriginalSnapshotID:   "snap-orig",
 				SnapshotConfidence:   telemetry.ConfidenceHigh,
+				WeaponKills:          map[int64]int{1001: 9, 1002: 3, 9999: 0},
 			},
 			{
 				ActivityID: "act-2",
@@ -65,13 +69,76 @@ func TestToAPITelemetryResponse(t *testing.T) {
 			},
 		},
 		Snapshots: map[string]telemetry.SnapshotSummary{
-			"snap-1": {ID: "snap-1", Name: "Solar Hand Cannon"},
+			"snap-1": {
+				ID:   "snap-1",
+				Name: "Solar Hand Cannon",
+				Kinetic: &telemetry.WeaponSummary{
+					ItemHash:            1001,
+					Name:                "Rose",
+					Icon:                "https://www.bungie.net/rose.png",
+					BucketHash:          inventory.Kinetic,
+					ItemTypeDisplayName: "Hand Cannon",
+					TierType:            5,
+				},
+				Energy: &telemetry.WeaponSummary{
+					ItemHash:            1002,
+					Name:                "Matador 64",
+					BucketHash:          inventory.Energy,
+					ItemTypeDisplayName: "Shotgun",
+					TierType:            5,
+				},
+				Power: &telemetry.WeaponSummary{
+					ItemHash:   1003,
+					Name:       "Wardcliff Coil",
+					BucketHash: inventory.Power,
+					TierType:   6,
+				},
+				ExoticArmor: &telemetry.ExoticArmorSummary{
+					ItemHash:            2005,
+					Name:                "Relativism",
+					Icon:                "https://www.bungie.net/relativism.png",
+					BucketHash:          inventory.ClassArmor,
+					ItemTypeDisplayName: "Hunter Cloak",
+					TierType:            6,
+					PerkHashes:          []int64{9001, 9002},
+				},
+				Subclass: &telemetry.SubclassSummary{
+					ItemHash: 3001,
+					Name:     "Prismatic",
+					Icon:     "https://www.bungie.net/prismatic.png",
+				},
+			},
+			"snap-orig": {
+				ID:   "snap-orig",
+				Name: "Old Wormhusk",
+				ExoticArmor: &telemetry.ExoticArmorSummary{
+					ItemHash:   2001,
+					Name:       "Wormhusk Crown",
+					BucketHash: inventory.HelmetArmor,
+					TierType:   6,
+				},
+			},
+		},
+		Weapons: map[int64]telemetry.WeaponSummary{
+			1001: {
+				ItemHash:            1001,
+				Name:                "Rose",
+				Icon:                "https://www.bungie.net/rose.png",
+				BucketHash:          inventory.Kinetic,
+				ItemTypeDisplayName: "Hand Cannon",
+				TierType:            5,
+			},
+			4001: {
+				ItemHash: 4001,
+				Name:     "Unknown Weapon",
+				TierType: 0,
+			},
 		},
 		TotalCount: 42,
 		Truncated:  true,
 	})
 
-	if resp.TotalCount != 42 || !resp.Truncated || len(resp.Matches) != 2 || len(resp.Snapshots) != 1 {
+	if resp.TotalCount != 42 || !resp.Truncated || len(resp.Matches) != 2 || len(resp.Snapshots) != 2 || len(resp.Weapons) != 2 {
 		t.Fatalf("unexpected response metadata: %+v", resp)
 	}
 	m0 := resp.Matches[0]
@@ -79,14 +146,49 @@ func TestToAPITelemetryResponse(t *testing.T) {
 		m0.TimePlayedSeconds == nil || *m0.TimePlayedSeconds != 512 ||
 		m0.SessionID == nil || *m0.SessionID != "sess-1" ||
 		m0.SnapshotID == nil || *m0.SnapshotID != "snap-1" ||
+		m0.OriginalSnapshotID == nil || *m0.OriginalSnapshotID != "snap-orig" ||
 		m0.SnapshotConfidence == nil || *m0.SnapshotConfidence != api.HighConfidenceLevel {
 		t.Fatalf("unexpected populated match DTO: %+v", m0)
 	}
+	if m0.WeaponKills == nil || len(*m0.WeaponKills) != 2 || (*m0.WeaponKills)["1001"] != 9 || (*m0.WeaponKills)["1002"] != 3 {
+		t.Fatalf("unexpected match weaponKills DTO: %+v", m0.WeaponKills)
+	}
 	m1 := resp.Matches[1]
-	if m1.EstimatedGameMode != nil || m1.TimePlayedSeconds != nil || m1.SessionID != nil || m1.SnapshotID != nil || m1.SnapshotConfidence != nil {
+	if m1.EstimatedGameMode != nil || m1.TimePlayedSeconds != nil || m1.SessionID != nil || m1.SnapshotID != nil ||
+		m1.OriginalSnapshotID != nil || m1.SnapshotConfidence != nil || m1.WeaponKills != nil {
 		t.Fatalf("expected nil optional pointers on sparse match DTO, got %+v", m1)
 	}
-	if resp.Snapshots["snap-1"].ID != "snap-1" || resp.Snapshots["snap-1"].Name != "Solar Hand Cannon" {
-		t.Fatalf("unexpected snapshots DTO: %+v", resp.Snapshots)
+
+	s1 := resp.Snapshots["snap-1"]
+	if s1.ID != "snap-1" || s1.Name != "Solar Hand Cannon" {
+		t.Fatalf("unexpected snap-1 header: %+v", s1)
+	}
+	if s1.Kinetic == nil || s1.Kinetic.ItemHash != 1001 || s1.Kinetic.BucketHash == nil || *s1.Kinetic.BucketHash != inventory.Kinetic ||
+		s1.Kinetic.Icon == nil || *s1.Kinetic.Icon != "https://www.bungie.net/rose.png" ||
+		s1.Kinetic.ItemTypeDisplayName == nil || *s1.Kinetic.ItemTypeDisplayName != "Hand Cannon" || s1.Kinetic.TierType != 5 {
+		t.Fatalf("unexpected snap-1 kinetic DTO: %+v", s1.Kinetic)
+	}
+	if s1.Energy == nil || s1.Energy.ItemHash != 1002 || s1.Power == nil || s1.Power.ItemHash != 1003 {
+		t.Fatalf("unexpected snap-1 energy/power DTOs: energy=%+v power=%+v", s1.Energy, s1.Power)
+	}
+	if s1.ExoticArmor == nil || s1.ExoticArmor.ItemHash != 2005 || s1.ExoticArmor.BucketHash != inventory.ClassArmor ||
+		s1.ExoticArmor.PerkHashes == nil || !slices.Equal(*s1.ExoticArmor.PerkHashes, []int64{9001, 9002}) {
+		t.Fatalf("unexpected snap-1 exoticArmor DTO: %+v", s1.ExoticArmor)
+	}
+	if s1.Subclass == nil || s1.Subclass.ItemHash != 3001 || s1.Subclass.Name != "Prismatic" ||
+		s1.Subclass.Icon == nil || *s1.Subclass.Icon != "https://www.bungie.net/prismatic.png" {
+		t.Fatalf("unexpected snap-1 subclass DTO: %+v", s1.Subclass)
+	}
+
+	sOrig := resp.Snapshots["snap-orig"]
+	if sOrig.ExoticArmor == nil || sOrig.ExoticArmor.PerkHashes != nil {
+		t.Fatalf("expected nil perkHashes on non-class-item exotic armor, got %+v", sOrig.ExoticArmor)
+	}
+
+	if w := resp.Weapons["1001"]; w.ItemHash != 1001 || w.Name != "Rose" || w.BucketHash == nil || *w.BucketHash != inventory.Kinetic {
+		t.Fatalf("unexpected weapons[1001] DTO: %+v", w)
+	}
+	if w := resp.Weapons["4001"]; w.ItemHash != 4001 || w.BucketHash != nil || w.Icon != nil || w.ItemTypeDisplayName != nil || w.TierType != 0 {
+		t.Fatalf("unexpected sparse weapons[4001] DTO: %+v", w)
 	}
 }

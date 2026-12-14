@@ -5,6 +5,7 @@ import (
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -462,8 +463,25 @@ func TestE2E_SessionDetailAndTelemetry(t *testing.T) {
 	if len(telAllBody.Matches) != 5 || telAllBody.TotalCount != 5 || telAllBody.Truncated {
 		t.Fatalf("unexpected telemetry all result: count=%d total=%d truncated=%v", len(telAllBody.Matches), telAllBody.TotalCount, telAllBody.Truncated)
 	}
-	if _, ok := telAllBody.Snapshots[snapID]; !ok {
+	snapSummary, ok := telAllBody.Snapshots[snapID]
+	if !ok {
 		t.Fatalf("expected snapshot summary in telemetry response")
+	}
+	if snapSummary.Kinetic == nil || snapSummary.Kinetic.Name != "Rose" ||
+		snapSummary.Energy == nil || snapSummary.Energy.Name != "Matador 64" ||
+		snapSummary.Power == nil || snapSummary.Power.Name != "Cataphract GL3" ||
+		snapSummary.ExoticArmor == nil || snapSummary.ExoticArmor.Name != "St0mp-EE5" ||
+		snapSummary.Subclass == nil || snapSummary.Subclass.Name != "Nightstalker" {
+		t.Fatalf("expected enriched snapshot gear slots, got %+v", snapSummary)
+	}
+	roseKey := strconv.FormatInt(e2eRoseItemHash, 10)
+	if roseWeapon, ok := telAllBody.Weapons[roseKey]; !ok || roseWeapon.Name != "Rose" || roseWeapon.ItemTypeDisplayName == nil || *roseWeapon.ItemTypeDisplayName != "Hand Cannon" {
+		t.Fatalf("expected Rose in top-level weapons dictionary, got %+v", telAllBody.Weapons)
+	}
+	for _, m := range telAllBody.Matches {
+		if m.WeaponKills == nil || (*m.WeaponKills)[roseKey] <= 0 {
+			t.Fatalf("expected positive Rose weaponKills on match %s, got %+v", m.ActivityID, m.WeaponKills)
+		}
 	}
 
 	// Telemetry filtered by competitive gameMode
@@ -708,10 +726,23 @@ func TestE2E_SnapshotsMergeAndDelete(t *testing.T) {
 	if len(fwdTelBody.Matches) != 4 {
 		t.Fatalf("expected telemetry auto-forward to return 4 matches, got %d", len(fwdTelBody.Matches))
 	}
+	reboundWithOrig := 0
 	for _, match := range fwdTelBody.Matches {
 		if match.SnapshotID == nil || *match.SnapshotID != targetID {
 			t.Fatalf("expected match %s to link to merged snapshot %s, got %v", match.ActivityID, targetID, match.SnapshotID)
 		}
+		if match.OriginalSnapshotID != nil && *match.OriginalSnapshotID == sourceID {
+			reboundWithOrig++
+		}
+	}
+	if reboundWithOrig == 0 {
+		t.Fatalf("expected merged matches to preserve originalSnapshotId=%s, got %+v", sourceID, fwdTelBody.Matches)
+	}
+	if _, hasTarget := fwdTelBody.Snapshots[targetID]; !hasTarget {
+		t.Fatalf("expected surviving target snapshot %s in telemetry snapshots map", targetID)
+	}
+	if _, hasSource := fwdTelBody.Snapshots[sourceID]; !hasSource {
+		t.Fatalf("expected pre-merge source snapshot %s in telemetry snapshots map", sourceID)
 	}
 
 	// 7. Delete disposable snapshot (non-owner 401 -> owner 204 -> repeat 404 -> similar 404 -> orphan aggregate deleted)

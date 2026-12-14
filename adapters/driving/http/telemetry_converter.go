@@ -3,6 +3,9 @@ package httpadapter
 import (
 	"oneTrick/api"
 	"oneTrick/core/telemetry"
+	"oneTrick/ptr"
+	"slices"
+	"strconv"
 )
 
 func ToTelemetryQuery(request api.GetCharacterTelemetryRequestObject) telemetry.Query {
@@ -32,50 +35,112 @@ func ToAPITelemetryResponse(res telemetry.Result) api.GetCharacterTelemetry200JS
 	matches := make([]api.TelemetryMatch, 0, len(res.Matches))
 	for _, m := range res.Matches {
 		item := api.TelemetryMatch{
-			ActivityID: m.ActivityID,
-			Period:     m.Period,
-			Location:   m.Location,
-			Activity:   m.Activity,
-			Kills:      m.Kills,
-			Deaths:     m.Deaths,
-			Assists:    m.Assists,
-			Won:        m.Won,
+			ActivityID:         m.ActivityID,
+			Period:             m.Period,
+			Location:           m.Location,
+			Activity:           m.Activity,
+			Kills:              m.Kills,
+			Deaths:             m.Deaths,
+			Assists:            m.Assists,
+			Won:                m.Won,
+			SessionID:          ptr.NonEmpty(m.SessionID),
+			SnapshotID:         ptr.NonEmpty(m.SnapshotID),
+			OriginalSnapshotID: ptr.NonEmpty(m.OriginalSnapshotID),
 		}
 		if m.EstimatedGameMode != "" {
-			gm := api.GameMode(m.EstimatedGameMode)
-			item.EstimatedGameMode = &gm
+			item.EstimatedGameMode = new(api.GameMode(m.EstimatedGameMode))
 		}
 		if m.HasTimePlayedSeconds {
-			tp := m.TimePlayedSeconds
-			item.TimePlayedSeconds = &tp
-		}
-		if m.SessionID != "" {
-			sid := m.SessionID
-			item.SessionID = &sid
-		}
-		if m.SnapshotID != "" {
-			snapID := m.SnapshotID
-			item.SnapshotID = &snapID
+			item.TimePlayedSeconds = new(m.TimePlayedSeconds)
 		}
 		if m.SnapshotConfidence != "" {
-			conf := api.ConfidenceLevel(m.SnapshotConfidence)
-			item.SnapshotConfidence = &conf
+			item.SnapshotConfidence = new(api.ConfidenceLevel(m.SnapshotConfidence))
+		}
+		if len(m.WeaponKills) > 0 {
+			kills := make(map[string]int, len(m.WeaponKills))
+			for hash, count := range m.WeaponKills {
+				if hash == 0 || count <= 0 {
+					continue
+				}
+				kills[strconv.FormatInt(hash, 10)] = count
+			}
+			if len(kills) > 0 {
+				item.WeaponKills = &kills
+			}
 		}
 		matches = append(matches, item)
 	}
 
 	snapshots := make(map[string]api.TelemetrySnapshotSummary, len(res.Snapshots))
 	for id, summary := range res.Snapshots {
-		snapshots[id] = api.TelemetrySnapshotSummary{
+		dto := api.TelemetrySnapshotSummary{
 			ID:   summary.ID,
 			Name: summary.Name,
 		}
+		if summary.Kinetic != nil {
+			dto.Kinetic = new(toAPITelemetryWeaponSummary(*summary.Kinetic))
+		}
+		if summary.Energy != nil {
+			dto.Energy = new(toAPITelemetryWeaponSummary(*summary.Energy))
+		}
+		if summary.Power != nil {
+			dto.Power = new(toAPITelemetryWeaponSummary(*summary.Power))
+		}
+		if summary.ExoticArmor != nil {
+			dto.ExoticArmor = new(toAPITelemetryExoticArmorSummary(*summary.ExoticArmor))
+		}
+		if summary.Subclass != nil {
+			dto.Subclass = &api.TelemetrySubclassSummary{
+				ItemHash: summary.Subclass.ItemHash,
+				Name:     summary.Subclass.Name,
+				Icon:     ptr.NonEmpty(summary.Subclass.Icon),
+			}
+		}
+		snapshots[id] = dto
+	}
+
+	weapons := make(map[string]api.TelemetryWeaponSummary, len(res.Weapons))
+	for hash, weapon := range res.Weapons {
+		if hash == 0 {
+			continue
+		}
+		weapons[strconv.FormatInt(hash, 10)] = toAPITelemetryWeaponSummary(weapon)
 	}
 
 	return api.GetCharacterTelemetry200JSONResponse{
 		Matches:    matches,
 		Snapshots:  snapshots,
+		Weapons:    weapons,
 		TotalCount: res.TotalCount,
 		Truncated:  res.Truncated,
 	}
+}
+
+func toAPITelemetryWeaponSummary(w telemetry.WeaponSummary) api.TelemetryWeaponSummary {
+	out := api.TelemetryWeaponSummary{
+		ItemHash:            w.ItemHash,
+		Name:                w.Name,
+		Icon:                ptr.NonEmpty(w.Icon),
+		ItemTypeDisplayName: ptr.NonEmpty(w.ItemTypeDisplayName),
+		TierType:            w.TierType,
+	}
+	if w.BucketHash != 0 {
+		out.BucketHash = new(w.BucketHash)
+	}
+	return out
+}
+
+func toAPITelemetryExoticArmorSummary(a telemetry.ExoticArmorSummary) api.TelemetryExoticArmorSummary {
+	out := api.TelemetryExoticArmorSummary{
+		ItemHash:            a.ItemHash,
+		Name:                a.Name,
+		Icon:                ptr.NonEmpty(a.Icon),
+		BucketHash:          a.BucketHash,
+		ItemTypeDisplayName: ptr.NonEmpty(a.ItemTypeDisplayName),
+		TierType:            a.TierType,
+	}
+	if len(a.PerkHashes) > 0 {
+		out.PerkHashes = new(slices.Clone(a.PerkHashes))
+	}
+	return out
 }
