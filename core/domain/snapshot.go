@@ -236,6 +236,7 @@ func (s CharacterSnapshot) EnrichPerformance(perf Performance) Performance {
 		FireteamContext: perf.FireteamContext,
 		PlayerStats:     perf.PlayerStats,
 		Extra:           maps.Clone(perf.Extra),
+		HasWeaponStats:  perf.HasWeaponStats,
 	}
 	if len(perf.Weapons) == 0 {
 		if perf.Weapons != nil {
@@ -264,20 +265,21 @@ func (s CharacterSnapshot) EnrichPerformance(perf Performance) Performance {
 	}
 
 	weapons := make(map[string]WeaponMetrics, len(perf.Weapons))
-	for _, metric := range perf.Weapons {
-		if metric.ReferenceID == 0 {
-			continue
+	for key, metric := range perf.Weapons {
+		hash := metric.ItemHash(key)
+		if hash != 0 {
+			key = strconv.FormatInt(hash, 10)
 		}
 		itemMetric := metric
 		itemMetric.Stats = maps.Clone(metric.Stats)
-		if props, ok := mapping[metric.ReferenceID]; ok {
+		if props, ok := mapping[hash]; hash != 0 && ok {
 			cloned := cloneItemProperties(props)
 			itemMetric.Properties = &cloned
 		} else if metric.Properties != nil {
 			cloned := cloneItemProperties(*metric.Properties)
 			itemMetric.Properties = &cloned
 		}
-		weapons[strconv.FormatInt(metric.ReferenceID, 10)] = itemMetric
+		weapons[key] = itemMetric
 	}
 	result.Weapons = weapons
 	return result

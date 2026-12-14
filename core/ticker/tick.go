@@ -987,7 +987,7 @@ func hasSessionLink(agg domain.Aggregate, characterID string) bool {
 }
 
 func isIncompletePerformance(perf domain.Performance) bool {
-	return perf.Extra == nil && len(perf.Weapons) == 0
+	return perf.Extra == nil && !perf.HasWeaponStats && len(perf.Weapons) == 0
 }
 
 func needsPerformanceRefresh(agg domain.Aggregate, characterID string, now time.Time) bool {

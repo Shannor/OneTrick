@@ -191,13 +191,16 @@ func TestEnrichPerformance(t *testing.T) {
 					"uniqueWeaponKills": {Basic: domain.StatValuePair{Value: 12, Present: true}},
 				},
 			},
-			"zero": {ReferenceID: 0},
+			"unattributed": {Stats: map[string]domain.UniqueStatValue{
+				"uniqueWeaponKills": {Basic: domain.StatValuePair{Value: 2, Present: true}},
+			}},
 		},
 	}
 
 	enriched := snap.EnrichPerformance(perf)
-	if len(enriched.Weapons) != 1 {
-		t.Fatalf("expected 1 enriched weapon (zero ref skipped), got %d", len(enriched.Weapons))
+	unnamedKills, known := enriched.Weapons["unattributed"].KillTally()
+	if len(enriched.Weapons) != 2 || !known || unnamedKills.Kills != 2 {
+		t.Fatalf("expected enrichment to retain kills without an item hash: %+v", enriched.Weapons)
 	}
 	w := enriched.Weapons["1001"]
 	if w.Properties == nil || w.Properties.BaseInfo.InstanceID != "kin-1" {

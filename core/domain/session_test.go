@@ -1,9 +1,62 @@
 package domain
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
+
+func TestSessionSummaryWeaponKills(t *testing.T) {
+	const owner = "owner"
+	ses := Session{CharacterID: owner}
+	report := func(kills float64, weapons map[string]WeaponMetrics) Aggregate {
+		return Aggregate{Performance: map[string]Performance{
+			owner: {PlayerStats: PlayerStats{Kills: StatValuePair{Value: kills, Present: true}}, Weapons: weapons, HasWeaponStats: weapons != nil},
+		}}
+	}
+
+	t.Run("counts all weapons before truncation and sums precision across matches", func(t *testing.T) {
+		weapons := make(map[string]WeaponMetrics, sessionTopWeaponsLimit+1)
+		for i := 1; i <= sessionTopWeaponsLimit+1; i++ {
+			weapons[strconv.Itoa(i)] = WeaponMetrics{
+				ReferenceID: int64(i),
+				Stats: map[string]UniqueStatValue{
+					uniqueWeaponKillsKey:          {Basic: StatValuePair{Value: float64(i), Present: true}},
+					uniqueWeaponPrecisionKillsKey: {Basic: StatValuePair{Value: 1, Present: true}},
+				},
+			}
+		}
+		legacyWeapons := map[string]WeaponMetrics{
+			"6": {Stats: map[string]UniqueStatValue{
+				"finalBlows": {Name: uniqueWeaponKillsKey, Basic: StatValuePair{Value: 3, Present: true}},
+				"precision":  {Name: uniqueWeaponPrecisionKillsKey, Basic: StatValuePair{Value: 2, Present: true}},
+				"ratio":      {Name: "uniqueWeaponKillsPrecisionKills", Basic: StatValuePair{Value: 1, Present: true}},
+			}},
+		}
+		summary := PrepareSessionSummary(ses, []Aggregate{report(30, weapons), report(5, legacyWeapons)}).
+			Build(SessionSummaryLookups{})
+		if !summary.HasWeaponKills || summary.WeaponKills != 24 || summary.Kills != 35 {
+			t.Fatalf("unexpected weapon or combat totals: %+v", summary)
+		}
+		if len(summary.TopWeapons) != sessionTopWeaponsLimit || summary.TopWeapons[0].Kills != 9 ||
+			summary.TopWeapons[0].PrecisionKills != 3 || summary.TopWeapons[sessionTopWeaponsLimit-1].Kills != 2 {
+			t.Fatalf("unexpected top weapons: %+v", summary.TopWeapons)
+		}
+
+		incomplete := PrepareSessionSummary(ses, []Aggregate{report(30, weapons), report(5, nil)}).
+			Build(SessionSummaryLookups{})
+		if incomplete.HasWeaponKills || incomplete.WeaponKills != 0 || incomplete.Kills != 35 || len(incomplete.TopWeapons) != 5 {
+			t.Fatalf("partial report should suppress the exact weapon total while retaining basic kills: %+v", incomplete)
+		}
+	})
+
+	t.Run("counts zero weapon kills in an abilities-only match", func(t *testing.T) {
+		summary := PrepareSessionSummary(ses, []Aggregate{report(10, map[string]WeaponMetrics{})}).Build(SessionSummaryLookups{})
+		if !summary.HasWeaponKills || summary.WeaponKills != 0 || summary.Kills != 10 || len(summary.TopWeapons) != 0 {
+			t.Fatalf("unexpected abilities-only summary: %+v", summary)
+		}
+	})
+}
 
 func TestSessionStateTransitionsAndPredicates(t *testing.T) {
 	base := time.Date(2026, 12, 1, 18, 0, 0, 0, time.UTC)
@@ -171,6 +224,7 @@ func TestPrepareAndBuildSessionSummary(t *testing.T) {
 			},
 			Performance: map[string]Performance{
 				"char-a": {
+					HasWeaponStats: true,
 					PlayerStats: PlayerStats{
 						Kills:    StatValuePair{Value: 10, Present: true},
 						Deaths:   StatValuePair{Value: 10, Present: true},

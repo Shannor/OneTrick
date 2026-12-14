@@ -2,6 +2,7 @@ package bungie
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"oneTrick/clients/bungie"
@@ -9,6 +10,42 @@ import (
 	"testing"
 	"time"
 )
+
+func TestCarnageWeaponStatsAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		hasStats      bool
+		unattributed  int
+	}{
+		{name: "basic report", payload: `{"values":{"kills":{"basic":{"value":10}}}}`},
+		{name: "confirmed empty", payload: `{"extended":{"weapons":[]}}`, hasStats: true},
+		{
+			name: "missing item hash", hasStats: true, unattributed: 8,
+			payload: `{"extended":{"weapons":[{"values":{"uniqueWeaponKills":{"basic":{"value":8}}}}]}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var entry bungie.PostGameCarnageReportEntry
+			if err := json.Unmarshal([]byte(tc.payload), &entry); err != nil {
+				t.Fatal(err)
+			}
+			perf := carnageEntryToPerformance(entry, nil)
+			if perf.HasWeaponStats != tc.hasStats {
+				t.Fatalf("unexpected weapon availability: %+v", perf)
+			}
+			unattributed := 0
+			for key, weapon := range perf.Weapons {
+				if weapon.ItemHash(key) == 0 {
+					counts, _ := weapon.KillTally()
+					unattributed += counts.Kills
+				}
+			}
+			if unattributed != tc.unattributed {
+				t.Fatalf("got %d unattributed kills, want %d", unattributed, tc.unattributed)
+			}
+		})
+	}
+}
 
 type fakeCarnageBungieClient struct {
 	bungie.ClientWithResponsesInterface

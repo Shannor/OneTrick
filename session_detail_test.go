@@ -80,6 +80,14 @@ func TestSessionDetailHTTP(t *testing.T) {
 		latest.Kills != 12 || latest.Deaths != 5 || latest.Assists != 2 || len(latest.Companions) != 2 {
 		t.Fatalf("unexpected latest match: %+v", latest)
 	}
+	if len(ptr.Deref(latest.WeaponKills)) != 8 || len(ptr.Deref(latest.PrecisionKills)) != 5 ||
+		ptr.Deref(latest.WeaponKills)["1001"] != 1 || ptr.Deref(latest.PrecisionKills)["1001"] != 1 {
+		t.Fatalf("unexpected latest owner weapon tallies: %+v / %+v", latest.WeaponKills, latest.PrecisionKills)
+	}
+	if m := result.WeaponMetadata["1001"]; len(result.WeaponMetadata) != 8 ||
+		m.Name != "Exotic Pulse Rifle" || ptr.Deref(m.ItemTypeDisplayName) != "Pulse Rifle" || m.TierType != 6 {
+		t.Fatalf("unexpected weapon metadata: %+v", result.WeaponMetadata)
+	}
 	companion := latest.Companions[0]
 	if companion.CharacterID != "companion-a" || !companion.HasPerformance || companion.Kills != 12 ||
 		ptr.Deref(companion.SessionID) != "session-companion-a" || ptr.Deref(companion.SnapshotID) != "snapshot-companion-a" {
@@ -101,6 +109,89 @@ func TestSessionDetailHTTP(t *testing.T) {
 		!weapon.IsEnhanced || !previewWeapon.IsEnhanced || !previewWeapon.HasActiveCatalyst ||
 		string(weapon.CatalystState) != "active" || len(weapon.Sockets) != 1 {
 		t.Fatalf("unexpected weapon projections: owner=%+v companion=%+v", weapon, previewWeapon)
+	}
+}
+
+func TestSessionWeaponAttributionHTTP(t *testing.T) {
+	const owner = "owner"
+	store := &sessionDetailTestStore{sessions: make(map[string]domain.Session)}
+	service := coresession.NewService(store, store, nil, nil, nil)
+	router := newSessionDetailTestRouter(t, service)
+
+	for _, tc := range []struct {
+		name             string
+		hasWeaponStats   bool
+		weapons          map[string]domain.WeaponMetrics
+		wantTotal        *int
+		wantIdentified   int
+		wantUnattributed int
+	}{
+		{name: "basic kills before extended stats"},
+		{name: "confirmed zero", hasWeaponStats: true, wantTotal: new(0)},
+		{
+			name: "extended stats arrived", hasWeaponStats: true,
+			weapons: map[string]domain.WeaponMetrics{"101": {
+				ReferenceID: 101,
+				Stats: map[string]domain.UniqueStatValue{
+					"uniqueWeaponKills":          {Basic: domain.StatValuePair{Value: 8, Present: true}},
+					"uniqueWeaponPrecisionKills": {Basic: domain.StatValuePair{Value: 4, Present: true}},
+				},
+			}},
+			wantTotal: new(8), wantIdentified: 8,
+		},
+		{
+			name: "legacy weapon with an unresolved hash",
+			weapons: map[string]domain.WeaponMetrics{"legacy-weapon": {
+				Stats: map[string]domain.UniqueStatValue{
+					"uniqueWeaponKills": {Basic: domain.StatValuePair{Value: 8, Present: true}},
+				},
+			}},
+			wantTotal: new(8), wantUnattributed: 8,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ses := domain.Session{ID: "session", CharacterID: owner, AggregateIDs: []string{"match"}}
+			store.aggregates = []domain.Aggregate{{
+				ID: "match", Performance: map[string]domain.Performance{
+					owner: {
+						PlayerStats: domain.PlayerStats{Kills: domain.StatValuePair{Value: 10, Present: true}},
+						Weapons:     tc.weapons, HasWeaponStats: tc.hasWeaponStats,
+					},
+				},
+			}}
+			gotSummary := domain.PrepareSessionSummary(ses, store.aggregates).Build(domain.SessionSummaryLookups{})
+			ses.Summary = &gotSummary
+			store.sessions[ses.ID] = ses
+
+			read := func(path string, dest any) {
+				t.Helper()
+				response := getSessionDetailTestResponse(router, path, "")
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s returned %d: %s", path, response.Code, response.Body)
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), dest); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var card api.Session
+			read("/sessions/session", &card)
+			if card.Summary == nil || (card.Summary.WeaponKills == nil) != (tc.wantTotal == nil) ||
+				ptr.Deref(card.Summary.WeaponKills) != ptr.Deref(tc.wantTotal) {
+				t.Fatalf("unexpected card weapon total: %+v", card.Summary)
+			}
+			var detail api.SessionDetailResponse
+			read("/sessions/session/detail", &detail)
+			match := detail.Matches[0]
+			if (match.WeaponKills == nil) != (tc.wantTotal == nil) ||
+				(match.PrecisionKills == nil) != (tc.wantTotal == nil) ||
+				ptr.Deref(match.WeaponKills)["101"] != tc.wantIdentified ||
+				ptr.Deref(match.UnattributedWeaponKills) != tc.wantUnattributed {
+				t.Fatalf("unexpected detail weapon tally: %+v", match)
+			}
+			if tc.wantIdentified > 0 && ptr.Deref(match.PrecisionKills)["101"] != 4 {
+				t.Fatalf("expected precision kills after the report arrived: %+v", match)
+			}
+		})
 	}
 }
 
@@ -138,7 +229,7 @@ func TestSessionDetailHTTPErrorsAndEmptySession(t *testing.T) {
 				t.Fatal(err)
 			}
 			if result.Session.ID != "empty" || result.Session.AggregateIDs == nil || result.Matches == nil ||
-				result.Loadouts == nil || result.CompanionLoadouts == nil || result.Participants == nil {
+				result.Loadouts == nil || result.CompanionLoadouts == nil || result.Participants == nil || result.WeaponMetadata == nil {
 				t.Fatalf("expected empty arrays and maps: %s", response.Body)
 			}
 		})

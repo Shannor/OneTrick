@@ -529,12 +529,14 @@ func (f *fakeSnapshotReader) GetByIDs(_ context.Context, snapshotIDs []string) (
 
 type fakeManifestReader struct {
 	getItemsErr error
+	itemBatches [][]int64
 	items       map[int64]domain.ItemManifest
 	activities  map[int64]domain.ActivityManifest
 	modes       map[int64]domain.ActivityModeManifest
 }
 
 func (f *fakeManifestReader) GetItemsByIDs(_ context.Context, ids []int64) (map[int64]domain.ItemManifest, error) {
+	f.itemBatches = append(f.itemBatches, slices.Clone(ids))
 	if f.getItemsErr != nil {
 		return nil, f.getItemsErr
 	}

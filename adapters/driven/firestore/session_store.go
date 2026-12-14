@@ -69,11 +69,12 @@ type compTrackingDoc struct {
 }
 
 type sessionWeaponSummaryDoc struct {
-	Icon         *string `firestore:"icon"`
-	Kills        *int    `firestore:"kills"`
-	Name         *string `firestore:"name"`
-	TierType     int32   `firestore:"tierType,omitempty"`
-	TierTypeName string  `firestore:"tierTypeName,omitempty"`
+	Icon           *string `firestore:"icon"`
+	Kills          *int    `firestore:"kills"`
+	Name           *string `firestore:"name"`
+	PrecisionKills *int    `firestore:"precisionKills,omitempty"`
+	TierType       int32   `firestore:"tierType,omitempty"`
+	TierTypeName   string  `firestore:"tierTypeName,omitempty"`
 }
 
 type companionInstanceDoc struct {
@@ -106,6 +107,7 @@ type sessionSummaryDoc struct {
 	TotalMatches *int                       `firestore:"totalMatches"`
 	WinRate      *float64                   `firestore:"winRate"`
 	Wins         *int                       `firestore:"wins"`
+	WeaponKills  *int                       `firestore:"weaponKills,omitempty"`
 }
 
 type sessionDoc struct {
@@ -903,12 +905,17 @@ func toSessionSummaryDoc(sum *domain.SessionSummary) *sessionSummaryDoc {
 	}
 	weapons := make([]sessionWeaponSummaryDoc, 0, len(sum.TopWeapons))
 	for _, w := range sum.TopWeapons {
+		var precisionKills *int
+		if sum.HasWeaponKills {
+			precisionKills = new(w.PrecisionKills)
+		}
 		weapons = append(weapons, sessionWeaponSummaryDoc{
-			Name:         ptr.NonEmpty(w.Name),
-			Icon:         ptr.NonEmpty(w.Icon),
-			Kills:        new(w.Kills),
-			TierType:     w.TierType,
-			TierTypeName: w.TierTypeName,
+			Name:           ptr.NonEmpty(w.Name),
+			Icon:           ptr.NonEmpty(w.Icon),
+			Kills:          new(w.Kills),
+			PrecisionKills: precisionKills,
+			TierType:       w.TierType,
+			TierTypeName:   w.TierTypeName,
 		})
 	}
 	companions := make([]sessionCompanionDoc, 0, len(sum.Companions))
@@ -932,7 +939,7 @@ func toSessionSummaryDoc(sum *domain.SessionSummary) *sessionSummaryDoc {
 			Sessions:      sessions,
 		})
 	}
-	return &sessionSummaryDoc{
+	doc := &sessionSummaryDoc{
 		TotalMatches: new(sum.TotalMatches),
 		Wins:         new(sum.Wins),
 		Losses:       new(sum.Losses),
@@ -946,6 +953,10 @@ func toSessionSummaryDoc(sum *domain.SessionSummary) *sessionSummaryDoc {
 		TopWeapons:   &weapons,
 		Companions:   &companions,
 	}
+	if sum.HasWeaponKills {
+		doc.WeaponKills = new(sum.WeaponKills)
+	}
+	return doc
 }
 
 func fromSessionSummaryDoc(sum *sessionSummaryDoc) *domain.SessionSummary {
@@ -953,18 +964,20 @@ func fromSessionSummaryDoc(sum *sessionSummaryDoc) *domain.SessionSummary {
 		return nil
 	}
 	out := &domain.SessionSummary{
-		TotalMatches: ptr.Deref(sum.TotalMatches),
-		Wins:         ptr.Deref(sum.Wins),
-		Losses:       ptr.Deref(sum.Losses),
-		Kills:        ptr.Deref(sum.Kills),
-		Deaths:       ptr.Deref(sum.Deaths),
-		Assists:      ptr.Deref(sum.Assists),
-		WinRate:      ptr.Deref(sum.WinRate),
-		KDRatio:      ptr.Deref(sum.KDRatio),
-		KDARatio:     ptr.Deref(sum.KDARatio),
-		ModesPlayed:  make([]string, 0),
-		TopWeapons:   make([]domain.SessionWeaponSummary, 0),
-		Companions:   make([]domain.SessionCompanion, 0),
+		TotalMatches:   ptr.Deref(sum.TotalMatches),
+		Wins:           ptr.Deref(sum.Wins),
+		Losses:         ptr.Deref(sum.Losses),
+		Kills:          ptr.Deref(sum.Kills),
+		WeaponKills:    ptr.Deref(sum.WeaponKills),
+		HasWeaponKills: sum.WeaponKills != nil,
+		Deaths:         ptr.Deref(sum.Deaths),
+		Assists:        ptr.Deref(sum.Assists),
+		WinRate:        ptr.Deref(sum.WinRate),
+		KDRatio:        ptr.Deref(sum.KDRatio),
+		KDARatio:       ptr.Deref(sum.KDARatio),
+		ModesPlayed:    make([]string, 0),
+		TopWeapons:     make([]domain.SessionWeaponSummary, 0),
+		Companions:     make([]domain.SessionCompanion, 0),
 	}
 	if sum.ModesPlayed != nil {
 		out.ModesPlayed = append(out.ModesPlayed, (*sum.ModesPlayed)...)
@@ -973,11 +986,12 @@ func fromSessionSummaryDoc(sum *sessionSummaryDoc) *domain.SessionSummary {
 		out.TopWeapons = make([]domain.SessionWeaponSummary, 0, len(*sum.TopWeapons))
 		for _, w := range *sum.TopWeapons {
 			out.TopWeapons = append(out.TopWeapons, domain.SessionWeaponSummary{
-				Name:         ptr.Deref(w.Name),
-				Icon:         ptr.Deref(w.Icon),
-				Kills:        ptr.Deref(w.Kills),
-				TierType:     w.TierType,
-				TierTypeName: w.TierTypeName,
+				Name:           ptr.Deref(w.Name),
+				Icon:           ptr.Deref(w.Icon),
+				Kills:          ptr.Deref(w.Kills),
+				PrecisionKills: ptr.Deref(w.PrecisionKills),
+				TierType:       w.TierType,
+				TierTypeName:   w.TierTypeName,
 			})
 		}
 	}

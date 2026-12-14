@@ -5,6 +5,7 @@ import (
 	"oneTrick/api"
 	coresession "oneTrick/core/session"
 	"oneTrick/ptr"
+	"strconv"
 )
 
 func ToAPISessionDetailResponse(res coresession.SessionDetailResult) api.GetSessionDetail200JSONResponse {
@@ -23,12 +24,23 @@ func ToAPISessionDetailResponse(res coresession.SessionDetailResult) api.GetSess
 		companionLoadouts[snapID] = toAPISessionCompanionLoadout(cl)
 	}
 
+	weaponMetadata := make(map[string]api.SessionWeaponMetadata, len(res.WeaponMetadata))
+	for hash, m := range res.WeaponMetadata {
+		weaponMetadata[strconv.FormatInt(hash, 10)] = api.SessionWeaponMetadata{
+			Name:                m.Name,
+			Icon:                ptr.NonEmpty(m.Icon),
+			ItemTypeDisplayName: ptr.NonEmpty(m.ItemTypeDisplayName),
+			TierType:            m.TierType,
+		}
+	}
+
 	return api.GetSessionDetail200JSONResponse{
 		Session:           ToAPISession(res.Session),
 		Matches:           matches,
 		Loadouts:          loadouts,
 		CompanionLoadouts: companionLoadouts,
 		Participants:      toAPISessionParticipants(res.Participants),
+		WeaponMetadata:    weaponMetadata,
 	}
 }
 
@@ -63,6 +75,22 @@ func toAPISessionMatch(m coresession.SessionMatch) api.SessionMatch {
 		Won:            m.Won,
 		SnapshotID:     ptr.NonEmpty(m.SnapshotID),
 		Companions:     companions,
+	}
+	if m.WeaponKills != nil {
+		weaponKills := make(map[string]int, len(m.WeaponKills))
+		precisionKills := make(map[string]int, len(m.WeaponKills))
+		for hash, tally := range m.WeaponKills {
+			key := strconv.FormatInt(hash, 10)
+			weaponKills[key] = tally.Kills
+			if tally.PrecisionKills != 0 {
+				precisionKills[key] = tally.PrecisionKills
+			}
+		}
+		out.WeaponKills = &weaponKills
+		out.PrecisionKills = &precisionKills
+		if m.UnattributedWeaponKills != 0 {
+			out.UnattributedWeaponKills = new(m.UnattributedWeaponKills)
+		}
 	}
 	if m.EstimatedGameMode != "" {
 		out.EstimatedGameMode = new(api.GameMode(m.EstimatedGameMode))

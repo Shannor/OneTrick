@@ -6,6 +6,9 @@ properties:
     type: string
   kills:
     type: integer
+  precisionKills:
+    type: integer
+    description: Weapon precision final blows. Older summaries may omit this field until backfilled.
   tierType:
     type: integer
     format: int32
