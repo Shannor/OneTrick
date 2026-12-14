@@ -43,6 +43,19 @@ properties:
     type: boolean
   kills:
     type: integer
+  weaponKills:
+    type: object
+    description: Owner weapon final blows keyed by the decimal weapon item hash. Omitted when weapon tallies are unavailable. An empty map means there are no tallies for identified weapons.
+    additionalProperties:
+      type: integer
+  precisionKills:
+    type: object
+    description: Owner weapon precision final blows keyed by the decimal weapon item hash. Omitted when weapon tallies are unavailable.
+    additionalProperties:
+      type: integer
+  unattributedWeaponKills:
+    type: integer
+    description: Owner weapon final blows recorded without a resolvable item hash. Included when nonzero and weapon tallies are available.
   deaths:
     type: integer
   assists:

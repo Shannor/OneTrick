@@ -30,18 +30,20 @@ func TestToAPISessionAndToAPISessions(t *testing.T) {
 			PointDelta: &delta,
 		},
 		Summary: &domain.SessionSummary{
-			TotalMatches: 3,
-			Wins:         2,
-			Losses:       1,
-			Kills:        30,
-			Deaths:       15,
-			Assists:      9,
-			WinRate:      66.7,
-			KDRatio:      2.0,
-			KDARatio:     2.6,
-			ModesPlayed:  []string{"Trials of Osiris"},
+			TotalMatches:   3,
+			Wins:           2,
+			Losses:         1,
+			Kills:          30,
+			HasWeaponKills: true,
+			WeaponKills:    24,
+			Deaths:         15,
+			Assists:        9,
+			WinRate:        66.7,
+			KDRatio:        2.0,
+			KDARatio:       2.6,
+			ModesPlayed:    []string{"Trials of Osiris"},
 			TopWeapons: []domain.SessionWeaponSummary{
-				{Name: "Rose", Icon: "/rose.png", Kills: 18, TierType: 5, TierTypeName: "Legendary"},
+				{Name: "Rose", Icon: "/rose.png", Kills: 18, PrecisionKills: 12, TierType: 5, TierTypeName: "Legendary"},
 				{Name: "Unknown rarity", Kills: 3},
 			},
 			Companions: []domain.SessionCompanion{{
@@ -82,6 +84,11 @@ func TestToAPISessionAndToAPISessions(t *testing.T) {
 		t.Fatalf("unexpected TopWeapons: %+v", got.Summary.TopWeapons)
 	}
 	weapons := *got.Summary.TopWeapons
+	if got.Summary.WeaponKills == nil || *got.Summary.WeaponKills != 24 ||
+		weapons[0].PrecisionKills == nil || *weapons[0].PrecisionKills != 12 ||
+		weapons[1].PrecisionKills == nil || *weapons[1].PrecisionKills != 0 {
+		t.Fatalf("unexpected weapon totals: %+v, weapons=%+v", got.Summary, weapons)
+	}
 	if weapons[0].TierType == nil || *weapons[0].TierType != 5 ||
 		weapons[0].TierTypeName == nil || *weapons[0].TierTypeName != "Legendary" {
 		t.Fatalf("expected Legendary rarity, got %+v", weapons[0])
@@ -96,6 +103,17 @@ func TestToAPISessionAndToAPISessions(t *testing.T) {
 	}
 	if empty := ToAPISessions(nil); empty == nil || len(empty) != 0 {
 		t.Fatalf("expected non-nil empty slice for ToAPISessions(nil), got %#v", empty)
+	}
+}
+
+func TestToAPISessionSummaryWeaponKillsPresence(t *testing.T) {
+	legacy := toAPISessionSummary(&domain.SessionSummary{Kills: 10, TopWeapons: []domain.SessionWeaponSummary{{Kills: 3}}})
+	if legacy.WeaponKills != nil || (*legacy.TopWeapons)[0].PrecisionKills != nil {
+		t.Fatalf("expected legacy summary without new fields, got %+v", legacy)
+	}
+	abilitiesOnly := toAPISessionSummary(&domain.SessionSummary{Kills: 10, HasWeaponKills: true})
+	if abilitiesOnly.WeaponKills == nil || *abilitiesOnly.WeaponKills != 0 {
+		t.Fatalf("expected explicit zero weapon kills, got %+v", abilitiesOnly)
 	}
 }
 

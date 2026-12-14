@@ -95,9 +95,10 @@ type snapshotLinkDoc struct {
 }
 
 type instancePerformanceDoc struct {
-	PlayerStats playerStatsDoc                      `firestore:"playerStats"`
-	Weapons     map[string]weaponInstanceMetricsDoc `firestore:"weapons"`
-	Extra       *map[string]uniqueStatValueDoc      `firestore:"extra,omitempty"`
+	PlayerStats    playerStatsDoc                      `firestore:"playerStats"`
+	Weapons        map[string]weaponInstanceMetricsDoc `firestore:"weapons"`
+	Extra          *map[string]uniqueStatValueDoc      `firestore:"extra,omitempty"`
+	HasWeaponStats bool                                `firestore:"hasWeaponStats,omitempty"`
 }
 
 type playerStatsDoc struct {
@@ -1105,9 +1106,10 @@ func toInstancePerformanceDoc(perf domain.Performance) instancePerformanceDoc {
 		extra = &m
 	}
 	return instancePerformanceDoc{
-		PlayerStats: toPlayerStatsDoc(perf.PlayerStats),
-		Weapons:     weapons,
-		Extra:       extra,
+		PlayerStats:    toPlayerStatsDoc(perf.PlayerStats),
+		Weapons:        weapons,
+		Extra:          extra,
+		HasWeaponStats: perf.HasWeaponStats,
 	}
 }
 
@@ -1121,9 +1123,10 @@ func fromInstancePerformanceDoc(raw instancePerformanceDoc) domain.Performance {
 		extra = fromUniqueStatsDocMap(*raw.Extra)
 	}
 	return domain.Performance{
-		PlayerStats: fromPlayerStatsDoc(raw.PlayerStats),
-		Weapons:     weapons,
-		Extra:       extra,
+		PlayerStats:    fromPlayerStatsDoc(raw.PlayerStats),
+		Weapons:        weapons,
+		Extra:          extra,
+		HasWeaponStats: raw.HasWeaponStats,
 	}
 }
 

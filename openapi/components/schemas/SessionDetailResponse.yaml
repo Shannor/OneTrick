@@ -5,6 +5,7 @@ required:
   - loadouts
   - companionLoadouts
   - participants
+  - weaponMetadata
 properties:
   session:
     $ref: ./Session.yaml
@@ -24,3 +25,8 @@ properties:
     type: object
     additionalProperties:
       $ref: ./SessionParticipant.yaml
+  weaponMetadata:
+    type: object
+    description: Metadata for weapons in matches, keyed by the decimal weapon item hash.
+    additionalProperties:
+      $ref: ./SessionWeaponMetadata.yaml
