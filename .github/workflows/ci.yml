@@ -65,3 +65,60 @@ jobs:
         with:
           name: go-test-report
           path: test-results/go-test.xml
+
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go mod download
+      - name: Start Firestore emulator
+        run: |
+          docker run -d \
+            --name firestore-emulator \
+            -p 127.0.0.1:8081:8080 \
+            gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators \
+            /google-cloud-sdk/platform/cloud-firestore-emulator/cloud_firestore_emulator \
+            --host=0.0.0.0 --port=8080
+
+          for i in $(seq 1 30); do
+            if curl -fsS --connect-timeout 1 --max-time 2 http://127.0.0.1:8081/ >/dev/null 2>&1; then
+              echo "Firestore emulator is ready"
+              exit 0
+            fi
+            if ! docker inspect -f '{{.State.Running}}' firestore-emulator 2>/dev/null | grep -q true; then
+              echo "::error::Firestore emulator container exited unexpectedly"
+              docker logs firestore-emulator || true
+              exit 1
+            fi
+            sleep 1
+          done
+
+          echo "::error::Timed out waiting for Firestore emulator readiness"
+          docker logs firestore-emulator || true
+          exit 1
+      - name: Run end-to-end tests
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8081
+        run: |
+          mkdir -p test-results
+          go run gotest.tools/gotestsum@v1.13.0 \
+            --raw-command \
+            --format pkgname-and-test-fails \
+            --junitfile test-results/go-e2e.xml \
+            -- make -s test-e2e E2E_TEST_EXTRA_FLAGS=-json
+      - name: Upload E2E test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-e2e-report
+          path: test-results/go-e2e.xml
+      - name: Stop Firestore emulator
+        if: always()
+        run: docker rm -f firestore-emulator >/dev/null 2>&1 || true
