@@ -56,18 +56,8 @@ func ToAPITelemetryResponse(res telemetry.Result) api.GetCharacterTelemetry200JS
 		if m.SnapshotConfidence != "" {
 			item.SnapshotConfidence = new(api.ConfidenceLevel(m.SnapshotConfidence))
 		}
-		if len(m.WeaponKills) > 0 {
-			kills := make(map[string]int, len(m.WeaponKills))
-			for hash, count := range m.WeaponKills {
-				if hash == 0 || count <= 0 {
-					continue
-				}
-				kills[strconv.FormatInt(hash, 10)] = count
-			}
-			if len(kills) > 0 {
-				item.WeaponKills = &kills
-			}
-		}
+		item.WeaponKills = toAPIWeaponStatMap(m.WeaponKills)
+		item.WeaponPrecisionKills = toAPIWeaponStatMap(m.WeaponPrecisionKills)
 		matches = append(matches, item)
 	}
 
@@ -116,6 +106,23 @@ func ToAPITelemetryResponse(res telemetry.Result) api.GetCharacterTelemetry200JS
 	}
 }
 
+func toAPIWeaponStatMap(src map[int64]int) *map[string]int {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(src))
+	for hash, count := range src {
+		if hash == 0 || count <= 0 {
+			continue
+		}
+		out[strconv.FormatInt(hash, 10)] = count
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return &out
+}
+
 func toAPITelemetryWeaponSummary(w telemetry.WeaponSummary) api.TelemetryWeaponSummary {
 	out := api.TelemetryWeaponSummary{
 		ItemHash:            w.ItemHash,
@@ -123,9 +130,21 @@ func toAPITelemetryWeaponSummary(w telemetry.WeaponSummary) api.TelemetryWeaponS
 		Icon:                ptr.NonEmpty(w.Icon),
 		ItemTypeDisplayName: ptr.NonEmpty(w.ItemTypeDisplayName),
 		TierType:            w.TierType,
+		InstanceID:          ptr.NonEmpty(w.InstanceID),
 	}
 	if w.BucketHash != 0 {
 		out.BucketHash = new(w.BucketHash)
+	}
+	if len(w.TraitPerks) > 0 {
+		perks := make([]api.TelemetryTraitPerk, 0, len(w.TraitPerks))
+		for _, p := range w.TraitPerks {
+			perks = append(perks, api.TelemetryTraitPerk{
+				Hash: p.Hash,
+				Name: p.Name,
+				Icon: ptr.NonEmpty(p.Icon),
+			})
+		}
+		out.TraitPerks = new(perks)
 	}
 	return out
 }

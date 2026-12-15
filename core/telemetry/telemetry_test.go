@@ -1502,3 +1502,188 @@ func TestGetCharacterTelemetryOriginalSnapshotBatchFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestGetCharacterTelemetryWeaponRollsTraitsAndPrecisionKills(t *testing.T) {
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	makeRoseItem := func(topInst, baseInst string, traitHash int, traitName, traitIcon string) domain.ItemSnapshot {
+		return domain.ItemSnapshot{
+			InstanceID: topInst,
+			ItemHash:   1001,
+			Name:       "Rose",
+			Details: domain.ItemProperties{
+				HasSockets: true,
+				BaseInfo: domain.BaseItemInfo{
+					ItemHash:            1001,
+					InstanceID:          baseInst,
+					Name:                "Rose",
+					Icon:                "/icons/rose.png",
+					BucketHash:          inventory.Kinetic,
+					ItemTypeDisplayName: "Hand Cannon",
+					TierType:            domain.LegendaryTierType,
+				},
+				Sockets: []domain.Socket{
+					{PlugHash: 11, Name: "Smallbore", ItemTypeDisplayName: "Barrel", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 12, Name: "Accurized Rounds", ItemTypeDisplayName: "Magazine", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 201, Name: "Slideshot", Icon: "/icons/slideshot.png", ItemTypeDisplayName: "Trait", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: traitHash, Name: traitName, Icon: traitIcon, ItemTypeDisplayName: "Enhanced Trait", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 301, Name: "Superblack", ItemTypeDisplayName: "Shader", IsEnabled: new(true), IsVisible: new(true)},
+				},
+			},
+		}
+	}
+
+	users := &fakeUserReader{
+		users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}},
+	}
+	snaps := &fakeSnapshotReader{
+		snaps: map[string]Snapshot{
+			// Roll A (merged target): Rose instance A toggled to Precision Instrument
+			"snap-roll-a-pi": {
+				ID:          "snap-roll-a-pi",
+				UserID:      "u1",
+				CharacterID: "c1",
+				Name:        "Rose Roll A (PI)",
+				Loadout: domain.Loadout{
+					inventory.KineticKey: makeRoseItem("inst-rose-a", "inst-rose-a", 202, "Precision Instrument", "/icons/pi.png"),
+				},
+			},
+			// Roll A (pre-merge source): same instanceId A toggled to Kill Clip (legacy top-level itemHash string)
+			"snap-roll-a-kc": {
+				ID:           "snap-roll-a-kc",
+				UserID:       "u1",
+				CharacterID:  "c1",
+				Name:         "Rose Roll A (Kill Clip)",
+				MergedIntoID: "snap-roll-a-pi",
+				Loadout: domain.Loadout{
+					inventory.KineticKey: makeRoseItem("1001", "inst-rose-a", 203, "Kill Clip", "/icons/kc.png"),
+				},
+			},
+			// Roll B: different Rose instanceId B with Eye of the Storm
+			"snap-roll-b-eots": {
+				ID:          "snap-roll-b-eots",
+				UserID:      "u1",
+				CharacterID: "c1",
+				Name:        "Rose Roll B (EotS)",
+				Loadout: domain.Loadout{
+					inventory.KineticKey: makeRoseItem("inst-rose-b", "inst-rose-b", 204, "Eye of the Storm", "/icons/eots.png"),
+				},
+			},
+		},
+	}
+
+	rawMatches := []RawMatch{
+		{
+			ActivityID:         "act-roll-b",
+			Period:             base.Add(20 * time.Minute),
+			RawSnapshotID:      "snap-roll-b-eots",
+			SnapshotConfidence: ConfidenceHigh,
+			WeaponKills: []RawWeaponKill{
+				{ItemHash: 1001, Kills: 10, PrecisionKills: 7, Name: "Rose", Icon: "/icons/rose.png", BucketHash: inventory.Kinetic, ItemTypeDisplayName: "Hand Cannon", TierType: domain.LegendaryTierType},
+				{ItemHash: 1002, Kills: 4, PrecisionKills: 0, Name: "Matador 64", Icon: "/icons/matador.png", BucketHash: inventory.Energy, ItemTypeDisplayName: "Shotgun", TierType: domain.LegendaryTierType},
+			},
+		},
+		{
+			ActivityID:            "act-roll-a-merged-kc",
+			Period:                base.Add(10 * time.Minute),
+			RawSnapshotID:         "snap-roll-a-pi",
+			RawOriginalSnapshotID: "snap-roll-a-kc",
+			SnapshotConfidence:    ConfidenceHigh,
+			WeaponKills: []RawWeaponKill{
+				{ItemHash: 1001, Kills: 6, PrecisionKills: 4, Name: "Rose", Icon: "/icons/rose.png", BucketHash: inventory.Kinetic, ItemTypeDisplayName: "Hand Cannon", TierType: domain.LegendaryTierType},
+				{ItemHash: 1001, Kills: 2, PrecisionKills: 1},
+			},
+		},
+		{
+			ActivityID:         "act-roll-a-pi-no-crits",
+			Period:             base,
+			RawSnapshotID:      "snap-roll-a-pi",
+			SnapshotConfidence: ConfidenceHigh,
+			WeaponKills: []RawWeaponKill{
+				{ItemHash: 1002, Kills: 5, PrecisionKills: 0, Name: "Matador 64", Icon: "/icons/matador.png", BucketHash: inventory.Energy, ItemTypeDisplayName: "Shotgun", TierType: domain.LegendaryTierType},
+			},
+		},
+	}
+	store := &fakeMatchStore{
+		matches: rawMatches,
+		snapshotMatches: map[string][]RawMatch{
+			"snap-roll-a-pi": {rawMatches[1], rawMatches[2]},
+		},
+	}
+
+	svc := NewService(users, snaps, store, nil)
+
+	t.Run("character-wide telemetry distinguishes rolls, preserves merged perk toggle, and projects precisionKills", func(t *testing.T) {
+		res, err := svc.GetCharacterTelemetry(t.Context(), Query{UserID: "u1", CharacterID: "c1"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		rollB := res.Snapshots["snap-roll-b-eots"].Kinetic
+		rollAPI := res.Snapshots["snap-roll-a-pi"].Kinetic
+		rollAKC := res.Snapshots["snap-roll-a-kc"].Kinetic
+		if rollB == nil || rollAPI == nil || rollAKC == nil {
+			t.Fatalf("expected kinetic summaries for all three snapshots, got %+v", res.Snapshots)
+		}
+
+		// Multi-roll distinction: same itemHash (1001), distinct canonical instanceIds.
+		if rollB.InstanceID != "inst-rose-b" || rollAPI.InstanceID != "inst-rose-a" || rollAKC.InstanceID != "inst-rose-a" {
+			t.Fatalf("unexpected instanceIds: rollB=%q rollAPI=%q rollAKC=%q", rollB.InstanceID, rollAPI.InstanceID, rollAKC.InstanceID)
+		}
+
+		// Trait perk filtering & multi-perk toggle preservation across merge.
+		wantPI := []TraitPerk{
+			{Hash: 201, Name: "Slideshot", Icon: "https://www.bungie.net/icons/slideshot.png"},
+			{Hash: 202, Name: "Precision Instrument", Icon: "https://www.bungie.net/icons/pi.png"},
+		}
+		wantKC := []TraitPerk{
+			{Hash: 201, Name: "Slideshot", Icon: "https://www.bungie.net/icons/slideshot.png"},
+			{Hash: 203, Name: "Kill Clip", Icon: "https://www.bungie.net/icons/kc.png"},
+		}
+		wantEotS := []TraitPerk{
+			{Hash: 201, Name: "Slideshot", Icon: "https://www.bungie.net/icons/slideshot.png"},
+			{Hash: 204, Name: "Eye of the Storm", Icon: "https://www.bungie.net/icons/eots.png"},
+		}
+		if !slices.Equal(rollAPI.TraitPerks, wantPI) {
+			t.Fatalf("rollAPI traitPerks = %+v, want %+v", rollAPI.TraitPerks, wantPI)
+		}
+		if !slices.Equal(rollAKC.TraitPerks, wantKC) {
+			t.Fatalf("pre-merge rollAKC traitPerks = %+v, want %+v", rollAKC.TraitPerks, wantKC)
+		}
+		if !slices.Equal(rollB.TraitPerks, wantEotS) {
+			t.Fatalf("rollB traitPerks = %+v, want %+v", rollB.TraitPerks, wantEotS)
+		}
+
+		// Top-level weapons dictionary must stay definition-level (no instanceId or traitPerks).
+		if w := res.Weapons[1001]; w.InstanceID != "" || len(w.TraitPerks) != 0 {
+			t.Fatalf("expected top-level weapons[1001] to omit instanceId and traitPerks, got %+v", w)
+		}
+
+		// Per-match weaponPrecisionKills assertions (chronological: act-roll-a-pi-no-crits, act-roll-a-merged-kc, act-roll-b).
+		if m0 := res.Matches[0]; m0.ActivityID != "act-roll-a-pi-no-crits" || m0.WeaponPrecisionKills != nil || m0.WeaponKills[1002] != 5 {
+			t.Fatalf("expected nil weaponPrecisionKills when all precision counts are 0, got %+v", m0)
+		}
+		if m1 := res.Matches[1]; m1.ActivityID != "act-roll-a-merged-kc" || m1.SnapshotID != "snap-roll-a-pi" ||
+			m1.OriginalSnapshotID != "snap-roll-a-kc" || m1.WeaponKills[1001] != 8 || m1.WeaponPrecisionKills[1001] != 5 {
+			t.Fatalf("expected summed precision kills and originalSnapshotId on merged match, got %+v", m1)
+		}
+		if m2 := res.Matches[2]; m2.ActivityID != "act-roll-b" || len(m2.WeaponPrecisionKills) != 1 || m2.WeaponPrecisionKills[1001] != 7 {
+			t.Fatalf("expected only positive precisionKills on act-roll-b, got %+v", m2)
+		}
+	})
+
+	t.Run("snapshotId filtered query preserves pre-merge originalSnapshotId trait perks", func(t *testing.T) {
+		res, err := svc.GetCharacterTelemetry(t.Context(), Query{
+			UserID:      "u1",
+			CharacterID: "c1",
+			SnapshotID:  "snap-roll-a-pi",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		orig := res.Snapshots["snap-roll-a-kc"]
+		if orig.Kinetic == nil || len(orig.Kinetic.TraitPerks) != 2 || orig.Kinetic.TraitPerks[1].Name != "Kill Clip" {
+			t.Fatalf("expected pre-merge Kill Clip trait perks on snapshot-filtered query, got %+v", orig.Kinetic)
+		}
+	})
+}

@@ -192,6 +192,8 @@ func projectSlotWeapon(
 		BucketHash:          cmp.Or(item.EffectiveBucketHash(), def.BucketHash, fallbackBucketHash),
 		ItemTypeDisplayName: cmp.Or(strings.TrimSpace(item.Details.BaseInfo.ItemTypeDisplayName), strings.TrimSpace(def.ItemTypeDisplayName)),
 		TierType:            tierType,
+		InstanceID:          strings.TrimSpace(item.EffectiveInstanceID()),
+		TraitPerks:          item.WeaponTraitPerks(),
 	}
 }
 

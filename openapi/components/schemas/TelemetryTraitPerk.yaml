@@ -1,0 +1,13 @@
+type: object
+description: Active gameplay trait perk equipped on a telemetry weapon slot
+required:
+  - hash
+  - name
+properties:
+  hash:
+    type: integer
+    format: int64
+  name:
+    type: string
+  icon:
+    type: string

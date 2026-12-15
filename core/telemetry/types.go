@@ -103,6 +103,8 @@ func (q Query) NormalizeAndValidate() (Query, error) {
 type User = domain.User
 type Snapshot = domain.CharacterSnapshot
 
+type TraitPerk = domain.WeaponTraitPerk
+
 type WeaponSummary struct {
 	ItemHash            int64
 	Name                string
@@ -110,6 +112,8 @@ type WeaponSummary struct {
 	BucketHash          int64
 	ItemTypeDisplayName string
 	TierType            int32
+	InstanceID          string
+	TraitPerks          []TraitPerk
 }
 
 type ExoticArmorSummary struct {
@@ -141,6 +145,7 @@ type SnapshotSummary struct {
 type RawWeaponKill struct {
 	ItemHash            int64
 	Kills               int
+	PrecisionKills      int
 	Name                string
 	Icon                string
 	BucketHash          int64
@@ -186,6 +191,7 @@ type Match struct {
 	OriginalSnapshotID   string
 	SnapshotConfidence   ConfidenceLevel
 	WeaponKills          map[int64]int
+	WeaponPrecisionKills map[int64]int
 }
 
 type Result struct {

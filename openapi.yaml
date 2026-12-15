@@ -3023,6 +3023,25 @@ components:
           description: Positive per-weapon final blow counts keyed by decimal weapon item hash. Omitted when no positive weapon kills were recorded.
           additionalProperties:
             type: integer
+        weaponPrecisionKills:
+          type: object
+          description: Positive per-weapon precision final blow counts keyed by decimal weapon item hash. Omitted when no positive weapon precision kills were recorded.
+          additionalProperties:
+            type: integer
+    TelemetryTraitPerk:
+      type: object
+      description: Active gameplay trait perk equipped on a telemetry weapon slot
+      required:
+        - hash
+        - name
+      properties:
+        hash:
+          type: integer
+          format: int64
+        name:
+          type: string
+        icon:
+          type: string
     TelemetryWeaponSummary:
       type: object
       description: Slim weapon metadata used in telemetry snapshot slots and the top-level weapons dictionary
@@ -3049,6 +3068,15 @@ components:
           type: integer
           format: int32
           description: Item rarity tier. Zero indicates unknown rarity.
+        instanceId:
+          type: string
+          x-go-name: InstanceID
+          description: Canonical Bungie item instance ID for equipped weapon slots. Omitted on the top-level weapons dictionary.
+        traitPerks:
+          type: array
+          description: Active gameplay trait perks equipped on a snapshot weapon slot (major trait columns and origin traits). Omitted on the top-level weapons dictionary.
+          items:
+            $ref: '#/components/schemas/TelemetryTraitPerk'
     TelemetryExoticArmorSummary:
       type: object
       description: Slim equipped Exotic armor metadata on a telemetry snapshot summary

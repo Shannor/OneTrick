@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"oneTrick/core/inventory"
 	"oneTrick/ptr"
+	"oneTrick/set"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,6 +24,9 @@ const (
 
 	ornamentSocketType = "ornament"
 	superSocketType    = "super"
+	traitSocketType    = "trait"
+	emptySocketKeyword = "empty"
+	emptySocketPrefix  = "empty "
 	exoticTierName     = "exotic"
 	legendaryTierName  = "legendary"
 	exoticTierType     = ExoticTierType
@@ -125,6 +129,80 @@ func (i ItemSnapshot) UniquePerkHashes() []int64 {
 	}
 	slices.Sort(hashes)
 	return slices.Clip(slices.Compact(hashes))
+}
+
+type WeaponTraitPerk struct {
+	Hash int64
+	Name string
+	Icon string
+}
+
+// WeaponTraitPerks extracts active gameplay trait perks for an equipped weapon.
+// Snapshots with populated sockets filter strictly to visible, enabled trait sockets
+// (major trait columns and origin traits), while legacy snapshots without socket metadata
+// fall back to Details.Perks.
+func (i ItemSnapshot) WeaponTraitPerks() []WeaponTraitPerk {
+	if len(i.Details.Sockets) > 0 || i.Details.HasSockets {
+		var (
+			out  []WeaponTraitPerk
+			seen *set.Set[int64]
+		)
+		for _, socket := range i.Details.Sockets {
+			if !socket.IsWeaponTrait() {
+				continue
+			}
+			hash := int64(socket.PlugHash)
+			if hash < 0 {
+				hash = int64(uint32(socket.PlugHash))
+			}
+			if seen == nil {
+				seen = set.New[int64]()
+			}
+			if seen.Contains(hash) {
+				continue
+			}
+			seen.Add(hash)
+			if out == nil {
+				out = make([]WeaponTraitPerk, 0, 3)
+			}
+			out = append(out, WeaponTraitPerk{
+				Hash: hash,
+				Name: strings.TrimSpace(socket.Name),
+				Icon: NormalizeBungieIconURL(socket.Icon),
+			})
+		}
+		return out
+	}
+
+	if len(i.Details.Perks) == 0 {
+		return nil
+	}
+	var (
+		out  []WeaponTraitPerk
+		seen *set.Set[int64]
+	)
+	for _, perk := range i.Details.Perks {
+		name := strings.TrimSpace(perk.Name)
+		if perk.Hash == 0 || name == "" {
+			continue
+		}
+		if seen == nil {
+			seen = set.New[int64]()
+		}
+		if seen.Contains(perk.Hash) {
+			continue
+		}
+		seen.Add(perk.Hash)
+		if out == nil {
+			out = make([]WeaponTraitPerk, 0, len(i.Details.Perks))
+		}
+		out = append(out, WeaponTraitPerk{
+			Hash: perk.Hash,
+			Name: name,
+			Icon: NormalizeBungieIconURL(perk.IconPath),
+		})
+	}
+	return out
 }
 
 func (l Loadout) FindInlineExoticArmor() (string, ItemSnapshot, bool) {
@@ -236,6 +314,21 @@ func (socket Socket) IsOrnamentFor(base BaseItemInfo) bool {
 
 func (socket Socket) IsSuper() bool {
 	return strings.Contains(strings.ToLower(socket.ItemTypeDisplayName), superSocketType)
+}
+
+func (socket Socket) IsWeaponTrait() bool {
+	if !socket.IsVisibleAndEnabled() || socket.PlugHash == 0 {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(socket.Name))
+	if name == "" || strings.HasPrefix(name, emptySocketPrefix) {
+		return false
+	}
+	kind := strings.ToLower(strings.TrimSpace(cmp.Or(socket.ItemTypeDisplayName, socket.ItemTypeTieredDisplayName)))
+	if kind == "" || strings.Contains(kind, emptySocketKeyword) {
+		return false
+	}
+	return strings.Contains(kind, traitSocketType)
 }
 
 func (socket Socket) IsEnhancement() bool {
