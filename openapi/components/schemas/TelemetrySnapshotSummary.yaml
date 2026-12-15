@@ -3,12 +3,20 @@ description: Lightweight snapshot metadata and equipped gear summaries reference
 required:
   - id
   - name
+  - isFocused
 properties:
   id:
     type: string
     x-go-name: ID
   name:
     type: string
+  isFocused:
+    type: boolean
+    description: Whether this loadout is currently pinned as a Focus Loadout
+  focusedAt:
+    type: string
+    format: date-time
+    description: Timestamp when this loadout was pinned as a Focus Loadout
   kinetic:
     $ref: ./TelemetryWeaponSummary.yaml
   energy:

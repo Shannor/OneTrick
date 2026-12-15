@@ -220,8 +220,20 @@ func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
 		t.Fatalf("failed to seed aggregate: %v", err)
 	}
 
-	if _, err := snapSvc.Merge(ctx, userID, snapB.ID, []string{snapA.ID}); err != nil {
+	focusedA, err := snapSvc.SetFocus(ctx, userID, snapA.ID, true)
+	if err != nil {
+		t.Fatalf("SetFocus(A, true) failed: %v", err)
+	}
+	if !focusedA.IsFocused || focusedA.FocusedAt == nil {
+		t.Fatalf("expected focusedA focused with timestamp, got %+v", focusedA)
+	}
+
+	mergedB, err := snapSvc.Merge(ctx, userID, snapB.ID, []string{snapA.ID})
+	if err != nil {
 		t.Fatalf("Merge(A -> B) failed: %v", err)
+	}
+	if !mergedB.IsFocused || mergedB.FocusedAt == nil {
+		t.Fatalf("expected focus transferred to B on merge, got %+v", mergedB)
 	}
 	mergedC, err := snapSvc.Merge(ctx, userID, snapC.ID, []string{snapB.ID})
 	if err != nil {
@@ -230,6 +242,9 @@ func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
 	if len(mergedC.MergedFromIDs) != 2 {
 		t.Fatalf("expected C.MergedFromIDs len 2, got %v", mergedC.MergedFromIDs)
 	}
+	if !mergedC.IsFocused || mergedC.FocusedAt == nil {
+		t.Fatalf("expected focus transferred to C on chained merge, got %+v", mergedC)
+	}
 
 	gotA, err := snapSvc.Get(ctx, snapA.ID)
 	if err != nil {
@@ -237,6 +252,9 @@ func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
 	}
 	if gotA.MergedIntoID != snapC.ID {
 		t.Fatalf("expected flattened A.MergedIntoID=%s, got %q", snapC.ID, gotA.MergedIntoID)
+	}
+	if gotA.IsFocused || gotA.FocusedAt != nil {
+		t.Fatalf("expected archived A focus cleared in Firestore, got %+v", gotA)
 	}
 
 	aggsForA, _ := aggStore.ListBySnapshotID(ctx, snapA.ID, "")
@@ -304,7 +322,38 @@ func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get(A) after Delete(C) failed: %v", err)
 	}
-	if unarchivedA.IsArchived() || unarchivedA.MergedAt != nil {
-		t.Fatalf("expected A unarchived after deleting C, got %+v", unarchivedA)
+	if unarchivedA.IsArchived() || unarchivedA.MergedAt != nil || unarchivedA.IsFocused || unarchivedA.FocusedAt != nil {
+		t.Fatalf("expected A unarchived and unfocused after deleting C, got %+v", unarchivedA)
+	}
+}
+
+func TestSnapshotDocFocusRoundTrip(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	focusedAt := now.Add(-30 * time.Minute)
+
+	active := domain.CharacterSnapshot{
+		ID:          "snap-focused",
+		Name:        "Focus Build",
+		UserID:      "u1",
+		CharacterID: "c1",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		IsFocused:   true,
+		FocusedAt:   new(focusedAt),
+	}
+	doc := toSnapshotDoc(active)
+	if !doc.IsFocused || doc.FocusedAt == nil || !doc.FocusedAt.Equal(focusedAt) {
+		t.Fatalf("expected focused snapshotDoc, got %+v", doc)
+	}
+	decoded := fromSnapshotDoc(doc)
+	if !decoded.IsFocused || decoded.FocusedAt == nil || !decoded.FocusedAt.Equal(focusedAt) {
+		t.Fatalf("expected focused domain snapshot after round trip, got %+v", decoded)
+	}
+
+	archived := active
+	archived.MergedIntoID = "target-1"
+	archivedDoc := toSnapshotDoc(archived)
+	if archivedDoc.IsFocused || archivedDoc.FocusedAt != nil {
+		t.Fatalf("expected archived snapshotDoc to clear focus fields, got %+v", archivedDoc)
 	}
 }

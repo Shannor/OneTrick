@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"oneTrick/core/domain"
 	"oneTrick/generator"
+	"oneTrick/set"
 	"oneTrick/utils"
 	"slices"
 	"strconv"
@@ -27,6 +28,7 @@ type Service interface {
 	Merge(ctx context.Context, userID, targetSnapshotID string, sourceSnapshotIDs []string) (domain.CharacterSnapshot, error)
 	FindBestFit(ctx context.Context, userID, characterID string, activityPeriod time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error)
 	Update(ctx context.Context, userID, snapshotID string, input UpdateInput) (domain.CharacterSnapshot, error)
+	SetFocus(ctx context.Context, userID, snapshotID string, isFocused bool) (domain.CharacterSnapshot, error)
 	Delete(ctx context.Context, snapshotID, userID string) error
 	BackfillSnapshotInfo(ctx context.Context) (BackfillResult, error)
 }
@@ -331,6 +333,84 @@ func (s *service) Update(ctx context.Context, userID, snapshotID string, input U
 	snap.Description = description
 	snap.UpdatedAt = now
 	return snap, nil
+}
+
+func (s *service) SetFocus(ctx context.Context, userID, snapshotID string, isFocused bool) (domain.CharacterSnapshot, error) {
+	userID = strings.TrimSpace(userID)
+	snapshotID = strings.TrimSpace(snapshotID)
+	clog.WithGroupFields(ctx, "snapshotService.setFocus", clog.Fields{
+		"userId":     userID,
+		"snapshotId": snapshotID,
+		"isFocused":  isFocused,
+	})
+	if userID == "" {
+		return domain.CharacterSnapshot{}, ErrUnauthorized
+	}
+	if snapshotID == "" {
+		return domain.CharacterSnapshot{}, fmt.Errorf("%w: snapshot id is required", ErrInvalidFocus)
+	}
+
+	snap, err := s.store.Get(ctx, snapshotID)
+	if err != nil {
+		return domain.CharacterSnapshot{}, err
+	}
+	if snap.UserID != userID {
+		return domain.CharacterSnapshot{}, ErrUnauthorized
+	}
+
+	if isFocused {
+		if snap.IsArchived() {
+			return domain.CharacterSnapshot{}, fmt.Errorf("%w: %w", ErrInvalidFocus, ErrSnapshotArchived)
+		}
+		if snap.IsFocused && snap.FocusedAt != nil {
+			return snap, nil
+		}
+
+		characterSnaps, err := s.store.ListByCharacter(ctx, userID, snap.CharacterID)
+		if err != nil {
+			return domain.CharacterSnapshot{}, err
+		}
+		focusedCount := countActiveFocusedExcluding(characterSnaps, snapshotID, nil)
+		if focusedCount >= MaxFocusedSnapshotsPerCharacter {
+			return domain.CharacterSnapshot{}, fmt.Errorf("%w: %w (max %d)", ErrInvalidFocus, ErrFocusLimitReached, MaxFocusedSnapshotsPerCharacter)
+		}
+
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		focusedAt := new(now)
+		if err := s.store.UpdateFocus(ctx, snapshotID, true, focusedAt, now); err != nil {
+			return domain.CharacterSnapshot{}, err
+		}
+		snap.IsFocused = true
+		snap.FocusedAt = focusedAt
+		snap.UpdatedAt = now
+		return snap, nil
+	}
+
+	if !snap.IsFocused && snap.FocusedAt == nil {
+		return snap, nil
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if err := s.store.UpdateFocus(ctx, snapshotID, false, nil, now); err != nil {
+		return domain.CharacterSnapshot{}, err
+	}
+	snap.IsFocused = false
+	snap.FocusedAt = nil
+	snap.UpdatedAt = now
+	return snap, nil
+}
+
+func countActiveFocusedExcluding(snapshots []domain.CharacterSnapshot, excludeID string, excludeSet *set.Set[string]) int {
+	count := 0
+	for _, snap := range snapshots {
+		if snap.ID == excludeID || (excludeSet != nil && excludeSet.Contains(snap.ID)) {
+			continue
+		}
+		if snap.IsActiveFocus() {
+			count++
+		}
+	}
+	return count
 }
 
 func (s *service) BackfillSnapshotInfo(ctx context.Context) (BackfillResult, error) {
@@ -650,9 +730,17 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 		}
 	}
 
-	now := time.Now()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	transferFocus := false
+	var earliestFocusedAt time.Time
 	mergedFromSeed := slices.Clone(targetSnapshot.MergedFromIDs)
 	for _, src := range sourceSnapshots {
+		if src.IsActiveFocus() {
+			transferFocus = true
+			if src.FocusedAt != nil && (earliestFocusedAt.IsZero() || src.FocusedAt.Before(earliestFocusedAt)) {
+				earliestFocusedAt = *src.FocusedAt
+			}
+		}
 		mergedFromSeed = append(mergedFromSeed, src.ID)
 		if err := s.store.ArchiveSource(ctx, src.ID, targetSnapshotID, now); err != nil {
 			return domain.CharacterSnapshot{}, err
@@ -673,10 +761,33 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 		return domain.CharacterSnapshot{}, err
 	}
 
+	focusTransferred := false
+	if transferFocus && !targetSnapshot.IsFocused {
+		characterSnaps, err := s.store.ListByCharacter(ctx, userID, targetSnapshot.CharacterID)
+		if err != nil {
+			return domain.CharacterSnapshot{}, err
+		}
+		sourceSet := set.FromSlice(uniqueSources)
+		if countActiveFocusedExcluding(characterSnaps, targetSnapshotID, sourceSet) < MaxFocusedSnapshotsPerCharacter {
+			transferAt := now
+			if !earliestFocusedAt.IsZero() {
+				transferAt = earliestFocusedAt
+			}
+			focusedAt := new(transferAt)
+			if err := s.store.UpdateFocus(ctx, targetSnapshotID, true, focusedAt, now); err != nil {
+				return domain.CharacterSnapshot{}, err
+			}
+			targetSnapshot.IsFocused = true
+			targetSnapshot.FocusedAt = focusedAt
+			focusTransferred = true
+		}
+	}
+
 	clog.WithGroupFields(ctx, "snapshotService.merge", clog.Fields{
 		"targetSnapshotId":  targetSnapshotID,
 		"mergedSources":     len(sourceSnapshots),
 		"updatedAggregates": totalUpdatedAggregates,
+		"focusTransferred":  focusTransferred,
 	})
 
 	targetSnapshot.MergedFromIDs = mergedFromIDs

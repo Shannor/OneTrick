@@ -31,6 +31,8 @@ func ToAPICharacterSnapshot(snap domain.CharacterSnapshot) api.CharacterSnapshot
 		UpdatedAt:    snap.UpdatedAt,
 		MergedIntoID: ptr.NonEmpty(snap.MergedIntoID),
 		MergedAt:     snap.MergedAt,
+		IsFocused:    snap.IsActiveFocus(),
+		FocusedAt:    snap.ActiveFocusedAt(),
 	}
 	if len(snap.MergedFromIDs) > 0 {
 		ids := append([]string(nil), snap.MergedFromIDs...)
@@ -258,6 +260,19 @@ func ToAPIUpdateSnapshotError(err error) api.UpdateSnapshotResponseObject {
 		return api.UpdateSnapshot401JSONResponse{Message: "unauthorized", Status: api.ErrUnknownError}
 	default:
 		return api.UpdateSnapshot500JSONResponse{Message: err.Error(), Status: api.ErrInternalSystemDown}
+	}
+}
+
+func ToAPISetSnapshotFocusError(ctx context.Context, err error) api.SetSnapshotFocusResponseObject {
+	switch {
+	case errors.Is(err, snapshot.ErrInvalidFocus):
+		return api.SetSnapshotFocus400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	case errors.Is(err, snapshot.ErrUnauthorized):
+		return api.SetSnapshotFocus403JSONResponse{Message: "Only the snapshot owner can manage Focus Loadouts", Status: api.ErrUnknownError}
+	case errors.Is(err, snapshot.ErrNotFound):
+		return api.SetSnapshotFocus404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
+	default:
+		return api.SetSnapshotFocus500JSONResponse(ToAPIInternalError(ctx, err))
 	}
 }
 

@@ -460,8 +460,9 @@ type mockStatsService struct {
 	similarItems          []stats.SimilarSnapshot
 	similarStats          map[string]domain.PlayerStats
 	similarCountsMap      map[string]int
-	similarErr            error
-	capturedSimilarParams stats.SimilarSnapshotsParams
+	similarErr              error
+	capturedSimilarParams   stats.SimilarSnapshotsParams
+	capturedSnapshotsParams stats.SnapshotsWithMetricsParams
 }
 
 func (m *mockStatsService) GetLoadoutComparison(context.Context, domain.User, stats.LoadoutComparisonParams) (stats.LoadoutComparison, error) {
@@ -487,18 +488,12 @@ func (m *mockStatsService) GetBestPerformingLoadouts(
 
 func (m *mockStatsService) GetSnapshotsWithMetrics(
 	ctx context.Context,
-	userID string,
-	characterID string,
-	gameMode string,
-	minimumGames int,
-	sortBy string,
-	includeStats bool,
-	count int,
-	offset int,
+	params stats.SnapshotsWithMetricsParams,
 ) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error) {
-	m.capturedCount = count
-	m.capturedOffset = offset
-	m.capturedGameMode = gameMode
+	m.capturedSnapshotsParams = params
+	m.capturedCount = params.Count
+	m.capturedOffset = params.Offset
+	m.capturedGameMode = params.GameMode
 	if m.snapshotsErr != nil {
 		return nil, nil, nil, nil, m.snapshotsErr
 	}
@@ -644,6 +639,137 @@ func TestGetSnapshotsZeroIndexedPageOffset(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetSnapshotsForwardsFocusParams(t *testing.T) {
+	statsMock := &mockStatsService{}
+	server := Server{StatsService: statsMock}
+
+	_, err := server.GetSnapshots(t.Context(), api.GetSnapshotsRequestObject{
+		Params: api.GetSnapshotsParams{
+			UserID:       "u1",
+			CharacterID:  "c1",
+			FocusedOnly:  new(true),
+			FocusedFirst: new(true),
+		},
+	})
+	if err != nil {
+		t.Fatalf("GetSnapshots failed: %v", err)
+	}
+	if !statsMock.capturedSnapshotsParams.FocusedOnly || !statsMock.capturedSnapshotsParams.FocusedFirst {
+		t.Fatalf("expected focusedOnly and focusedFirst forwarded, got %+v", statsMock.capturedSnapshotsParams)
+	}
+}
+
+func TestSetSnapshotFocusHandler(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	t.Run("missing or blank X-User-ID returns 401", func(t *testing.T) {
+		server := Server{SnapshotService: &mockSnapshotMergeAndGetService{}}
+		for _, header := range []*string{nil, new("   ")} {
+			resp, err := server.SetSnapshotFocus(t.Context(), api.SetSnapshotFocusRequestObject{
+				SnapshotID: "snap-1",
+				Params:     api.SetSnapshotFocusParams{XUserID: header},
+				Body:       &api.SetSnapshotFocusJSONRequestBody{IsFocused: true},
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if _, ok := resp.(api.SetSnapshotFocus401JSONResponse); !ok {
+				t.Fatalf("expected SetSnapshotFocus401JSONResponse, got %T", resp)
+			}
+		}
+	})
+
+	t.Run("nil body returns 400", func(t *testing.T) {
+		server := Server{SnapshotService: &mockSnapshotMergeAndGetService{}}
+		resp, err := server.SetSnapshotFocus(t.Context(), api.SetSnapshotFocusRequestObject{
+			SnapshotID: "snap-1",
+			Params:     api.SetSnapshotFocusParams{XUserID: new("user-1")},
+			Body:       nil,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if _, ok := resp.(api.SetSnapshotFocus400JSONResponse); !ok {
+			t.Fatalf("expected SetSnapshotFocus400JSONResponse, got %T", resp)
+		}
+	})
+
+	t.Run("happy path returns 200 with focus fields", func(t *testing.T) {
+		mockSnap := &mockSnapshotMergeAndGetService{
+			focusResp: domain.CharacterSnapshot{
+				ID:          "snap-1",
+				Name:        "Focus Build",
+				UserID:      "user-1",
+				CharacterID: "char-1",
+				IsFocused:   true,
+				FocusedAt:   new(now),
+			},
+		}
+		server := Server{SnapshotService: mockSnap}
+		resp, err := server.SetSnapshotFocus(t.Context(), api.SetSnapshotFocusRequestObject{
+			SnapshotID: "snap-1",
+			Params:     api.SetSnapshotFocusParams{XUserID: new("user-1")},
+			Body:       &api.SetSnapshotFocusJSONRequestBody{IsFocused: true},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		okResp, ok := resp.(api.SetSnapshotFocus200JSONResponse)
+		if !ok {
+			t.Fatalf("expected SetSnapshotFocus200JSONResponse, got %T", resp)
+		}
+		if mockSnap.capturedUserID != "user-1" || mockSnap.capturedTarget != "snap-1" || !mockSnap.capturedFocus {
+			t.Fatalf("unexpected SetFocus args: user=%q target=%q focus=%v", mockSnap.capturedUserID, mockSnap.capturedTarget, mockSnap.capturedFocus)
+		}
+		if !okResp.IsFocused || okResp.FocusedAt == nil || !okResp.FocusedAt.Equal(now) {
+			t.Fatalf("expected focus fields in 200 response, got %+v", okResp)
+		}
+	})
+
+	t.Run("maps InvalidFocus->400, Unauthorized->403, NotFound->404, unknown->500", func(t *testing.T) {
+		cases := []struct {
+			err   error
+			check func(api.SetSnapshotFocusResponseObject) bool
+			label string
+		}{
+			{
+				err:   fmt.Errorf("%w: %w", snapshot.ErrInvalidFocus, snapshot.ErrFocusLimitReached),
+				check: func(r api.SetSnapshotFocusResponseObject) bool { _, ok := r.(api.SetSnapshotFocus400JSONResponse); return ok },
+				label: "400",
+			},
+			{
+				err:   snapshot.ErrUnauthorized,
+				check: func(r api.SetSnapshotFocusResponseObject) bool { _, ok := r.(api.SetSnapshotFocus403JSONResponse); return ok },
+				label: "403",
+			},
+			{
+				err:   snapshot.ErrNotFound,
+				check: func(r api.SetSnapshotFocusResponseObject) bool { _, ok := r.(api.SetSnapshotFocus404JSONResponse); return ok },
+				label: "404",
+			},
+			{
+				err:   errors.New("firestore unavailable"),
+				check: func(r api.SetSnapshotFocusResponseObject) bool { _, ok := r.(api.SetSnapshotFocus500JSONResponse); return ok },
+				label: "500",
+			},
+		}
+		for _, tc := range cases {
+			server := Server{SnapshotService: &mockSnapshotMergeAndGetService{focusErr: tc.err}}
+			resp, err := server.SetSnapshotFocus(t.Context(), api.SetSnapshotFocusRequestObject{
+				SnapshotID: "snap-1",
+				Params:     api.SetSnapshotFocusParams{XUserID: new("user-1")},
+				Body:       &api.SetSnapshotFocusJSONRequestBody{IsFocused: true},
+			})
+			if err != nil {
+				t.Fatalf("unexpected error for %s: %v", tc.label, err)
+			}
+			if !tc.check(resp) {
+				t.Fatalf("expected %s response for %v, got %T", tc.label, tc.err, resp)
+			}
+		}
+	})
 }
 
 type mockSessionQueryService struct {
@@ -824,9 +950,12 @@ type mockSnapshotMergeAndGetService struct {
 	snap            domain.CharacterSnapshot
 	getErr          error
 	mergeErr        error
+	focusErr        error
+	focusResp       domain.CharacterSnapshot
 	capturedUserID  string
 	capturedTarget  string
 	capturedSources []string
+	capturedFocus   bool
 }
 
 func (m *mockSnapshotMergeAndGetService) Get(ctx context.Context, id string) (domain.CharacterSnapshot, error) {
@@ -846,6 +975,16 @@ func (m *mockSnapshotMergeAndGetService) Merge(ctx context.Context, userID strin
 	return domain.CharacterSnapshot{ID: targetID}, nil
 }
 
+func (m *mockSnapshotMergeAndGetService) SetFocus(ctx context.Context, userID, snapshotID string, isFocused bool) (domain.CharacterSnapshot, error) {
+	m.capturedUserID = userID
+	m.capturedTarget = snapshotID
+	m.capturedFocus = isFocused
+	if m.focusErr != nil {
+		return domain.CharacterSnapshot{}, m.focusErr
+	}
+	return m.focusResp, nil
+}
+
 func TestOpenAPISpecLoadsAndValidates(t *testing.T) {
 	swagger, err := api.GetSwagger()
 	if err != nil {
@@ -856,6 +995,9 @@ func TestOpenAPISpecLoadsAndValidates(t *testing.T) {
 	}
 	if swagger.Paths.Find("/snapshots/{snapshotId}/similar") == nil {
 		t.Fatal("expected /snapshots/{snapshotId}/similar path in swagger spec")
+	}
+	if swagger.Paths.Find("/snapshots/{snapshotId}/focus") == nil {
+		t.Fatal("expected /snapshots/{snapshotId}/focus path in swagger spec")
 	}
 	if swagger.Paths.Find("/users/{userId}/characters/{characterId}/telemetry") == nil {
 		t.Fatal("expected /users/{userId}/characters/{characterId}/telemetry path in swagger spec")

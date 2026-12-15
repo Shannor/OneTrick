@@ -53,6 +53,8 @@ type snapshotDoc struct {
 	MergedAt        *time.Time                 `firestore:"mergedAt,omitempty"`
 	MergedFromIDs   *[]string                  `firestore:"mergedFromIds,omitempty"`
 	ArmorSetBonuses *[]armorSetBonusDoc        `firestore:"armorSetBonuses,omitempty"`
+	IsFocused       bool                       `firestore:"isFocused,omitempty"`
+	FocusedAt       *time.Time                 `firestore:"focusedAt,omitempty"`
 }
 
 type itemSnapshotDoc struct {
@@ -344,6 +346,23 @@ func (s *SnapshotStore) UpdateMetadata(ctx context.Context, snapshotID, name, de
 	return err
 }
 
+func (s *SnapshotStore) UpdateFocus(ctx context.Context, snapshotID string, isFocused bool, focusedAt *time.Time, updatedAt time.Time) error {
+	focusedAtVal := any(firestore.Delete)
+	if isFocused && focusedAt != nil {
+		focusedAtVal = *focusedAt
+	}
+	updates := []firestore.Update{
+		{Path: "isFocused", Value: isFocused},
+		{Path: "focusedAt", Value: focusedAtVal},
+		{Path: "updatedAt", Value: updatedAt},
+	}
+	_, err := s.db.Collection(snapshotsCollection).Doc(snapshotID).Update(ctx, updates)
+	if status.Code(err) == codes.NotFound {
+		return domain.ErrSnapshotNotFound
+	}
+	return err
+}
+
 func (s *SnapshotStore) UpdateLoadout(ctx context.Context, snapshotID string, loadout domain.Loadout, updatedAt time.Time) error {
 	_, err := s.db.Collection(snapshotsCollection).Doc(snapshotID).Update(ctx, []firestore.Update{
 		{Path: "loadout", Value: toLoadoutDoc(loadout)},
@@ -372,6 +391,8 @@ func (s *SnapshotStore) ArchiveSource(ctx context.Context, sourceID, targetID st
 		{Path: "mergedAt", Value: mergedAt},
 		{Path: "updatedAt", Value: mergedAt},
 		{Path: "mergedFromIds", Value: firestore.Delete},
+		{Path: "isFocused", Value: false},
+		{Path: "focusedAt", Value: firestore.Delete},
 	})
 	if status.Code(err) == codes.NotFound {
 		return domain.ErrSnapshotNotFound
@@ -503,6 +524,8 @@ func toSnapshotDoc(snap domain.CharacterSnapshot) snapshotDoc {
 		Loadout:      toLoadoutDoc(snap.Loadout),
 		MergedIntoID: ptr.NonEmpty(snap.MergedIntoID),
 		MergedAt:     snap.MergedAt,
+		IsFocused:    snap.IsActiveFocus(),
+		FocusedAt:    snap.ActiveFocusedAt(),
 	}
 	if snap.Stats != nil {
 		stats := make(map[string]classStatDoc, len(snap.Stats))
@@ -544,6 +567,10 @@ func fromSnapshotDoc(raw snapshotDoc) domain.CharacterSnapshot {
 		Loadout:      fromLoadoutDoc(raw.Loadout),
 		MergedIntoID: ptr.Deref(raw.MergedIntoID),
 		MergedAt:     raw.MergedAt,
+		IsFocused:    raw.IsFocused,
+	}
+	if raw.FocusedAt != nil {
+		snap.FocusedAt = new(*raw.FocusedAt)
 	}
 	if raw.Stats != nil {
 		stats := make(map[string]domain.ClassStat, len(*raw.Stats))

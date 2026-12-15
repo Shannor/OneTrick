@@ -135,6 +135,8 @@ type SubclassSummary struct {
 type SnapshotSummary struct {
 	ID          string
 	Name        string
+	IsFocused   bool
+	FocusedAt   *time.Time
 	Kinetic     *WeaponSummary
 	Energy      *WeaponSummary
 	Power       *WeaponSummary

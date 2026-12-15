@@ -901,7 +901,9 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 		}
 
 		svc := NewService(store, nil, snaps, nil, nil)
-		items, statsMap, countsMap, _, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", "", 0, "kd_ratio", true, 10, 0)
+		items, statsMap, countsMap, _, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+			UserID: "user-1", CharacterID: "char-1", SortBy: "kd_ratio", IncludeStats: true, Count: 10,
+		})
 		if err != nil {
 			t.Fatalf("GetSnapshotsWithMetrics failed: %v", err)
 		}
@@ -925,7 +927,9 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 		snaps := &fakeSnapshotService{all: withArchived}
 		svc := NewService(store, nil, snaps, nil, nil)
 
-		items, statsMap, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", "", 0, "created_at", false, 10, 0)
+		items, statsMap, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+			UserID: "user-1", CharacterID: "char-1", SortBy: "created_at", Count: 10,
+		})
 		if err != nil {
 			t.Fatalf("fast-path GetSnapshotsWithMetrics failed: %v", err)
 		}
@@ -951,7 +955,9 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 		store := &fakeStatsStore{err: wantErr}
 		svc := NewService(store, nil, snaps, nil, nil)
 
-		_, _, _, _, err := svc.GetSnapshotsWithMetrics(context.Background(), "user-1", "char-1", "", 0, "kd_ratio", true, 10, 0)
+		_, _, _, _, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+			UserID: "user-1", CharacterID: "char-1", SortBy: "kd_ratio", IncludeStats: true, Count: 10,
+		})
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("expected error %v, got %v", wantErr, err)
 		}
@@ -1020,7 +1026,9 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		svc := NewService(&fakeStatsStore{matches: matches}, nil, &fakeSnapshotService{byID: snapsByID, all: allSnaps}, nil, nil)
 
 		items, _, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(
-			context.Background(), "user-1", "char-1", "", 5, "created_at", true, 10, 0,
+			t.Context(), SnapshotsWithMetricsParams{
+				UserID: "user-1", CharacterID: "char-1", MinimumGames: 5, SortBy: "created_at", IncludeStats: true, Count: 10,
+			},
 		)
 		if err != nil {
 			t.Fatalf("GetSnapshotsWithMetrics failed: %v", err)
@@ -1062,7 +1070,9 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 
 		mode := gamemode.Trials
 		items, _, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(
-			context.Background(), "user-1", "char-1", mode, 0, "created_at", true, 10, 0,
+			t.Context(), SnapshotsWithMetricsParams{
+				UserID: "user-1", CharacterID: "char-1", GameMode: mode, SortBy: "created_at", IncludeStats: true, Count: 10,
+			},
 		)
 		if err != nil {
 			t.Fatalf("GetSnapshotsWithMetrics(gameMode=trials) failed: %v", err)
@@ -1078,6 +1088,84 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		}
 		if simCounts == nil || simCounts[mainSnap.ID] != 3 || simCounts[twoOffshoot.ID] != 3 {
 			t.Fatalf("expected pre-filter similarCounts=3 for both surviving similar snapshots, got %+v", simCounts)
+		}
+	})
+
+	t.Run("focusedOnly and focusedFirst filter and prioritize focus loadouts while preserving pre-filter similarCounts", func(t *testing.T) {
+		focusedMain := mainSnap
+		focusedMain.IsFocused = true
+		focusedMain.FocusedAt = new(now.Add(-30 * time.Minute))
+
+		snapsWithFocus := []domain.CharacterSnapshot{zeroOffshoot, oneOffshoot, twoOffshoot, focusedMain, uniqueHigh}
+		matches := append(repeatMatches(focusedMain.ID, 4), repeatMatches(uniqueHigh.ID, 12)...)
+		svc := NewService(&fakeStatsStore{matches: matches}, nil, &fakeSnapshotService{all: snapsWithFocus}, nil, nil)
+
+		// Fast path: focusedOnly returns only focusedMain while preserving its pre-filter similarCounts=3.
+		fastOnly, _, _, fastSimCounts, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+			UserID:      "user-1",
+			CharacterID: "char-1",
+			SortBy:      SortCreatedAt,
+			FocusedOnly: true,
+			Count:       10,
+		})
+		if err != nil {
+			t.Fatalf("fast-path focusedOnly failed: %v", err)
+		}
+		if len(fastOnly) != 1 || fastOnly[0].ID != focusedMain.ID {
+			t.Fatalf("expected only focusedMain on fast path, got %+v", fastOnly)
+		}
+		if fastSimCounts[focusedMain.ID] != 3 {
+			t.Fatalf("expected pre-filter similarCounts=3 under focusedOnly, got %+v", fastSimCounts)
+		}
+
+		// Fast path: focusedFirst places focusedMain ahead of newer zeroOffshoot.
+		fastOrdered, _, _, _, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			SortBy:       SortCreatedAt,
+			FocusedFirst: true,
+			Count:        10,
+		})
+		if err != nil {
+			t.Fatalf("fast-path focusedFirst failed: %v", err)
+		}
+		if len(fastOrdered) != 5 || fastOrdered[0].ID != focusedMain.ID || fastOrdered[1].ID != zeroOffshoot.ID {
+			t.Fatalf("expected focusedMain first then zeroOffshoot, got %+v", fastOrdered)
+		}
+
+		// Metrics path: focusedFirst places focusedMain (4 games) ahead of uniqueHigh (12 games) under matches_played.
+		metricsOrdered, _, countsMap, _, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			SortBy:       sortMatchesPlayed,
+			IncludeStats: true,
+			FocusedFirst: true,
+			Count:        10,
+		})
+		if err != nil {
+			t.Fatalf("metrics-path focusedFirst failed: %v", err)
+		}
+		if len(metricsOrdered) != 5 || metricsOrdered[0].ID != focusedMain.ID || metricsOrdered[1].ID != uniqueHigh.ID {
+			t.Fatalf("expected focusedMain first then uniqueHigh, got %+v", metricsOrdered)
+		}
+		if countsMap[focusedMain.ID] != 4 || countsMap[uniqueHigh.ID] != 12 {
+			t.Fatalf("unexpected countsMap: %+v", countsMap)
+		}
+
+		// Metrics path: focusedOnly returns only focusedMain with its metrics.
+		metricsOnly, _, onlyCounts, onlySim, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			SortBy:       sortMatchesPlayed,
+			IncludeStats: true,
+			FocusedOnly:  true,
+			Count:        10,
+		})
+		if err != nil {
+			t.Fatalf("metrics-path focusedOnly failed: %v", err)
+		}
+		if len(metricsOnly) != 1 || metricsOnly[0].ID != focusedMain.ID || onlyCounts[focusedMain.ID] != 4 || onlySim[focusedMain.ID] != 3 {
+			t.Fatalf("unexpected metrics focusedOnly result: items=%+v counts=%+v sim=%+v", metricsOnly, onlyCounts, onlySim)
 		}
 	})
 }

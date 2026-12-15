@@ -1732,3 +1732,73 @@ func TestGetCharacterTelemetryWeaponRollsTraitsAndPrecisionKills(t *testing.T) {
 		}
 	})
 }
+
+func TestGetCharacterTelemetryProjectsSnapshotFocusState(t *testing.T) {
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	focusedAt := base.Add(-2 * time.Hour)
+
+	users := &fakeUserReader{users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}}}
+	snaps := &fakeSnapshotReader{
+		snaps: map[string]Snapshot{
+			"snap-focused": {
+				ID:          "snap-focused",
+				Name:        "Focus Build",
+				UserID:      "u1",
+				CharacterID: "c1",
+				IsFocused:   true,
+				FocusedAt:   new(focusedAt),
+			},
+			"snap-archived": {
+				ID:           "snap-archived",
+				Name:         "Merged Build",
+				UserID:       "u1",
+				CharacterID:  "c1",
+				MergedIntoID: "snap-focused",
+				IsFocused:    true,
+				FocusedAt:    new(focusedAt),
+			},
+			"snap-regular": {
+				ID:          "snap-regular",
+				Name:        "Regular Build",
+				UserID:      "u1",
+				CharacterID: "c1",
+			},
+		},
+	}
+	store := &fakeMatchStore{
+		matches: []RawMatch{
+			{
+				ActivityID:            "act-1",
+				Period:                base,
+				RawSnapshotID:         "snap-focused",
+				RawOriginalSnapshotID: "snap-archived",
+				SnapshotConfidence:    ConfidenceHigh,
+			},
+			{
+				ActivityID:         "act-2",
+				Period:             base.Add(time.Minute),
+				RawSnapshotID:      "snap-regular",
+				SnapshotConfidence: ConfidenceHigh,
+			},
+		},
+	}
+
+	svc := NewService(users, snaps, store, nil)
+	res, err := svc.GetCharacterTelemetry(t.Context(), Query{UserID: "u1", CharacterID: "c1"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	focused := res.Snapshots["snap-focused"]
+	if !focused.IsFocused || focused.FocusedAt == nil || !focused.FocusedAt.Equal(focusedAt) {
+		t.Fatalf("expected focused summary with focusedAt=%v, got %+v", focusedAt, focused)
+	}
+	archived := res.Snapshots["snap-archived"]
+	if archived.IsFocused || archived.FocusedAt != nil {
+		t.Fatalf("expected archived snapshot summary unfocused, got %+v", archived)
+	}
+	regular := res.Snapshots["snap-regular"]
+	if regular.IsFocused || regular.FocusedAt != nil {
+		t.Fatalf("expected regular snapshot summary unfocused, got %+v", regular)
+	}
+}

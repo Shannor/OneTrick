@@ -157,6 +157,8 @@ func buildSnapshotSummary(snap Snapshot, defs map[int64]domain.ItemManifest) Sna
 	return SnapshotSummary{
 		ID:          snap.ID,
 		Name:        snap.Name,
+		IsFocused:   snap.IsActiveFocus(),
+		FocusedAt:   snap.ActiveFocusedAt(),
 		Kinetic:     projectSlotWeapon(snap.Loadout, inventory.KineticKey, inventory.Kinetic, defs),
 		Energy:      projectSlotWeapon(snap.Loadout, inventory.EnergyKey, inventory.Energy, defs),
 		Power:       projectSlotWeapon(snap.Loadout, inventory.PowerKey, inventory.Power, defs),

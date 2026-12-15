@@ -40,6 +40,10 @@ func cloneSnap(s domain.CharacterSnapshot) domain.CharacterSnapshot {
 		t := *s.MergedAt
 		cp.MergedAt = &t
 	}
+	if s.FocusedAt != nil {
+		t := *s.FocusedAt
+		cp.FocusedAt = &t
+	}
 	cp.MergedFromIDs = slices.Clone(s.MergedFromIDs)
 	cp.Stats = maps.Clone(s.Stats)
 	if s.Loadout != nil {
@@ -184,6 +188,22 @@ func (m *memSnapshotStore) UpdateMetadata(_ context.Context, snapshotID, name, d
 	return nil
 }
 
+func (m *memSnapshotStore) UpdateFocus(_ context.Context, snapshotID string, isFocused bool, focusedAt *time.Time, updatedAt time.Time) error {
+	doc, ok := m.docs[snapshotID]
+	if !ok {
+		return snapshot.ErrNotFound
+	}
+	doc.IsFocused = isFocused
+	if isFocused && focusedAt != nil {
+		doc.FocusedAt = new(*focusedAt)
+	} else {
+		doc.FocusedAt = nil
+	}
+	doc.UpdatedAt = updatedAt
+	m.docs[snapshotID] = doc
+	return nil
+}
+
 func (m *memSnapshotStore) UpdateLoadout(_ context.Context, snapshotID string, loadout domain.Loadout, updatedAt time.Time) error {
 	doc, ok := m.docs[snapshotID]
 	if !ok {
@@ -216,6 +236,8 @@ func (m *memSnapshotStore) ArchiveSource(_ context.Context, sourceID, targetID s
 	doc.MergedAt = &t
 	doc.UpdatedAt = mergedAt
 	doc.MergedFromIDs = nil
+	doc.IsFocused = false
+	doc.FocusedAt = nil
 	m.docs[sourceID] = doc
 	return nil
 }
@@ -971,6 +993,211 @@ func TestSaveSessionCheckInPreservesToggledWeaponTraitsAndPreTraitGuard(t *testi
 		wantHash, _ := piLoadout.Hash()
 		if created.Hash != wantHash {
 			t.Fatalf("expected new snapshot canonical hash %q, got %q", wantHash, created.Hash)
+		}
+	})
+}
+
+func TestSetFocusAndLifecycle(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	makeSnap := func(id, userID, charID string, loadout domain.Loadout) domain.CharacterSnapshot {
+		return domain.CharacterSnapshot{
+			ID:          id,
+			Name:        id,
+			UserID:      userID,
+			CharacterID: charID,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Loadout:     loadout,
+		}
+	}
+
+	makeFocusLoadout := func(kinInst, enInst string, subHash int64, powInst string) domain.Loadout {
+		return makeLoadout(kinInst, 1001, enInst, 2001, subHash, powInst, 3001)
+	}
+
+	t.Run("enforces ownership, active status, cap per character, and idempotency", func(t *testing.T) {
+		store := newMemSnapshotStore(
+			makeSnap("s1", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1")),
+			makeSnap("s2", "u1", "c1", makeFocusLoadout("k2", "e2", 100, "p1")),
+			makeSnap("s3", "u1", "c1", makeFocusLoadout("k3", "e3", 100, "p1")),
+			makeSnap("s4", "u1", "c1", makeFocusLoadout("k4", "e4", 100, "p1")),
+			makeSnap("other-char", "u1", "c2", makeFocusLoadout("k5", "e5", 100, "p1")),
+			domain.CharacterSnapshot{
+				ID:           "archived",
+				Name:         "archived",
+				UserID:       "u1",
+				CharacterID:  "c1",
+				MergedIntoID: "s1",
+				MergedAt:     new(now),
+				CreatedAt:    now,
+				UpdatedAt:    now,
+			},
+		)
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		if _, err := svc.SetFocus(ctx, "", "s1", true); !errors.Is(err, snapshot.ErrUnauthorized) {
+			t.Fatalf("expected ErrUnauthorized for empty user, got %v", err)
+		}
+		if _, err := svc.SetFocus(ctx, "u2", "s1", true); !errors.Is(err, snapshot.ErrUnauthorized) {
+			t.Fatalf("expected ErrUnauthorized for non-owner, got %v", err)
+		}
+		if _, err := svc.SetFocus(ctx, "u1", "missing", true); !errors.Is(err, snapshot.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound for missing snapshot, got %v", err)
+		}
+		if _, err := svc.SetFocus(ctx, "u1", "archived", true); !errors.Is(err, snapshot.ErrInvalidFocus) || !errors.Is(err, snapshot.ErrSnapshotArchived) {
+			t.Fatalf("expected ErrInvalidFocus/ErrSnapshotArchived for archived snapshot, got %v", err)
+		}
+
+		// Pin 3 snapshots on c1.
+		focused1, err := svc.SetFocus(ctx, "u1", "s1", true)
+		if err != nil {
+			t.Fatalf("SetFocus(s1, true) failed: %v", err)
+		}
+		if !focused1.IsFocused || focused1.FocusedAt == nil {
+			t.Fatalf("expected s1 focused with timestamp, got %+v", focused1)
+		}
+		if _, err := svc.SetFocus(ctx, "u1", "s2", true); err != nil {
+			t.Fatalf("SetFocus(s2, true) failed: %v", err)
+		}
+		if _, err := svc.SetFocus(ctx, "u1", "s3", true); err != nil {
+			t.Fatalf("SetFocus(s3, true) failed: %v", err)
+		}
+
+		// 4th active focus on same character must be rejected.
+		if _, err := svc.SetFocus(ctx, "u1", "s4", true); !errors.Is(err, snapshot.ErrInvalidFocus) || !errors.Is(err, snapshot.ErrFocusLimitReached) {
+			t.Fatalf("expected ErrInvalidFocus/ErrFocusLimitReached on 4th focus, got %v", err)
+		}
+
+		// Re-pinning an already focused snapshot at cap is idempotent and preserves FocusedAt.
+		repinned, err := svc.SetFocus(ctx, "u1", "s1", true)
+		if err != nil {
+			t.Fatalf("idempotent SetFocus(s1, true) failed: %v", err)
+		}
+		if !repinned.IsFocused || repinned.FocusedAt == nil || !repinned.FocusedAt.Equal(*focused1.FocusedAt) {
+			t.Fatalf("expected preserved FocusedAt %v, got %v", focused1.FocusedAt, repinned.FocusedAt)
+		}
+
+		// Different character for the same user has its own independent cap.
+		otherCharFocused, err := svc.SetFocus(ctx, "u1", "other-char", true)
+		if err != nil || !otherCharFocused.IsFocused {
+			t.Fatalf("expected independent focus cap on c2, got snap=%+v err=%v", otherCharFocused, err)
+		}
+
+		// Unpinning s2 frees a slot on c1 so s4 can be pinned.
+		unpinned, err := svc.SetFocus(ctx, "u1", "s2", false)
+		if err != nil {
+			t.Fatalf("SetFocus(s2, false) failed: %v", err)
+		}
+		if unpinned.IsFocused || unpinned.FocusedAt != nil {
+			t.Fatalf("expected s2 unfocused with nil FocusedAt, got %+v", unpinned)
+		}
+		// Unpinning an already unfocused snapshot is idempotent.
+		if again, err := svc.SetFocus(ctx, "u1", "s2", false); err != nil || again.IsFocused || again.FocusedAt != nil {
+			t.Fatalf("expected idempotent unpin, got snap=%+v err=%v", again, err)
+		}
+
+		focused4, err := svc.SetFocus(ctx, "u1", "s4", true)
+		if err != nil || !focused4.IsFocused || focused4.FocusedAt == nil {
+			t.Fatalf("expected s4 focused after unpinning s2, got snap=%+v err=%v", focused4, err)
+		}
+
+		// Deleting a focused snapshot frees its slot.
+		if err := svc.Delete(ctx, "s4", "u1"); err != nil {
+			t.Fatalf("Delete(s4) failed: %v", err)
+		}
+		if _, err := svc.SetFocus(ctx, "u1", "s2", true); err != nil {
+			t.Fatalf("expected s2 focusable after deleting focused s4, got %v", err)
+		}
+	})
+
+	t.Run("merge clears archived source focus and transfers earliest focusedAt to unfocused target", func(t *testing.T) {
+		earlier := now.Add(-2 * time.Hour)
+		later := now.Add(-1 * time.Hour)
+		src1 := makeSnap("src-1", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
+		src1.IsFocused = true
+		src1.FocusedAt = new(later)
+		src2 := makeSnap("src-2", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p2"))
+		src2.IsFocused = true
+		src2.FocusedAt = new(earlier)
+		target := makeSnap("target", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p3"))
+
+		store := newMemSnapshotStore(src1, src2, target)
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		merged, err := svc.Merge(ctx, "u1", "target", []string{"src-1", "src-2"})
+		if err != nil {
+			t.Fatalf("Merge failed: %v", err)
+		}
+		if !merged.IsFocused || merged.FocusedAt == nil || !merged.FocusedAt.Equal(earlier) {
+			t.Fatalf("expected focus transferred with earliest focusedAt %v, got isFocused=%v focusedAt=%v", earlier, merged.IsFocused, merged.FocusedAt)
+		}
+		for _, id := range []string{"src-1", "src-2"} {
+			archived, err := svc.Get(ctx, id)
+			if err != nil {
+				t.Fatalf("Get(%s) failed: %v", id, err)
+			}
+			if !archived.IsArchived() || archived.IsFocused || archived.FocusedAt != nil {
+				t.Fatalf("expected archived source %s unfocused, got %+v", id, archived)
+			}
+		}
+	})
+
+	t.Run("merge into already-focused target clears source focus and keeps target focusedAt", func(t *testing.T) {
+		targetFocusedAt := now.Add(-3 * time.Hour)
+		src := makeSnap("src", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
+		src.IsFocused = true
+		src.FocusedAt = new(now.Add(-1 * time.Hour))
+		target := makeSnap("target", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p2"))
+		target.IsFocused = true
+		target.FocusedAt = new(targetFocusedAt)
+
+		store := newMemSnapshotStore(src, target)
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		merged, err := svc.Merge(ctx, "u1", "target", []string{"src"})
+		if err != nil {
+			t.Fatalf("Merge failed: %v", err)
+		}
+		if !merged.IsFocused || merged.FocusedAt == nil || !merged.FocusedAt.Equal(targetFocusedAt) {
+			t.Fatalf("expected target focus preserved at %v, got %+v", targetFocusedAt, merged)
+		}
+		archived, _ := svc.Get(ctx, "src")
+		if archived.IsFocused || archived.FocusedAt != nil {
+			t.Fatalf("expected archived source focus cleared, got %+v", archived)
+		}
+	})
+
+	t.Run("merge respects per-character cap when three other snapshots are already focused", func(t *testing.T) {
+		src := makeSnap("src", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
+		src.IsFocused = true
+		src.FocusedAt = new(now.Add(-1 * time.Hour))
+		target := makeSnap("target", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p2"))
+
+		other1 := makeSnap("o1", "u1", "c1", makeFocusLoadout("k2", "e2", 100, "p1"))
+		other1.IsFocused = true
+		other1.FocusedAt = new(now)
+		other2 := makeSnap("o2", "u1", "c1", makeFocusLoadout("k3", "e3", 100, "p1"))
+		other2.IsFocused = true
+		other2.FocusedAt = new(now)
+		other3 := makeSnap("o3", "u1", "c1", makeFocusLoadout("k4", "e4", 100, "p1"))
+		other3.IsFocused = true
+		other3.FocusedAt = new(now)
+
+		store := newMemSnapshotStore(src, target, other1, other2, other3)
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		merged, err := svc.Merge(ctx, "u1", "target", []string{"src"})
+		if err != nil {
+			t.Fatalf("Merge failed: %v", err)
+		}
+		if merged.IsFocused || merged.FocusedAt != nil {
+			t.Fatalf("expected target to stay unfocused when 3 other focused snapshots exist, got %+v", merged)
+		}
+		archived, _ := svc.Get(ctx, "src")
+		if archived.IsFocused || archived.FocusedAt != nil {
+			t.Fatalf("expected archived source focus cleared, got %+v", archived)
 		}
 	})
 }

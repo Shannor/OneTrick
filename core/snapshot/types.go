@@ -7,10 +7,15 @@ import (
 	"time"
 )
 
+const MaxFocusedSnapshotsPerCharacter = 3
+
 var (
 	ErrNotFound              = domain.ErrSnapshotNotFound
 	ErrUnauthorized          = domain.ErrSnapshotUnauthorized
 	ErrInvalidMerge          = domain.ErrInvalidSnapshotMerge
+	ErrInvalidFocus          = domain.ErrInvalidSnapshotFocus
+	ErrSnapshotArchived      = errors.New("cannot focus an archived or merged snapshot")
+	ErrFocusLimitReached     = errors.New("maximum number of focus loadouts reached for this character")
 	ErrInvalidMembershipID   = errors.New("invalid membership id")
 	ErrInvalidCharacterID    = errors.New("invalid character id")
 	ErrEquippedBuildNotFound = errors.New("equipped build not found")
@@ -49,6 +54,7 @@ type Store interface {
 	CreateHistory(ctx context.Context, history domain.HistoryEntry, updatedAt time.Time) (string, error)
 	ListHistoriesInWindow(ctx context.Context, userID, characterID string, minTime, maxTime time.Time) ([]domain.HistoryEntry, error)
 	UpdateMetadata(ctx context.Context, snapshotID, name, description string, updatedAt time.Time) error
+	UpdateFocus(ctx context.Context, snapshotID string, isFocused bool, focusedAt *time.Time, updatedAt time.Time) error
 	UpdateLoadout(ctx context.Context, snapshotID string, loadout domain.Loadout, updatedAt time.Time) error
 	UpdateArmorSetBonuses(ctx context.Context, snapshotID string, bonuses []domain.ArmorSetBonus, updatedAt time.Time) error
 	ArchiveSource(ctx context.Context, sourceID, targetID string, mergedAt time.Time) error

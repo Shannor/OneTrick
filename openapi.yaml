@@ -1175,6 +1175,20 @@ paths:
               - SortByKDRatio
               - SortByMatchesPlayed
             default: created_at
+        - name: focusedOnly
+          in: query
+          required: false
+          description: When true, only return snapshots currently pinned as Focus Loadouts
+          schema:
+            type: boolean
+            default: false
+        - name: focusedFirst
+          in: query
+          required: false
+          description: When true, sort pinned Focus Loadouts ahead of non-focused loadouts before applying sortBy
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Returns loadouts response with optional metrics map and match counts
@@ -1329,6 +1343,72 @@ paths:
                 $ref: '#/components/schemas/OneTrickError'
         '401':
           description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: Snapshot not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+  /snapshots/{snapshotId}/focus:
+    put:
+      operationId: SetSnapshotFocus
+      description: Pin or unpin an active snapshot as a Focus Loadout for its character (max 3 active per character)
+      parameters:
+        - name: X-User-ID
+          in: header
+          description: Caller user ID. Required for authentication and ownership verification.
+          schema:
+            type: string
+        - name: snapshotId
+          in: path
+          x-go-name: SnapshotID
+          required: true
+          schema:
+            type: string
+          description: The unique identifier for the snapshot.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              required:
+                - isFocused
+              type: object
+              properties:
+                isFocused:
+                  type: boolean
+                  description: Whether the snapshot should be pinned as a Focus Loadout
+      responses:
+        '200':
+          description: Updated snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CharacterSnapshot'
+        '400':
+          description: Snapshot is archived/merged or the character already has the maximum number of Focus Loadouts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '401':
+          description: Missing or invalid caller identity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Only the snapshot owner can manage Focus Loadouts
           content:
             application/json:
               schema:
@@ -3131,12 +3211,20 @@ components:
       required:
         - id
         - name
+        - isFocused
       properties:
         id:
           type: string
           x-go-name: ID
         name:
           type: string
+        isFocused:
+          type: boolean
+          description: Whether this loadout is currently pinned as a Focus Loadout
+        focusedAt:
+          type: string
+          format: date-time
+          description: Timestamp when this loadout was pinned as a Focus Loadout
         kinetic:
           $ref: '#/components/schemas/TelemetryWeaponSummary'
         energy:
@@ -3595,6 +3683,7 @@ components:
         - hash
         - name
         - updatedAt
+        - isFocused
       properties:
         id:
           type: string
@@ -3652,6 +3741,13 @@ components:
           description: Active Destiny 2 Armor 3.0 set bonuses unlocked by equipped armor pieces
           items:
             $ref: '#/components/schemas/ArmorSetBonus'
+        isFocused:
+          type: boolean
+          description: Whether this active loadout is pinned as a Focus Loadout for coaching and calibration
+        focusedAt:
+          type: string
+          format: date-time
+          description: Timestamp when this loadout was pinned as a Focus Loadout
     StatsValuePair:
       type: object
       properties:

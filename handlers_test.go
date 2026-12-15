@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
@@ -336,5 +337,64 @@ func TestHandlerRequestGuards(t *testing.T) {
 	t.Run("missing similar snapshot target", func(t *testing.T) {
 		response, err := server.GetSimilarSnapshots(ctx, api.GetSimilarSnapshotsRequestObject{})
 		check(t, http.StatusNotFound, response, err)
+	})
+}
+
+func TestSetSnapshotFocusRouterContract(t *testing.T) {
+	focusedAt := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	t.Run("missing X-User-ID reaches handler and returns 401", func(t *testing.T) {
+		router := newHandlerTestRouter(t, Server{SnapshotService: &mockSnapshotMergeAndGetService{}})
+		req := httptest.NewRequest(http.MethodPut, "/snapshots/snap-1/focus", strings.NewReader(`{"isFocused":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 when X-User-ID is missing, got %d: %s", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("valid request returns 200 JSON with isFocused and focusedAt", func(t *testing.T) {
+		snapMock := &mockSnapshotMergeAndGetService{
+			focusResp: domain.CharacterSnapshot{
+				ID:          "snap-1",
+				Name:        "Focus Build",
+				UserID:      "user-1",
+				CharacterID: "char-1",
+				Hash:        "hash-1",
+				CreatedAt:   focusedAt,
+				UpdatedAt:   focusedAt,
+				IsFocused:   true,
+				FocusedAt:   new(focusedAt),
+			},
+		}
+		router := newHandlerTestRouter(t, Server{SnapshotService: snapMock})
+		req := httptest.NewRequest(http.MethodPut, "/snapshots/snap-1/focus", strings.NewReader(`{"isFocused":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-User-ID", "user-1")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+		}
+		var payload api.CharacterSnapshot
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode response failed: %v", err)
+		}
+		if !payload.IsFocused || payload.FocusedAt == nil || !payload.FocusedAt.Equal(focusedAt) {
+			t.Fatalf("expected focused payload, got %+v", payload)
+		}
+	})
+
+	t.Run("ownership error returns 403", func(t *testing.T) {
+		router := newHandlerTestRouter(t, Server{SnapshotService: &mockSnapshotMergeAndGetService{focusErr: snapshot.ErrUnauthorized}})
+		req := httptest.NewRequest(http.MethodPut, "/snapshots/snap-1/focus", strings.NewReader(`{"isFocused":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-User-ID", "other-user")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body)
+		}
 	})
 }

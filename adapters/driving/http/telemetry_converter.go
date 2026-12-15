@@ -64,8 +64,12 @@ func ToAPITelemetryResponse(res telemetry.Result) api.GetCharacterTelemetry200JS
 	snapshots := make(map[string]api.TelemetrySnapshotSummary, len(res.Snapshots))
 	for id, summary := range res.Snapshots {
 		dto := api.TelemetrySnapshotSummary{
-			ID:   summary.ID,
-			Name: summary.Name,
+			ID:        summary.ID,
+			Name:      summary.Name,
+			IsFocused: summary.IsFocused,
+		}
+		if summary.IsFocused && summary.FocusedAt != nil {
+			dto.FocusedAt = new(*summary.FocusedAt)
 		}
 		if summary.Kinetic != nil {
 			dto.Kinetic = new(toAPITelemetryWeaponSummary(*summary.Kinetic))

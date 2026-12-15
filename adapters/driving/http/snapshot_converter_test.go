@@ -28,6 +28,7 @@ func TestExtractMergeSourceIDs(t *testing.T) {
 
 func TestToAPICharacterSnapshotMapsLoadoutAndMetadata(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	focusedAt := now.Add(-15 * time.Minute)
 	setHash := int64(500001)
 	snap := domain.CharacterSnapshot{
 		ID:            "snap-1",
@@ -39,6 +40,8 @@ func TestToAPICharacterSnapshotMapsLoadoutAndMetadata(t *testing.T) {
 		CreatedAt:     now,
 		UpdatedAt:     now,
 		MergedFromIDs: []string{"src-1"},
+		IsFocused:     true,
+		FocusedAt:     new(focusedAt),
 		Loadout: domain.Loadout{
 			"1498876634": {
 				InstanceID: "inst-1",
@@ -64,6 +67,16 @@ func TestToAPICharacterSnapshotMapsLoadoutAndMetadata(t *testing.T) {
 	got := ToAPICharacterSnapshot(snap)
 	if got.ID != "snap-1" || got.Description == nil || *got.Description != "Adept" {
 		t.Fatalf("unexpected top-level snapshot mapping: %+v", got)
+	}
+	if !got.IsFocused || got.FocusedAt == nil || !got.FocusedAt.Equal(focusedAt) {
+		t.Fatalf("expected focus metadata mapped, got isFocused=%v focusedAt=%v", got.IsFocused, got.FocusedAt)
+	}
+
+	archived := snap
+	archived.MergedIntoID = "snap-target"
+	gotArchived := ToAPICharacterSnapshot(archived)
+	if gotArchived.IsFocused || gotArchived.FocusedAt != nil {
+		t.Fatalf("expected archived snapshot focus cleared in DTO, got isFocused=%v focusedAt=%v", gotArchived.IsFocused, gotArchived.FocusedAt)
 	}
 	if got.MergedFromIDs == nil || len(*got.MergedFromIDs) != 1 || (*got.MergedFromIDs)[0] != "src-1" {
 		t.Fatalf("unexpected MergedFromIDs: %+v", got.MergedFromIDs)
@@ -103,6 +116,19 @@ func TestSnapshotErrorConverters(t *testing.T) {
 	}
 	if _, ok := ToAPIUpdateSnapshotError(snapshot.ErrUnauthorized).(api.UpdateSnapshot401JSONResponse); !ok {
 		t.Fatal("expected UpdateSnapshot401JSONResponse")
+	}
+
+	if _, ok := ToAPISetSnapshotFocusError(t.Context(), fmt.Errorf("%w: %w", snapshot.ErrInvalidFocus, snapshot.ErrFocusLimitReached)).(api.SetSnapshotFocus400JSONResponse); !ok {
+		t.Fatal("expected SetSnapshotFocus400JSONResponse")
+	}
+	if _, ok := ToAPISetSnapshotFocusError(t.Context(), snapshot.ErrUnauthorized).(api.SetSnapshotFocus403JSONResponse); !ok {
+		t.Fatal("expected SetSnapshotFocus403JSONResponse")
+	}
+	if _, ok := ToAPISetSnapshotFocusError(t.Context(), snapshot.ErrNotFound).(api.SetSnapshotFocus404JSONResponse); !ok {
+		t.Fatal("expected SetSnapshotFocus404JSONResponse")
+	}
+	if _, ok := ToAPISetSnapshotFocusError(t.Context(), errors.New("boom")).(api.SetSnapshotFocus500JSONResponse); !ok {
+		t.Fatal("expected SetSnapshotFocus500JSONResponse")
 	}
 }
 
