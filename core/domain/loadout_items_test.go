@@ -233,22 +233,17 @@ func TestWeaponTraitPerks(t *testing.T) {
 		}
 	})
 
-	t.Run("falls back to Details.Perks for legacy snapshots without socket metadata", func(t *testing.T) {
+	t.Run("omits traits for legacy snapshots without socket metadata instead of emitting unverified perks", func(t *testing.T) {
 		item := ItemSnapshot{
 			Details: ItemProperties{
 				Perks: []Perk{
-					{Hash: 0, Name: "Zero Hash"},
-					{Hash: 201, Name: "  Kill Clip  ", IconPath: "/icons/killclip.png"},
 					{Hash: 201, Name: "Kill Clip", IconPath: "/icons/killclip.png"},
-					{Hash: 202, Name: "   "},
+					{Hash: 202, Name: "Lightweight Frame", IconPath: "/icons/frame.png"},
 				},
 			},
 		}
-		want := []WeaponTraitPerk{
-			{Hash: 201, Name: "Kill Clip", Icon: bungieAssetBaseURL + "/icons/killclip.png"},
-		}
-		if got := item.WeaponTraitPerks(); !slices.Equal(got, want) {
-			t.Fatalf("legacy WeaponTraitPerks() = %+v, want %+v", got, want)
+		if got := item.WeaponTraitPerks(); got != nil {
+			t.Fatalf("expected nil trait perks for socketless legacy snapshot, got %+v", got)
 		}
 	})
 }

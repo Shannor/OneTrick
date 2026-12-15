@@ -137,69 +137,40 @@ type WeaponTraitPerk struct {
 	Icon string
 }
 
-// WeaponTraitPerks extracts active gameplay trait perks for an equipped weapon.
-// Snapshots with populated sockets filter strictly to visible, enabled trait sockets
-// (major trait columns and origin traits), while legacy snapshots without socket metadata
-// fall back to Details.Perks.
+// WeaponTraitPerks extracts active gameplay trait perks for an equipped weapon
+// from visible, enabled trait sockets (major trait columns and origin traits).
+// Returns nil when socket metadata is absent or contains no active trait plugs,
+// avoiding unverified sandbox perks whose active status and plug hashes differ.
 func (i ItemSnapshot) WeaponTraitPerks() []WeaponTraitPerk {
-	if len(i.Details.Sockets) > 0 || i.Details.HasSockets {
-		var (
-			out  []WeaponTraitPerk
-			seen *set.Set[int64]
-		)
-		for _, socket := range i.Details.Sockets {
-			if !socket.IsWeaponTrait() {
-				continue
-			}
-			hash := int64(socket.PlugHash)
-			if hash < 0 {
-				hash = int64(uint32(socket.PlugHash))
-			}
-			if seen == nil {
-				seen = set.New[int64]()
-			}
-			if seen.Contains(hash) {
-				continue
-			}
-			seen.Add(hash)
-			if out == nil {
-				out = make([]WeaponTraitPerk, 0, 3)
-			}
-			out = append(out, WeaponTraitPerk{
-				Hash: hash,
-				Name: strings.TrimSpace(socket.Name),
-				Icon: NormalizeBungieIconURL(socket.Icon),
-			})
-		}
-		return out
-	}
-
-	if len(i.Details.Perks) == 0 {
+	if len(i.Details.Sockets) == 0 {
 		return nil
 	}
 	var (
 		out  []WeaponTraitPerk
 		seen *set.Set[int64]
 	)
-	for _, perk := range i.Details.Perks {
-		name := strings.TrimSpace(perk.Name)
-		if perk.Hash == 0 || name == "" {
+	for _, socket := range i.Details.Sockets {
+		if !socket.IsWeaponTrait() {
 			continue
+		}
+		hash := int64(socket.PlugHash)
+		if hash < 0 {
+			hash = int64(uint32(socket.PlugHash))
 		}
 		if seen == nil {
 			seen = set.New[int64]()
 		}
-		if seen.Contains(perk.Hash) {
+		if seen.Contains(hash) {
 			continue
 		}
-		seen.Add(perk.Hash)
+		seen.Add(hash)
 		if out == nil {
-			out = make([]WeaponTraitPerk, 0, len(i.Details.Perks))
+			out = make([]WeaponTraitPerk, 0, 3)
 		}
 		out = append(out, WeaponTraitPerk{
-			Hash: perk.Hash,
-			Name: name,
-			Icon: NormalizeBungieIconURL(perk.IconPath),
+			Hash: hash,
+			Name: strings.TrimSpace(socket.Name),
+			Icon: NormalizeBungieIconURL(socket.Icon),
 		})
 	}
 	return out

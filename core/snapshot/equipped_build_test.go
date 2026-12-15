@@ -85,6 +85,53 @@ func TestGetEquippedBuild(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("guards pre-trait hash match against mismatched weapon trait plugs", func(t *testing.T) {
+		makeTraitLoadout := func(traitHash int, traitName string) domain.Loadout {
+			return domain.Loadout{
+				inventory.KineticKey: {
+					InstanceID: "10001",
+					ItemHash:   101,
+					Details: domain.ItemProperties{
+						HasSockets: true,
+						BaseInfo:   domain.BaseItemInfo{InstanceID: "10001", Name: "Rose"},
+						Perks:      []domain.Perk{{Hash: 20}},
+						Sockets: []domain.Socket{
+							{PlugHash: traitHash, Name: traitName, ItemTypeDisplayName: "Trait", IsEnabled: new(true), IsVisible: new(true)},
+						},
+					},
+				},
+			}
+		}
+
+		kcLoadout := makeTraitLoadout(202, "Kill Clip")
+		piLoadout := makeTraitLoadout(203, "Precision Instrument")
+		preTraitHash, err := kcLoadout.PreTraitHash()
+		if err != nil {
+			t.Fatal(err)
+		}
+		preTraitDoc := domain.CharacterSnapshot{
+			ID:          "snap-pretrait-kc",
+			Hash:        preTraitHash,
+			UserID:      owner.ID,
+			CharacterID: "100",
+			Loadout:     kcLoadout,
+		}
+
+		// Matching traits reuse the pre-trait snapshot.
+		svcSame := snapshot.NewService(newMemSnapshotStore(preTraitDoc), nil, &fakeLiveLoadoutReader{loadout: kcLoadout}, nil, nil)
+		gotSame, err := svcSame.GetEquippedBuild(t.Context(), owner, owner.ID, "100")
+		if err != nil || gotSame.MatchedSnapshotID != preTraitDoc.ID {
+			t.Fatalf("expected pre-trait match for identical traits, got %+v err=%v", gotSame, err)
+		}
+
+		// Toggled traits with identical Perks must NOT match the Kill Clip pre-trait snapshot.
+		svcDiff := snapshot.NewService(newMemSnapshotStore(preTraitDoc), nil, &fakeLiveLoadoutReader{loadout: piLoadout}, nil, nil)
+		gotDiff, err := svcDiff.GetEquippedBuild(t.Context(), owner, owner.ID, "100")
+		if err != nil || gotDiff.MatchedSnapshotID != "" {
+			t.Fatalf("expected mismatched traits not to match pre-trait snapshot, got %+v err=%v", gotDiff, err)
+		}
+	})
 }
 
 func TestGetEquippedBuildRejectsViewerAndUnknownCharacterBeforeBungie(t *testing.T) {

@@ -84,6 +84,68 @@ func TestLoadoutHashAndLegacyHash(t *testing.T) {
 	if legacyFromCanonical == h1 {
 		t.Fatalf("expected LegacyHash to differ from canonical Hash when InstanceID != ItemHash")
 	}
+
+	// Toggling an active weapon trait socket plug must produce a distinct Hash even
+	// when InstanceID and Details.Perks stay identical, while PreTraitHash stays equal.
+	socketedA := makeTestLoadout("kin-64", 1001, "en-64", 2002, 3003, "pow-64", 4004)
+	kinA := socketedA[inventory.KineticKey]
+	kinA.Details.HasSockets = true
+	kinA.Details.Sockets = []domain.Socket{
+		{PlugHash: 201, Name: "Slideshot", ItemTypeDisplayName: "Trait", IsEnabled: new(true), IsVisible: new(true)},
+		{PlugHash: 202, Name: "Kill Clip", ItemTypeDisplayName: "Enhanced Trait", IsEnabled: new(true), IsVisible: new(true)},
+	}
+	socketedA[inventory.KineticKey] = kinA
+
+	socketedAReordered := makeTestLoadout("kin-64", 1001, "en-64", 2002, 3003, "pow-64", 4004)
+	kinAReordered := socketedAReordered[inventory.KineticKey]
+	kinAReordered.Details.HasSockets = true
+	kinAReordered.Details.Sockets = []domain.Socket{
+		{PlugHash: 202, Name: "Kill Clip", ItemTypeDisplayName: "Enhanced Trait", IsEnabled: new(true), IsVisible: new(true)},
+		{PlugHash: 201, Name: "Slideshot", ItemTypeDisplayName: "Trait", IsEnabled: new(true), IsVisible: new(true)},
+	}
+	socketedAReordered[inventory.KineticKey] = kinAReordered
+
+	socketedB := makeTestLoadout("kin-64", 1001, "en-64", 2002, 3003, "pow-64", 4004)
+	kinB := socketedB[inventory.KineticKey]
+	kinB.Details.HasSockets = true
+	kinB.Details.Sockets = []domain.Socket{
+		{PlugHash: 201, Name: "Slideshot", ItemTypeDisplayName: "Trait", IsEnabled: new(true), IsVisible: new(true)},
+		{PlugHash: 203, Name: "Precision Instrument", ItemTypeDisplayName: "Enhanced Trait", IsEnabled: new(true), IsVisible: new(true)},
+	}
+	socketedB[inventory.KineticKey] = kinB
+
+	hashA, err := socketedA.Hash()
+	if err != nil {
+		t.Fatalf("socketedA.Hash() error = %v", err)
+	}
+	hashAReordered, err := socketedAReordered.Hash()
+	if err != nil {
+		t.Fatalf("socketedAReordered.Hash() error = %v", err)
+	}
+	hashB, err := socketedB.Hash()
+	if err != nil {
+		t.Fatalf("socketedB.Hash() error = %v", err)
+	}
+	if hashA != hashAReordered {
+		t.Fatalf("expected deterministic hash across trait socket order: %q vs %q", hashA, hashAReordered)
+	}
+	if hashA == hashB {
+		t.Fatalf("expected toggled weapon trait socket plug to produce distinct Hash (%q)", hashA)
+	}
+	preA, _ := socketedA.PreTraitHash()
+	preB, _ := socketedB.PreTraitHash()
+	if preA != preB || preA != h1 {
+		t.Fatalf("expected PreTraitHash to match pre-trait canonical hash: preA=%q preB=%q h1=%q", preA, preB, h1)
+	}
+	if !socketedA.SameWeaponTraitPerks(socketedAReordered) {
+		t.Fatal("expected SameWeaponTraitPerks true for reordered identical traits")
+	}
+	if socketedA.SameWeaponTraitPerks(socketedB) {
+		t.Fatal("expected SameWeaponTraitPerks false for toggled trait")
+	}
+	if l1.SameWeaponTraitPerks(socketedA) {
+		t.Fatal("expected SameWeaponTraitPerks false when legacy loadout lacks trait sockets")
+	}
 }
 
 func TestEffectiveInstanceIDAndCanMerge(t *testing.T) {

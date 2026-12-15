@@ -65,15 +65,17 @@ func (s *service) findTrackedBuild(ctx context.Context, userID, characterID stri
 			return "", err
 		}
 		originalHash := match.Hash
-		if match.IsArchived() {
-			target, err := s.readMergeTarget(ctx, match.MergedIntoID)
-			if err != nil && !errors.Is(err, ErrNotFound) {
-				return "", err
+		if originalHash == hash || match.Loadout.SameWeaponTraitPerks(loadout) {
+			if match.IsArchived() {
+				target, err := s.readMergeTarget(ctx, match.MergedIntoID)
+				if err != nil && !errors.Is(err, ErrNotFound) {
+					return "", err
+				}
+				match = &target
 			}
-			match = &target
-		}
-		if match.UserID == userID && match.IsActiveFor(userID, characterID) {
-			return match.ID, nil
+			if match.UserID == userID && match.IsActiveFor(userID, characterID) {
+				return match.ID, nil
+			}
 		}
 		index := slices.Index(hashes, originalHash)
 		if index < 0 {

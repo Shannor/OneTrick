@@ -1533,6 +1533,30 @@ func TestGetCharacterTelemetryWeaponRollsTraitsAndPrecisionKills(t *testing.T) {
 		}
 	}
 
+	sharedEnergy := domain.ItemSnapshot{
+		InstanceID: "inst-matador-1",
+		ItemHash:   1002,
+		Name:       "Matador 64",
+		Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{
+				ItemHash:            1002,
+				InstanceID:          "inst-matador-1",
+				Name:                "Matador 64",
+				Icon:                "/icons/matador.png",
+				BucketHash:          inventory.Energy,
+				ItemTypeDisplayName: "Shotgun",
+				TierType:            domain.LegendaryTierType,
+			},
+		},
+	}
+	sharedSubclass := domain.ItemSnapshot{
+		ItemHash: 3001,
+		Name:     "Nightstalker",
+		Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{ItemHash: 3001, Name: "Nightstalker", Icon: "/icons/nightstalker.png"},
+		},
+	}
+
 	users := &fakeUserReader{
 		users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}},
 	}
@@ -1545,7 +1569,9 @@ func TestGetCharacterTelemetryWeaponRollsTraitsAndPrecisionKills(t *testing.T) {
 				CharacterID: "c1",
 				Name:        "Rose Roll A (PI)",
 				Loadout: domain.Loadout{
-					inventory.KineticKey: makeRoseItem("inst-rose-a", "inst-rose-a", 202, "Precision Instrument", "/icons/pi.png"),
+					inventory.KineticKey:  makeRoseItem("inst-rose-a", "inst-rose-a", 202, "Precision Instrument", "/icons/pi.png"),
+					inventory.EnergyKey:   sharedEnergy,
+					inventory.SubClassKey: sharedSubclass,
 				},
 			},
 			// Roll A (pre-merge source): same instanceId A toggled to Kill Clip (legacy top-level itemHash string)
@@ -1556,7 +1582,9 @@ func TestGetCharacterTelemetryWeaponRollsTraitsAndPrecisionKills(t *testing.T) {
 				Name:         "Rose Roll A (Kill Clip)",
 				MergedIntoID: "snap-roll-a-pi",
 				Loadout: domain.Loadout{
-					inventory.KineticKey: makeRoseItem("1001", "inst-rose-a", 203, "Kill Clip", "/icons/kc.png"),
+					inventory.KineticKey:  makeRoseItem("1001", "inst-rose-a", 203, "Kill Clip", "/icons/kc.png"),
+					inventory.EnergyKey:   sharedEnergy,
+					inventory.SubClassKey: sharedSubclass,
 				},
 			},
 			// Roll B: different Rose instanceId B with Eye of the Storm
@@ -1612,6 +1640,23 @@ func TestGetCharacterTelemetryWeaponRollsTraitsAndPrecisionKills(t *testing.T) {
 	}
 
 	svc := NewService(users, snaps, store, nil)
+
+	// Confirm the two toggled perk configurations on the same instanceId have distinct
+	// canonical Loadout.Hash() identities while remaining merge-compatible via CanMerge.
+	if !snaps.snaps["snap-roll-a-pi"].CanMerge(snaps.snaps["snap-roll-a-kc"]) {
+		t.Fatal("expected same-instance toggled trait snapshots to be merge-compatible")
+	}
+	hashPI, err := snaps.snaps["snap-roll-a-pi"].Loadout.Hash()
+	if err != nil {
+		t.Fatalf("snap-roll-a-pi Hash() error = %v", err)
+	}
+	hashKC, err := snaps.snaps["snap-roll-a-kc"].Loadout.Hash()
+	if err != nil {
+		t.Fatalf("snap-roll-a-kc Hash() error = %v", err)
+	}
+	if hashPI == hashKC {
+		t.Fatalf("expected distinct canonical hashes for toggled trait configurations (%q)", hashPI)
+	}
 
 	t.Run("character-wide telemetry distinguishes rolls, preserves merged perk toggle, and projects precisionKills", func(t *testing.T) {
 		res, err := svc.GetCharacterTelemetry(t.Context(), Query{UserID: "u1", CharacterID: "c1"})

@@ -152,23 +152,55 @@ func (s CharacterSnapshot) CanMerge(other CharacterSnapshot) bool {
 }
 
 func (l Loadout) Hash() (string, error) {
-	return l.hashWithPerkPrefix(func(item ItemSnapshot) string {
+	return l.hashWithOptions(func(item ItemSnapshot) string {
 		return item.InstanceID
-	})
+	}, true)
+}
+
+// PreTraitHash computes the previous canonical loadout hash before active weapon
+// trait socket plugs were included in snapshot identity.
+func (l Loadout) PreTraitHash() (string, error) {
+	return l.hashWithOptions(func(item ItemSnapshot) string {
+		return item.InstanceID
+	}, false)
 }
 
 // LegacyHash computes the historical OneTrick-Scripts/server-tick hash where
 // ItemSnapshot.InstanceID held the itemHash string rather than the 64-bit Bungie instance ID.
 func (l Loadout) LegacyHash() (string, error) {
-	return l.hashWithPerkPrefix(func(item ItemSnapshot) string {
+	return l.hashWithOptions(func(item ItemSnapshot) string {
 		if item.ItemHash != 0 {
 			return strconv.FormatInt(item.ItemHash, 10)
 		}
 		return item.InstanceID
-	})
+	}, false)
 }
 
-func (l Loadout) hashWithPerkPrefix(perkPrefix func(ItemSnapshot) string) (string, error) {
+// SameWeaponTraitPerks reports whether both loadouts carry identical sorted active
+// weapon trait plug hashes across Kinetic, Energy, and Power slots.
+func (l Loadout) SameWeaponTraitPerks(other Loadout) bool {
+	for _, key := range [...]string{inventory.KineticKey, inventory.EnergyKey, inventory.PowerKey} {
+		if !slices.Equal(sortedWeaponTraitHashes(l[key]), sortedWeaponTraitHashes(other[key])) {
+			return false
+		}
+	}
+	return true
+}
+
+func sortedWeaponTraitHashes(item ItemSnapshot) []int64 {
+	traits := item.WeaponTraitPerks()
+	if len(traits) == 0 {
+		return nil
+	}
+	hashes := make([]int64, len(traits))
+	for i, trait := range traits {
+		hashes[i] = trait.Hash
+	}
+	slices.Sort(hashes)
+	return hashes
+}
+
+func (l Loadout) hashWithOptions(perkPrefix func(ItemSnapshot) string, includeWeaponTraits bool) (string, error) {
 	var hashing []string
 
 	keys := make([]string, 0, len(l))
@@ -189,6 +221,12 @@ func (l Loadout) hashWithPerkPrefix(perkPrefix func(ItemSnapshot) string) (strin
 		prefix := perkPrefix(item)
 		for _, perk := range perks {
 			hashing = append(hashing, fmt.Sprintf("%s-%d", prefix, perk.Hash))
+		}
+
+		if includeWeaponTraits && inventory.IsWeaponBucket(inventory.BucketHashForKey(key)) {
+			for _, traitHash := range sortedWeaponTraitHashes(item) {
+				hashing = append(hashing, fmt.Sprintf("%s-trait-%d", prefix, traitHash))
+			}
 		}
 	}
 	return utils.HashMap(hashing)
