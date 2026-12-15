@@ -71,8 +71,10 @@ func TestToAPITelemetryResponse(t *testing.T) {
 		},
 		Snapshots: map[string]telemetry.SnapshotSummary{
 			"snap-1": {
-				ID:   "snap-1",
-				Name: "Solar Hand Cannon",
+				ID:        "snap-1",
+				Name:      "Solar Hand Cannon",
+				IsFocused: true,
+				FocusedAt: new(period.Add(-time.Hour)),
 				Kinetic: &telemetry.WeaponSummary{
 					ItemHash:            1001,
 					Name:                "Rose",
@@ -169,7 +171,7 @@ func TestToAPITelemetryResponse(t *testing.T) {
 	}
 
 	s1 := resp.Snapshots["snap-1"]
-	if s1.ID != "snap-1" || s1.Name != "Solar Hand Cannon" {
+	if s1.ID != "snap-1" || s1.Name != "Solar Hand Cannon" || !s1.IsFocused || s1.FocusedAt == nil || !s1.FocusedAt.Equal(period.Add(-time.Hour)) {
 		t.Fatalf("unexpected snap-1 header: %+v", s1)
 	}
 	if s1.Kinetic == nil || s1.Kinetic.ItemHash != 1001 || s1.Kinetic.BucketHash == nil || *s1.Kinetic.BucketHash != inventory.Kinetic ||
@@ -198,6 +200,9 @@ func TestToAPITelemetryResponse(t *testing.T) {
 	}
 
 	sOrig := resp.Snapshots["snap-orig"]
+	if sOrig.IsFocused || sOrig.FocusedAt != nil {
+		t.Fatalf("expected unfocused snap-orig DTO, got %+v", sOrig)
+	}
 	if sOrig.ExoticArmor == nil || sOrig.ExoticArmor.PerkHashes != nil {
 		t.Fatalf("expected nil perkHashes on non-class-item exotic armor, got %+v", sOrig.ExoticArmor)
 	}

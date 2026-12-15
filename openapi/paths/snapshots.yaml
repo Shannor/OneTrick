@@ -121,6 +121,20 @@ get:
           - SortByKDRatio
           - SortByMatchesPlayed
         default: created_at
+    - name: focusedOnly
+      in: query
+      required: false
+      description: When true, only return snapshots currently pinned as Focus Loadouts
+      schema:
+        type: boolean
+        default: false
+    - name: focusedFirst
+      in: query
+      required: false
+      description: When true, sort pinned Focus Loadouts ahead of non-focused loadouts before applying sortBy
+      schema:
+        type: boolean
+        default: false
   responses:
     "200":
       description: Returns loadouts response with optional metrics map and match counts

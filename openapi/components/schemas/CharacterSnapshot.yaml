@@ -8,6 +8,7 @@ required:
   - hash
   - name
   - updatedAt
+  - isFocused
 properties:
   id:
     type: string
@@ -72,3 +73,10 @@ properties:
     description: Active Destiny 2 Armor 3.0 set bonuses unlocked by equipped armor pieces
     items:
       $ref: ./ArmorSetBonus.yaml
+  isFocused:
+    type: boolean
+    description: Whether this active loadout is pinned as a Focus Loadout for coaching and calibration
+  focusedAt:
+    type: string
+    format: date-time
+    description: Timestamp when this loadout was pinned as a Focus Loadout

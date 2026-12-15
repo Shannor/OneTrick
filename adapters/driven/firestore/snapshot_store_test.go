@@ -9,6 +9,8 @@ import (
 	coresnapshot "oneTrick/core/snapshot"
 	"os"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,8 +222,20 @@ func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
 		t.Fatalf("failed to seed aggregate: %v", err)
 	}
 
-	if _, err := snapSvc.Merge(ctx, userID, snapB.ID, []string{snapA.ID}); err != nil {
+	focusedA, err := snapSvc.SetFocus(ctx, userID, snapA.ID, true)
+	if err != nil {
+		t.Fatalf("SetFocus(A, true) failed: %v", err)
+	}
+	if !focusedA.IsFocused || focusedA.FocusedAt == nil {
+		t.Fatalf("expected focusedA focused with timestamp, got %+v", focusedA)
+	}
+
+	mergedB, err := snapSvc.Merge(ctx, userID, snapB.ID, []string{snapA.ID})
+	if err != nil {
 		t.Fatalf("Merge(A -> B) failed: %v", err)
+	}
+	if !mergedB.IsFocused || mergedB.FocusedAt == nil {
+		t.Fatalf("expected focus transferred to B on merge, got %+v", mergedB)
 	}
 	mergedC, err := snapSvc.Merge(ctx, userID, snapC.ID, []string{snapB.ID})
 	if err != nil {
@@ -230,6 +244,9 @@ func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
 	if len(mergedC.MergedFromIDs) != 2 {
 		t.Fatalf("expected C.MergedFromIDs len 2, got %v", mergedC.MergedFromIDs)
 	}
+	if !mergedC.IsFocused || mergedC.FocusedAt == nil {
+		t.Fatalf("expected focus transferred to C on chained merge, got %+v", mergedC)
+	}
 
 	gotA, err := snapSvc.Get(ctx, snapA.ID)
 	if err != nil {
@@ -237,6 +254,9 @@ func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
 	}
 	if gotA.MergedIntoID != snapC.ID {
 		t.Fatalf("expected flattened A.MergedIntoID=%s, got %q", snapC.ID, gotA.MergedIntoID)
+	}
+	if gotA.IsFocused || gotA.FocusedAt != nil {
+		t.Fatalf("expected archived A focus cleared in Firestore, got %+v", gotA)
 	}
 
 	aggsForA, _ := aggStore.ListBySnapshotID(ctx, snapA.ID, "")
@@ -304,7 +324,130 @@ func TestFirestoreEmulatorSnapshotSoftMergeLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get(A) after Delete(C) failed: %v", err)
 	}
-	if unarchivedA.IsArchived() || unarchivedA.MergedAt != nil {
-		t.Fatalf("expected A unarchived after deleting C, got %+v", unarchivedA)
+	if unarchivedA.IsArchived() || unarchivedA.MergedAt != nil || unarchivedA.IsFocused || unarchivedA.FocusedAt != nil {
+		t.Fatalf("expected A unarchived and unfocused after deleting C, got %+v", unarchivedA)
+	}
+}
+
+func TestSnapshotDocFocusRoundTrip(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	focusedAt := now.Add(-30 * time.Minute)
+
+	active := domain.CharacterSnapshot{
+		ID:          "snap-focused",
+		Name:        "Focus Build",
+		UserID:      "u1",
+		CharacterID: "c1",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		IsFocused:   true,
+		FocusedAt:   new(focusedAt),
+	}
+	doc := toSnapshotDoc(active)
+	if !doc.IsFocused || doc.FocusedAt == nil || !doc.FocusedAt.Equal(focusedAt) {
+		t.Fatalf("expected focused snapshotDoc, got %+v", doc)
+	}
+	decoded := fromSnapshotDoc(doc)
+	if !decoded.IsFocused || decoded.FocusedAt == nil || !decoded.FocusedAt.Equal(focusedAt) {
+		t.Fatalf("expected focused domain snapshot after round trip, got %+v", decoded)
+	}
+
+	archived := active
+	archived.MergedIntoID = "target-1"
+	archivedDoc := toSnapshotDoc(archived)
+	if archivedDoc.IsFocused || archivedDoc.FocusedAt != nil {
+		t.Fatalf("expected archived snapshotDoc to clear focus fields, got %+v", archivedDoc)
+	}
+}
+
+func TestFirestoreEmulatorConcurrentSetFocusEnforcesCap(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("set FIRESTORE_EMULATOR_HOST to run Firestore emulator integration tests")
+	}
+
+	ctx := t.Context()
+	db, err := firestore.NewClient(ctx, "demo-onetrick")
+	if err != nil {
+		t.Fatalf("failed to create Firestore emulator client: %v", err)
+	}
+	defer db.Close()
+
+	snapStore := NewSnapshotStore(db)
+	snapSvc := coresnapshot.NewService(snapStore, nil, nil, nil, nil)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	userID := "user-focus-race-" + suffix
+	charID := "char-focus-race-" + suffix
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	ids := make([]string, 0, 4)
+	for i := range 4 {
+		created, err := snapStore.Create(ctx, domain.CharacterSnapshot{
+			ID:          fmt.Sprintf("snap-race-%s-%d", suffix, i),
+			Name:        fmt.Sprintf("Build %d", i),
+			UserID:      userID,
+			CharacterID: charID,
+			Hash:        fmt.Sprintf("hash-%s-%d", suffix, i),
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Loadout:     makeStoreTestLoadout(fmt.Sprintf("k-%d", i), 1001, fmt.Sprintf("e-%d", i), 2001, 3001, "p-1", 4001),
+		})
+		if err != nil {
+			t.Fatalf("Create snapshot %d failed: %v", i, err)
+		}
+		ids = append(ids, created.ID)
+	}
+	t.Cleanup(func() {
+		for _, id := range ids {
+			_ = snapSvc.Delete(ctx, id, userID)
+		}
+	})
+
+	start := make(chan struct{})
+	var succeeded atomic.Int32
+	var capErrors atomic.Int32
+	var unexpectedErrs sync.Mutex
+	var otherErrs []error
+
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Go(func() {
+			<-start
+			_, err := snapSvc.SetFocus(ctx, userID, id, true)
+			switch {
+			case err == nil:
+				succeeded.Add(1)
+			case errors.Is(err, coresnapshot.ErrFocusLimitReached):
+				capErrors.Add(1)
+			default:
+				unexpectedErrs.Lock()
+				otherErrs = append(otherErrs, err)
+				unexpectedErrs.Unlock()
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	if len(otherErrs) > 0 {
+		t.Fatalf("unexpected concurrent SetFocus errors: %v", otherErrs)
+	}
+	if succeeded.Load() != coresnapshot.MaxFocusedSnapshotsPerCharacter || capErrors.Load() != 1 {
+		t.Fatalf("expected exactly %d successes and 1 ErrFocusLimitReached, got ok=%d capErr=%d",
+			coresnapshot.MaxFocusedSnapshotsPerCharacter, succeeded.Load(), capErrors.Load())
+	}
+
+	all, err := snapStore.ListByCharacter(ctx, userID, charID)
+	if err != nil {
+		t.Fatalf("ListByCharacter failed: %v", err)
+	}
+	focusedInDB := 0
+	for _, s := range all {
+		if s.IsActiveFocus() {
+			focusedInDB++
+		}
+	}
+	if focusedInDB != coresnapshot.MaxFocusedSnapshotsPerCharacter {
+		t.Fatalf("expected %d focused snapshots persisted in Firestore, got %d", coresnapshot.MaxFocusedSnapshotsPerCharacter, focusedInDB)
 	}
 }

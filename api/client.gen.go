@@ -198,6 +198,11 @@ type ClientInterface interface {
 
 	UpdateSnapshot(ctx context.Context, snapshotID string, params *UpdateSnapshotParams, body UpdateSnapshotJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// SetSnapshotFocusWithBody request with any body
+	SetSnapshotFocusWithBody(ctx context.Context, snapshotID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	SetSnapshotFocus(ctx context.Context, snapshotID string, body SetSnapshotFocusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// MergeSnapshotsWithBody request with any body
 	MergeSnapshotsWithBody(ctx context.Context, snapshotID string, params *MergeSnapshotsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -716,6 +721,30 @@ func (c *Client) UpdateSnapshotWithBody(ctx context.Context, snapshotID string, 
 
 func (c *Client) UpdateSnapshot(ctx context.Context, snapshotID string, params *UpdateSnapshotParams, body UpdateSnapshotJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateSnapshotRequest(c.Server, snapshotID, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SetSnapshotFocusWithBody(ctx context.Context, snapshotID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetSnapshotFocusRequestWithBody(c.Server, snapshotID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SetSnapshotFocus(ctx context.Context, snapshotID string, body SetSnapshotFocusJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetSnapshotFocusRequest(c.Server, snapshotID, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2398,6 +2427,38 @@ func NewGetSnapshotsRequest(server string, params *GetSnapshotsParams) (*http.Re
 
 		}
 
+		if params.FocusedOnly != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "focusedOnly", runtime.ParamLocationQuery, *params.FocusedOnly); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.FocusedFirst != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "focusedFirst", runtime.ParamLocationQuery, *params.FocusedFirst); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -2608,6 +2669,53 @@ func NewUpdateSnapshotRequestWithBody(server string, snapshotID string, params *
 		req.Header.Set("X-User-ID", headerParam0)
 
 	}
+
+	return req, nil
+}
+
+// NewSetSnapshotFocusRequest calls the generic SetSnapshotFocus builder with application/json body
+func NewSetSnapshotFocusRequest(server string, snapshotID string, body SetSnapshotFocusJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetSnapshotFocusRequestWithBody(server, snapshotID, "application/json", bodyReader)
+}
+
+// NewSetSnapshotFocusRequestWithBody generates requests for SetSnapshotFocus with any type of body
+func NewSetSnapshotFocusRequestWithBody(server string, snapshotID string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "snapshotId", runtime.ParamLocationPath, snapshotID)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/snapshots/%s/focus", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PUT", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -3649,6 +3757,11 @@ type ClientWithResponsesInterface interface {
 
 	UpdateSnapshotWithResponse(ctx context.Context, snapshotID string, params *UpdateSnapshotParams, body UpdateSnapshotJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateSnapshotClientResponse, error)
 
+	// SetSnapshotFocusWithBodyWithResponse request with any body
+	SetSnapshotFocusWithBodyWithResponse(ctx context.Context, snapshotID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetSnapshotFocusClientResponse, error)
+
+	SetSnapshotFocusWithResponse(ctx context.Context, snapshotID string, body SetSnapshotFocusJSONRequestBody, reqEditors ...RequestEditorFn) (*SetSnapshotFocusClientResponse, error)
+
 	// MergeSnapshotsWithBodyWithResponse request with any body
 	MergeSnapshotsWithBodyWithResponse(ctx context.Context, snapshotID string, params *MergeSnapshotsParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MergeSnapshotsClientResponse, error)
 
@@ -4477,6 +4590,33 @@ func (r UpdateSnapshotClientResponse) StatusCode() int {
 	return 0
 }
 
+type SetSnapshotFocusClientResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *CharacterSnapshot
+	JSON400      *OneTrickError
+	JSON401      *OneTrickError
+	JSON403      *OneTrickError
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
+}
+
+// Status returns HTTPResponse.Status
+func (r SetSnapshotFocusClientResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetSnapshotFocusClientResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type MergeSnapshotsClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -5179,6 +5319,23 @@ func (c *ClientWithResponses) UpdateSnapshotWithResponse(ctx context.Context, sn
 		return nil, err
 	}
 	return ParseUpdateSnapshotClientResponse(rsp)
+}
+
+// SetSnapshotFocusWithBodyWithResponse request with arbitrary body returning *SetSnapshotFocusClientResponse
+func (c *ClientWithResponses) SetSnapshotFocusWithBodyWithResponse(ctx context.Context, snapshotID string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetSnapshotFocusClientResponse, error) {
+	rsp, err := c.SetSnapshotFocusWithBody(ctx, snapshotID, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetSnapshotFocusClientResponse(rsp)
+}
+
+func (c *ClientWithResponses) SetSnapshotFocusWithResponse(ctx context.Context, snapshotID string, body SetSnapshotFocusJSONRequestBody, reqEditors ...RequestEditorFn) (*SetSnapshotFocusClientResponse, error) {
+	rsp, err := c.SetSnapshotFocus(ctx, snapshotID, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetSnapshotFocusClientResponse(rsp)
 }
 
 // MergeSnapshotsWithBodyWithResponse request with arbitrary body returning *MergeSnapshotsClientResponse
@@ -6752,6 +6909,67 @@ func ParseUpdateSnapshotClientResponse(rsp *http.Response) (*UpdateSnapshotClien
 			return nil, err
 		}
 		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetSnapshotFocusClientResponse parses an HTTP response from a SetSnapshotFocusWithResponse call
+func ParseSetSnapshotFocusClientResponse(rsp *http.Response) (*SetSnapshotFocusClientResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetSnapshotFocusClientResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CharacterSnapshot
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest OneTrickError

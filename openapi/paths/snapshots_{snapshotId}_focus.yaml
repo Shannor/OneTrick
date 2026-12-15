@@ -1,0 +1,63 @@
+put:
+  operationId: SetSnapshotFocus
+  description: Pin or unpin an active snapshot as a Focus Loadout for its character (max 3 active per character)
+  security:
+    - bearerAuth: []
+  parameters:
+    - name: snapshotId
+      in: path
+      x-go-name: SnapshotID
+      required: true
+      schema:
+        type: string
+      description: The unique identifier for the snapshot.
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          required:
+            - isFocused
+          type: object
+          properties:
+            isFocused:
+              type: boolean
+              x-go-type: "*bool"
+              description: Whether the snapshot should be pinned as a Focus Loadout
+  responses:
+    "200":
+      description: Updated snapshot
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/CharacterSnapshot.yaml
+    "400":
+      description: Snapshot is archived/merged, isFocused is missing, or the character already has the maximum number of Focus Loadouts
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    "401":
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    "403":
+      description: Only the snapshot owner can manage Focus Loadouts
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    "404":
+      description: Snapshot not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    "500":
+      description: Internal Server Error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

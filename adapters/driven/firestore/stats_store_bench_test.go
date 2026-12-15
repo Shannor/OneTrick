@@ -355,7 +355,9 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 		}
 		b.ReportAllocs()
 		for b.Loop() {
-			items, _, _, _, err := statsSvc.GetSnapshotsWithMetrics(ctx, userID, charID, "", 5, "kd_ratio", true, 10, 0)
+			items, _, _, _, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
+				UserID: userID, CharacterID: charID, MinimumGames: 5, SortBy: "kd_ratio", IncludeStats: true, Count: 10,
+			})
 			if err != nil || len(items) == 0 {
 				b.Fatalf("expected non-empty items, got %d err=%v", len(items), err)
 			}

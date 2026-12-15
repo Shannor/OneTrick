@@ -30,11 +30,24 @@ var (
 	errStatsStoreMissing   = errors.New("stats store is not configured")
 )
 
+type SnapshotsWithMetricsParams struct {
+	UserID       string
+	CharacterID  string
+	GameMode     string
+	MinimumGames int
+	SortBy       string
+	IncludeStats bool
+	FocusedOnly  bool
+	FocusedFirst bool
+	Count        int
+	Offset       int
+}
+
 // Queries is the driving port for snapshot and loadout statistics.
 type Queries interface {
 	GetBestPerformingLoadouts(ctx context.Context, characterID, gameMode string, limit, minimumGames int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error)
 	GetFeaturedLoadouts(ctx context.Context, count int, gameMode string) ([]FeaturedLoadout, error)
-	GetSnapshotsWithMetrics(ctx context.Context, userID, characterID, gameMode string, minimumGames int, sortBy string, includeStats bool, count, offset int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error)
+	GetSnapshotsWithMetrics(ctx context.Context, params SnapshotsWithMetricsParams) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error)
 	GetSimilarSnapshots(ctx context.Context, params SimilarSnapshotsParams) (domain.CharacterSnapshot, []SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error)
 	GetLoadoutComparison(ctx context.Context, owner domain.User, params LoadoutComparisonParams) (LoadoutComparison, error)
 }
@@ -187,52 +200,75 @@ func paginateSlice[T any](snapshots []T, count int, offset int) []T {
 	return snapshots
 }
 
+func filterSnapshotsByFocus(snaps []domain.CharacterSnapshot, focusedOnly bool) []domain.CharacterSnapshot {
+	if !focusedOnly {
+		return snaps
+	}
+	filtered := make([]domain.CharacterSnapshot, 0, len(snaps))
+	for _, snap := range snaps {
+		if snap.IsActiveFocus() {
+			filtered = append(filtered, snap)
+		}
+	}
+	return filtered
+}
+
+func compareFocusOrder(a, b domain.CharacterSnapshot, focusedFirst bool) int {
+	if !focusedFirst || a.IsActiveFocus() == b.IsActiveFocus() {
+		return 0
+	}
+	if a.IsActiveFocus() {
+		return -1
+	}
+	return 1
+}
+
 func (s *Service) GetSnapshotsWithMetrics(
 	ctx context.Context,
-	userID string,
-	characterID string,
-	gameMode string,
-	minimumGames int,
-	sortBy string,
-	includeStats bool,
-	count int,
-	offset int,
+	params SnapshotsWithMetricsParams,
 ) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error) {
-	if characterID == "" {
+	if params.CharacterID == "" {
 		return nil, nil, nil, nil, ErrCharacterIDRequired
 	}
 
-	gameModeActive := hasGameModeFilter(gameMode)
-	withMetrics := includeStats || sortBy == sortWinRate || sortBy == sortKDRatio || sortBy == sortMatchesPlayed
-	needsAggs := withMetrics || gameModeActive || minimumGames > 0
+	sortBy := cmp.Or(params.SortBy, SortCreatedAt)
+	gameModeActive := hasGameModeFilter(params.GameMode)
+	withMetrics := params.IncludeStats || sortBy == sortWinRate || sortBy == sortKDRatio || sortBy == sortMatchesPlayed
+	needsAggs := withMetrics || gameModeActive || params.MinimumGames > 0
 
 	clog.WithGroupFields(ctx, "statsService.getSnapshotsWithMetrics", clog.Fields{
-		"userId":       userID,
-		"characterId":  characterID,
-		"minimumGames": minimumGames,
+		"userId":       params.UserID,
+		"characterId":  params.CharacterID,
+		"minimumGames": params.MinimumGames,
 		"sortBy":       sortBy,
-		"includeStats": includeStats,
-		"count":        count,
-		"offset":       offset,
+		"includeStats": params.IncludeStats,
+		"focusedOnly":  params.FocusedOnly,
+		"focusedFirst": params.FocusedFirst,
+		"count":        params.Count,
+		"offset":       params.Offset,
 		"fastPath":     !needsAggs && sortBy == SortCreatedAt,
 	})
-	if gameMode != "" {
-		clog.WithGroupField(ctx, "statsService.getSnapshotsWithMetrics", "gameMode", gameMode)
+	if params.GameMode != "" {
+		clog.WithGroupField(ctx, "statsService.getSnapshotsWithMetrics", "gameMode", params.GameMode)
 	}
 
 	// Always load all active character snapshots upfront so similarCounts is computed across
-	// the full active character pool BEFORE applying minimumGames or gameMode filters.
+	// the full active character pool BEFORE applying minimumGames, gameMode, or focus filters.
 	if !needsAggs && sortBy == SortCreatedAt {
-		domainSnaps, err := s.snapshots.ListByCharacter(ctx, userID, characterID)
+		domainSnaps, err := s.snapshots.ListByCharacter(ctx, params.UserID, params.CharacterID)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
 		activeDomain := filterActiveDomainSnapshots(domainSnaps)
 		allSimilarCounts := ComputeDomainSimilarCounts(activeDomain)
-		slices.SortFunc(activeDomain, func(a, b domain.CharacterSnapshot) int {
+		filteredDomain := filterSnapshotsByFocus(activeDomain, params.FocusedOnly)
+		slices.SortFunc(filteredDomain, func(a, b domain.CharacterSnapshot) int {
+			if focusCmp := compareFocusOrder(a, b, params.FocusedFirst); focusCmp != 0 {
+				return focusCmp
+			}
 			return b.CreatedAt.Compare(a.CreatedAt)
 		})
-		paged := paginateSlice(activeDomain, count, offset)
+		paged := paginateSlice(filteredDomain, params.Count, params.Offset)
 		clog.WithGroupField(ctx, "statsService.getSnapshotsWithMetrics", "returnedCount", len(paged))
 		return paged, nil, nil, buildPageSimilarCounts(paged, allSimilarCounts), nil
 	}
@@ -250,7 +286,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		domainSnaps, err := s.snapshots.ListByCharacter(gctx, userID, characterID)
+		domainSnaps, err := s.snapshots.ListByCharacter(gctx, params.UserID, params.CharacterID)
 		if err != nil {
 			return err
 		}
@@ -259,7 +295,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 		return nil
 	})
 	g.Go(func() error {
-		bySnapshot, err := s.store.GetSnapshotMatchTotals(gctx, characterID, normalizeGameMode(gameMode))
+		bySnapshot, err := s.store.GetSnapshotMatchTotals(gctx, params.CharacterID, normalizeGameMode(params.GameMode))
 		if err != nil {
 			return err
 		}
@@ -276,10 +312,14 @@ func (s *Service) GetSnapshotsWithMetrics(
 		counts[snapshotID] = total.Games
 		matchCount += total.Games
 	}
-	filteredDomain := filterSnapshotsByGameModeAndMinGames(activeDomain, counts, gameMode, minimumGames)
+	filteredDomain := filterSnapshotsByGameModeAndMinGames(activeDomain, counts, params.GameMode, params.MinimumGames)
+	filteredDomain = filterSnapshotsByFocus(filteredDomain, params.FocusedOnly)
 	passedFilterCount := len(filteredDomain)
 
 	slices.SortFunc(filteredDomain, func(a, b domain.CharacterSnapshot) int {
+		if focusCmp := compareFocusOrder(a, b, params.FocusedFirst); focusCmp != 0 {
+			return focusCmp
+		}
 		switch sortBy {
 		case sortWinRate:
 			ca, cb := counts[a.ID], counts[b.ID]
@@ -316,7 +356,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 		}
 	})
 
-	filteredSnapshots := paginateSlice(filteredDomain, count, offset)
+	filteredSnapshots := paginateSlice(filteredDomain, params.Count, params.Offset)
 
 	clog.WithGroupFields(ctx, "statsService.getSnapshotsWithMetrics", clog.Fields{
 		"numAggregates":                 matchCount,
@@ -327,7 +367,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 	})
 
 	simMap := buildPageSimilarCounts(filteredSnapshots, allSimilarCounts)
-	if len(filteredSnapshots) == 0 && offset > 0 {
+	if len(filteredSnapshots) == 0 && params.Offset > 0 {
 		return []domain.CharacterSnapshot{}, nil, nil, simMap, nil
 	}
 

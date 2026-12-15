@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
+	"oneTrick/core/domain"
 	"oneTrick/core/stats"
+	"oneTrick/ptr"
+	"oneTrick/validator"
 
 	clog "github.com/Shannor/canonical-logger"
 )
@@ -36,6 +40,8 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 	if request.Params.SortBy != nil {
 		sortBy = string(*request.Params.SortBy)
 	}
+	focusedOnly := ptr.Deref(request.Params.FocusedOnly)
+	focusedFirst := ptr.Deref(request.Params.FocusedFirst)
 
 	clog.WithGroupFields(ctx, "request", clog.Fields{
 		"userId":       userID,
@@ -45,27 +51,33 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 		"minimumGames": minimumGames,
 		"includeStats": includeStats,
 		"sortBy":       sortBy,
+		"focusedOnly":  focusedOnly,
+		"focusedFirst": focusedFirst,
 	})
 	if request.Params.GameMode != nil {
 		clog.WithGroupField(ctx, "request", "gameMode", string(*request.Params.GameMode))
 	}
 
-	items, stats, counts, similarCounts, err := s.StatsService.GetSnapshotsWithMetrics(
+	items, statsMap, counts, similarCounts, err := s.StatsService.GetSnapshotsWithMetrics(
 		ctx,
-		userID,
-		characterID,
-		httpadapter.ToStatsGameMode(request.Params.GameMode),
-		minimumGames,
-		sortBy,
-		includeStats,
-		count,
-		offset,
+		stats.SnapshotsWithMetricsParams{
+			UserID:       userID,
+			CharacterID:  characterID,
+			GameMode:     httpadapter.ToStatsGameMode(request.Params.GameMode),
+			MinimumGames: minimumGames,
+			SortBy:       sortBy,
+			IncludeStats: includeStats,
+			FocusedOnly:  focusedOnly,
+			FocusedFirst: focusedFirst,
+			Count:        count,
+			Offset:       offset,
+		},
 	)
 	if err != nil {
 		return httpadapter.ToAPIGetSnapshotsError(ctx, err), nil
 	}
 
-	return httpadapter.ToAPISnapshotsResponse(items, stats, counts, similarCounts), nil
+	return httpadapter.ToAPISnapshotsResponse(items, statsMap, counts, similarCounts), nil
 }
 
 func (s Server) GetSnapshot(ctx context.Context, request api.GetSnapshotRequestObject) (api.GetSnapshotResponseObject, error) {
@@ -112,6 +124,33 @@ func (s Server) UpdateSnapshot(ctx context.Context, request api.UpdateSnapshotRe
 		return httpadapter.ToAPIUpdateSnapshotError(err), nil
 	}
 	return api.UpdateSnapshot200JSONResponse(httpadapter.ToAPICharacterSnapshot(updated)), nil
+}
+
+func (s Server) SetSnapshotFocus(ctx context.Context, request api.SetSnapshotFocusRequestObject) (api.SetSnapshotFocusResponseObject, error) {
+	clog.WithGroupField(ctx, "request", "snapshotId", request.SnapshotID)
+	access, ok := validator.FromContext(ctx)
+	if !ok {
+		return httpadapter.ToAPISetSnapshotFocusError(ctx, domain.ErrInvalidCredentials), nil
+	}
+	if s.AuthWorkflow == nil {
+		return httpadapter.ToAPISetSnapshotFocusError(ctx, errors.New("auth workflow not configured")), nil
+	}
+	owner, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
+	if err != nil {
+		return httpadapter.ToAPISetSnapshotFocusError(ctx, err), nil
+	}
+	clog.WithGroupField(ctx, "actor", "userId", owner.ID)
+	if request.Body == nil || request.Body.IsFocused == nil {
+		return api.SetSnapshotFocus400JSONResponse{Message: "isFocused is required", Status: api.ErrUnknownError}, nil
+	}
+	isFocused := *request.Body.IsFocused
+	clog.WithGroupField(ctx, "request", "isFocused", isFocused)
+
+	updated, err := s.SnapshotService.SetFocus(ctx, owner.ID, request.SnapshotID, isFocused)
+	if err != nil {
+		return httpadapter.ToAPISetSnapshotFocusError(ctx, err), nil
+	}
+	return api.SetSnapshotFocus200JSONResponse(httpadapter.ToAPICharacterSnapshot(updated)), nil
 }
 
 func (s Server) DeleteSnapshot(ctx context.Context, request api.DeleteSnapshotRequestObject) (api.DeleteSnapshotResponseObject, error) {

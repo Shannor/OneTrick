@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
@@ -336,5 +337,92 @@ func TestHandlerRequestGuards(t *testing.T) {
 	t.Run("missing similar snapshot target", func(t *testing.T) {
 		response, err := server.GetSimilarSnapshots(ctx, api.GetSimilarSnapshotsRequestObject{})
 		check(t, http.StatusNotFound, response, err)
+	})
+}
+
+func TestSetSnapshotFocusRouterContract(t *testing.T) {
+	focusedAt := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	t.Run("missing Authorization bearer header returns 401", func(t *testing.T) {
+		router := newHandlerTestRouter(t, Server{
+			AuthWorkflow:    &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}},
+			SnapshotService: &mockSnapshotMergeAndGetService{},
+		})
+		req := httptest.NewRequest(http.MethodPut, "/snapshots/snap-1/focus", strings.NewReader(`{"isFocused":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-User-ID", "user-1")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 when bearer Authorization is missing, got %d: %s", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("missing isFocused field in JSON body returns 400", func(t *testing.T) {
+		router := newHandlerTestRouter(t, Server{
+			AuthWorkflow:    &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}},
+			SnapshotService: &mockSnapshotMergeAndGetService{},
+		})
+		for _, payload := range []string{`{}`, `{"focused":true}`} {
+			req := httptest.NewRequest(http.MethodPut, "/snapshots/snap-1/focus", strings.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer valid-token")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("payload %s: expected 400, got %d: %s", payload, rec.Code, rec.Body)
+			}
+		}
+	})
+
+	t.Run("valid bearer request returns 200 JSON with isFocused and focusedAt", func(t *testing.T) {
+		authMock := &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}}
+		snapMock := &mockSnapshotMergeAndGetService{
+			focusResp: domain.CharacterSnapshot{
+				ID:          "snap-1",
+				Name:        "Focus Build",
+				UserID:      "user-1",
+				CharacterID: "char-1",
+				Hash:        "hash-1",
+				CreatedAt:   focusedAt,
+				UpdatedAt:   focusedAt,
+				IsFocused:   true,
+				FocusedAt:   new(focusedAt),
+			},
+		}
+		router := newHandlerTestRouter(t, Server{AuthWorkflow: authMock, SnapshotService: snapMock})
+		req := httptest.NewRequest(http.MethodPut, "/snapshots/snap-1/focus", strings.NewReader(`{"isFocused":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer valid-token")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+		}
+		if authMock.capturedAccessTok != "valid-token" || snapMock.capturedUserID != "user-1" {
+			t.Fatalf("expected verified principal user-1 from bearer token, got tok=%q user=%q", authMock.capturedAccessTok, snapMock.capturedUserID)
+		}
+		var payload api.CharacterSnapshot
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode response failed: %v", err)
+		}
+		if !payload.IsFocused || payload.FocusedAt == nil || !payload.FocusedAt.Equal(focusedAt) {
+			t.Fatalf("expected focused payload, got %+v", payload)
+		}
+	})
+
+	t.Run("ownership error returns 403", func(t *testing.T) {
+		router := newHandlerTestRouter(t, Server{
+			AuthWorkflow:    &mockAuthWorkflow{verifyUser: domain.User{ID: "other-user"}},
+			SnapshotService: &mockSnapshotMergeAndGetService{focusErr: snapshot.ErrUnauthorized},
+		})
+		req := httptest.NewRequest(http.MethodPut, "/snapshots/snap-1/focus", strings.NewReader(`{"isFocused":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer other-token")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body)
+		}
 	})
 }

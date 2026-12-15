@@ -45,6 +45,8 @@ paths:
     $ref: paths/snapshots.yaml
   /snapshots/{snapshotId}:
     $ref: paths/snapshots_{snapshotId}.yaml
+  /snapshots/{snapshotId}/focus:
+    $ref: paths/snapshots_{snapshotId}_focus.yaml
   /snapshots/{snapshotId}/merge:
     $ref: paths/snapshots_{snapshotId}_merge.yaml
   /snapshots/{snapshotId}/similar:

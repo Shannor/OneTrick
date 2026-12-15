@@ -26,6 +26,8 @@ type CharacterSnapshot struct {
 	MergedAt        *time.Time
 	MergedFromIDs   []string
 	ArmorSetBonuses []ArmorSetBonus
+	IsFocused       bool
+	FocusedAt       *time.Time
 }
 
 type Snapshot = CharacterSnapshot
@@ -85,6 +87,17 @@ func (s CharacterSnapshot) BelongsTo(userID, characterID string) bool {
 
 func (s CharacterSnapshot) IsActiveFor(userID, characterID string) bool {
 	return s.BelongsTo(userID, characterID) && !s.IsArchived()
+}
+
+func (s CharacterSnapshot) IsActiveFocus() bool {
+	return s.IsFocused && !s.IsArchived()
+}
+
+func (s CharacterSnapshot) ActiveFocusedAt() *time.Time {
+	if !s.IsActiveFocus() || s.FocusedAt == nil {
+		return nil
+	}
+	return new(*s.FocusedAt)
 }
 
 // EffectiveInstanceID returns the canonical Bungie item instance ID.
