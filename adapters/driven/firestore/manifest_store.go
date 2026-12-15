@@ -30,8 +30,9 @@ const (
 	progressionDefinitionsCollection = "d2ProgressionDefinitions"
 	equipableItemSetsCollection      = "d2EquipableItemSets"
 
-	manifestBatchSize = 30
-	bungieAssetOrigin = "https://www.bungie.net"
+	manifestBatchSize                 = 30
+	bungieAssetOrigin                 = "https://www.bungie.net"
+	intrinsicTraitsSocketCategoryHash = int64(3956125808)
 )
 
 func formatManifestURL(path string) string {
@@ -289,11 +290,68 @@ type itemEquippingBlockDoc struct {
 	EquipableItemSetHash  *int64 `firestore:"equipableItemSetHash,omitempty"`
 }
 
+type itemIntrinsicSocketDoc struct {
+	PlugItemHash   int64 `firestore:"plugItemHash"`
+	SocketTypeHash int64 `firestore:"socketTypeHash"`
+	DefaultVisible *bool `firestore:"defaultVisible"`
+}
+
+type itemSocketEntryDoc struct {
+	SocketTypeHash        int64 `firestore:"socketTypeHash"`
+	SingleInitialItemHash int64 `firestore:"singleInitialItemHash"`
+	DefaultVisible        *bool `firestore:"defaultVisible"`
+}
+
+type itemSocketCategoryDoc struct {
+	SocketCategoryHash int64 `firestore:"socketCategoryHash"`
+	SocketIndexes      []int `firestore:"socketIndexes"`
+}
+
+type itemSocketsDoc struct {
+	IntrinsicSockets []itemIntrinsicSocketDoc `firestore:"intrinsicSockets"`
+	SocketEntries    []itemSocketEntryDoc     `firestore:"socketEntries"`
+	SocketCategories []itemSocketCategoryDoc  `firestore:"socketCategories"`
+}
+
+func extractIntrinsicSocketPlugHashes(s itemSocketsDoc) []int64 {
+	var raw []int64
+	for _, cat := range s.SocketCategories {
+		if cat.SocketCategoryHash != intrinsicTraitsSocketCategoryHash {
+			continue
+		}
+		for _, idx := range cat.SocketIndexes {
+			if idx < 0 || idx >= len(s.SocketEntries) {
+				continue
+			}
+			entry := s.SocketEntries[idx]
+			if entry.DefaultVisible != nil && !*entry.DefaultVisible {
+				continue
+			}
+			if entry.SingleInitialItemHash != 0 {
+				raw = append(raw, entry.SingleInitialItemHash)
+			}
+		}
+	}
+	for _, entry := range s.IntrinsicSockets {
+		if entry.DefaultVisible != nil && !*entry.DefaultVisible {
+			continue
+		}
+		if entry.PlugItemHash != 0 {
+			raw = append(raw, entry.PlugItemHash)
+		}
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	return utils.UniqueNonZero(raw)
+}
+
 type itemDefinitionDoc struct {
 	Hash                       int64                 `firestore:"hash"`
 	DisplayProperties          manifestDisplayDoc    `firestore:"displayProperties"`
 	Inventory                  itemInventoryDoc      `firestore:"inventory"`
 	EquippingBlock             itemEquippingBlockDoc `firestore:"equippingBlock"`
+	Sockets                    itemSocketsDoc        `firestore:"sockets"`
 	ItemTypeDisplayName        string                `firestore:"itemTypeDisplayName"`
 	ItemTypeAndTierDisplayName string                `firestore:"itemTypeAndTierDisplayName"`
 }
@@ -319,6 +377,7 @@ func (d itemDefinitionDoc) toDomain(fallbackHash int64) domain.ItemManifest {
 		TierTypeName:               d.Inventory.TierTypeName,
 		TierType:                   int32(d.Inventory.TierType),
 		EquipableItemSetHash:       d.EquippingBlock.EquipableItemSetHash,
+		IntrinsicSocketPlugHashes:  extractIntrinsicSocketPlugHashes(d.Sockets),
 	}
 }
 

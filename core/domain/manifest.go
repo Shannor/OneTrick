@@ -1,5 +1,7 @@
 package domain
 
+import "strings"
+
 type PlaceManifest struct {
 	Hash        int64
 	Name        string
@@ -100,6 +102,7 @@ type ItemManifest struct {
 	TierTypeName               string
 	TierType                   int32
 	EquipableItemSetHash       *int64
+	IntrinsicSocketPlugHashes  []int64
 }
 
 func (m ItemManifest) ToWeaponDisplay() WeaponDisplay {
@@ -109,6 +112,41 @@ func (m ItemManifest) ToWeaponDisplay() WeaponDisplay {
 		Icon:        m.IconURL,
 		HasIcon:     m.HasIcon,
 	}
+}
+
+func (m ItemManifest) IsIntrinsicPlug() bool {
+	name := strings.ToLower(strings.TrimSpace(m.Name))
+	if name == "" || strings.HasPrefix(name, emptySocketPrefix) {
+		return false
+	}
+	return IsIntrinsicItemType(m.ItemTypeDisplayName, m.ItemTypeAndTierDisplayName)
+}
+
+func (m ItemManifest) ToWeaponIntrinsicFrame() (WeaponIntrinsicFrame, bool) {
+	if m.Hash == 0 || !m.IsIntrinsicPlug() {
+		return WeaponIntrinsicFrame{}, false
+	}
+	return WeaponIntrinsicFrame{
+		Hash: m.Hash,
+		Name: strings.TrimSpace(m.Name),
+		Icon: NormalizeBungieIconURL(m.IconURL),
+	}, true
+}
+
+func (m ItemManifest) ResolveIntrinsicFrame(defs map[int64]ItemManifest) (WeaponIntrinsicFrame, bool) {
+	if len(m.IntrinsicSocketPlugHashes) == 0 || len(defs) == 0 {
+		return WeaponIntrinsicFrame{}, false
+	}
+	for _, plugHash := range m.IntrinsicSocketPlugHashes {
+		plugDef, ok := defs[plugHash]
+		if !ok {
+			continue
+		}
+		if frame, valid := plugDef.ToWeaponIntrinsicFrame(); valid {
+			return frame, true
+		}
+	}
+	return WeaponIntrinsicFrame{}, false
 }
 
 type PerkManifest struct {

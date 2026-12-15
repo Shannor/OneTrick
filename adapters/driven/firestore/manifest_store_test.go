@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -28,6 +29,22 @@ func TestManifestDocConversions(t *testing.T) {
 			EquipmentSlotTypeHash: 2465295065,
 			EquipableItemSetHash:  &setHash,
 		},
+		Sockets: itemSocketsDoc{
+			SocketEntries: []itemSocketEntryDoc{
+				{SingleInitialItemHash: 1322370662, DefaultVisible: new(true)},
+				{SingleInitialItemHash: 999999999, DefaultVisible: new(false)},
+				{SingleInitialItemHash: 777777777, DefaultVisible: new(true)},
+			},
+			SocketCategories: []itemSocketCategoryDoc{
+				{SocketCategoryHash: 4241085061, SocketIndexes: []int{2}},
+				{SocketCategoryHash: intrinsicTraitsSocketCategoryHash, SocketIndexes: []int{0, 1, 99}},
+			},
+			IntrinsicSockets: []itemIntrinsicSocketDoc{
+				{PlugItemHash: 1322370662, DefaultVisible: new(true)},
+				{PlugItemHash: 888888888, DefaultVisible: new(false)},
+				{PlugItemHash: 2426674025},
+			},
+		},
 		ItemTypeDisplayName:        "Hand Cannon",
 		ItemTypeAndTierDisplayName: "Legendary Hand Cannon",
 	}.toDomain(12345)
@@ -43,6 +60,15 @@ func TestManifestDocConversions(t *testing.T) {
 	}
 	if item.EquipableItemSetHash == nil || *item.EquipableItemSetHash != setHash {
 		t.Fatalf("expected EquipableItemSetHash %d, got %v", setHash, item.EquipableItemSetHash)
+	}
+	wantIntrinsicPlugs := []int64{1322370662, 2426674025}
+	if !slices.Equal(item.IntrinsicSocketPlugHashes, wantIntrinsicPlugs) {
+		t.Fatalf("IntrinsicSocketPlugHashes = %v, want %v", item.IntrinsicSocketPlugHashes, wantIntrinsicPlugs)
+	}
+
+	socketless := itemDefinitionDoc{Hash: 54321}.toDomain(0)
+	if socketless.IntrinsicSocketPlugHashes != nil {
+		t.Fatalf("expected nil IntrinsicSocketPlugHashes for socketless item, got %v", socketless.IntrinsicSocketPlugHashes)
 	}
 
 	race := raceDefinitionDoc{
@@ -114,7 +140,37 @@ func TestFirestoreEmulatorManifestStore(t *testing.T) {
 		t.Fatalf("unexpected IconURL: %q", gotItems[900001].IconURL)
 	}
 
-	_, ok, err := store.GetItem(ctx, 999999)
+	_, err = db.Collection(itemDefinitionsCollection).Doc("882778888").Set(ctx, map[string]any{
+		"hash": int64(882778888),
+		"displayProperties": map[string]any{
+			"name":    "Rose",
+			"icon":    "/icons/rose.png",
+			"hasIcon": true,
+		},
+		"itemTypeDisplayName": "Hand Cannon",
+		"inventory": map[string]any{
+			"bucketTypeHash": int64(1498876634),
+			"tierTypeName":   "Legendary",
+			"tierType":       5,
+		},
+		"sockets": map[string]any{
+			"socketEntries": []map[string]any{
+				{"singleInitialItemHash": int64(3661387068), "defaultVisible": true},
+			},
+			"socketCategories": []map[string]any{
+				{"socketCategoryHash": intrinsicTraitsSocketCategoryHash, "socketIndexes": []int{0}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("seed rose manifest doc: %v", err)
+	}
+	roseDef, ok, err := store.GetItem(ctx, 882778888)
+	if err != nil || !ok || !slices.Equal(roseDef.IntrinsicSocketPlugHashes, []int64{3661387068}) {
+		t.Fatalf("expected Rose intrinsic socket plug hash [3661387068], got %+v ok=%v err=%v", roseDef, ok, err)
+	}
+
+	_, ok, err = store.GetItem(ctx, 999999)
 	if err != nil || ok {
 		t.Fatalf("expected NotFound -> (ok=false, err=nil), got ok=%v err=%v", ok, err)
 	}
