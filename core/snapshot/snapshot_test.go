@@ -839,3 +839,138 @@ func TestUpdateAndBackfillSnapshotInfo(t *testing.T) {
 		t.Fatalf("expected backfilled EquipableItemSetHash=%d, got %v", setHash, gotHash)
 	}
 }
+
+func TestSaveSessionCheckInPreservesToggledWeaponTraitsAndPreTraitGuard(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+
+	makeSocketedRoseLoadout := func(traitHash int, traitName string) domain.Loadout {
+		lo := makeLoadout("inst-rose-a", 1001, "inst-matador-1", 2002, 3003, "inst-heavy-1", 4004)
+		kin := lo[inventory.KineticKey]
+		kin.Details.HasSockets = true
+		kin.Details.Sockets = []domain.Socket{
+			{PlugHash: 11, Name: "Smallbore", ItemTypeDisplayName: "Barrel", IsEnabled: new(true), IsVisible: new(true)},
+			{PlugHash: 201, Name: "Slideshot", ItemTypeDisplayName: "Trait", IsEnabled: new(true), IsVisible: new(true)},
+			{PlugHash: traitHash, Name: traitName, ItemTypeDisplayName: "Enhanced Trait", IsEnabled: new(true), IsVisible: new(true)},
+		}
+		lo[inventory.KineticKey] = kin
+		return lo
+	}
+
+	t.Run("SaveSessionCheckIn keeps toggled trait plugs separate before merging", func(t *testing.T) {
+		kcLoadout := makeSocketedRoseLoadout(202, "Kill Clip")
+		piLoadout := makeSocketedRoseLoadout(203, "Precision Instrument")
+
+		store := newMemSnapshotStore()
+		aggUpdater := newMockAggregateLinkUpdater()
+		live := &fakeLiveLoadoutReader{loadout: kcLoadout, ts: &now}
+		svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, aggUpdater, nil)
+
+		first, err := svc.SaveSessionCheckIn(ctx, "u1", "4611686018467484863", "c1", snapshot.SessionCheckInOptions{
+			HeartbeatInterval:   30 * time.Minute,
+			RequireEquippedGear: true,
+		})
+		if err != nil {
+			t.Fatalf("first SaveSessionCheckIn failed: %v", err)
+		}
+		if !first.HistoryRecorded || first.SnapshotID == "" {
+			t.Fatalf("expected first check-in recorded, got %+v", first)
+		}
+
+		// Toggle active trait plug on the same weapon instanceId with identical Details.Perks
+		// inside the heartbeat window; check-in must NOT throttle or reuse the first snapshot.
+		live.loadout = piLoadout
+		second, err := svc.SaveSessionCheckIn(ctx, "u1", "4611686018467484863", "c1", snapshot.SessionCheckInOptions{
+			HeartbeatInterval:      30 * time.Minute,
+			LastSnapshotID:         first.SnapshotID,
+			LastSnapshotHash:       first.SnapshotHash,
+			LastSnapshotRecordedAt: first.RecordedAt,
+			RequireEquippedGear:    true,
+		})
+		if err != nil {
+			t.Fatalf("second SaveSessionCheckIn failed: %v", err)
+		}
+		if !second.HistoryRecorded {
+			t.Fatalf("expected toggled weapon trait to bypass heartbeat throttle, got %+v", second)
+		}
+		if second.SnapshotID == first.SnapshotID || second.SnapshotHash == first.SnapshotHash {
+			t.Fatalf("expected distinct snapshots for toggled weapon traits: first=%+v second=%+v", first, second)
+		}
+		if len(store.docs) != 2 {
+			t.Fatalf("expected 2 stored snapshots before merge, got %d", len(store.docs))
+		}
+
+		// Seed an aggregate linked to the first (Kill Clip) snapshot, then merge first into second.
+		aggUpdater.aggs["agg-1"] = domain.Aggregate{
+			ID:          "agg-1",
+			SnapshotIDs: []string{first.SnapshotID},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"c1": {CharacterID: "c1", SnapshotID: first.SnapshotID, ConfidenceLevel: domain.ConfidenceHigh},
+			},
+		}
+
+		merged, err := svc.Merge(ctx, "u1", second.SnapshotID, []string{first.SnapshotID})
+		if err != nil {
+			t.Fatalf("Merge of same-instance toggled trait snapshots failed: %v", err)
+		}
+		if merged.ID != second.SnapshotID {
+			t.Fatalf("expected surviving target %q, got %q", second.SnapshotID, merged.ID)
+		}
+		reboundLink := aggUpdater.aggs["agg-1"].SnapshotLinks["c1"]
+		if reboundLink.SnapshotID != second.SnapshotID || reboundLink.OriginalSnapshotID != first.SnapshotID {
+			t.Fatalf("expected rebound link to preserve originalSnapshotId=%q, got %+v", first.SnapshotID, reboundLink)
+		}
+		origSnap, err := svc.Get(ctx, first.SnapshotID)
+		if err != nil {
+			t.Fatalf("Get(first) failed: %v", err)
+		}
+		origTraits := origSnap.Loadout[inventory.KineticKey].WeaponTraitPerks()
+		targetTraits := merged.Loadout[inventory.KineticKey].WeaponTraitPerks()
+		if len(origTraits) != 2 || origTraits[1].Name != "Kill Clip" || len(targetTraits) != 2 || targetTraits[1].Name != "Precision Instrument" {
+			t.Fatalf("expected distinct preserved trait perks across merge: orig=%+v target=%+v", origTraits, targetTraits)
+		}
+	})
+
+	t.Run("guards pre-trait and legacy hash reuse against mismatched weapon traits", func(t *testing.T) {
+		kcLoadout := makeSocketedRoseLoadout(202, "Kill Clip")
+		piLoadout := makeSocketedRoseLoadout(203, "Precision Instrument")
+		preTraitHash, err := kcLoadout.PreTraitHash()
+		if err != nil {
+			t.Fatalf("PreTraitHash failed: %v", err)
+		}
+
+		store := newMemSnapshotStore(domain.CharacterSnapshot{
+			ID:          "snap-pretrait-kc",
+			UserID:      "u1",
+			CharacterID: "c1",
+			Hash:        preTraitHash,
+			Loadout:     kcLoadout,
+		})
+		live := &fakeLiveLoadoutReader{loadout: kcLoadout, ts: &now}
+		svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, nil, nil)
+
+		// Matching traits reuse the existing pre-trait snapshot without creating a duplicate.
+		reused, err := svc.Save(ctx, "u1", "4611686018467484863", "c1")
+		if err != nil {
+			t.Fatalf("Save(matching traits) failed: %v", err)
+		}
+		if reused.ID != "snap-pretrait-kc" || len(store.docs) != 1 {
+			t.Fatalf("expected pre-trait snapshot reuse for identical traits, got id=%q docs=%d", reused.ID, len(store.docs))
+		}
+
+		// Toggled traits with identical Details.Perks share the same PreTraitHash but must NOT
+		// reuse snap-pretrait-kc; Save must create a distinct snapshot with canonical hash.
+		live.loadout = piLoadout
+		created, err := svc.Save(ctx, "u1", "4611686018467484863", "c1")
+		if err != nil {
+			t.Fatalf("Save(toggled traits) failed: %v", err)
+		}
+		if created.ID == "snap-pretrait-kc" || len(store.docs) != 2 {
+			t.Fatalf("expected distinct snapshot when traits differ from pre-trait doc, got id=%q docs=%d", created.ID, len(store.docs))
+		}
+		wantHash, _ := piLoadout.Hash()
+		if created.Hash != wantHash {
+			t.Fatalf("expected new snapshot canonical hash %q, got %q", wantHash, created.Hash)
+		}
+	})
+}

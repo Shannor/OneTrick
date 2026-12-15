@@ -71,9 +71,29 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 		"hash":   snap.Hash,
 	})
 
-	existingSnapshot, err := s.store.GetByHashes(ctx, loadoutLookupHashes(snap.Loadout, snap.Hash))
-	if err != nil {
-		return domain.CharacterSnapshot{}, err
+	lookupHashes := loadoutLookupHashes(snap.Loadout, snap.Hash)
+	var existingSnapshot *domain.CharacterSnapshot
+	for len(lookupHashes) > 0 {
+		candidate, err := s.store.GetByHashes(ctx, lookupHashes)
+		if err != nil {
+			return domain.CharacterSnapshot{}, err
+		}
+		if candidate == nil {
+			break
+		}
+		if candidate.Hash == snap.Hash || candidate.Loadout.SameWeaponTraitPerks(snap.Loadout) {
+			existingSnapshot = candidate
+			break
+		}
+		clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
+			"skippedLegacySnapshotId": candidate.ID,
+			"skippedLegacyReason":     "weapon_trait_mismatch",
+		})
+		index := slices.Index(lookupHashes, candidate.Hash)
+		if index < 0 {
+			break
+		}
+		lookupHashes = lookupHashes[index+1:]
 	}
 	if existingSnapshot != nil {
 		if existingSnapshot.Hash != snap.Hash {
@@ -159,7 +179,10 @@ func (s *service) resolveAutoForwardTarget(ctx context.Context, group string, ar
 
 func loadoutLookupHashes(loadout domain.Loadout, hash string) []string {
 	hashes := []string{hash}
-	if legacyHash, err := loadout.LegacyHash(); err == nil && legacyHash != "" && legacyHash != hash {
+	if preTraitHash, err := loadout.PreTraitHash(); err == nil && preTraitHash != "" && !slices.Contains(hashes, preTraitHash) {
+		hashes = append(hashes, preTraitHash)
+	}
+	if legacyHash, err := loadout.LegacyHash(); err == nil && legacyHash != "" && !slices.Contains(hashes, legacyHash) {
 		hashes = append(hashes, legacyHash)
 	}
 	return hashes

@@ -30,7 +30,8 @@ func TestExtractRawWeaponKills(t *testing.T) {
 				},
 			},
 			Stats: map[string]projectedWeaponStatDoc{
-				"uniqueWeaponKills": {Basic: projectedStatValueDoc{Value: 8}},
+				"uniqueWeaponKills":          {Basic: projectedStatValueDoc{Value: 8}},
+				"uniqueWeaponPrecisionKills": {Basic: projectedStatValueDoc{Value: 5}},
 			},
 		},
 		"2002": {
@@ -44,6 +45,7 @@ func TestExtractRawWeaponKills(t *testing.T) {
 			},
 			Stats: map[string]projectedWeaponStatDoc{
 				"stat0": {Name: "uniqueWeaponKills", Basic: projectedStatValueDoc{Value: 3}},
+				"stat1": {Name: "uniqueWeaponPrecisionKills", Basic: projectedStatValueDoc{Value: 2}},
 			},
 		},
 		"3003": {
@@ -63,13 +65,13 @@ func TestExtractRawWeaponKills(t *testing.T) {
 		byHash[wk.ItemHash] = wk
 	}
 	w1 := byHash[1001]
-	if w1.Kills != 8 || w1.Name != "Rose" || w1.Icon != "https://www.bungie.net/rose.png" ||
+	if w1.Kills != 8 || w1.PrecisionKills != 5 || w1.Name != "Rose" || w1.Icon != "https://www.bungie.net/rose.png" ||
 		w1.BucketHash != inventory.Kinetic || w1.ItemTypeDisplayName != "Hand Cannon" ||
 		w1.TierType != domain.LegendaryTierType {
 		t.Fatalf("unexpected weapon 1001: %+v", w1)
 	}
 	w2 := byHash[2002]
-	if w2.Kills != 3 || w2.Name != "Fallback Key Shotgun" || w2.TierType != 0 {
+	if w2.Kills != 3 || w2.PrecisionKills != 2 || w2.Name != "Fallback Key Shotgun" || w2.TierType != 0 {
 		t.Fatalf("unexpected weapon 2002 (mismatched baseInfo should be ignored): %+v", w2)
 	}
 }

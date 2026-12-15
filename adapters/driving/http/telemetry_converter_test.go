@@ -60,6 +60,7 @@ func TestToAPITelemetryResponse(t *testing.T) {
 				OriginalSnapshotID:   "snap-orig",
 				SnapshotConfidence:   telemetry.ConfidenceHigh,
 				WeaponKills:          map[int64]int{1001: 9, 1002: 3, 9999: 0},
+				WeaponPrecisionKills: map[int64]int{1001: 6, 1002: 0},
 			},
 			{
 				ActivityID: "act-2",
@@ -79,6 +80,11 @@ func TestToAPITelemetryResponse(t *testing.T) {
 					BucketHash:          inventory.Kinetic,
 					ItemTypeDisplayName: "Hand Cannon",
 					TierType:            5,
+					InstanceID:          "inst-rose-1",
+					TraitPerks: []telemetry.TraitPerk{
+						{Hash: 201, Name: "Slideshot", Icon: "https://www.bungie.net/slideshot.png"},
+						{Hash: 202, Name: "Kill Clip"},
+					},
 				},
 				Energy: &telemetry.WeaponSummary{
 					ItemHash:            1002,
@@ -153,9 +159,12 @@ func TestToAPITelemetryResponse(t *testing.T) {
 	if m0.WeaponKills == nil || len(*m0.WeaponKills) != 2 || (*m0.WeaponKills)["1001"] != 9 || (*m0.WeaponKills)["1002"] != 3 {
 		t.Fatalf("unexpected match weaponKills DTO: %+v", m0.WeaponKills)
 	}
+	if m0.WeaponPrecisionKills == nil || len(*m0.WeaponPrecisionKills) != 1 || (*m0.WeaponPrecisionKills)["1001"] != 6 {
+		t.Fatalf("unexpected match weaponPrecisionKills DTO: %+v", m0.WeaponPrecisionKills)
+	}
 	m1 := resp.Matches[1]
 	if m1.EstimatedGameMode != nil || m1.TimePlayedSeconds != nil || m1.SessionID != nil || m1.SnapshotID != nil ||
-		m1.OriginalSnapshotID != nil || m1.SnapshotConfidence != nil || m1.WeaponKills != nil {
+		m1.OriginalSnapshotID != nil || m1.SnapshotConfidence != nil || m1.WeaponKills != nil || m1.WeaponPrecisionKills != nil {
 		t.Fatalf("expected nil optional pointers on sparse match DTO, got %+v", m1)
 	}
 
@@ -165,8 +174,16 @@ func TestToAPITelemetryResponse(t *testing.T) {
 	}
 	if s1.Kinetic == nil || s1.Kinetic.ItemHash != 1001 || s1.Kinetic.BucketHash == nil || *s1.Kinetic.BucketHash != inventory.Kinetic ||
 		s1.Kinetic.Icon == nil || *s1.Kinetic.Icon != "https://www.bungie.net/rose.png" ||
-		s1.Kinetic.ItemTypeDisplayName == nil || *s1.Kinetic.ItemTypeDisplayName != "Hand Cannon" || s1.Kinetic.TierType != 5 {
+		s1.Kinetic.ItemTypeDisplayName == nil || *s1.Kinetic.ItemTypeDisplayName != "Hand Cannon" || s1.Kinetic.TierType != 5 ||
+		s1.Kinetic.InstanceID == nil || *s1.Kinetic.InstanceID != "inst-rose-1" {
 		t.Fatalf("unexpected snap-1 kinetic DTO: %+v", s1.Kinetic)
+	}
+	if s1.Kinetic.TraitPerks == nil || len(*s1.Kinetic.TraitPerks) != 2 ||
+		(*s1.Kinetic.TraitPerks)[0].Hash != 201 || (*s1.Kinetic.TraitPerks)[0].Name != "Slideshot" ||
+		(*s1.Kinetic.TraitPerks)[0].Icon == nil || *(*s1.Kinetic.TraitPerks)[0].Icon != "https://www.bungie.net/slideshot.png" ||
+		(*s1.Kinetic.TraitPerks)[1].Hash != 202 || (*s1.Kinetic.TraitPerks)[1].Name != "Kill Clip" ||
+		(*s1.Kinetic.TraitPerks)[1].Icon != nil {
+		t.Fatalf("unexpected snap-1 kinetic traitPerks DTO: %+v", s1.Kinetic.TraitPerks)
 	}
 	if s1.Energy == nil || s1.Energy.ItemHash != 1002 || s1.Power == nil || s1.Power.ItemHash != 1003 {
 		t.Fatalf("unexpected snap-1 energy/power DTOs: energy=%+v power=%+v", s1.Energy, s1.Power)
@@ -185,7 +202,8 @@ func TestToAPITelemetryResponse(t *testing.T) {
 		t.Fatalf("expected nil perkHashes on non-class-item exotic armor, got %+v", sOrig.ExoticArmor)
 	}
 
-	if w := resp.Weapons["1001"]; w.ItemHash != 1001 || w.Name != "Rose" || w.BucketHash == nil || *w.BucketHash != inventory.Kinetic {
+	if w := resp.Weapons["1001"]; w.ItemHash != 1001 || w.Name != "Rose" || w.BucketHash == nil || *w.BucketHash != inventory.Kinetic ||
+		w.InstanceID != nil || w.TraitPerks != nil {
 		t.Fatalf("unexpected weapons[1001] DTO: %+v", w)
 	}
 	if w := resp.Weapons["4001"]; w.ItemHash != 4001 || w.BucketHash != nil || w.Icon != nil || w.ItemTypeDisplayName != nil || w.TierType != 0 {

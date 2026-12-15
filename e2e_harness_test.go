@@ -360,6 +360,10 @@ func buildE2EPerformance(kills, deaths, assists, standing float64) domain.Perfor
 						Name:  "uniqueWeaponKills",
 						Basic: pair(kills*0.6, fmt.Sprintf("%.0f", kills*0.6)),
 					},
+					"uniqueWeaponPrecisionKills": {
+						Name:  "uniqueWeaponPrecisionKills",
+						Basic: pair(kills*0.4, fmt.Sprintf("%.0f", kills*0.4)),
+					},
 				},
 			},
 		},

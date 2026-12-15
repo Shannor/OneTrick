@@ -116,7 +116,7 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 
 	recordWeaponHints := func(rawKills []RawWeaponKill) {
 		for _, wk := range rawKills {
-			if wk.ItemHash == 0 || wk.Kills <= 0 {
+			if wk.ItemHash == 0 || (wk.Kills <= 0 && wk.PrecisionKills <= 0) {
 				continue
 			}
 			weaponHints[wk.ItemHash] = mergeWeaponHint(weaponHints[wk.ItemHash], wk)
@@ -369,15 +369,26 @@ func toDomainMatch(raw RawMatch, estMode GameMode) Match {
 			originalSnapshotID = raw.RawOriginalSnapshotID
 		}
 	}
-	var weaponKills map[int64]int
+	var (
+		weaponKills          map[int64]int
+		weaponPrecisionKills map[int64]int
+	)
 	for _, wk := range raw.WeaponKills {
-		if wk.ItemHash == 0 || wk.Kills <= 0 {
+		if wk.ItemHash == 0 {
 			continue
 		}
-		if weaponKills == nil {
-			weaponKills = make(map[int64]int, len(raw.WeaponKills))
+		if wk.Kills > 0 {
+			if weaponKills == nil {
+				weaponKills = make(map[int64]int, len(raw.WeaponKills))
+			}
+			weaponKills[wk.ItemHash] += wk.Kills
 		}
-		weaponKills[wk.ItemHash] += wk.Kills
+		if wk.PrecisionKills > 0 {
+			if weaponPrecisionKills == nil {
+				weaponPrecisionKills = make(map[int64]int, len(raw.WeaponKills))
+			}
+			weaponPrecisionKills[wk.ItemHash] += wk.PrecisionKills
+		}
 	}
 	return Match{
 		ActivityID:           raw.ActivityID,
@@ -396,5 +407,6 @@ func toDomainMatch(raw RawMatch, estMode GameMode) Match {
 		OriginalSnapshotID:   originalSnapshotID,
 		SnapshotConfidence:   raw.SnapshotConfidence,
 		WeaponKills:          weaponKills,
+		WeaponPrecisionKills: weaponPrecisionKills,
 	}
 }

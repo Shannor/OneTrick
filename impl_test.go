@@ -2033,6 +2033,7 @@ func TestGetCharacterTelemetryHandler(t *testing.T) {
 						OriginalSnapshotID:   "snap_orig",
 						SnapshotConfidence:   telemetry.ConfidenceHigh,
 						WeaponKills:          map[int64]int{1001: 8},
+						WeaponPrecisionKills: map[int64]int{1001: 5},
 					},
 					{
 						ActivityID:         "15482930124",
@@ -2047,8 +2048,18 @@ func TestGetCharacterTelemetryHandler(t *testing.T) {
 					},
 				},
 				Snapshots: map[string]telemetry.SnapshotSummary{
-					"snap_abc123": {ID: "snap_abc123", Name: "Solar Hand Cannon"},
-					"snap_orig":   {ID: "snap_orig", Name: "Pre-Merge Solar"},
+					"snap_abc123": {
+						ID:   "snap_abc123",
+						Name: "Solar Hand Cannon",
+						Kinetic: &telemetry.WeaponSummary{
+							ItemHash:   1001,
+							Name:       "Rose",
+							TierType:   5,
+							InstanceID: "inst-rose-1",
+							TraitPerks: []telemetry.TraitPerk{{Hash: 201, Name: "Slideshot"}},
+						},
+					},
+					"snap_orig": {ID: "snap_orig", Name: "Pre-Merge Solar"},
 				},
 				Weapons: map[int64]telemetry.WeaponSummary{
 					1001: {ItemHash: 1001, Name: "Rose", TierType: 5},
@@ -2087,14 +2098,15 @@ func TestGetCharacterTelemetryHandler(t *testing.T) {
 			t.Fatalf("unexpected response summary: %+v", okResp)
 		}
 		m0 := okResp.Matches[0]
-		if m0.EstimatedGameMode == nil || *m0.EstimatedGameMode != api.GameModeTrials || m0.TimePlayedSeconds == nil || *m0.TimePlayedSeconds != 512 || m0.SessionID == nil || *m0.SessionID != "sess_987xyz" || m0.SnapshotID == nil || *m0.SnapshotID != "snap_abc123" || m0.OriginalSnapshotID == nil || *m0.OriginalSnapshotID != "snap_orig" || m0.SnapshotConfidence == nil || *m0.SnapshotConfidence != api.HighConfidenceLevel || m0.WeaponKills == nil || (*m0.WeaponKills)["1001"] != 8 {
+		if m0.EstimatedGameMode == nil || *m0.EstimatedGameMode != api.GameModeTrials || m0.TimePlayedSeconds == nil || *m0.TimePlayedSeconds != 512 || m0.SessionID == nil || *m0.SessionID != "sess_987xyz" || m0.SnapshotID == nil || *m0.SnapshotID != "snap_abc123" || m0.OriginalSnapshotID == nil || *m0.OriginalSnapshotID != "snap_orig" || m0.SnapshotConfidence == nil || *m0.SnapshotConfidence != api.HighConfidenceLevel || m0.WeaponKills == nil || (*m0.WeaponKills)["1001"] != 8 || m0.WeaponPrecisionKills == nil || (*m0.WeaponPrecisionKills)["1001"] != 5 {
 			t.Fatalf("unexpected match[0] DTO: %+v", m0)
 		}
 		m1 := okResp.Matches[1]
-		if m1.EstimatedGameMode != nil || m1.TimePlayedSeconds != nil || m1.SessionID != nil || m1.SnapshotID != nil || m1.OriginalSnapshotID != nil || m1.WeaponKills != nil || m1.SnapshotConfidence == nil || *m1.SnapshotConfidence != api.NoMatchConfidenceLevel {
+		if m1.EstimatedGameMode != nil || m1.TimePlayedSeconds != nil || m1.SessionID != nil || m1.SnapshotID != nil || m1.OriginalSnapshotID != nil || m1.WeaponKills != nil || m1.WeaponPrecisionKills != nil || m1.SnapshotConfidence == nil || *m1.SnapshotConfidence != api.NoMatchConfidenceLevel {
 			t.Fatalf("unexpected match[1] DTO: %+v", m1)
 		}
-		if okResp.Snapshots["snap_abc123"].Name != "Solar Hand Cannon" || okResp.Snapshots["snap_orig"].Name != "Pre-Merge Solar" {
+		snapABC := okResp.Snapshots["snap_abc123"]
+		if snapABC.Name != "Solar Hand Cannon" || snapABC.Kinetic == nil || snapABC.Kinetic.InstanceID == nil || *snapABC.Kinetic.InstanceID != "inst-rose-1" || snapABC.Kinetic.TraitPerks == nil || len(*snapABC.Kinetic.TraitPerks) != 1 || (*snapABC.Kinetic.TraitPerks)[0].Name != "Slideshot" || okResp.Snapshots["snap_orig"].Name != "Pre-Merge Solar" {
 			t.Fatalf("unexpected snapshots DTO: %+v", okResp.Snapshots)
 		}
 		if okResp.Weapons["1001"].Name != "Rose" {

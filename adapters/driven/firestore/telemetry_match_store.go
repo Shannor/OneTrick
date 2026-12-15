@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	aggregatesCollection     = "aggregates"
-	uniqueWeaponKillsStatKey = "uniqueWeaponKills"
+	aggregatesCollection              = "aggregates"
+	uniqueWeaponKillsStatKey          = "uniqueWeaponKills"
+	uniqueWeaponPrecisionKillsStatKey = "uniqueWeaponPrecisionKills"
 )
 
 type projectedAggregateDoc struct {
@@ -338,8 +339,8 @@ func extractRawWeaponKills(weapons map[string]projectedWeaponDoc) []coretelemetr
 	}
 	var out []coretelemetry.RawWeaponKill
 	for mapKey, w := range weapons {
-		kills := extractWeaponKillCount(w.Stats)
-		if kills <= 0 {
+		kills, precisionKills := extractWeaponKillCounts(w.Stats)
+		if kills <= 0 && precisionKills <= 0 {
 			continue
 		}
 		hash := ptr.Deref(w.ReferenceID)
@@ -368,6 +369,7 @@ func extractRawWeaponKills(weapons map[string]projectedWeaponDoc) []coretelemetr
 		out = append(out, coretelemetry.RawWeaponKill{
 			ItemHash:            hash,
 			Kills:               kills,
+			PrecisionKills:      precisionKills,
 			Name:                cmp.Or(displayName, strings.TrimSpace(base.Name)),
 			Icon:                cmp.Or(displayIcon, domain.NormalizeBungieIconURL(ptr.Deref(base.Icon))),
 			BucketHash:          cmp.Or(ptr.Deref(w.BucketHash), base.BucketHash),
@@ -379,12 +381,14 @@ func extractRawWeaponKills(weapons map[string]projectedWeaponDoc) []coretelemetr
 	return out
 }
 
-func extractWeaponKillCount(stats map[string]projectedWeaponStatDoc) int {
-	kills := 0
+func extractWeaponKillCounts(stats map[string]projectedWeaponStatDoc) (kills int, precisionKills int) {
 	for key, stat := range stats {
-		if key == uniqueWeaponKillsStatKey || stat.Name == uniqueWeaponKillsStatKey {
+		switch {
+		case key == uniqueWeaponKillsStatKey || stat.Name == uniqueWeaponKillsStatKey:
 			kills += int(stat.Basic.Value)
+		case key == uniqueWeaponPrecisionKillsStatKey || stat.Name == uniqueWeaponPrecisionKillsStatKey:
+			precisionKills += int(stat.Basic.Value)
 		}
 	}
-	return kills
+	return kills, precisionKills
 }

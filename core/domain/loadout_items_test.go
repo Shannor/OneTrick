@@ -178,3 +178,72 @@ func TestNormalizeBungieIconURL(t *testing.T) {
 		}
 	}
 }
+
+func TestWeaponTraitPerks(t *testing.T) {
+	t.Run("extracts visible enabled trait and origin trait sockets while filtering non-trait noise", func(t *testing.T) {
+		item := ItemSnapshot{
+			Details: ItemProperties{
+				HasSockets: true,
+				Sockets: []Socket{
+					{PlugHash: 10, Name: "Lightweight Frame", ItemTypeDisplayName: "Intrinsic", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 11, Name: "Smallbore", ItemTypeDisplayName: "Barrel", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 12, Name: "Accurized Rounds", ItemTypeDisplayName: "Magazine", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 101, Name: "Slideshot", Icon: "/icons/slideshot.png", ItemTypeDisplayName: "Trait", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 101, Name: "Slideshot", Icon: "/icons/slideshot.png", ItemTypeDisplayName: "Trait", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 102, Name: "Precision Instrument", Icon: "https://www.bungie.net/icons/pi.png", ItemTypeDisplayName: "Enhanced Trait", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 103, Name: "Alacrity", Icon: "/icons/alacrity.png", ItemTypeTieredDisplayName: "Common Origin Trait", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 104, Name: "Hidden Trait", ItemTypeDisplayName: "Trait", IsEnabled: new(true), IsVisible: new(false)},
+					{PlugHash: 105, Name: "Disabled Trait", ItemTypeDisplayName: "Trait", IsEnabled: new(false), IsVisible: new(true)},
+					{PlugHash: 106, Name: "Empty Origin Trait", ItemTypeDisplayName: "Origin Trait", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 107, Name: "Kill Clip", ItemTypeDisplayName: "Empty Trait Socket", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 108, Name: "Range Masterwork", ItemTypeDisplayName: "Tier 10 Weapon", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 109, Name: "Ballistics", ItemTypeDisplayName: "Weapon Mod", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 110, Name: "Superblack", ItemTypeDisplayName: "Shader", IsEnabled: new(true), IsVisible: new(true)},
+				},
+				Perks: []Perk{
+					{Hash: 999, Name: "Should Not Leak When Sockets Present"},
+				},
+			},
+		}
+
+		want := []WeaponTraitPerk{
+			{Hash: 101, Name: "Slideshot", Icon: bungieAssetBaseURL + "/icons/slideshot.png"},
+			{Hash: 102, Name: "Precision Instrument", Icon: "https://www.bungie.net/icons/pi.png"},
+			{Hash: 103, Name: "Alacrity", Icon: bungieAssetBaseURL + "/icons/alacrity.png"},
+		}
+		if got := item.WeaponTraitPerks(); !slices.Equal(got, want) {
+			t.Fatalf("WeaponTraitPerks() = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("does not fall back to perks when sockets are present but contain no traits", func(t *testing.T) {
+		item := ItemSnapshot{
+			Details: ItemProperties{
+				HasSockets: true,
+				Sockets: []Socket{
+					{PlugHash: 10, Name: "Intrinsic", ItemTypeDisplayName: "Intrinsic", IsEnabled: new(true), IsVisible: new(true)},
+				},
+				Perks: []Perk{
+					{Hash: 500, Name: "Intrinsic Sandbox Perk"},
+				},
+			},
+		}
+		if got := item.WeaponTraitPerks(); len(got) != 0 {
+			t.Fatalf("expected no trait perks when sockets have no trait plugs, got %+v", got)
+		}
+	})
+
+	t.Run("omits traits for legacy snapshots without socket metadata instead of emitting unverified perks", func(t *testing.T) {
+		item := ItemSnapshot{
+			Details: ItemProperties{
+				Perks: []Perk{
+					{Hash: 201, Name: "Kill Clip", IconPath: "/icons/killclip.png"},
+					{Hash: 202, Name: "Lightweight Frame", IconPath: "/icons/frame.png"},
+				},
+			},
+		}
+		if got := item.WeaponTraitPerks(); got != nil {
+			t.Fatalf("expected nil trait perks for socketless legacy snapshot, got %+v", got)
+		}
+	})
+}

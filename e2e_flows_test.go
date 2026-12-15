@@ -5,6 +5,7 @@ import (
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
+	"oneTrick/core/inventory"
 	"strconv"
 	"testing"
 	"time"
@@ -334,6 +335,23 @@ func TestE2E_SessionDetailAndTelemetry(t *testing.T) {
 		Characters:          []domain.Character{{ID: teammateCharID, Class: "Titan", Light: 2018}},
 	})
 
+	telLoadout := buildE2ELoadout(
+		ownerCharID,
+		"inst1", "Rose", e2eRoseItemHash,
+		"inst2", "Matador 64", e2eMatadorItemHash,
+		"inst3", "Cataphract GL3", e2eCataphractItemHash,
+		"inst4", "Nightstalker", e2eNightstalkerHash,
+		"inst5", "St0mp-EE5", e2eStompeesItemHash,
+	)
+	roseItem := telLoadout[inventory.KineticKey]
+	roseItem.Details.HasSockets = true
+	roseItem.Details.Sockets = []domain.Socket{
+		{PlugHash: 11, Name: "Smallbore", ItemTypeDisplayName: "Barrel", IsEnabled: new(true), IsVisible: new(true)},
+		{PlugHash: e2eSlideshotPerkHash, Name: "Slideshot", Icon: "/icons/slideshot.png", ItemTypeDisplayName: "Trait", IsEnabled: new(true), IsVisible: new(true)},
+		{PlugHash: 4071163871, Name: "Opening Shot", Icon: "/icons/opening-shot.png", ItemTypeDisplayName: "Enhanced Trait", IsEnabled: new(true), IsVisible: new(true)},
+	}
+	telLoadout[inventory.KineticKey] = roseItem
+
 	env.seedSnapshot(domain.CharacterSnapshot{
 		ID:          snapID,
 		Name:        "Rose + Matador",
@@ -341,14 +359,7 @@ func TestE2E_SessionDetailAndTelemetry(t *testing.T) {
 		CharacterID: ownerCharID,
 		CreatedAt:   now.Add(-6 * time.Hour),
 		UpdatedAt:   now.Add(-2 * time.Hour),
-		Loadout: buildE2ELoadout(
-			ownerCharID,
-			"inst1", "Rose", e2eRoseItemHash,
-			"inst2", "Matador 64", e2eMatadorItemHash,
-			"inst3", "Cataphract GL3", e2eCataphractItemHash,
-			"inst4", "Nightstalker", e2eNightstalkerHash,
-			"inst5", "St0mp-EE5", e2eStompeesItemHash,
-		),
+		Loadout:     telLoadout,
 	})
 
 	sessionID := env.seedSession(domain.Session{
@@ -468,19 +479,27 @@ func TestE2E_SessionDetailAndTelemetry(t *testing.T) {
 		t.Fatalf("expected snapshot summary in telemetry response")
 	}
 	if snapSummary.Kinetic == nil || snapSummary.Kinetic.Name != "Rose" ||
+		snapSummary.Kinetic.InstanceID == nil || *snapSummary.Kinetic.InstanceID != "inst1" ||
+		snapSummary.Kinetic.TraitPerks == nil || len(*snapSummary.Kinetic.TraitPerks) != 2 ||
+		(*snapSummary.Kinetic.TraitPerks)[0].Name != "Slideshot" || (*snapSummary.Kinetic.TraitPerks)[1].Name != "Opening Shot" ||
 		snapSummary.Energy == nil || snapSummary.Energy.Name != "Matador 64" ||
 		snapSummary.Power == nil || snapSummary.Power.Name != "Cataphract GL3" ||
 		snapSummary.ExoticArmor == nil || snapSummary.ExoticArmor.Name != "St0mp-EE5" ||
 		snapSummary.Subclass == nil || snapSummary.Subclass.Name != "Nightstalker" {
-		t.Fatalf("expected enriched snapshot gear slots, got %+v", snapSummary)
+		t.Fatalf("expected enriched snapshot gear slots with instanceId and traitPerks, got %+v", snapSummary)
 	}
 	roseKey := strconv.FormatInt(e2eRoseItemHash, 10)
-	if roseWeapon, ok := telAllBody.Weapons[roseKey]; !ok || roseWeapon.Name != "Rose" || roseWeapon.ItemTypeDisplayName == nil || *roseWeapon.ItemTypeDisplayName != "Hand Cannon" {
-		t.Fatalf("expected Rose in top-level weapons dictionary, got %+v", telAllBody.Weapons)
+	if roseWeapon, ok := telAllBody.Weapons[roseKey]; !ok || roseWeapon.Name != "Rose" ||
+		roseWeapon.ItemTypeDisplayName == nil || *roseWeapon.ItemTypeDisplayName != "Hand Cannon" ||
+		roseWeapon.InstanceID != nil || roseWeapon.TraitPerks != nil {
+		t.Fatalf("expected definition-only Rose in top-level weapons dictionary, got %+v", telAllBody.Weapons)
 	}
 	for _, m := range telAllBody.Matches {
 		if m.WeaponKills == nil || (*m.WeaponKills)[roseKey] <= 0 {
 			t.Fatalf("expected positive Rose weaponKills on match %s, got %+v", m.ActivityID, m.WeaponKills)
+		}
+		if m.WeaponPrecisionKills == nil || (*m.WeaponPrecisionKills)[roseKey] <= 0 {
+			t.Fatalf("expected positive Rose weaponPrecisionKills on match %s, got %+v", m.ActivityID, m.WeaponPrecisionKills)
 		}
 	}
 

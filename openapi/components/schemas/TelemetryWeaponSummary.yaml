@@ -23,3 +23,12 @@ properties:
     type: integer
     format: int32
     description: Item rarity tier. Zero indicates unknown rarity.
+  instanceId:
+    type: string
+    x-go-name: InstanceID
+    description: Canonical Bungie item instance ID for equipped weapon slots. Omitted on the top-level weapons dictionary.
+  traitPerks:
+    type: array
+    description: Active gameplay trait perks equipped on a snapshot weapon slot (major trait columns and origin traits). Omitted on the top-level weapons dictionary.
+    items:
+      $ref: ./TelemetryTraitPerk.yaml

@@ -49,3 +49,8 @@ properties:
     description: Positive per-weapon final blow counts keyed by decimal weapon item hash. Omitted when no positive weapon kills were recorded.
     additionalProperties:
       type: integer
+  weaponPrecisionKills:
+    type: object
+    description: Positive per-weapon precision final blow counts keyed by decimal weapon item hash. Omitted when no positive weapon precision kills were recorded.
+    additionalProperties:
+      type: integer
