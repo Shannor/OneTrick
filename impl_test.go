@@ -36,12 +36,23 @@ import (
 
 type mockAuthWorkflow struct {
 	auth.LoginWorkflow
-	loginResult    auth.Result
-	loginErr       error
-	refreshResult  auth.Result
-	refreshErr     error
-	capturedCode   string
-	capturedRefTok string
+	loginResult       auth.Result
+	loginErr          error
+	refreshResult     auth.Result
+	refreshErr        error
+	verifyUser        domain.User
+	verifyErr         error
+	capturedCode      string
+	capturedRefTok    string
+	capturedAccessTok string
+}
+
+func (m *mockAuthWorkflow) VerifyPrincipal(_ context.Context, accessToken string) (domain.User, error) {
+	m.capturedAccessTok = accessToken
+	if m.verifyErr != nil {
+		return domain.User{}, m.verifyErr
+	}
+	return m.verifyUser, nil
 }
 
 func (m *mockAuthWorkflow) Login(_ context.Context, code string) (auth.Result, error) {
@@ -663,40 +674,65 @@ func TestGetSnapshotsForwardsFocusParams(t *testing.T) {
 
 func TestSetSnapshotFocusHandler(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	withBearer := func(token string) context.Context {
+		return context.WithValue(t.Context(), "access_info", &validator.Access{AccessToken: token})
+	}
 
-	t.Run("missing or blank X-User-ID returns 401", func(t *testing.T) {
-		server := Server{SnapshotService: &mockSnapshotMergeAndGetService{}}
-		for _, header := range []*string{nil, new("   ")} {
-			resp, err := server.SetSnapshotFocus(t.Context(), api.SetSnapshotFocusRequestObject{
-				SnapshotID: "snap-1",
-				Params:     api.SetSnapshotFocusParams{XUserID: header},
-				Body:       &api.SetSnapshotFocusJSONRequestBody{IsFocused: true},
-			})
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if _, ok := resp.(api.SetSnapshotFocus401JSONResponse); !ok {
-				t.Fatalf("expected SetSnapshotFocus401JSONResponse, got %T", resp)
-			}
+	t.Run("missing bearer access in context returns 401", func(t *testing.T) {
+		server := Server{
+			AuthWorkflow:    &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}},
+			SnapshotService: &mockSnapshotMergeAndGetService{},
 		}
-	})
-
-	t.Run("nil body returns 400", func(t *testing.T) {
-		server := Server{SnapshotService: &mockSnapshotMergeAndGetService{}}
 		resp, err := server.SetSnapshotFocus(t.Context(), api.SetSnapshotFocusRequestObject{
 			SnapshotID: "snap-1",
-			Params:     api.SetSnapshotFocusParams{XUserID: new("user-1")},
-			Body:       nil,
+			Body:       &api.SetSnapshotFocusJSONRequestBody{IsFocused: new(true)},
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if _, ok := resp.(api.SetSnapshotFocus400JSONResponse); !ok {
-			t.Fatalf("expected SetSnapshotFocus400JSONResponse, got %T", resp)
+		if _, ok := resp.(api.SetSnapshotFocus401JSONResponse); !ok {
+			t.Fatalf("expected SetSnapshotFocus401JSONResponse, got %T", resp)
 		}
 	})
 
-	t.Run("happy path returns 200 with focus fields", func(t *testing.T) {
+	t.Run("invalid bearer principal returns 401", func(t *testing.T) {
+		server := Server{
+			AuthWorkflow:    &mockAuthWorkflow{verifyErr: domain.ErrInvalidCredentials},
+			SnapshotService: &mockSnapshotMergeAndGetService{},
+		}
+		resp, err := server.SetSnapshotFocus(withBearer("bad-token"), api.SetSnapshotFocusRequestObject{
+			SnapshotID: "snap-1",
+			Body:       &api.SetSnapshotFocusJSONRequestBody{IsFocused: new(true)},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if _, ok := resp.(api.SetSnapshotFocus401JSONResponse); !ok {
+			t.Fatalf("expected SetSnapshotFocus401JSONResponse, got %T", resp)
+		}
+	})
+
+	t.Run("nil body or missing isFocused field returns 400", func(t *testing.T) {
+		server := Server{
+			AuthWorkflow:    &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}},
+			SnapshotService: &mockSnapshotMergeAndGetService{},
+		}
+		for _, body := range []*api.SetSnapshotFocusJSONRequestBody{nil, {}} {
+			resp, err := server.SetSnapshotFocus(withBearer("good-token"), api.SetSnapshotFocusRequestObject{
+				SnapshotID: "snap-1",
+				Body:       body,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if _, ok := resp.(api.SetSnapshotFocus400JSONResponse); !ok {
+				t.Fatalf("expected SetSnapshotFocus400JSONResponse, got %T", resp)
+			}
+		}
+	})
+
+	t.Run("happy path verifies principal and returns 200 with focus fields", func(t *testing.T) {
+		authMock := &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}}
 		mockSnap := &mockSnapshotMergeAndGetService{
 			focusResp: domain.CharacterSnapshot{
 				ID:          "snap-1",
@@ -707,11 +743,10 @@ func TestSetSnapshotFocusHandler(t *testing.T) {
 				FocusedAt:   new(now),
 			},
 		}
-		server := Server{SnapshotService: mockSnap}
-		resp, err := server.SetSnapshotFocus(t.Context(), api.SetSnapshotFocusRequestObject{
+		server := Server{AuthWorkflow: authMock, SnapshotService: mockSnap}
+		resp, err := server.SetSnapshotFocus(withBearer("valid-token"), api.SetSnapshotFocusRequestObject{
 			SnapshotID: "snap-1",
-			Params:     api.SetSnapshotFocusParams{XUserID: new("user-1")},
-			Body:       &api.SetSnapshotFocusJSONRequestBody{IsFocused: true},
+			Body:       &api.SetSnapshotFocusJSONRequestBody{IsFocused: new(true)},
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -719,6 +754,9 @@ func TestSetSnapshotFocusHandler(t *testing.T) {
 		okResp, ok := resp.(api.SetSnapshotFocus200JSONResponse)
 		if !ok {
 			t.Fatalf("expected SetSnapshotFocus200JSONResponse, got %T", resp)
+		}
+		if authMock.capturedAccessTok != "valid-token" {
+			t.Fatalf("expected VerifyPrincipal called with valid-token, got %q", authMock.capturedAccessTok)
 		}
 		if mockSnap.capturedUserID != "user-1" || mockSnap.capturedTarget != "snap-1" || !mockSnap.capturedFocus {
 			t.Fatalf("unexpected SetFocus args: user=%q target=%q focus=%v", mockSnap.capturedUserID, mockSnap.capturedTarget, mockSnap.capturedFocus)
@@ -756,11 +794,13 @@ func TestSetSnapshotFocusHandler(t *testing.T) {
 			},
 		}
 		for _, tc := range cases {
-			server := Server{SnapshotService: &mockSnapshotMergeAndGetService{focusErr: tc.err}}
-			resp, err := server.SetSnapshotFocus(t.Context(), api.SetSnapshotFocusRequestObject{
+			server := Server{
+				AuthWorkflow:    &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}},
+				SnapshotService: &mockSnapshotMergeAndGetService{focusErr: tc.err},
+			}
+			resp, err := server.SetSnapshotFocus(withBearer("valid-token"), api.SetSnapshotFocusRequestObject{
 				SnapshotID: "snap-1",
-				Params:     api.SetSnapshotFocusParams{XUserID: new("user-1")},
-				Body:       &api.SetSnapshotFocusJSONRequestBody{IsFocused: true},
+				Body:       &api.SetSnapshotFocusJSONRequestBody{IsFocused: new(true)},
 			})
 			if err != nil {
 				t.Fatalf("unexpected error for %s: %v", tc.label, err)

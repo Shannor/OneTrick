@@ -10,17 +10,20 @@ import (
 	"oneTrick/core/snapshot"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 )
 
 type memSnapshotStore struct {
+	mu                 sync.Mutex
 	docs               map[string]domain.CharacterSnapshot
 	histories          map[string][]domain.HistoryEntry
 	nextSeq            int
 	lookupDelay        time.Duration
 	characterLookupErr error
+	commitMergeErr     error
 }
 
 func newMemSnapshotStore(initial ...domain.CharacterSnapshot) *memSnapshotStore {
@@ -188,20 +191,33 @@ func (m *memSnapshotStore) UpdateMetadata(_ context.Context, snapshotID, name, d
 	return nil
 }
 
-func (m *memSnapshotStore) UpdateFocus(_ context.Context, snapshotID string, isFocused bool, focusedAt *time.Time, updatedAt time.Time) error {
+func (m *memSnapshotStore) SetFocus(
+	_ context.Context,
+	userID, snapshotID string,
+	isFocused bool,
+	maxFocused int,
+	now time.Time,
+) (domain.CharacterSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	doc, ok := m.docs[snapshotID]
 	if !ok {
-		return snapshot.ErrNotFound
+		return domain.CharacterSnapshot{}, snapshot.ErrNotFound
 	}
-	doc.IsFocused = isFocused
-	if isFocused && focusedAt != nil {
-		doc.FocusedAt = new(*focusedAt)
-	} else {
-		doc.FocusedAt = nil
+	peers := make([]domain.CharacterSnapshot, 0, len(m.docs))
+	for _, d := range m.docs {
+		if d.UserID == userID && d.CharacterID == doc.CharacterID {
+			peers = append(peers, cloneSnap(d))
+		}
 	}
-	doc.UpdatedAt = updatedAt
-	m.docs[snapshotID] = doc
-	return nil
+	updated, changed, err := snapshot.ResolveFocusUpdate(cloneSnap(doc), peers, userID, isFocused, maxFocused, now)
+	if err != nil {
+		return domain.CharacterSnapshot{}, err
+	}
+	if changed {
+		m.docs[snapshotID] = cloneSnap(updated)
+	}
+	return cloneSnap(updated), nil
 }
 
 func (m *memSnapshotStore) UpdateLoadout(_ context.Context, snapshotID string, loadout domain.Loadout, updatedAt time.Time) error {
@@ -226,42 +242,55 @@ func (m *memSnapshotStore) UpdateArmorSetBonuses(_ context.Context, snapshotID s
 	return nil
 }
 
-func (m *memSnapshotStore) ArchiveSource(_ context.Context, sourceID, targetID string, mergedAt time.Time) error {
-	doc, ok := m.docs[sourceID]
-	if !ok {
-		return snapshot.ErrNotFound
+func (m *memSnapshotStore) CommitMerge(_ context.Context, commit snapshot.MergeCommit) (domain.CharacterSnapshot, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.commitMergeErr != nil {
+		return domain.CharacterSnapshot{}, false, m.commitMergeErr
 	}
-	doc.MergedIntoID = targetID
-	t := mergedAt
-	doc.MergedAt = &t
-	doc.UpdatedAt = mergedAt
-	doc.MergedFromIDs = nil
-	doc.IsFocused = false
-	doc.FocusedAt = nil
-	m.docs[sourceID] = doc
-	return nil
-}
-
-func (m *memSnapshotStore) RepointArchivedChild(_ context.Context, childID, targetID string, updatedAt time.Time) error {
-	doc, ok := m.docs[childID]
+	target, ok := m.docs[commit.TargetSnapshotID]
 	if !ok {
-		return nil
+		return domain.CharacterSnapshot{}, false, snapshot.ErrNotFound
 	}
-	doc.MergedIntoID = targetID
-	doc.UpdatedAt = updatedAt
-	m.docs[childID] = doc
-	return nil
-}
-
-func (m *memSnapshotStore) UpdateMergedFromIDs(_ context.Context, targetID string, mergedFromIDs []string, updatedAt time.Time) error {
-	doc, ok := m.docs[targetID]
-	if !ok {
-		return snapshot.ErrNotFound
+	sources := make([]domain.CharacterSnapshot, 0, len(commit.SourceSnapshotIDs))
+	for _, srcID := range commit.SourceSnapshotIDs {
+		src, ok := m.docs[srcID]
+		if !ok {
+			return domain.CharacterSnapshot{}, false, snapshot.ErrNotFound
+		}
+		sources = append(sources, cloneSnap(src))
 	}
-	doc.MergedFromIDs = slices.Clone(mergedFromIDs)
-	doc.UpdatedAt = updatedAt
-	m.docs[targetID] = doc
-	return nil
+	peers := make([]domain.CharacterSnapshot, 0, len(m.docs))
+	for _, d := range m.docs {
+		if d.UserID == commit.UserID && d.CharacterID == target.CharacterID {
+			peers = append(peers, cloneSnap(d))
+		}
+	}
+	plan, err := snapshot.ResolveMergeCommit(cloneSnap(target), sources, peers, commit)
+	if err != nil {
+		return domain.CharacterSnapshot{}, false, err
+	}
+	for _, srcID := range plan.SourceIDs {
+		src := m.docs[srcID]
+		src.MergedIntoID = commit.TargetSnapshotID
+		src.MergedAt = new(commit.MergedAt)
+		src.UpdatedAt = commit.MergedAt
+		src.MergedFromIDs = nil
+		src.IsFocused = false
+		src.FocusedAt = nil
+		m.docs[srcID] = src
+	}
+	for _, childID := range plan.RepointChildIDs {
+		child, exists := m.docs[childID]
+		if !exists {
+			continue
+		}
+		child.MergedIntoID = commit.TargetSnapshotID
+		child.UpdatedAt = commit.MergedAt
+		m.docs[childID] = child
+	}
+	m.docs[commit.TargetSnapshotID] = cloneSnap(plan.Target)
+	return cloneSnap(plan.Target), plan.TransferFocus, nil
 }
 
 func (m *memSnapshotStore) ClearMergeArchiveFields(_ context.Context, snapshotID string, updatedAt time.Time) error {
@@ -1198,6 +1227,38 @@ func TestSetFocusAndLifecycle(t *testing.T) {
 		archived, _ := svc.Get(ctx, "src")
 		if archived.IsFocused || archived.FocusedAt != nil {
 			t.Fatalf("expected archived source focus cleared, got %+v", archived)
+		}
+	})
+
+	t.Run("transient CommitMerge failure leaves source active and focused so retry preserves pin", func(t *testing.T) {
+		pinnedAt := now.Add(-45 * time.Minute)
+		src := makeSnap("src", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
+		src.IsFocused = true
+		src.FocusedAt = new(pinnedAt)
+		target := makeSnap("target", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p2"))
+
+		store := newMemSnapshotStore(src, target)
+		store.commitMergeErr = errors.New("transient transaction conflict")
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		if _, err := svc.Merge(ctx, "u1", "target", []string{"src"}); err == nil {
+			t.Fatal("expected initial Merge to fail on transient commit error")
+		}
+		afterFail, err := svc.Get(ctx, "src")
+		if err != nil {
+			t.Fatalf("Get(src) failed: %v", err)
+		}
+		if afterFail.IsArchived() || !afterFail.IsFocused || afterFail.FocusedAt == nil || !afterFail.FocusedAt.Equal(pinnedAt) {
+			t.Fatalf("expected src unarchived and still focused after failed commit, got %+v", afterFail)
+		}
+
+		store.commitMergeErr = nil
+		merged, err := svc.Merge(ctx, "u1", "target", []string{"src"})
+		if err != nil {
+			t.Fatalf("retry Merge failed: %v", err)
+		}
+		if !merged.IsFocused || merged.FocusedAt == nil || !merged.FocusedAt.Equal(pinnedAt) {
+			t.Fatalf("expected retry Merge to transfer preserved focusedAt %v, got %+v", pinnedAt, merged)
 		}
 	})
 }

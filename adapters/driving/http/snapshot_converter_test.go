@@ -121,11 +121,17 @@ func TestSnapshotErrorConverters(t *testing.T) {
 	if _, ok := ToAPISetSnapshotFocusError(t.Context(), fmt.Errorf("%w: %w", snapshot.ErrInvalidFocus, snapshot.ErrFocusLimitReached)).(api.SetSnapshotFocus400JSONResponse); !ok {
 		t.Fatal("expected SetSnapshotFocus400JSONResponse")
 	}
+	if _, ok := ToAPISetSnapshotFocusError(t.Context(), domain.ErrInvalidCredentials).(api.SetSnapshotFocus401JSONResponse); !ok {
+		t.Fatal("expected SetSnapshotFocus401JSONResponse")
+	}
 	if _, ok := ToAPISetSnapshotFocusError(t.Context(), snapshot.ErrUnauthorized).(api.SetSnapshotFocus403JSONResponse); !ok {
 		t.Fatal("expected SetSnapshotFocus403JSONResponse")
 	}
 	if _, ok := ToAPISetSnapshotFocusError(t.Context(), snapshot.ErrNotFound).(api.SetSnapshotFocus404JSONResponse); !ok {
 		t.Fatal("expected SetSnapshotFocus404JSONResponse")
+	}
+	if _, ok := ToAPISetSnapshotFocusError(t.Context(), domain.ErrUserNotFound).(api.SetSnapshotFocus404JSONResponse); !ok {
+		t.Fatal("expected SetSnapshotFocus404JSONResponse for user not found")
 	}
 	if _, ok := ToAPISetSnapshotFocusError(t.Context(), errors.New("boom")).(api.SetSnapshotFocus500JSONResponse); !ok {
 		t.Fatal("expected SetSnapshotFocus500JSONResponse")

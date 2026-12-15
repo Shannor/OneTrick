@@ -2,13 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
-	"strings"
 
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
+	"oneTrick/core/domain"
 	"oneTrick/core/stats"
 	"oneTrick/ptr"
+	"oneTrick/validator"
 
 	clog "github.com/Shannor/canonical-logger"
 )
@@ -126,17 +128,25 @@ func (s Server) UpdateSnapshot(ctx context.Context, request api.UpdateSnapshotRe
 
 func (s Server) SetSnapshotFocus(ctx context.Context, request api.SetSnapshotFocusRequestObject) (api.SetSnapshotFocusResponseObject, error) {
 	clog.WithGroupField(ctx, "request", "snapshotId", request.SnapshotID)
-	userID := strings.TrimSpace(ptr.Deref(request.Params.XUserID))
-	if userID == "" {
-		return api.SetSnapshotFocus401JSONResponse{Message: "Authentication required", Status: api.ErrUnknownError}, nil
+	access, ok := validator.FromContext(ctx)
+	if !ok {
+		return httpadapter.ToAPISetSnapshotFocusError(ctx, domain.ErrInvalidCredentials), nil
 	}
-	clog.WithGroupField(ctx, "actor", "userId", userID)
-	if request.Body == nil {
-		return api.SetSnapshotFocus400JSONResponse{Message: "body cannot be empty", Status: api.ErrUnknownError}, nil
+	if s.AuthWorkflow == nil {
+		return httpadapter.ToAPISetSnapshotFocusError(ctx, errors.New("auth workflow not configured")), nil
 	}
-	clog.WithGroupField(ctx, "request", "isFocused", request.Body.IsFocused)
+	owner, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
+	if err != nil {
+		return httpadapter.ToAPISetSnapshotFocusError(ctx, err), nil
+	}
+	clog.WithGroupField(ctx, "actor", "userId", owner.ID)
+	if request.Body == nil || request.Body.IsFocused == nil {
+		return api.SetSnapshotFocus400JSONResponse{Message: "isFocused is required", Status: api.ErrUnknownError}, nil
+	}
+	isFocused := *request.Body.IsFocused
+	clog.WithGroupField(ctx, "request", "isFocused", isFocused)
 
-	updated, err := s.SnapshotService.SetFocus(ctx, userID, request.SnapshotID, request.Body.IsFocused)
+	updated, err := s.SnapshotService.SetFocus(ctx, owner.ID, request.SnapshotID, isFocused)
 	if err != nil {
 		return httpadapter.ToAPISetSnapshotFocusError(ctx, err), nil
 	}

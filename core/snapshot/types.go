@@ -42,6 +42,23 @@ type BackfillResult struct {
 	Failed         int
 }
 
+type MergeCommit struct {
+	UserID            string
+	TargetSnapshotID  string
+	SourceSnapshotIDs []string
+	MergedAt          time.Time
+	MaxFocused        int
+}
+
+type MergeCommitPlan struct {
+	Target            domain.CharacterSnapshot
+	SourceIDs         []string
+	RepointChildIDs   []string
+	MergedFromIDs     []string
+	TransferFocus     bool
+	TransferFocusedAt *time.Time
+}
+
 type Store interface {
 	Create(ctx context.Context, snap domain.CharacterSnapshot) (domain.CharacterSnapshot, error)
 	GetByHashes(ctx context.Context, hashes []string) (*domain.CharacterSnapshot, error)
@@ -54,12 +71,10 @@ type Store interface {
 	CreateHistory(ctx context.Context, history domain.HistoryEntry, updatedAt time.Time) (string, error)
 	ListHistoriesInWindow(ctx context.Context, userID, characterID string, minTime, maxTime time.Time) ([]domain.HistoryEntry, error)
 	UpdateMetadata(ctx context.Context, snapshotID, name, description string, updatedAt time.Time) error
-	UpdateFocus(ctx context.Context, snapshotID string, isFocused bool, focusedAt *time.Time, updatedAt time.Time) error
+	SetFocus(ctx context.Context, userID, snapshotID string, isFocused bool, maxFocused int, now time.Time) (domain.CharacterSnapshot, error)
 	UpdateLoadout(ctx context.Context, snapshotID string, loadout domain.Loadout, updatedAt time.Time) error
 	UpdateArmorSetBonuses(ctx context.Context, snapshotID string, bonuses []domain.ArmorSetBonus, updatedAt time.Time) error
-	ArchiveSource(ctx context.Context, sourceID, targetID string, mergedAt time.Time) error
-	RepointArchivedChild(ctx context.Context, childID, targetID string, updatedAt time.Time) error
-	UpdateMergedFromIDs(ctx context.Context, targetID string, mergedFromIDs []string, updatedAt time.Time) error
+	CommitMerge(ctx context.Context, commit MergeCommit) (domain.CharacterSnapshot, bool, error)
 	ClearMergeArchiveFields(ctx context.Context, snapshotID string, updatedAt time.Time) error
 	RemoveMergedFromID(ctx context.Context, targetID, sourceID string) error
 	DeleteSnapshotAndHistory(ctx context.Context, snapshotID string) error

@@ -9,6 +9,8 @@ import (
 	coresnapshot "oneTrick/core/snapshot"
 	"os"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -355,5 +357,97 @@ func TestSnapshotDocFocusRoundTrip(t *testing.T) {
 	archivedDoc := toSnapshotDoc(archived)
 	if archivedDoc.IsFocused || archivedDoc.FocusedAt != nil {
 		t.Fatalf("expected archived snapshotDoc to clear focus fields, got %+v", archivedDoc)
+	}
+}
+
+func TestFirestoreEmulatorConcurrentSetFocusEnforcesCap(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("set FIRESTORE_EMULATOR_HOST to run Firestore emulator integration tests")
+	}
+
+	ctx := t.Context()
+	db, err := firestore.NewClient(ctx, "demo-onetrick")
+	if err != nil {
+		t.Fatalf("failed to create Firestore emulator client: %v", err)
+	}
+	defer db.Close()
+
+	snapStore := NewSnapshotStore(db)
+	snapSvc := coresnapshot.NewService(snapStore, nil, nil, nil, nil)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	userID := "user-focus-race-" + suffix
+	charID := "char-focus-race-" + suffix
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	ids := make([]string, 0, 4)
+	for i := range 4 {
+		created, err := snapStore.Create(ctx, domain.CharacterSnapshot{
+			ID:          fmt.Sprintf("snap-race-%s-%d", suffix, i),
+			Name:        fmt.Sprintf("Build %d", i),
+			UserID:      userID,
+			CharacterID: charID,
+			Hash:        fmt.Sprintf("hash-%s-%d", suffix, i),
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Loadout:     makeStoreTestLoadout(fmt.Sprintf("k-%d", i), 1001, fmt.Sprintf("e-%d", i), 2001, 3001, "p-1", 4001),
+		})
+		if err != nil {
+			t.Fatalf("Create snapshot %d failed: %v", i, err)
+		}
+		ids = append(ids, created.ID)
+	}
+	t.Cleanup(func() {
+		for _, id := range ids {
+			_ = snapSvc.Delete(ctx, id, userID)
+		}
+	})
+
+	start := make(chan struct{})
+	var succeeded atomic.Int32
+	var capErrors atomic.Int32
+	var unexpectedErrs sync.Mutex
+	var otherErrs []error
+
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Go(func() {
+			<-start
+			_, err := snapSvc.SetFocus(ctx, userID, id, true)
+			switch {
+			case err == nil:
+				succeeded.Add(1)
+			case errors.Is(err, coresnapshot.ErrFocusLimitReached):
+				capErrors.Add(1)
+			default:
+				unexpectedErrs.Lock()
+				otherErrs = append(otherErrs, err)
+				unexpectedErrs.Unlock()
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	if len(otherErrs) > 0 {
+		t.Fatalf("unexpected concurrent SetFocus errors: %v", otherErrs)
+	}
+	if succeeded.Load() != coresnapshot.MaxFocusedSnapshotsPerCharacter || capErrors.Load() != 1 {
+		t.Fatalf("expected exactly %d successes and 1 ErrFocusLimitReached, got ok=%d capErr=%d",
+			coresnapshot.MaxFocusedSnapshotsPerCharacter, succeeded.Load(), capErrors.Load())
+	}
+
+	all, err := snapStore.ListByCharacter(ctx, userID, charID)
+	if err != nil {
+		t.Fatalf("ListByCharacter failed: %v", err)
+	}
+	focusedInDB := 0
+	for _, s := range all {
+		if s.IsActiveFocus() {
+			focusedInDB++
+		}
+	}
+	if focusedInDB != coresnapshot.MaxFocusedSnapshotsPerCharacter {
+		t.Fatalf("expected %d focused snapshots persisted in Firestore, got %d", coresnapshot.MaxFocusedSnapshotsPerCharacter, focusedInDB)
 	}
 }

@@ -267,9 +267,11 @@ func ToAPISetSnapshotFocusError(ctx context.Context, err error) api.SetSnapshotF
 	switch {
 	case errors.Is(err, snapshot.ErrInvalidFocus):
 		return api.SetSnapshotFocus400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	case errors.Is(err, domain.ErrInvalidCredentials):
+		return api.SetSnapshotFocus401JSONResponse{Message: "Authentication required", Status: api.ErrUnknownError}
 	case errors.Is(err, snapshot.ErrUnauthorized):
 		return api.SetSnapshotFocus403JSONResponse{Message: "Only the snapshot owner can manage Focus Loadouts", Status: api.ErrUnknownError}
-	case errors.Is(err, snapshot.ErrNotFound):
+	case errors.Is(err, snapshot.ErrNotFound), errors.Is(err, domain.ErrUserNotFound):
 		return api.SetSnapshotFocus404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
 	default:
 		return api.SetSnapshotFocus500JSONResponse(ToAPIInternalError(ctx, err))

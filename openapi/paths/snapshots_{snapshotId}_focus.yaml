@@ -1,12 +1,9 @@
 put:
   operationId: SetSnapshotFocus
   description: Pin or unpin an active snapshot as a Focus Loadout for its character (max 3 active per character)
+  security:
+    - bearerAuth: []
   parameters:
-    - name: X-User-ID
-      in: header
-      description: Caller user ID. Required for authentication and ownership verification.
-      schema:
-        type: string
     - name: snapshotId
       in: path
       x-go-name: SnapshotID
@@ -25,6 +22,7 @@ put:
           properties:
             isFocused:
               type: boolean
+              x-go-type: "*bool"
               description: Whether the snapshot should be pinned as a Focus Loadout
   responses:
     "200":
@@ -34,13 +32,13 @@ put:
           schema:
             $ref: ../components/schemas/CharacterSnapshot.yaml
     "400":
-      description: Snapshot is archived/merged or the character already has the maximum number of Focus Loadouts
+      description: Snapshot is archived/merged, isFocused is missing, or the character already has the maximum number of Focus Loadouts
       content:
         application/json:
           schema:
             $ref: ../components/schemas/OneTrickError.yaml
     "401":
-      description: Missing or invalid caller identity
+      description: Authentication required
       content:
         application/json:
           schema:
