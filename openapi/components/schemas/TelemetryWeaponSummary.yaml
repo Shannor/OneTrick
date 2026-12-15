@@ -1,0 +1,25 @@
+type: object
+description: Slim weapon metadata used in telemetry snapshot slots and the top-level weapons dictionary
+required:
+  - itemHash
+  - name
+  - tierType
+properties:
+  itemHash:
+    type: integer
+    format: int64
+    x-go-name: ItemHash
+  name:
+    type: string
+  icon:
+    type: string
+  bucketHash:
+    type: integer
+    format: int64
+    x-go-name: BucketHash
+  itemTypeDisplayName:
+    type: string
+  tierType:
+    type: integer
+    format: int32
+    description: Item rarity tier. Zero indicates unknown rarity.

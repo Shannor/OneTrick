@@ -384,6 +384,55 @@ func TestCompareSimilarLoadoutTiersAndDiffs(t *testing.T) {
 			t.Fatalf("expected legacy tierType==0 Exotic mismatch to resolve to base via tierLookup, got %+v", res)
 		}
 	})
+
+	t.Run("legacy Exotic hash stored only in Details.BaseInfo.ItemHash matches as high similarity", func(t *testing.T) {
+		targetLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
+		targetLoadout[helmetKey] = domain.ItemSnapshot{
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{ItemHash: 777001},
+			},
+		}
+		candLoadout := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
+		candLoadout[helmetKey] = domain.ItemSnapshot{
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{ItemHash: 777001},
+			},
+		}
+
+		lookup := func(hash int64) int32 {
+			if hash == 777001 {
+				return domain.ExoticTierType
+			}
+			return domain.LegendaryTierType
+		}
+
+		res := CompareSimilarLoadout(&domain.CharacterSnapshot{Loadout: targetLoadout}, &domain.CharacterSnapshot{Loadout: candLoadout}, lookup)
+		if res.Tier != SimilarityHigh || !res.ExoticArmorMatch {
+			t.Fatalf("expected matching legacy BaseInfo.ItemHash Exotic armor to resolve to high similarity, got %+v", res)
+		}
+
+		// Also verify Prismatic Exotic Class Item with hash stored only in Details.BaseInfo.ItemHash.
+		const relativismHash int64 = 2809120022
+		classTarget := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
+		classTarget[classKey] = domain.ItemSnapshot{
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{ItemHash: relativismHash, TierType: domain.ExoticTierType},
+				Perks:    []domain.Perk{{Hash: 101}, {Hash: 202}},
+			},
+		}
+		classCand := makeBaseTestLoadout("kin-1", "en-1", 3003, "pow-1", 4001)
+		classCand[classKey] = domain.ItemSnapshot{
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{ItemHash: relativismHash, TierType: domain.ExoticTierType},
+				Perks:    []domain.Perk{{Hash: 202}, {Hash: 101}},
+			},
+		}
+
+		classRes := CompareSimilarLoadout(&domain.CharacterSnapshot{Loadout: classTarget}, &domain.CharacterSnapshot{Loadout: classCand}, nil)
+		if classRes.Tier != SimilarityHigh || !classRes.ExoticArmorMatch {
+			t.Fatalf("expected matching legacy BaseInfo.ItemHash Exotic class item to resolve to high similarity, got %+v", classRes)
+		}
+	})
 }
 
 func TestCompareSimilarLoadoutArmorSetBonuses(t *testing.T) {

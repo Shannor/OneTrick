@@ -2,6 +2,7 @@ package domain
 
 import (
 	"oneTrick/core/inventory"
+	"slices"
 	"testing"
 )
 
@@ -101,5 +102,79 @@ func TestItemSnapshotCatalystState(t *testing.T) {
 				t.Fatalf("got catalyst state %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestResolveTierTypeAndExoticArmorLookup(t *testing.T) {
+	if got := ResolveTierType(ExoticTierType, "", ""); got != ExoticTierType {
+		t.Fatalf("got %d, want %d", got, ExoticTierType)
+	}
+	if got := ResolveTierType(0, "Exotic", ""); got != ExoticTierType {
+		t.Fatalf("got %d, want %d", got, ExoticTierType)
+	}
+	if got := ResolveTierType(0, "", "Exotic Leg Armor"); got != ExoticTierType {
+		t.Fatalf("got %d, want %d", got, ExoticTierType)
+	}
+	if got := ResolveTierType(0, "", "Legendary Helmet"); got != LegendaryTierType {
+		t.Fatalf("got %d, want %d", got, LegendaryTierType)
+	}
+	if got := ResolveTierType(0, "", "Unknown"); got != 0 {
+		t.Fatalf("got %d, want 0", got)
+	}
+
+	legacyLoadout := Loadout{
+		inventory.HelmetArmorKey: {ItemHash: 1001, Name: "Legendary Helm"},
+		inventory.LegArmorKey:    {ItemHash: 2002, Name: "St0mp-EE5"},
+	}
+	if _, _, ok := legacyLoadout.FindInlineExoticArmor(); ok {
+		t.Fatal("did not expect inline exotic armor when tierType is unset")
+	}
+	bucket, item, ok := legacyLoadout.FindExoticArmor(func(hash int64) int32 {
+		if hash == 2002 {
+			return ExoticTierType
+		}
+		return LegendaryTierType
+	})
+	if !ok || bucket != inventory.LegArmorKey || item.ItemHash != 2002 {
+		t.Fatalf("unexpected fallback exotic armor: ok=%v bucket=%q item=%+v", ok, bucket, item)
+	}
+}
+
+func TestItemSnapshotUniquePerkHashes(t *testing.T) {
+	item := ItemSnapshot{
+		Details: ItemProperties{
+			Perks: []Perk{
+				{Hash: 300},
+				{Hash: 0},
+				{Hash: 100},
+				{Hash: 300},
+				{Hash: 200},
+			},
+		},
+	}
+	want := []int64{100, 200, 300}
+	if got := item.UniquePerkHashes(); !slices.Equal(got, want) {
+		t.Fatalf("UniquePerkHashes() = %v, want %v", got, want)
+	}
+	if got := (ItemSnapshot{}).UniquePerkHashes(); got != nil {
+		t.Fatalf("expected nil perk hashes for empty item, got %v", got)
+	}
+}
+
+func TestNormalizeBungieIconURL(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "", want: ""},
+		{in: "  " + bungieAssetBaseURL + "  ", want: ""},
+		{in: "/common/icon.png", want: bungieAssetBaseURL + "/common/icon.png"},
+		{in: "common/icon.png", want: bungieAssetBaseURL + "/common/icon.png"},
+		{in: "https://www.bungie.net/common/icon.png", want: "https://www.bungie.net/common/icon.png"},
+	}
+	for _, tc := range cases {
+		if got := NormalizeBungieIconURL(tc.in); got != tc.want {
+			t.Errorf("NormalizeBungieIconURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

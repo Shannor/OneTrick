@@ -38,5 +38,14 @@ properties:
   snapshotId:
     type: string
     x-go-name: SnapshotID
+  originalSnapshotId:
+    type: string
+    x-go-name: OriginalSnapshotID
+    description: Pre-merge source snapshot ID when this match's loadout was merged into snapshotId.
   snapshotConfidence:
     $ref: ./ConfidenceLevel.yaml
+  weaponKills:
+    type: object
+    description: Positive per-weapon final blow counts keyed by decimal weapon item hash. Omitted when no positive weapon kills were recorded.
+    additionalProperties:
+      type: integer

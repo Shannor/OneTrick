@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"oneTrick/core/domain"
+	"oneTrick/core/inventory"
 	"slices"
 	"testing"
 	"time"
@@ -30,6 +32,7 @@ func (f *fakeUserReader) GetUser(_ context.Context, lookupID string) (User, erro
 type fakeSnapshotReader struct {
 	snaps         map[string]Snapshot
 	err           error
+	failOnIDs     map[string]error
 	getByIDsCalls [][]string
 }
 
@@ -45,10 +48,15 @@ func (f *fakeSnapshotReader) Get(_ context.Context, snapshotID string) (Snapshot
 }
 
 func (f *fakeSnapshotReader) GetByIDs(_ context.Context, snapshotIDs []string) ([]Snapshot, error) {
+	f.getByIDsCalls = append(f.getByIDsCalls, slices.Clone(snapshotIDs))
 	if f.err != nil {
 		return nil, f.err
 	}
-	f.getByIDsCalls = append(f.getByIDsCalls, slices.Clone(snapshotIDs))
+	for _, id := range snapshotIDs {
+		if err, ok := f.failOnIDs[id]; ok {
+			return nil, err
+		}
+	}
 	out := make([]Snapshot, 0, len(snapshotIDs))
 	for _, id := range snapshotIDs {
 		if s, ok := f.snaps[id]; ok {
@@ -121,9 +129,29 @@ func (f *fakeMatchStore) StreamMatches(_ context.Context, _, snapshotID string, 
 	return nil
 }
 
+type fakeItemManifestReader struct {
+	items map[int64]domain.ItemManifest
+	err   error
+	calls [][]int64
+}
+
+func (f *fakeItemManifestReader) GetItemsByIDs(_ context.Context, ids []int64) (map[int64]domain.ItemManifest, error) {
+	f.calls = append(f.calls, slices.Clone(ids))
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := make(map[int64]domain.ItemManifest, len(ids))
+	for _, id := range ids {
+		if def, ok := f.items[id]; ok {
+			out[id] = def
+		}
+	}
+	return out, nil
+}
+
 func TestGetCharacterTelemetryValidationErrors(t *testing.T) {
 	t0 := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-	svc := NewService(&fakeUserReader{}, &fakeSnapshotReader{}, &fakeMatchStore{})
+	svc := NewService(&fakeUserReader{}, &fakeSnapshotReader{}, &fakeMatchStore{}, nil)
 
 	cases := []struct {
 		name  string
@@ -182,7 +210,7 @@ func TestGetCharacterTelemetryNotFoundCases(t *testing.T) {
 			"snap-archived-foreign": {ID: "snap-archived-foreign", UserID: "user-1", CharacterID: "char-1", Name: "Foreign", MergedIntoID: "snap-other-user"},
 		},
 	}
-	svc := NewService(users, snaps, &fakeMatchStore{})
+	svc := NewService(users, snaps, &fakeMatchStore{}, nil)
 
 	t.Run("missing user returns ErrNotFound", func(t *testing.T) {
 		_, err := svc.GetCharacterTelemetry(context.Background(), Query{
@@ -278,7 +306,7 @@ func TestGetCharacterTelemetryEmptyHistoryAndLegacyUser(t *testing.T) {
 		},
 	}
 	store := &fakeMatchStore{}
-	svc := NewService(users, &fakeSnapshotReader{}, store)
+	svc := NewService(users, &fakeSnapshotReader{}, store, nil)
 
 	res, err := svc.GetCharacterTelemetry(context.Background(), Query{
 		UserID:      "legacy-user",
@@ -292,6 +320,9 @@ func TestGetCharacterTelemetryEmptyHistoryAndLegacyUser(t *testing.T) {
 	}
 	if res.Snapshots == nil || len(res.Snapshots) != 0 {
 		t.Fatalf("expected non-nil empty Snapshots, got %#v", res.Snapshots)
+	}
+	if res.Weapons == nil || len(res.Weapons) != 0 {
+		t.Fatalf("expected non-nil empty Weapons, got %#v", res.Weapons)
 	}
 	if res.TotalCount != 0 || res.Truncated {
 		t.Fatalf("expected totalCount=0 truncated=false, got total=%d truncated=%v", res.TotalCount, res.Truncated)
@@ -387,7 +418,7 @@ func TestGetCharacterTelemetryFastPathOrderingAndSnapshotHygiene(t *testing.T) {
 		},
 	}
 
-	svc := NewService(users, snaps, store)
+	svc := NewService(users, snaps, store, nil)
 	res, err := svc.GetCharacterTelemetry(context.Background(), Query{
 		UserID:      "u1",
 		CharacterID: "c1",
@@ -421,15 +452,15 @@ func TestGetCharacterTelemetryFastPathOrderingAndSnapshotHygiene(t *testing.T) {
 	if res.Matches[2].SnapshotID != "" || res.Matches[2].SessionID != "sess-2" || res.Matches[2].SnapshotConfidence != ConfidenceNoMatch || res.Matches[2].EstimatedGameMode != GameModeIronBanner {
 		t.Fatalf("unexpected match[2]: %+v", res.Matches[2])
 	}
-	if res.Matches[3].SnapshotID != "snap-target" || res.Matches[3].EstimatedGameMode != GameModeQuickPlay {
+	if res.Matches[3].SnapshotID != "snap-target" || res.Matches[3].OriginalSnapshotID != "snap-archived" || res.Matches[3].EstimatedGameMode != GameModeQuickPlay {
 		t.Fatalf("unexpected match[3]: %+v", res.Matches[3])
 	}
-	if res.Matches[4].SnapshotID != "snap-active" || res.Matches[4].TimePlayedSeconds != 512 || !res.Matches[4].HasTimePlayedSeconds {
+	if res.Matches[4].SnapshotID != "snap-active" || res.Matches[4].OriginalSnapshotID != "" || res.Matches[4].TimePlayedSeconds != 512 || !res.Matches[4].HasTimePlayedSeconds {
 		t.Fatalf("unexpected match[4]: %+v", res.Matches[4])
 	}
 
-	if len(res.Snapshots) != 2 {
-		t.Fatalf("expected 2 resolved snapshots, got %+v", res.Snapshots)
+	if len(res.Snapshots) != 3 {
+		t.Fatalf("expected 3 resolved snapshots including archived pre-merge source, got %+v", res.Snapshots)
 	}
 	if res.Snapshots["snap-active"].Name != "Solar Hand Cannon" {
 		t.Fatalf("unexpected snap-active summary: %+v", res.Snapshots["snap-active"])
@@ -437,8 +468,8 @@ func TestGetCharacterTelemetryFastPathOrderingAndSnapshotHygiene(t *testing.T) {
 	if res.Snapshots["snap-target"].Name != "Merged Solar Target" {
 		t.Fatalf("unexpected snap-target summary: %+v", res.Snapshots["snap-target"])
 	}
-	if _, hasArchived := res.Snapshots["snap-archived"]; hasArchived {
-		t.Fatalf("archived snapshot should not appear in Snapshots map")
+	if res.Snapshots["snap-archived"].Name != "Old Solar" {
+		t.Fatalf("expected archived pre-merge snapshot summary for originalSnapshotId, got %+v", res.Snapshots["snap-archived"])
 	}
 }
 
@@ -490,7 +521,7 @@ func TestGetCharacterTelemetryFilteredGameModeAndTruncation(t *testing.T) {
 		},
 	}
 
-	svc := NewService(users, snaps, store)
+	svc := NewService(users, snaps, store, nil)
 	res, err := svc.GetCharacterTelemetry(context.Background(), Query{
 		UserID:      "u1",
 		CharacterID: "c1",
@@ -560,7 +591,7 @@ func TestGetCharacterTelemetrySingleSnapshotFilterAndAutoForward(t *testing.T) {
 		},
 	}
 
-	svc := NewService(users, snaps, store)
+	svc := NewService(users, snaps, store, nil)
 	res, err := svc.GetCharacterTelemetry(context.Background(), Query{
 		UserID:      "u1",
 		CharacterID: "c1",
@@ -620,7 +651,7 @@ func TestGetCharacterTelemetryEmptyConfidenceLevelPreservedAndLogsDateBounds(t *
 		},
 	}
 
-	svc := NewService(users, snaps, store)
+	svc := NewService(users, snaps, store, nil)
 
 	t.Run("character-wide query preserves snapshotId when confidenceLevel is empty and logs from/to", func(t *testing.T) {
 		from := base
@@ -735,4 +766,739 @@ func TestSnapshotOwnershipHelpers(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetCharacterTelemetryGearSlotsAndPrismaticClassItemPerks(t *testing.T) {
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	users := &fakeUserReader{
+		users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}},
+	}
+	snaps := &fakeSnapshotReader{
+		snaps: map[string]Snapshot{
+			"snap-prismatic": {
+				ID:          "snap-prismatic",
+				UserID:      "u1",
+				CharacterID: "c1",
+				Name:        "Prismatic Hunter",
+				Loadout: domain.Loadout{
+					inventory.KineticKey: {
+						ItemHash: 1001,
+						Name:     "Rose",
+						Details: domain.ItemProperties{
+							BaseInfo: domain.BaseItemInfo{
+								ItemHash:            1001,
+								Name:                "Rose",
+								Icon:                "/icons/rose.png",
+								BucketHash:          inventory.Kinetic,
+								ItemTypeDisplayName: "Hand Cannon",
+								TierType:            domain.LegendaryTierType,
+								StyleBasicInfo:      &domain.BaseItemInfo{Icon: "/icons/rose-ornament.png"},
+							},
+						},
+					},
+					inventory.EnergyKey: {
+						ItemHash: 1002,
+						Details: domain.ItemProperties{
+							BaseInfo: domain.BaseItemInfo{
+								ItemHash:            1002,
+								Name:                "Matador 64",
+								Icon:                "https://www.bungie.net/icons/matador.png",
+								BucketHash:          inventory.Energy,
+								ItemTypeDisplayName: "Shotgun",
+								TierType:            domain.LegendaryTierType,
+							},
+						},
+					},
+					inventory.PowerKey: {
+						ItemHash: 1003,
+						Details: domain.ItemProperties{
+							BaseInfo: domain.BaseItemInfo{
+								ItemHash:            1003,
+								Name:                "Wardcliff Coil",
+								Icon:                "/icons/wardcliff.png",
+								BucketHash:          inventory.Power,
+								ItemTypeDisplayName: "Rocket Launcher",
+								TierType:            domain.ExoticTierType,
+							},
+						},
+					},
+					inventory.HelmetArmorKey: {
+						ItemHash: 2001,
+						Details: domain.ItemProperties{
+							BaseInfo: domain.BaseItemInfo{
+								ItemHash:            2001,
+								Name:                "Legendary Hood",
+								BucketHash:          inventory.HelmetArmor,
+								ItemTypeDisplayName: "Helmet",
+								TierType:            domain.LegendaryTierType,
+							},
+						},
+					},
+					inventory.ClassArmorKey: {
+						ItemHash: 2005,
+						Details: domain.ItemProperties{
+							BaseInfo: domain.BaseItemInfo{
+								ItemHash:            2005,
+								Name:                "Relativism",
+								Icon:                "/icons/relativism.png",
+								BucketHash:          inventory.ClassArmor,
+								ItemTypeDisplayName: "Hunter Cloak",
+								TierType:            domain.ExoticTierType,
+							},
+							Perks: []domain.Perk{
+								{Hash: 9002, Name: "Spirit of the Coyote"},
+								{Hash: 0, Name: "Zero"},
+								{Hash: 9001, Name: "Spirit of the Ophidian"},
+								{Hash: 9002, Name: "Spirit of the Coyote"},
+							},
+						},
+					},
+					inventory.SubClassKey: {
+						ItemHash: 3001,
+						Details: domain.ItemProperties{
+							BaseInfo: domain.BaseItemInfo{
+								ItemHash: 3001,
+								Name:     "Prismatic",
+								Icon:     "/icons/prismatic.png",
+							},
+						},
+					},
+				},
+			},
+			"snap-boots": {
+				ID:          "snap-boots",
+				UserID:      "u1",
+				CharacterID: "c1",
+				Name:        "Stompees Build",
+				Loadout: domain.Loadout{
+					inventory.LegArmorKey: {
+						ItemHash: 2004,
+						Details: domain.ItemProperties{
+							BaseInfo: domain.BaseItemInfo{
+								ItemHash:            2004,
+								Name:                "St0mp-EE5",
+								Icon:                "/icons/stompees.png",
+								BucketHash:          inventory.LegArmor,
+								ItemTypeDisplayName: "Leg Armor",
+								TierType:            domain.ExoticTierType,
+							},
+							Perks: []domain.Perk{{Hash: 7777, Name: "Hydraulic Boosters"}},
+						},
+					},
+				},
+			},
+		},
+	}
+	store := &fakeMatchStore{
+		matches: []RawMatch{
+			{
+				ActivityID:         "act-1",
+				Period:             base.Add(10 * time.Minute),
+				RawSnapshotID:      "snap-prismatic",
+				SnapshotConfidence: ConfidenceHigh,
+			},
+			{
+				ActivityID:         "act-2",
+				Period:             base,
+				RawSnapshotID:      "snap-boots",
+				SnapshotConfidence: ConfidenceHigh,
+			},
+		},
+	}
+	manifests := &fakeItemManifestReader{}
+
+	svc := NewService(users, snaps, store, manifests)
+	res, err := svc.GetCharacterTelemetry(t.Context(), Query{UserID: "u1", CharacterID: "c1"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(manifests.calls) != 0 {
+		t.Fatalf("expected 0 manifest lookups when inline gear metadata is complete, got %v", manifests.calls)
+	}
+
+	pris := res.Snapshots["snap-prismatic"]
+	if pris.Kinetic == nil || pris.Kinetic.ItemHash != 1001 || pris.Kinetic.Name != "Rose" ||
+		pris.Kinetic.Icon != "https://www.bungie.net/icons/rose-ornament.png" ||
+		pris.Kinetic.BucketHash != inventory.Kinetic || pris.Kinetic.ItemTypeDisplayName != "Hand Cannon" ||
+		pris.Kinetic.TierType != domain.LegendaryTierType {
+		t.Fatalf("unexpected kinetic slot: %+v", pris.Kinetic)
+	}
+	if pris.Energy == nil || pris.Energy.ItemHash != 1002 || pris.Energy.Icon != "https://www.bungie.net/icons/matador.png" ||
+		pris.Energy.ItemTypeDisplayName != "Shotgun" {
+		t.Fatalf("unexpected energy slot: %+v", pris.Energy)
+	}
+	if pris.Power == nil || pris.Power.ItemHash != 1003 || pris.Power.TierType != domain.ExoticTierType {
+		t.Fatalf("unexpected power slot: %+v", pris.Power)
+	}
+	if pris.ExoticArmor == nil || pris.ExoticArmor.ItemHash != 2005 || pris.ExoticArmor.Name != "Relativism" ||
+		pris.ExoticArmor.BucketHash != inventory.ClassArmor || pris.ExoticArmor.TierType != domain.ExoticTierType ||
+		!slices.Equal(pris.ExoticArmor.PerkHashes, []int64{9001, 9002}) {
+		t.Fatalf("unexpected exotic class item: %+v", pris.ExoticArmor)
+	}
+	if pris.Subclass == nil || pris.Subclass.ItemHash != 3001 || pris.Subclass.Name != "Prismatic" ||
+		pris.Subclass.Icon != "https://www.bungie.net/icons/prismatic.png" {
+		t.Fatalf("unexpected subclass: %+v", pris.Subclass)
+	}
+
+	boots := res.Snapshots["snap-boots"]
+	if boots.ExoticArmor == nil || boots.ExoticArmor.ItemHash != 2004 || boots.ExoticArmor.Name != "St0mp-EE5" ||
+		boots.ExoticArmor.BucketHash != inventory.LegArmor || len(boots.ExoticArmor.PerkHashes) != 0 {
+		t.Fatalf("expected non-class-item exotic armor without perkHashes, got %+v", boots.ExoticArmor)
+	}
+	if boots.Kinetic != nil || boots.Energy != nil || boots.Power != nil || boots.Subclass != nil {
+		t.Fatalf("expected empty slots omitted on sparse snapshot, got %+v", boots)
+	}
+}
+
+func TestGetCharacterTelemetryMergedOriginalSnapshotExoticPreservation(t *testing.T) {
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	users := &fakeUserReader{
+		users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}},
+	}
+	snaps := &fakeSnapshotReader{
+		snaps: map[string]Snapshot{
+			"snap-target": {
+				ID:          "snap-target",
+				UserID:      "u1",
+				CharacterID: "c1",
+				Name:        "Solar Rose Target",
+				Loadout: domain.Loadout{
+					inventory.LegArmorKey: {
+						ItemHash: 2004,
+						Details: domain.ItemProperties{
+							BaseInfo: domain.BaseItemInfo{
+								ItemHash:            2004,
+								Name:                "St0mp-EE5",
+								Icon:                "/icons/stompees.png",
+								BucketHash:          inventory.LegArmor,
+								ItemTypeDisplayName: "Leg Armor",
+								TierType:            domain.ExoticTierType,
+							},
+						},
+					},
+				},
+			},
+			"snap-orig-wormhusk": {
+				ID:           "snap-orig-wormhusk",
+				UserID:       "u1",
+				CharacterID:  "c1",
+				Name:         "Solar Rose Wormhusk",
+				MergedIntoID: "snap-target",
+				Loadout: domain.Loadout{
+					inventory.HelmetArmorKey: {
+						ItemHash: 2001,
+						Details: domain.ItemProperties{
+							BaseInfo: domain.BaseItemInfo{
+								ItemHash:            2001,
+								Name:                "Wormhusk Crown",
+								Icon:                "/icons/wormhusk.png",
+								BucketHash:          inventory.HelmetArmor,
+								ItemTypeDisplayName: "Helmet",
+								TierType:            domain.ExoticTierType,
+							},
+						},
+					},
+				},
+			},
+			"snap-other-char": {
+				ID:          "snap-other-char",
+				UserID:      "u1",
+				CharacterID: "c2",
+				Name:        "Foreign Char Build",
+			},
+		},
+	}
+	store := &fakeMatchStore{
+		matches: []RawMatch{
+			{
+				ActivityID:            "act-rebound-merged",
+				Period:                base.Add(40 * time.Minute),
+				RawSnapshotID:         "snap-target",
+				RawOriginalSnapshotID: "snap-orig-wormhusk",
+				SnapshotConfidence:    ConfidenceHigh,
+			},
+			{
+				ActivityID:            "act-same-orig",
+				Period:                base.Add(30 * time.Minute),
+				RawSnapshotID:         "snap-target",
+				RawOriginalSnapshotID: "snap-target",
+				SnapshotConfidence:    ConfidenceHigh,
+			},
+			{
+				ActivityID:            "act-deleted-orig",
+				Period:                base.Add(20 * time.Minute),
+				RawSnapshotID:         "snap-target",
+				RawOriginalSnapshotID: "snap-deleted-source",
+				SnapshotConfidence:    ConfidenceHigh,
+			},
+			{
+				ActivityID:            "act-foreign-orig",
+				Period:                base.Add(10 * time.Minute),
+				RawSnapshotID:         "snap-target",
+				RawOriginalSnapshotID: "snap-other-char",
+				SnapshotConfidence:    ConfidenceHigh,
+			},
+			{
+				ActivityID:            "act-nomatch-orig",
+				Period:                base,
+				RawSnapshotID:         "snap-target",
+				RawOriginalSnapshotID: "snap-orig-wormhusk",
+				SnapshotConfidence:    ConfidenceNoMatch,
+			},
+		},
+	}
+
+	svc := NewService(users, snaps, store, nil)
+	res, err := svc.GetCharacterTelemetry(t.Context(), Query{UserID: "u1", CharacterID: "c1"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	byID := make(map[string]Match, len(res.Matches))
+	for _, m := range res.Matches {
+		byID[m.ActivityID] = m
+	}
+
+	if m := byID["act-rebound-merged"]; m.SnapshotID != "snap-target" || m.OriginalSnapshotID != "snap-orig-wormhusk" {
+		t.Fatalf("expected rebound match to preserve originalSnapshotId, got %+v", m)
+	}
+	if m := byID["act-same-orig"]; m.SnapshotID != "snap-target" || m.OriginalSnapshotID != "" {
+		t.Fatalf("expected identical originalSnapshotId omitted, got %+v", m)
+	}
+	if m := byID["act-deleted-orig"]; m.SnapshotID != "snap-target" || m.OriginalSnapshotID != "" {
+		t.Fatalf("expected deleted originalSnapshotId cleared, got %+v", m)
+	}
+	if m := byID["act-foreign-orig"]; m.SnapshotID != "snap-target" || m.OriginalSnapshotID != "" {
+		t.Fatalf("expected foreign character originalSnapshotId cleared, got %+v", m)
+	}
+	if m := byID["act-nomatch-orig"]; m.SnapshotID != "" || m.OriginalSnapshotID != "" {
+		t.Fatalf("expected invalid confidence link to clear both snapshot IDs, got %+v", m)
+	}
+
+	if len(res.Snapshots) != 2 {
+		t.Fatalf("expected 2 snapshots (target + pre-merge wormhusk), got %+v", res.Snapshots)
+	}
+	if res.Snapshots["snap-target"].ExoticArmor == nil || res.Snapshots["snap-target"].ExoticArmor.Name != "St0mp-EE5" {
+		t.Fatalf("unexpected target exotic armor: %+v", res.Snapshots["snap-target"].ExoticArmor)
+	}
+	if res.Snapshots["snap-orig-wormhusk"].ExoticArmor == nil || res.Snapshots["snap-orig-wormhusk"].ExoticArmor.Name != "Wormhusk Crown" {
+		t.Fatalf("unexpected pre-merge exotic armor: %+v", res.Snapshots["snap-orig-wormhusk"].ExoticArmor)
+	}
+}
+
+func TestGetCharacterTelemetryWeaponKillsAndManifestHydration(t *testing.T) {
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	users := &fakeUserReader{
+		users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}},
+	}
+	snaps := &fakeSnapshotReader{
+		snaps: map[string]Snapshot{
+			"snap-legacy": {
+				ID:          "snap-legacy",
+				UserID:      "u1",
+				CharacterID: "c1",
+				Name:        "Legacy Build",
+				Loadout: domain.Loadout{
+					inventory.KineticKey: {
+						ItemHash: 1001,
+						Name:     "Ace of Spades",
+						Details: domain.ItemProperties{
+							BaseInfo: domain.BaseItemInfo{ItemHash: 1001},
+						},
+					},
+					inventory.HelmetArmorKey: {
+						ItemHash: 2001,
+						Name:     "Legendary Helm",
+					},
+					inventory.GauntletsArmorKey: {
+						ItemHash: 2002,
+						Name:     "Ophidian Aspect",
+					},
+					inventory.SubClassKey: {
+						ItemHash: 3001,
+					},
+				},
+			},
+		},
+	}
+	store := &fakeMatchStore{
+		matches: []RawMatch{
+			{
+				ActivityID:         "act-snapshotted",
+				Period:             base.Add(20 * time.Minute),
+				RawSnapshotID:      "snap-legacy",
+				SnapshotConfidence: ConfidenceHigh,
+				WeaponKills: []RawWeaponKill{
+					{ItemHash: 1001, Kills: 7, Name: "Ace of Spades"},
+					{ItemHash: 1001, Kills: 2},
+					{ItemHash: 1002, Kills: 0, Name: "Zero Kill Shotgun"},
+					{ItemHash: 0, Kills: 5, Name: "Unknown Hash"},
+				},
+			},
+			{
+				ActivityID:         "act-unsnapshotted",
+				Period:             base.Add(10 * time.Minute),
+				SnapshotConfidence: ConfidenceNoMatch,
+				WeaponKills: []RawWeaponKill{
+					{ItemHash: 4001, Kills: 6, Name: "Compact Defender", Icon: "/icons/defender-inline.png"},
+				},
+			},
+			{
+				ActivityID:         "act-no-weapons",
+				Period:             base,
+				SnapshotConfidence: ConfidenceNotFound,
+			},
+		},
+	}
+	manifests := &fakeItemManifestReader{
+		items: map[int64]domain.ItemManifest{
+			1001: {
+				Hash:                1001,
+				Name:                "Ace of Spades",
+				IconURL:             "https://www.bungie.net/icons/ace.png",
+				BucketHash:          inventory.Kinetic,
+				ItemTypeDisplayName: "Hand Cannon",
+				TierType:            domain.ExoticTierType,
+			},
+			2001: {
+				Hash:                2001,
+				Name:                "Legendary Helm",
+				BucketHash:          inventory.HelmetArmor,
+				ItemTypeDisplayName: "Helmet",
+				TierType:            domain.LegendaryTierType,
+			},
+			2002: {
+				Hash:                2002,
+				Name:                "Ophidian Aspect",
+				IconURL:             "https://www.bungie.net/icons/ophidian.png",
+				BucketHash:          inventory.GauntletsArmor,
+				ItemTypeDisplayName: "Gauntlets",
+				TierType:            domain.ExoticTierType,
+			},
+			3001: {
+				Hash:    3001,
+				Name:    "Dawnblade",
+				IconURL: "https://www.bungie.net/icons/dawnblade.png",
+			},
+			4001: {
+				Hash:                4001,
+				Name:                "Compact Defender",
+				IconURL:             "https://www.bungie.net/icons/defender.png",
+				BucketHash:          inventory.Energy,
+				ItemTypeDisplayName: "Sidearm",
+				TierType:            domain.LegendaryTierType,
+			},
+		},
+	}
+
+	svc := NewService(users, snaps, store, manifests)
+	res, err := svc.GetCharacterTelemetry(t.Context(), Query{UserID: "u1", CharacterID: "c1"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if len(manifests.calls) != 1 {
+		t.Fatalf("expected exactly 1 batched manifest call, got %d (%v)", len(manifests.calls), manifests.calls)
+	}
+	wantManifestIDs := []int64{1001, 2001, 2002, 3001, 4001}
+	if !slices.Equal(manifests.calls[0], wantManifestIDs) {
+		t.Fatalf("manifest lookup IDs = %v, want %v", manifests.calls[0], wantManifestIDs)
+	}
+
+	// Verify chronological matches and compact WeaponKills maps.
+	if res.Matches[0].ActivityID != "act-no-weapons" || res.Matches[0].WeaponKills != nil {
+		t.Fatalf("expected nil WeaponKills on act-no-weapons, got %+v", res.Matches[0])
+	}
+	if res.Matches[1].ActivityID != "act-unsnapshotted" || res.Matches[1].SnapshotID != "" || res.Matches[1].WeaponKills[4001] != 6 || len(res.Matches[1].WeaponKills) != 1 {
+		t.Fatalf("unexpected act-unsnapshotted match: %+v", res.Matches[1])
+	}
+	if res.Matches[2].ActivityID != "act-snapshotted" || res.Matches[2].WeaponKills[1001] != 9 || len(res.Matches[2].WeaponKills) != 1 {
+		t.Fatalf("expected summed positive weapon kills for 1001 and zero-kill 1002 omitted, got %+v", res.Matches[2].WeaponKills)
+	}
+
+	// Verify legacy snapshot hydration (kinetic weapon, exotic armor resolved via manifest, subclass).
+	snapSummary := res.Snapshots["snap-legacy"]
+	if snapSummary.Kinetic == nil || snapSummary.Kinetic.ItemTypeDisplayName != "Hand Cannon" ||
+		snapSummary.Kinetic.TierType != domain.ExoticTierType || snapSummary.Kinetic.Icon != "https://www.bungie.net/icons/ace.png" {
+		t.Fatalf("unexpected hydrated kinetic slot: %+v", snapSummary.Kinetic)
+	}
+	if snapSummary.ExoticArmor == nil || snapSummary.ExoticArmor.ItemHash != 2002 ||
+		snapSummary.ExoticArmor.Name != "Ophidian Aspect" || snapSummary.ExoticArmor.BucketHash != inventory.GauntletsArmor ||
+		snapSummary.ExoticArmor.TierType != domain.ExoticTierType || snapSummary.ExoticArmor.Icon != "https://www.bungie.net/icons/ophidian.png" {
+		t.Fatalf("unexpected manifest-resolved exotic armor: %+v", snapSummary.ExoticArmor)
+	}
+	if snapSummary.Subclass == nil || snapSummary.Subclass.ItemHash != 3001 || snapSummary.Subclass.Name != "Dawnblade" ||
+		snapSummary.Subclass.Icon != "https://www.bungie.net/icons/dawnblade.png" {
+		t.Fatalf("unexpected hydrated subclass: %+v", snapSummary.Subclass)
+	}
+
+	// Verify top-level weapons dictionary includes both snapshotted and un-snapshotted weapon kills.
+	if len(res.Weapons) != 2 {
+		t.Fatalf("expected 2 weapons in top-level dictionary, got %+v", res.Weapons)
+	}
+	if w := res.Weapons[1001]; w.Name != "Ace of Spades" || w.BucketHash != inventory.Kinetic ||
+		w.ItemTypeDisplayName != "Hand Cannon" || w.TierType != domain.ExoticTierType {
+		t.Fatalf("unexpected weapon[1001]: %+v", w)
+	}
+	if w := res.Weapons[4001]; w.Name != "Compact Defender" || w.BucketHash != inventory.Energy ||
+		w.ItemTypeDisplayName != "Sidearm" || w.TierType != domain.LegendaryTierType ||
+		w.Icon != "https://www.bungie.net/icons/defender.png" {
+		t.Fatalf("unexpected weapon[4001]: %+v", w)
+	}
+}
+
+func TestGetCharacterTelemetryManifestErrorDegradesGracefully(t *testing.T) {
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	users := &fakeUserReader{
+		users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}},
+	}
+	store := &fakeMatchStore{
+		matches: []RawMatch{
+			{
+				ActivityID: "act-1",
+				Period:     base,
+				WeaponKills: []RawWeaponKill{
+					{ItemHash: 5001, Kills: 4, Icon: "/icons/partial.png"},
+				},
+			},
+		},
+	}
+	manifests := &fakeItemManifestReader{err: errors.New("manifest firestore unavailable")}
+
+	ctx := clog.NewContext(t.Context())
+	svc := NewService(users, &fakeSnapshotReader{}, store, manifests)
+	res, err := svc.GetCharacterTelemetry(ctx, Query{UserID: "u1", CharacterID: "c1"})
+	if err != nil {
+		t.Fatalf("expected manifest error to degrade gracefully, got %v", err)
+	}
+	w, ok := res.Weapons[5001]
+	if !ok || w.Name != fallbackWeaponName || w.Icon != "https://www.bungie.net/icons/partial.png" {
+		t.Fatalf("expected fallback weapon summary on manifest error, got ok=%v weapon=%+v", ok, w)
+	}
+}
+
+func TestGetCharacterTelemetryRejectsForeignPrimaryAndMergeTargetSnapshots(t *testing.T) {
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	users := &fakeUserReader{
+		users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}},
+	}
+	snaps := &fakeSnapshotReader{
+		snaps: map[string]Snapshot{
+			"snap-owned": {
+				ID:          "snap-owned",
+				UserID:      "u1",
+				CharacterID: "c1",
+				Name:        "Owned Build",
+			},
+			"snap-other-user": {
+				ID:          "snap-other-user",
+				UserID:      "u2",
+				CharacterID: "c1",
+				Name:        "Other User Build",
+			},
+			"snap-other-char": {
+				ID:          "snap-other-char",
+				UserID:      "u1",
+				CharacterID: "c2",
+				Name:        "Other Character Build",
+			},
+			"snap-archived-foreign-target": {
+				ID:           "snap-archived-foreign-target",
+				UserID:       "u1",
+				CharacterID:  "c1",
+				Name:         "Archived Owned Source",
+				MergedIntoID: "snap-foreign-target",
+			},
+			"snap-foreign-target": {
+				ID:          "snap-foreign-target",
+				UserID:      "u2",
+				CharacterID: "c1",
+				Name:        "Foreign Target Build",
+			},
+			"snap-foreign-archived": {
+				ID:           "snap-foreign-archived",
+				UserID:       "u2",
+				CharacterID:  "c2",
+				Name:         "Foreign Archived",
+				MergedIntoID: "snap-unfetched-target",
+			},
+		},
+	}
+	store := &fakeMatchStore{
+		matches: []RawMatch{
+			{
+				ActivityID:            "act-owned",
+				Period:                base.Add(40 * time.Minute),
+				RawSnapshotID:         "snap-owned",
+				SnapshotConfidence:    ConfidenceHigh,
+				RawOriginalSnapshotID: "",
+			},
+			{
+				ActivityID:            "act-foreign-user-primary",
+				Period:                base.Add(30 * time.Minute),
+				RawSnapshotID:         "snap-other-user",
+				RawOriginalSnapshotID: "snap-owned",
+				SnapshotConfidence:    ConfidenceHigh,
+			},
+			{
+				ActivityID:         "act-foreign-char-primary",
+				Period:             base.Add(20 * time.Minute),
+				RawSnapshotID:      "snap-other-char",
+				SnapshotConfidence: ConfidenceHigh,
+			},
+			{
+				ActivityID:         "act-archived-foreign-target",
+				Period:             base.Add(10 * time.Minute),
+				RawSnapshotID:      "snap-archived-foreign-target",
+				SnapshotConfidence: ConfidenceHigh,
+			},
+			{
+				ActivityID:         "act-foreign-archived",
+				Period:             base,
+				RawSnapshotID:      "snap-foreign-archived",
+				SnapshotConfidence: ConfidenceHigh,
+			},
+		},
+	}
+
+	svc := NewService(users, snaps, store, nil)
+	res, err := svc.GetCharacterTelemetry(t.Context(), Query{UserID: "u1", CharacterID: "c1"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res.Matches) != 5 {
+		t.Fatalf("expected all 5 matches retained, got %d", len(res.Matches))
+	}
+
+	byID := make(map[string]Match, len(res.Matches))
+	for _, m := range res.Matches {
+		byID[m.ActivityID] = m
+	}
+
+	if m := byID["act-owned"]; m.SnapshotID != "snap-owned" || m.OriginalSnapshotID != "" {
+		t.Fatalf("expected owned match linked, got %+v", m)
+	}
+	for _, id := range []string{
+		"act-foreign-user-primary",
+		"act-foreign-char-primary",
+		"act-archived-foreign-target",
+		"act-foreign-archived",
+	} {
+		if m := byID[id]; m.SnapshotID != "" || m.OriginalSnapshotID != "" {
+			t.Fatalf("expected foreign match %s to clear snapshot IDs, got %+v", id, m)
+		}
+	}
+
+	if len(res.Snapshots) != 1 || res.Snapshots["snap-owned"].Name != "Owned Build" {
+		t.Fatalf("expected only snap-owned in snapshots map, got %+v", res.Snapshots)
+	}
+	for _, call := range snaps.getByIDsCalls {
+		if slices.Contains(call, "snap-unfetched-target") {
+			t.Fatalf("expected foreign archived snapshot merge target not to be fetched, calls=%v", snaps.getByIDsCalls)
+		}
+	}
+}
+
+func TestGetCharacterTelemetryOriginalSnapshotBatchFallback(t *testing.T) {
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	users := &fakeUserReader{
+		users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}},
+	}
+
+	t.Run("retries primary-only batch when optional original snapshot decode fails", func(t *testing.T) {
+		snaps := &fakeSnapshotReader{
+			snaps: map[string]Snapshot{
+				"snap-primary": {
+					ID:          "snap-primary",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Valid Primary Build",
+				},
+			},
+			failOnIDs: map[string]error{
+				"snap-corrupt-orig": errors.New("corrupt original snapshot document"),
+			},
+		}
+		store := &fakeMatchStore{
+			matches: []RawMatch{
+				{
+					ActivityID:            "act-1",
+					Period:                base,
+					RawSnapshotID:         "snap-primary",
+					RawOriginalSnapshotID: "snap-corrupt-orig",
+					SnapshotConfidence:    ConfidenceHigh,
+				},
+			},
+		}
+
+		ctx := clog.NewContext(t.Context())
+		svc := NewService(users, snaps, store, nil)
+		res, err := svc.GetCharacterTelemetry(ctx, Query{UserID: "u1", CharacterID: "c1"})
+		if err != nil {
+			t.Fatalf("expected fallback to succeed without failing request, got %v", err)
+		}
+		if len(res.Matches) != 1 || res.Matches[0].SnapshotID != "snap-primary" || res.Matches[0].OriginalSnapshotID != "" {
+			t.Fatalf("expected primary preserved and corrupt original cleared, got %+v", res.Matches)
+		}
+		if len(res.Snapshots) != 1 || res.Snapshots["snap-primary"].Name != "Valid Primary Build" {
+			t.Fatalf("expected primary snapshot summary retained, got %+v", res.Snapshots)
+		}
+		if len(snaps.getByIDsCalls) != 2 ||
+			!slices.Equal(snaps.getByIDsCalls[0], []string{"snap-primary", "snap-corrupt-orig"}) ||
+			!slices.Equal(snaps.getByIDsCalls[1], []string{"snap-primary"}) {
+			t.Fatalf("expected combined batch then primary-only retry, got calls=%v", snaps.getByIDsCalls)
+		}
+	})
+
+	t.Run("degrades without retry when primary was preloaded and only optional original fails", func(t *testing.T) {
+		snaps := &fakeSnapshotReader{
+			snaps: map[string]Snapshot{
+				"snap-primary": {
+					ID:          "snap-primary",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Preloaded Primary Build",
+				},
+			},
+			failOnIDs: map[string]error{
+				"snap-corrupt-orig": errors.New("corrupt original snapshot document"),
+			},
+		}
+		store := &fakeMatchStore{
+			snapshotMatches: map[string][]RawMatch{
+				"snap-primary": {
+					{
+						ActivityID:            "act-1",
+						Period:                base,
+						RawSnapshotID:         "snap-primary",
+						RawOriginalSnapshotID: "snap-corrupt-orig",
+						SnapshotConfidence:    ConfidenceHigh,
+					},
+				},
+			},
+		}
+
+		ctx := clog.NewContext(t.Context())
+		svc := NewService(users, snaps, store, nil)
+		res, err := svc.GetCharacterTelemetry(ctx, Query{
+			UserID:      "u1",
+			CharacterID: "c1",
+			SnapshotID:  "snap-primary",
+		})
+		if err != nil {
+			t.Fatalf("expected preloaded primary query to degrade gracefully, got %v", err)
+		}
+		if len(res.Matches) != 1 || res.Matches[0].SnapshotID != "snap-primary" || res.Matches[0].OriginalSnapshotID != "" {
+			t.Fatalf("expected primary preserved and corrupt original cleared, got %+v", res.Matches)
+		}
+		if len(snaps.getByIDsCalls) != 1 || !slices.Equal(snaps.getByIDsCalls[0], []string{"snap-corrupt-orig"}) {
+			t.Fatalf("expected single failed optional lookup with no redundant retry, got calls=%v", snaps.getByIDsCalls)
+		}
+	})
 }

@@ -1,0 +1,14 @@
+type: object
+description: Slim equipped subclass metadata on a telemetry snapshot summary
+required:
+  - itemHash
+  - name
+properties:
+  itemHash:
+    type: integer
+    format: int64
+    x-go-name: ItemHash
+  name:
+    type: string
+  icon:
+    type: string

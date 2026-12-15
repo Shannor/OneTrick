@@ -1,8 +1,9 @@
 type: object
-description: Character-scoped chronological match telemetry and referenced snapshot summaries
+description: Character-scoped chronological match telemetry, referenced snapshot summaries, and weapon metadata
 required:
   - matches
   - snapshots
+  - weapons
   - totalCount
   - truncated
 properties:
@@ -14,6 +15,11 @@ properties:
     type: object
     additionalProperties:
       $ref: ./TelemetrySnapshotSummary.yaml
+  weapons:
+    type: object
+    description: Weapon metadata dictionary keyed by decimal weapon item hash for kill-share breakdowns and un-snapshotted weapon filtering.
+    additionalProperties:
+      $ref: ./TelemetryWeaponSummary.yaml
   totalCount:
     type: integer
   truncated:

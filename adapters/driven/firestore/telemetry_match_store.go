@@ -3,10 +3,15 @@
 package firestore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"oneTrick/core/domain"
 	coretelemetry "oneTrick/core/telemetry"
+	"oneTrick/ptr"
+	"strconv"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -14,7 +19,10 @@ import (
 	"google.golang.org/api/iterator"
 )
 
-const aggregatesCollection = "aggregates"
+const (
+	aggregatesCollection     = "aggregates"
+	uniqueWeaponKillsStatKey = "uniqueWeaponKills"
+)
 
 type projectedAggregateDoc struct {
 	ActivityID      string                      `firestore:"activityId"`
@@ -33,7 +41,42 @@ type projectedActivityHistoryDoc struct {
 }
 
 type projectedPerfDoc struct {
-	PlayerStats *projectedPlayerStatsDoc `firestore:"playerStats"`
+	PlayerStats *projectedPlayerStatsDoc      `firestore:"playerStats"`
+	Weapons     map[string]projectedWeaponDoc `firestore:"weapons"`
+}
+
+type projectedWeaponDoc struct {
+	ReferenceID         *int64                            `firestore:"referenceId"`
+	BucketHash          *int64                            `firestore:"bucketHash"`
+	ItemTypeDisplayName *string                           `firestore:"itemTypeDisplayName"`
+	Display             *projectedWeaponDisplayDoc        `firestore:"display"`
+	ItemProperties      *projectedWeaponPropsDoc          `firestore:"itemProperties"`
+	Stats               map[string]projectedWeaponStatDoc `firestore:"stats"`
+}
+
+type projectedWeaponDisplayDoc struct {
+	Name string  `firestore:"name"`
+	Icon *string `firestore:"icon"`
+}
+
+type projectedWeaponPropsDoc struct {
+	BaseItemInfo projectedWeaponBaseInfoDoc `firestore:"baseItemInfo"`
+}
+
+type projectedWeaponBaseInfoDoc struct {
+	Name                       string  `firestore:"name"`
+	Icon                       *string `firestore:"icon"`
+	ItemHash                   int64   `firestore:"itemHash"`
+	BucketHash                 int64   `firestore:"bucketHash"`
+	ItemTypeDisplayName        string  `firestore:"itemTypeDisplayName"`
+	ItemTypeAndTierDisplayName string  `firestore:"itemTypeAndTierDisplayName"`
+	TierType                   int32   `firestore:"tierType"`
+	TierTypeName               string  `firestore:"tierTypeName"`
+}
+
+type projectedWeaponStatDoc struct {
+	Name  string                `firestore:"name"`
+	Basic projectedStatValueDoc `firestore:"basic"`
 }
 
 type projectedPlayerStatsDoc struct {
@@ -53,9 +96,10 @@ type projectedOptionalStatValueDoc struct {
 }
 
 type projectedLinkDoc struct {
-	SnapshotID      string `firestore:"snapshotId"`
-	SessionID       string `firestore:"sessionId"`
-	ConfidenceLevel string `firestore:"confidenceLevel"`
+	SnapshotID         string `firestore:"snapshotId"`
+	OriginalSnapshotID string `firestore:"originalSnapshotId"`
+	SessionID          string `firestore:"sessionId"`
+	ConfidenceLevel    string `firestore:"confidenceLevel"`
 }
 
 type TelemetryMatchStore struct {
@@ -89,6 +133,7 @@ func applyTelemetryProjection(q firestore.Query, characterID string) firestore.Q
 		firestore.FieldPath{"activityId"},
 		firestore.FieldPath{"activityHistory"},
 		firestore.FieldPath{"performance", characterID, "playerStats"},
+		firestore.FieldPath{"performance", characterID, "weapons"},
 		firestore.FieldPath{"snapshotLinks", characterID},
 	)
 }
@@ -274,13 +319,72 @@ func decodeProjectedMatch(doc *firestore.DocumentSnapshot, characterID string) (
 		Won:                     won,
 		TimePlayedSeconds:       timePlayed,
 		HasTimePlayedSeconds:    hasTimePlayed,
+		WeaponKills:             extractRawWeaponKills(perf.Weapons),
 	}
 
 	if link, hasLink := p.SnapshotLinks[characterID]; hasLink {
 		raw.SessionID = link.SessionID
 		raw.RawSnapshotID = link.SnapshotID
+		raw.RawOriginalSnapshotID = link.OriginalSnapshotID
 		raw.SnapshotConfidence = coretelemetry.ConfidenceLevel(link.ConfidenceLevel)
 	}
 
 	return raw, true, nil
+}
+
+func extractRawWeaponKills(weapons map[string]projectedWeaponDoc) []coretelemetry.RawWeaponKill {
+	if len(weapons) == 0 {
+		return nil
+	}
+	var out []coretelemetry.RawWeaponKill
+	for mapKey, w := range weapons {
+		kills := extractWeaponKillCount(w.Stats)
+		if kills <= 0 {
+			continue
+		}
+		hash := ptr.Deref(w.ReferenceID)
+		if hash == 0 {
+			parsed, err := strconv.ParseInt(mapKey, 10, 64)
+			if err != nil || parsed <= 0 {
+				continue
+			}
+			hash = parsed
+		}
+		var base projectedWeaponBaseInfoDoc
+		if w.ItemProperties != nil {
+			stored := w.ItemProperties.BaseItemInfo
+			if stored.ItemHash == 0 || stored.ItemHash == hash {
+				base = stored
+			}
+		}
+		var displayName, displayIcon string
+		if w.Display != nil {
+			displayName = strings.TrimSpace(w.Display.Name)
+			displayIcon = domain.NormalizeBungieIconURL(ptr.Deref(w.Display.Icon))
+		}
+		if out == nil {
+			out = make([]coretelemetry.RawWeaponKill, 0, len(weapons))
+		}
+		out = append(out, coretelemetry.RawWeaponKill{
+			ItemHash:            hash,
+			Kills:               kills,
+			Name:                cmp.Or(displayName, strings.TrimSpace(base.Name)),
+			Icon:                cmp.Or(displayIcon, domain.NormalizeBungieIconURL(ptr.Deref(base.Icon))),
+			BucketHash:          cmp.Or(ptr.Deref(w.BucketHash), base.BucketHash),
+			ItemTypeDisplayName: cmp.Or(strings.TrimSpace(ptr.Deref(w.ItemTypeDisplayName)), strings.TrimSpace(base.ItemTypeDisplayName)),
+			TierType:            domain.ResolveTierType(base.TierType, base.TierTypeName, base.ItemTypeAndTierDisplayName),
+			TierTypeName:        base.TierTypeName,
+		})
+	}
+	return out
+}
+
+func extractWeaponKillCount(stats map[string]projectedWeaponStatDoc) int {
+	kills := 0
+	for key, stat := range stats {
+		if key == uniqueWeaponKillsStatKey || stat.Name == uniqueWeaponKillsStatKey {
+			kills += int(stat.Basic.Value)
+		}
+	}
+	return kills
 }

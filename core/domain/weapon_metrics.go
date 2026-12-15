@@ -40,5 +40,5 @@ func (w WeaponMetrics) KillTally() (WeaponKillTally, bool) {
 }
 
 func (w WeaponDisplay) IconURL() string {
-	return formatBungieIconURL(cleanAssetPath(w.Icon))
+	return NormalizeBungieIconURL(w.Icon)
 }

@@ -1,0 +1,32 @@
+type: object
+description: Slim equipped Exotic armor metadata on a telemetry snapshot summary
+required:
+  - itemHash
+  - name
+  - bucketHash
+  - tierType
+properties:
+  itemHash:
+    type: integer
+    format: int64
+    x-go-name: ItemHash
+  name:
+    type: string
+  icon:
+    type: string
+  bucketHash:
+    type: integer
+    format: int64
+    x-go-name: BucketHash
+  itemTypeDisplayName:
+    type: string
+  tierType:
+    type: integer
+    format: int32
+    description: Item rarity tier (6 for Exotic).
+  perkHashes:
+    type: array
+    description: Sorted active sandbox perk hashes for Prismatic Exotic Class Items when available.
+    items:
+      type: integer
+      format: int64
