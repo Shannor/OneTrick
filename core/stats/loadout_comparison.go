@@ -26,10 +26,12 @@ const (
 )
 
 type LoadoutComparisonParams struct {
-	UserID      string
-	CharacterID string
-	SnapshotIDs []string
-	GameMode    string
+	UserID         string
+	CharacterID    string
+	SnapshotIDs    []string
+	GameMode       string
+	IncludeContext bool
+	IncludeTrend   bool
 }
 
 type ComparedLoadout struct {
@@ -42,6 +44,8 @@ type ComparedLoadout struct {
 type LoadoutComparison struct {
 	Items                  []ComparedLoadout
 	UnavailableSnapshotIDs []string
+	Splits                 []ComparisonSplit
+	TrendMatches           []ComparisonTrendMatch
 }
 
 func (s *Service) GetLoadoutComparison(ctx context.Context, owner domain.User, params LoadoutComparisonParams) (LoadoutComparison, error) {
@@ -87,6 +91,9 @@ func (s *Service) GetLoadoutComparison(ctx context.Context, owner domain.User, p
 			result.UnavailableSnapshotIDs = append(result.UnavailableSnapshotIDs, id)
 		}
 	}
+	if params.IncludeContext || params.IncludeTrend {
+		return s.contextualComparison(ctx, result, params.CharacterID, mode, params.IncludeTrend)
+	}
 	if len(result.Items) == 0 {
 		return result, nil
 	}
@@ -97,12 +104,7 @@ func (s *Service) GetLoadoutComparison(ctx context.Context, owner domain.User, p
 	if err != nil {
 		return LoadoutComparison{}, fmt.Errorf("read comparison match totals: %w", err)
 	}
-	for i, item := range result.Items {
-		total := totals[item.Snapshot.ID]
-		result.Items[i].MatchesPlayed = total.Games
-		result.Items[i].KD = getKD(total.Kills, total.Deaths)
-		result.Items[i].WinRate = getKD(total.Wins, total.Games)
-	}
+	result.Items = withComparisonTotals(result.Items, totals)
 	return result, nil
 }
 

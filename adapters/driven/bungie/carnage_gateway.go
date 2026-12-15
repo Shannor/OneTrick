@@ -194,13 +194,33 @@ func (g *CarnageGateway) extractPerformances(
 	}
 
 	items := g.loadWeaponItems(ctx, data, characterSet)
+	roster := make(map[string]domain.PlayerStats, len(*data.Entries))
+	for _, entry := range *data.Entries {
+		if entry.CharacterId == nil || *entry.CharacterId == "" {
+			roster[""] = domain.PlayerStats{}
+			continue
+		}
+		var stats domain.PlayerStats
+		if entry.Values != nil {
+			stats = toDomainPlayerStats(*entry.Values)
+		}
+		roster[*entry.CharacterId] = stats
+	}
+	var fireteams map[string]domain.FireteamContext
+	if data.ActivityDetails == nil || !ptr.Deref(data.ActivityDetails.IsPrivate) {
+		fireteams = domain.ClassifyFireteams(roster)
+	}
 	performances := make(map[string]domain.Performance, capHint)
 	for _, entry := range *data.Entries {
 		if entry.CharacterId == nil {
 			continue
 		}
 		if characterSet == nil || characterSet.Contains(*entry.CharacterId) {
-			performances[*entry.CharacterId] = carnageEntryToPerformance(entry, items)
+			perf := carnageEntryToPerformance(entry, items)
+			if queue := fireteams[*entry.CharacterId]; queue.Known() {
+				perf.FireteamContext = queue
+			}
+			performances[*entry.CharacterId] = perf
 		}
 	}
 	return performances

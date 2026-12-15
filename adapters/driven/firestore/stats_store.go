@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"oneTrick/core/domain"
 	"oneTrick/core/stats"
+	"oneTrick/set"
+	"time"
 
 	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
@@ -30,7 +33,9 @@ type projectedStatsAggregateDoc struct {
 }
 
 type projectedStatsActivityDoc struct {
-	EstimatedGameMode string `firestore:"estimatedGameMode"`
+	Period            time.Time `firestore:"period"`
+	Location          string    `firestore:"location"`
+	EstimatedGameMode string    `firestore:"estimatedGameMode"`
 }
 
 type projectedStatsLinkDoc struct {
@@ -38,7 +43,8 @@ type projectedStatsLinkDoc struct {
 }
 
 type projectedStatsPerfDoc struct {
-	PlayerStats *projectedStatsPlayerStatsDoc `firestore:"playerStats"`
+	FireteamContext domain.FireteamContext        `firestore:"fireteamContext"`
+	PlayerStats     *projectedStatsPlayerStatsDoc `firestore:"playerStats"`
 }
 
 type projectedStatsPlayerStatsDoc struct {
@@ -164,4 +170,53 @@ func (p projectedStatsAggregateDoc) matchStat(characterID string) (stats.Charact
 		Assists:    int(ps.Assists.Value),
 		Won:        won,
 	}, statsDecodeStatusOK
+}
+
+func (f *StatsStore) StreamComparisonMatches(ctx context.Context, characterID, gameMode string, snapshotIDs []string, visit func(stats.ComparisonMatch)) error {
+	if characterID == "" {
+		return fmt.Errorf("characterID is required")
+	}
+	if f == nil || f.db == nil {
+		return fmt.Errorf("stats store is not configured")
+	}
+	selected := set.FromSlice(snapshotIDs)
+	if selected.Size() == 0 {
+		return nil
+	}
+
+	query := f.buildCharacterMatchStatsQuery(
+		characterID,
+		gameMode,
+		firestore.FieldPath{"performance", characterID, "fireteamContext"},
+		firestore.FieldPath{"activityHistory", "location"},
+		firestore.FieldPath{"activityHistory", "period"},
+		firestore.FieldPath{"activityHistory", "estimatedGameMode"},
+	)
+	iter := query.Documents(ctx)
+	defer iter.Stop()
+	for {
+		doc, err := iter.Next()
+		if errors.Is(err, iterator.Done) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("scan loadout comparison matches: %w", err)
+		}
+		var aggregate projectedStatsAggregateDoc
+		if err := doc.DataTo(&aggregate); err != nil {
+			return fmt.Errorf("decode loadout comparison match %s: %w", doc.Ref.ID, err)
+		}
+		match, status := aggregate.matchStat(characterID)
+		if status != statsDecodeStatusOK || !selected.Contains(match.SnapshotID) {
+			continue
+		}
+		visit(stats.ComparisonMatch{
+			CharacterMatchStat: match,
+			Period:             aggregate.Activity.Period,
+			ActivityID:         doc.Ref.ID,
+			Map:                aggregate.Activity.Location,
+			GameMode:           aggregate.Activity.EstimatedGameMode,
+			FireteamContext:    aggregate.Performance[characterID].FireteamContext,
+		})
+	}
 }

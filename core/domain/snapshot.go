@@ -233,9 +233,10 @@ func (l Loadout) WithManifestInfo(lookup func(itemHash int64) (ItemManifest, boo
 
 func (s CharacterSnapshot) EnrichPerformance(perf Performance) Performance {
 	result := Performance{
-		PlayerStats:    perf.PlayerStats,
-		Extra:          maps.Clone(perf.Extra),
-		HasWeaponStats: perf.HasWeaponStats,
+		FireteamContext: perf.FireteamContext,
+		PlayerStats:     perf.PlayerStats,
+		Extra:           maps.Clone(perf.Extra),
+		HasWeaponStats:  perf.HasWeaponStats,
 	}
 	if len(perf.Weapons) == 0 {
 		if perf.Weapons != nil {
