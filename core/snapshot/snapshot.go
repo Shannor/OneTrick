@@ -395,40 +395,20 @@ func ResolveMergeCommit(
 	characterSnaps []domain.CharacterSnapshot,
 	commit MergeCommit,
 ) (MergeCommitPlan, error) {
-	if commit.UserID == "" || target.UserID != commit.UserID {
-		return MergeCommitPlan{}, ErrUnauthorized
-	}
-	if target.IsArchived() {
-		return MergeCommitPlan{}, fmt.Errorf("%w: target snapshot is already merged", ErrInvalidMerge)
+	if err := validateMergeTarget(target, commit.UserID); err != nil {
+		return MergeCommitPlan{}, err
 	}
 
 	sourceIDs := make([]string, 0, len(sources))
 	mergedFromSeed := slices.Clone(target.MergedFromIDs)
 	var childSeed []string
-	anySourceFocused := false
-	var earliestFocusedAt time.Time
 
 	for _, src := range sources {
-		if src.UserID != commit.UserID {
-			return MergeCommitPlan{}, ErrUnauthorized
-		}
-		if src.CharacterID != target.CharacterID {
-			return MergeCommitPlan{}, fmt.Errorf("%w: snapshots must belong to the same character", ErrInvalidMerge)
-		}
-		if src.IsArchived() {
-			return MergeCommitPlan{}, fmt.Errorf("%w: source snapshot %s is already merged", ErrInvalidMerge, src.ID)
-		}
-		if !target.CanMerge(src) {
-			return MergeCommitPlan{}, fmt.Errorf("%w: snapshots do not share matching Kinetic, Energy, and Subclass items", ErrInvalidMerge)
+		if err := validateMergeSource(target, src, commit.UserID); err != nil {
+			return MergeCommitPlan{}, err
 		}
 		sourceIDs = append(sourceIDs, src.ID)
 		mergedFromSeed = append(mergedFromSeed, src.ID)
-		if src.IsActiveFocus() {
-			anySourceFocused = true
-			if src.FocusedAt != nil && (earliestFocusedAt.IsZero() || src.FocusedAt.Before(earliestFocusedAt)) {
-				earliestFocusedAt = *src.FocusedAt
-			}
-		}
 		for _, childID := range src.MergedFromIDs {
 			if childID == "" || childID == target.ID {
 				continue
@@ -439,33 +419,84 @@ func ResolveMergeCommit(
 	}
 
 	mergedFromIDs := utils.UniqueNonZero(mergedFromSeed)
-	repointChildIDs := utils.UniqueNonZero(childSeed)
-
 	plan := MergeCommitPlan{
 		SourceIDs:       sourceIDs,
-		RepointChildIDs: repointChildIDs,
+		RepointChildIDs: utils.UniqueNonZero(childSeed),
 		MergedFromIDs:   mergedFromIDs,
 	}
 
-	if anySourceFocused && !target.IsFocused {
-		sourceSet := set.FromSlice(sourceIDs)
-		if countActiveFocusedExcluding(characterSnaps, target.ID, sourceSet) < commit.MaxFocused {
-			transferAt := commit.MergedAt
-			if !earliestFocusedAt.IsZero() {
-				transferAt = earliestFocusedAt
-			}
-			focusedAt := new(transferAt)
-			target.IsFocused = true
-			target.FocusedAt = focusedAt
-			plan.TransferFocus = true
-			plan.TransferFocusedAt = focusedAt
-		}
+	if transferAt, ok := resolveMergeFocusTransfer(target, sources, characterSnaps, sourceIDs, commit.MaxFocused, commit.MergedAt); ok {
+		target.IsFocused = true
+		target.FocusedAt = transferAt
+		plan.TransferFocus = true
+		plan.TransferFocusedAt = transferAt
 	}
 
 	target.MergedFromIDs = mergedFromIDs
 	target.UpdatedAt = commit.MergedAt
 	plan.Target = target
 	return plan, nil
+}
+
+func validateMergeTarget(target domain.CharacterSnapshot, userID string) error {
+	if userID == "" || target.UserID != userID {
+		return ErrUnauthorized
+	}
+	if target.IsArchived() {
+		return fmt.Errorf("%w: target snapshot is already merged", ErrInvalidMerge)
+	}
+	return nil
+}
+
+func validateMergeSource(target, src domain.CharacterSnapshot, userID string) error {
+	if src.UserID != userID {
+		return ErrUnauthorized
+	}
+	if src.CharacterID != target.CharacterID {
+		return fmt.Errorf("%w: snapshots must belong to the same character", ErrInvalidMerge)
+	}
+	if src.IsArchived() {
+		return fmt.Errorf("%w: source snapshot %s is already merged", ErrInvalidMerge, src.ID)
+	}
+	if !target.CanMerge(src) {
+		return fmt.Errorf("%w: snapshots do not share matching Kinetic, Energy, and Subclass items", ErrInvalidMerge)
+	}
+	return nil
+}
+
+func resolveMergeFocusTransfer(
+	target domain.CharacterSnapshot,
+	sources []domain.CharacterSnapshot,
+	characterSnaps []domain.CharacterSnapshot,
+	sourceIDs []string,
+	maxFocused int,
+	fallbackAt time.Time,
+) (*time.Time, bool) {
+	if target.IsFocused {
+		return nil, false
+	}
+	anySourceFocused := false
+	var earliestFocusedAt time.Time
+	for _, src := range sources {
+		if !src.IsActiveFocus() {
+			continue
+		}
+		anySourceFocused = true
+		if src.FocusedAt != nil && (earliestFocusedAt.IsZero() || src.FocusedAt.Before(earliestFocusedAt)) {
+			earliestFocusedAt = *src.FocusedAt
+		}
+	}
+	if !anySourceFocused {
+		return nil, false
+	}
+	if countActiveFocusedExcluding(characterSnaps, target.ID, set.FromSlice(sourceIDs)) >= maxFocused {
+		return nil, false
+	}
+	transferAt := fallbackAt
+	if !earliestFocusedAt.IsZero() {
+		transferAt = earliestFocusedAt
+	}
+	return new(transferAt), true
 }
 
 func countActiveFocusedExcluding(snapshots []domain.CharacterSnapshot, excludeID string, excludeSet *set.Set[string]) int {
@@ -759,11 +790,8 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 	if err != nil {
 		return domain.CharacterSnapshot{}, err
 	}
-	if targetSnapshot.UserID != userID {
-		return domain.CharacterSnapshot{}, ErrUnauthorized
-	}
-	if targetSnapshot.IsArchived() {
-		return domain.CharacterSnapshot{}, fmt.Errorf("%w: target snapshot is already merged", ErrInvalidMerge)
+	if err := validateMergeTarget(targetSnapshot, userID); err != nil {
+		return domain.CharacterSnapshot{}, err
 	}
 
 	sourceSnapshots := make([]domain.CharacterSnapshot, 0, len(uniqueSources))
@@ -772,17 +800,8 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 		if err != nil {
 			return domain.CharacterSnapshot{}, err
 		}
-		if src.UserID != userID {
-			return domain.CharacterSnapshot{}, ErrUnauthorized
-		}
-		if src.CharacterID != targetSnapshot.CharacterID {
-			return domain.CharacterSnapshot{}, fmt.Errorf("%w: snapshots must belong to the same character", ErrInvalidMerge)
-		}
-		if src.IsArchived() {
-			return domain.CharacterSnapshot{}, fmt.Errorf("%w: source snapshot %s is already merged", ErrInvalidMerge, src.ID)
-		}
-		if !targetSnapshot.CanMerge(src) {
-			return domain.CharacterSnapshot{}, fmt.Errorf("%w: snapshots do not share matching Kinetic, Energy, and Subclass items", ErrInvalidMerge)
+		if err := validateMergeSource(targetSnapshot, src, userID); err != nil {
+			return domain.CharacterSnapshot{}, err
 		}
 		sourceSnapshots = append(sourceSnapshots, src)
 	}

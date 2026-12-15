@@ -354,34 +354,17 @@ func (s *SnapshotStore) SetFocus(
 	now time.Time,
 ) (domain.CharacterSnapshot, error) {
 	col := s.db.Collection(snapshotsCollection)
-	docRef := col.Doc(snapshotID)
 
 	var result domain.CharacterSnapshot
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		doc, err := tx.Get(docRef)
-		if err != nil {
-			if status.Code(err) == codes.NotFound {
-				return domain.ErrSnapshotNotFound
-			}
-			return err
-		}
-		snap, err := decodeSnapshotDoc(doc)
+		snap, err := txGetSnapshot(tx, col, snapshotID)
 		if err != nil {
 			return err
 		}
 
 		var peers []domain.CharacterSnapshot
-		if isFocused && snap.UserID == userID && !snap.IsArchived() && (!snap.IsFocused || snap.FocusedAt == nil) {
-			iter := tx.Documents(
-				col.Where("userId", "==", userID).
-					Where("characterId", "==", snap.CharacterID),
-			)
-			defer iter.Stop()
-			docs, err := iter.GetAll()
-			if err != nil {
-				return err
-			}
-			peers, err = decodeSnapshotDocs(docs)
+		if needsCharacterFocusCapCheck(snap, userID, isFocused) {
+			peers, err = txListCharacterSnapshots(tx, col, userID, snap.CharacterID)
 			if err != nil {
 				return err
 			}
@@ -395,16 +378,7 @@ func (s *SnapshotStore) SetFocus(
 		if !changed {
 			return nil
 		}
-
-		focusedAtVal := any(firestore.Delete)
-		if updated.IsFocused && updated.FocusedAt != nil {
-			focusedAtVal = *updated.FocusedAt
-		}
-		return tx.Update(docRef, []firestore.Update{
-			{Path: "isFocused", Value: updated.IsFocused},
-			{Path: "focusedAt", Value: focusedAtVal},
-			{Path: "updatedAt", Value: updated.UpdatedAt},
-		})
+		return tx.Update(col.Doc(snapshotID), focusUpdateFields(updated.IsFocused, updated.FocusedAt, updated.UpdatedAt))
 	})
 	if err != nil {
 		return domain.CharacterSnapshot{}, err
@@ -436,74 +410,30 @@ func (s *SnapshotStore) UpdateArmorSetBonuses(ctx context.Context, snapshotID st
 
 func (s *SnapshotStore) CommitMerge(ctx context.Context, commit coresnapshot.MergeCommit) (domain.CharacterSnapshot, bool, error) {
 	col := s.db.Collection(snapshotsCollection)
-	targetRef := col.Doc(commit.TargetSnapshotID)
 
 	var (
 		mergedTarget     domain.CharacterSnapshot
 		focusTransferred bool
 	)
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		targetDoc, err := tx.Get(targetRef)
-		if err != nil {
-			if status.Code(err) == codes.NotFound {
-				return domain.ErrSnapshotNotFound
-			}
-			return err
-		}
-		target, err := decodeSnapshotDoc(targetDoc)
+		target, err := txGetSnapshot(tx, col, commit.TargetSnapshotID)
 		if err != nil {
 			return err
 		}
 
-		sources := make([]domain.CharacterSnapshot, 0, len(commit.SourceSnapshotIDs))
-		anySourceFocused := false
-		var candidateChildren []string
-		for _, srcID := range commit.SourceSnapshotIDs {
-			srcDoc, err := tx.Get(col.Doc(srcID))
-			if err != nil {
-				if status.Code(err) == codes.NotFound {
-					return domain.ErrSnapshotNotFound
-				}
-				return err
-			}
-			src, err := decodeSnapshotDoc(srcDoc)
-			if err != nil {
-				return err
-			}
-			if src.IsActiveFocus() {
-				anySourceFocused = true
-			}
-			for _, childID := range src.MergedFromIDs {
-				if childID != "" && childID != target.ID {
-					candidateChildren = append(candidateChildren, childID)
-				}
-			}
-			sources = append(sources, src)
+		sources, candidateChildren, anySourceFocused, err := txLoadMergeSources(tx, col, target.ID, commit.SourceSnapshotIDs)
+		if err != nil {
+			return err
 		}
 
-		existingChildren := set.New[string]()
-		for _, childID := range utils.UniqueNonZero(candidateChildren) {
-			if _, err := tx.Get(col.Doc(childID)); err != nil {
-				if status.Code(err) == codes.NotFound {
-					continue
-				}
-				return err
-			}
-			existingChildren.Add(childID)
+		existingChildren, err := txFilterExistingSnapshots(tx, col, candidateChildren)
+		if err != nil {
+			return err
 		}
 
 		var peers []domain.CharacterSnapshot
 		if anySourceFocused && !target.IsFocused && target.UserID == commit.UserID && !target.IsArchived() {
-			iter := tx.Documents(
-				col.Where("userId", "==", commit.UserID).
-					Where("characterId", "==", target.CharacterID),
-			)
-			defer iter.Stop()
-			docs, err := iter.GetAll()
-			if err != nil {
-				return err
-			}
-			peers, err = decodeSnapshotDocs(docs)
+			peers, err = txListCharacterSnapshots(tx, col, commit.UserID, target.CharacterID)
 			if err != nil {
 				return err
 			}
@@ -513,43 +443,7 @@ func (s *SnapshotStore) CommitMerge(ctx context.Context, commit coresnapshot.Mer
 		if err != nil {
 			return err
 		}
-
-		for _, srcID := range plan.SourceIDs {
-			if err := tx.Update(col.Doc(srcID), []firestore.Update{
-				{Path: "mergedIntoId", Value: commit.TargetSnapshotID},
-				{Path: "mergedAt", Value: commit.MergedAt},
-				{Path: "updatedAt", Value: commit.MergedAt},
-				{Path: "mergedFromIds", Value: firestore.Delete},
-				{Path: "isFocused", Value: false},
-				{Path: "focusedAt", Value: firestore.Delete},
-			}); err != nil {
-				return err
-			}
-		}
-
-		for _, childID := range plan.RepointChildIDs {
-			if !existingChildren.Contains(childID) {
-				continue
-			}
-			if err := tx.Update(col.Doc(childID), []firestore.Update{
-				{Path: "mergedIntoId", Value: commit.TargetSnapshotID},
-				{Path: "updatedAt", Value: commit.MergedAt},
-			}); err != nil {
-				return err
-			}
-		}
-
-		targetUpdates := []firestore.Update{
-			{Path: "mergedFromIds", Value: plan.MergedFromIDs},
-			{Path: "updatedAt", Value: commit.MergedAt},
-		}
-		if plan.TransferFocus && plan.TransferFocusedAt != nil {
-			targetUpdates = append(targetUpdates,
-				firestore.Update{Path: "isFocused", Value: true},
-				firestore.Update{Path: "focusedAt", Value: *plan.TransferFocusedAt},
-			)
-		}
-		if err := tx.Update(targetRef, targetUpdates); err != nil {
+		if err := txApplyMergePlan(tx, col, commit, plan, existingChildren); err != nil {
 			return err
 		}
 
@@ -561,6 +455,133 @@ func (s *SnapshotStore) CommitMerge(ctx context.Context, commit coresnapshot.Mer
 		return domain.CharacterSnapshot{}, false, err
 	}
 	return mergedTarget, focusTransferred, nil
+}
+
+func needsCharacterFocusCapCheck(snap domain.CharacterSnapshot, userID string, isFocused bool) bool {
+	return isFocused && snap.UserID == userID && !snap.IsArchived() && (!snap.IsFocused || snap.FocusedAt == nil)
+}
+
+func txGetSnapshot(tx *firestore.Transaction, col *firestore.CollectionRef, snapshotID string) (domain.CharacterSnapshot, error) {
+	doc, err := tx.Get(col.Doc(snapshotID))
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return domain.CharacterSnapshot{}, domain.ErrSnapshotNotFound
+		}
+		return domain.CharacterSnapshot{}, err
+	}
+	return decodeSnapshotDoc(doc)
+}
+
+func txListCharacterSnapshots(tx *firestore.Transaction, col *firestore.CollectionRef, userID, characterID string) ([]domain.CharacterSnapshot, error) {
+	iter := tx.Documents(
+		col.Where("userId", "==", userID).
+			Where("characterId", "==", characterID),
+	)
+	defer iter.Stop()
+	docs, err := iter.GetAll()
+	if err != nil {
+		return nil, err
+	}
+	return decodeSnapshotDocs(docs)
+}
+
+func txLoadMergeSources(
+	tx *firestore.Transaction,
+	col *firestore.CollectionRef,
+	targetID string,
+	sourceIDs []string,
+) ([]domain.CharacterSnapshot, []string, bool, error) {
+	sources := make([]domain.CharacterSnapshot, 0, len(sourceIDs))
+	var candidateChildren []string
+	anySourceFocused := false
+
+	for _, srcID := range sourceIDs {
+		src, err := txGetSnapshot(tx, col, srcID)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if src.IsActiveFocus() {
+			anySourceFocused = true
+		}
+		for _, childID := range src.MergedFromIDs {
+			if childID != "" && childID != targetID {
+				candidateChildren = append(candidateChildren, childID)
+			}
+		}
+		sources = append(sources, src)
+	}
+	return sources, utils.UniqueNonZero(candidateChildren), anySourceFocused, nil
+}
+
+func txFilterExistingSnapshots(tx *firestore.Transaction, col *firestore.CollectionRef, ids []string) (*set.Set[string], error) {
+	existing := set.New[string]()
+	for _, id := range ids {
+		if _, err := tx.Get(col.Doc(id)); err != nil {
+			if status.Code(err) == codes.NotFound {
+				continue
+			}
+			return nil, err
+		}
+		existing.Add(id)
+	}
+	return existing, nil
+}
+
+func focusUpdateFields(isFocused bool, focusedAt *time.Time, updatedAt time.Time) []firestore.Update {
+	focusedAtVal := any(firestore.Delete)
+	if isFocused && focusedAt != nil {
+		focusedAtVal = *focusedAt
+	}
+	return []firestore.Update{
+		{Path: "isFocused", Value: isFocused},
+		{Path: "focusedAt", Value: focusedAtVal},
+		{Path: "updatedAt", Value: updatedAt},
+	}
+}
+
+func txApplyMergePlan(
+	tx *firestore.Transaction,
+	col *firestore.CollectionRef,
+	commit coresnapshot.MergeCommit,
+	plan coresnapshot.MergeCommitPlan,
+	existingChildren *set.Set[string],
+) error {
+	for _, srcID := range plan.SourceIDs {
+		if err := tx.Update(col.Doc(srcID), []firestore.Update{
+			{Path: "mergedIntoId", Value: commit.TargetSnapshotID},
+			{Path: "mergedAt", Value: commit.MergedAt},
+			{Path: "updatedAt", Value: commit.MergedAt},
+			{Path: "mergedFromIds", Value: firestore.Delete},
+			{Path: "isFocused", Value: false},
+			{Path: "focusedAt", Value: firestore.Delete},
+		}); err != nil {
+			return err
+		}
+	}
+
+	for _, childID := range plan.RepointChildIDs {
+		if !existingChildren.Contains(childID) {
+			continue
+		}
+		if err := tx.Update(col.Doc(childID), []firestore.Update{
+			{Path: "mergedIntoId", Value: commit.TargetSnapshotID},
+			{Path: "updatedAt", Value: commit.MergedAt},
+		}); err != nil {
+			return err
+		}
+	}
+
+	targetUpdates := []firestore.Update{
+		{Path: "mergedFromIds", Value: plan.MergedFromIDs},
+		{Path: "updatedAt", Value: commit.MergedAt},
+	}
+	if plan.TransferFocus && plan.TransferFocusedAt != nil {
+		targetUpdates = append(targetUpdates,
+			firestore.Update{Path: "isFocused", Value: true},
+			firestore.Update{Path: "focusedAt", Value: *plan.TransferFocusedAt},
+		)
+	}
+	return tx.Update(col.Doc(commit.TargetSnapshotID), targetUpdates)
 }
 
 func (s *SnapshotStore) ClearMergeArchiveFields(ctx context.Context, snapshotID string, updatedAt time.Time) error {
