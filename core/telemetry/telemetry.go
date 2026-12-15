@@ -221,30 +221,49 @@ func (s *service) resolveSnapshots(
 	}
 
 	neededPrimary := set.NewOrdered[string]()
-	missingSet := set.NewOrdered[string]()
-	collectMissing := func(id string) {
-		if id == "" {
-			return
-		}
-		if _, alreadyLoaded := fetched[id]; !alreadyLoaded {
-			missingSet.Add(id)
-		}
-	}
+	missingPrimary := set.NewOrdered[string]()
+	missingOriginalOnly := set.NewOrdered[string]()
 	for _, m := range matches {
 		if m.SnapshotID == "" {
 			continue
 		}
 		neededPrimary.Add(m.SnapshotID)
-		collectMissing(m.SnapshotID)
-		if m.OriginalSnapshotID != "" && m.OriginalSnapshotID != m.SnapshotID {
-			collectMissing(m.OriginalSnapshotID)
+		if _, alreadyLoaded := fetched[m.SnapshotID]; !alreadyLoaded {
+			missingPrimary.Add(m.SnapshotID)
+		}
+	}
+	for _, m := range matches {
+		if m.SnapshotID == "" || m.OriginalSnapshotID == "" || m.OriginalSnapshotID == m.SnapshotID {
+			continue
+		}
+		if _, alreadyLoaded := fetched[m.OriginalSnapshotID]; alreadyLoaded {
+			continue
+		}
+		if !missingPrimary.Contains(m.OriginalSnapshotID) {
+			missingOriginalOnly.Add(m.OriginalSnapshotID)
 		}
 	}
 
-	if missingSet.Size() > 0 {
-		snaps, err := s.snapshots.GetByIDs(ctx, missingSet.ToSlice())
+	if missingPrimary.Size() > 0 || missingOriginalOnly.Size() > 0 {
+		batchIDs := make([]string, 0, missingPrimary.Size()+missingOriginalOnly.Size())
+		batchIDs = append(batchIDs, missingPrimary.ToSlice()...)
+		batchIDs = append(batchIDs, missingOriginalOnly.ToSlice()...)
+
+		snaps, err := s.snapshots.GetByIDs(ctx, batchIDs)
 		if err != nil {
-			return nil, nil, fmt.Errorf("fetch referenced snapshots: %w", err)
+			if missingOriginalOnly.Size() == 0 {
+				return nil, nil, fmt.Errorf("fetch referenced snapshots: %w", err)
+			}
+			// Keep telemetry available if an optional pre-merge snapshot fails to decode.
+			clog.WithGroupField(ctx, "telemetryService.getCharacterTelemetry", "originalSnapshotLookupError", err.Error())
+			if missingPrimary.Size() > 0 {
+				snaps, err = s.snapshots.GetByIDs(ctx, missingPrimary.ToSlice())
+				if err != nil {
+					return nil, nil, fmt.Errorf("fetch referenced snapshots: %w", err)
+				}
+			} else {
+				snaps = nil
+			}
 		}
 		for _, snap := range snaps {
 			fetched[snap.ID] = snap
@@ -256,7 +275,7 @@ func (s *service) resolveSnapshots(
 	missingTargets := set.NewOrdered[string]()
 	for _, id := range primaryIDs {
 		snap, ok := fetched[id]
-		if !ok || !snap.IsArchived() {
+		if !ok || !snap.BelongsTo(userID, characterID) || !snap.IsArchived() {
 			continue
 		}
 		if _, exists := fetched[snap.MergedIntoID]; exists {
@@ -283,12 +302,12 @@ func (s *service) resolveSnapshots(
 	resolvedByRawID := make(map[string]resolvedPrimary, len(primaryIDs))
 	for _, id := range primaryIDs {
 		snap, ok := fetched[id]
-		if !ok {
+		if !ok || !snap.BelongsTo(userID, characterID) {
 			continue
 		}
 		if snap.IsArchived() {
 			target, ok := fetched[snap.MergedIntoID]
-			if !ok || target.IsArchived() {
+			if !ok || !target.IsActiveFor(userID, characterID) {
 				continue
 			}
 			resolvedByRawID[id] = resolvedPrimary{

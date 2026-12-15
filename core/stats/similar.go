@@ -186,24 +186,27 @@ func exoticArmorMatches(target, candidate domain.Loadout, tierLookup func(int64)
 		return false
 	}
 
+	tHash := tItem.EffectiveItemHash()
+	cHash := cItem.EffectiveItemHash()
+
 	// Prismatic Exotic Class Items (Relativism, Stoicism, Solipsism) share a single ItemHash per class
 	// while rolling random pairs of exotic perks, so require matching instance ID (or active perks fallback).
 	if tBucket == inventory.ClassArmorKey {
-		if tItem.ItemHash != 0 && cItem.ItemHash != 0 && tItem.ItemHash != cItem.ItemHash {
+		if tHash != 0 && cHash != 0 && tHash != cHash {
 			return false
 		}
 		tInst := tItem.EffectiveInstanceID()
 		cInst := cItem.EffectiveInstanceID()
-		tHashStr := strconv.FormatInt(tItem.ItemHash, 10)
-		cHashStr := strconv.FormatInt(cItem.ItemHash, 10)
+		tHashStr := strconv.FormatInt(tHash, 10)
+		cHashStr := strconv.FormatInt(cHash, 10)
 
 		if tInst != "" && cInst != "" && tInst != tHashStr && cInst != cHashStr {
 			return tInst == cInst
 		}
-		return tItem.ItemHash == cItem.ItemHash && equalPerkHashes(tItem.Details.Perks, cItem.Details.Perks)
+		return tHash != 0 && tHash == cHash && equalPerkHashes(tItem.Details.Perks, cItem.Details.Perks)
 	}
 
-	return tItem.ItemHash != 0 && tItem.ItemHash == cItem.ItemHash
+	return tHash != 0 && tHash == cHash
 }
 
 func equalPerkHashes(a, b []domain.Perk) bool {

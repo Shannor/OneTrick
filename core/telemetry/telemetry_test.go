@@ -32,6 +32,7 @@ func (f *fakeUserReader) GetUser(_ context.Context, lookupID string) (User, erro
 type fakeSnapshotReader struct {
 	snaps         map[string]Snapshot
 	err           error
+	failOnIDs     map[string]error
 	getByIDsCalls [][]string
 }
 
@@ -47,10 +48,15 @@ func (f *fakeSnapshotReader) Get(_ context.Context, snapshotID string) (Snapshot
 }
 
 func (f *fakeSnapshotReader) GetByIDs(_ context.Context, snapshotIDs []string) ([]Snapshot, error) {
+	f.getByIDsCalls = append(f.getByIDsCalls, slices.Clone(snapshotIDs))
 	if f.err != nil {
 		return nil, f.err
 	}
-	f.getByIDsCalls = append(f.getByIDsCalls, slices.Clone(snapshotIDs))
+	for _, id := range snapshotIDs {
+		if err, ok := f.failOnIDs[id]; ok {
+			return nil, err
+		}
+	}
 	out := make([]Snapshot, 0, len(snapshotIDs))
 	for _, id := range snapshotIDs {
 		if s, ok := f.snaps[id]; ok {
@@ -1273,4 +1279,226 @@ func TestGetCharacterTelemetryManifestErrorDegradesGracefully(t *testing.T) {
 	if !ok || w.Name != fallbackWeaponName || w.Icon != "https://www.bungie.net/icons/partial.png" {
 		t.Fatalf("expected fallback weapon summary on manifest error, got ok=%v weapon=%+v", ok, w)
 	}
+}
+
+func TestGetCharacterTelemetryRejectsForeignPrimaryAndMergeTargetSnapshots(t *testing.T) {
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	users := &fakeUserReader{
+		users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}},
+	}
+	snaps := &fakeSnapshotReader{
+		snaps: map[string]Snapshot{
+			"snap-owned": {
+				ID:          "snap-owned",
+				UserID:      "u1",
+				CharacterID: "c1",
+				Name:        "Owned Build",
+			},
+			"snap-other-user": {
+				ID:          "snap-other-user",
+				UserID:      "u2",
+				CharacterID: "c1",
+				Name:        "Other User Build",
+			},
+			"snap-other-char": {
+				ID:          "snap-other-char",
+				UserID:      "u1",
+				CharacterID: "c2",
+				Name:        "Other Character Build",
+			},
+			"snap-archived-foreign-target": {
+				ID:           "snap-archived-foreign-target",
+				UserID:       "u1",
+				CharacterID:  "c1",
+				Name:         "Archived Owned Source",
+				MergedIntoID: "snap-foreign-target",
+			},
+			"snap-foreign-target": {
+				ID:          "snap-foreign-target",
+				UserID:      "u2",
+				CharacterID: "c1",
+				Name:        "Foreign Target Build",
+			},
+			"snap-foreign-archived": {
+				ID:           "snap-foreign-archived",
+				UserID:       "u2",
+				CharacterID:  "c2",
+				Name:         "Foreign Archived",
+				MergedIntoID: "snap-unfetched-target",
+			},
+		},
+	}
+	store := &fakeMatchStore{
+		matches: []RawMatch{
+			{
+				ActivityID:            "act-owned",
+				Period:                base.Add(40 * time.Minute),
+				RawSnapshotID:         "snap-owned",
+				SnapshotConfidence:    ConfidenceHigh,
+				RawOriginalSnapshotID: "",
+			},
+			{
+				ActivityID:            "act-foreign-user-primary",
+				Period:                base.Add(30 * time.Minute),
+				RawSnapshotID:         "snap-other-user",
+				RawOriginalSnapshotID: "snap-owned",
+				SnapshotConfidence:    ConfidenceHigh,
+			},
+			{
+				ActivityID:         "act-foreign-char-primary",
+				Period:             base.Add(20 * time.Minute),
+				RawSnapshotID:      "snap-other-char",
+				SnapshotConfidence: ConfidenceHigh,
+			},
+			{
+				ActivityID:         "act-archived-foreign-target",
+				Period:             base.Add(10 * time.Minute),
+				RawSnapshotID:      "snap-archived-foreign-target",
+				SnapshotConfidence: ConfidenceHigh,
+			},
+			{
+				ActivityID:         "act-foreign-archived",
+				Period:             base,
+				RawSnapshotID:      "snap-foreign-archived",
+				SnapshotConfidence: ConfidenceHigh,
+			},
+		},
+	}
+
+	svc := NewService(users, snaps, store, nil)
+	res, err := svc.GetCharacterTelemetry(t.Context(), Query{UserID: "u1", CharacterID: "c1"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res.Matches) != 5 {
+		t.Fatalf("expected all 5 matches retained, got %d", len(res.Matches))
+	}
+
+	byID := make(map[string]Match, len(res.Matches))
+	for _, m := range res.Matches {
+		byID[m.ActivityID] = m
+	}
+
+	if m := byID["act-owned"]; m.SnapshotID != "snap-owned" || m.OriginalSnapshotID != "" {
+		t.Fatalf("expected owned match linked, got %+v", m)
+	}
+	for _, id := range []string{
+		"act-foreign-user-primary",
+		"act-foreign-char-primary",
+		"act-archived-foreign-target",
+		"act-foreign-archived",
+	} {
+		if m := byID[id]; m.SnapshotID != "" || m.OriginalSnapshotID != "" {
+			t.Fatalf("expected foreign match %s to clear snapshot IDs, got %+v", id, m)
+		}
+	}
+
+	if len(res.Snapshots) != 1 || res.Snapshots["snap-owned"].Name != "Owned Build" {
+		t.Fatalf("expected only snap-owned in snapshots map, got %+v", res.Snapshots)
+	}
+	for _, call := range snaps.getByIDsCalls {
+		if slices.Contains(call, "snap-unfetched-target") {
+			t.Fatalf("expected foreign archived snapshot merge target not to be fetched, calls=%v", snaps.getByIDsCalls)
+		}
+	}
+}
+
+func TestGetCharacterTelemetryOriginalSnapshotBatchFallback(t *testing.T) {
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	users := &fakeUserReader{
+		users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}},
+	}
+
+	t.Run("retries primary-only batch when optional original snapshot decode fails", func(t *testing.T) {
+		snaps := &fakeSnapshotReader{
+			snaps: map[string]Snapshot{
+				"snap-primary": {
+					ID:          "snap-primary",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Valid Primary Build",
+				},
+			},
+			failOnIDs: map[string]error{
+				"snap-corrupt-orig": errors.New("corrupt original snapshot document"),
+			},
+		}
+		store := &fakeMatchStore{
+			matches: []RawMatch{
+				{
+					ActivityID:            "act-1",
+					Period:                base,
+					RawSnapshotID:         "snap-primary",
+					RawOriginalSnapshotID: "snap-corrupt-orig",
+					SnapshotConfidence:    ConfidenceHigh,
+				},
+			},
+		}
+
+		ctx := clog.NewContext(t.Context())
+		svc := NewService(users, snaps, store, nil)
+		res, err := svc.GetCharacterTelemetry(ctx, Query{UserID: "u1", CharacterID: "c1"})
+		if err != nil {
+			t.Fatalf("expected fallback to succeed without failing request, got %v", err)
+		}
+		if len(res.Matches) != 1 || res.Matches[0].SnapshotID != "snap-primary" || res.Matches[0].OriginalSnapshotID != "" {
+			t.Fatalf("expected primary preserved and corrupt original cleared, got %+v", res.Matches)
+		}
+		if len(res.Snapshots) != 1 || res.Snapshots["snap-primary"].Name != "Valid Primary Build" {
+			t.Fatalf("expected primary snapshot summary retained, got %+v", res.Snapshots)
+		}
+		if len(snaps.getByIDsCalls) != 2 ||
+			!slices.Equal(snaps.getByIDsCalls[0], []string{"snap-primary", "snap-corrupt-orig"}) ||
+			!slices.Equal(snaps.getByIDsCalls[1], []string{"snap-primary"}) {
+			t.Fatalf("expected combined batch then primary-only retry, got calls=%v", snaps.getByIDsCalls)
+		}
+	})
+
+	t.Run("degrades without retry when primary was preloaded and only optional original fails", func(t *testing.T) {
+		snaps := &fakeSnapshotReader{
+			snaps: map[string]Snapshot{
+				"snap-primary": {
+					ID:          "snap-primary",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Preloaded Primary Build",
+				},
+			},
+			failOnIDs: map[string]error{
+				"snap-corrupt-orig": errors.New("corrupt original snapshot document"),
+			},
+		}
+		store := &fakeMatchStore{
+			snapshotMatches: map[string][]RawMatch{
+				"snap-primary": {
+					{
+						ActivityID:            "act-1",
+						Period:                base,
+						RawSnapshotID:         "snap-primary",
+						RawOriginalSnapshotID: "snap-corrupt-orig",
+						SnapshotConfidence:    ConfidenceHigh,
+					},
+				},
+			},
+		}
+
+		ctx := clog.NewContext(t.Context())
+		svc := NewService(users, snaps, store, nil)
+		res, err := svc.GetCharacterTelemetry(ctx, Query{
+			UserID:      "u1",
+			CharacterID: "c1",
+			SnapshotID:  "snap-primary",
+		})
+		if err != nil {
+			t.Fatalf("expected preloaded primary query to degrade gracefully, got %v", err)
+		}
+		if len(res.Matches) != 1 || res.Matches[0].SnapshotID != "snap-primary" || res.Matches[0].OriginalSnapshotID != "" {
+			t.Fatalf("expected primary preserved and corrupt original cleared, got %+v", res.Matches)
+		}
+		if len(snaps.getByIDsCalls) != 1 || !slices.Equal(snaps.getByIDsCalls[0], []string{"snap-corrupt-orig"}) {
+			t.Fatalf("expected single failed optional lookup with no redundant retry, got calls=%v", snaps.getByIDsCalls)
+		}
+	})
 }
