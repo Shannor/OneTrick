@@ -104,6 +104,7 @@ type User = domain.User
 type Snapshot = domain.CharacterSnapshot
 
 type TraitPerk = domain.WeaponTraitPerk
+type IntrinsicFrame = domain.WeaponIntrinsicFrame
 
 type WeaponSummary struct {
 	ItemHash            int64
@@ -114,6 +115,7 @@ type WeaponSummary struct {
 	TierType            int32
 	InstanceID          string
 	TraitPerks          []TraitPerk
+	IntrinsicFrame      IntrinsicFrame
 }
 
 type ExoticArmorSummary struct {

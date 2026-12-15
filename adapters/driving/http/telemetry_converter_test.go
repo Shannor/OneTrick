@@ -87,6 +87,11 @@ func TestToAPITelemetryResponse(t *testing.T) {
 						{Hash: 201, Name: "Slideshot", Icon: "https://www.bungie.net/slideshot.png"},
 						{Hash: 202, Name: "Kill Clip"},
 					},
+					IntrinsicFrame: telemetry.IntrinsicFrame{
+						Hash: 3661387068,
+						Name: "Lightweight Frame",
+						Icon: "https://www.bungie.net/lightweight.png",
+					},
 				},
 				Energy: &telemetry.WeaponSummary{
 					ItemHash:            1002,
@@ -94,6 +99,10 @@ func TestToAPITelemetryResponse(t *testing.T) {
 					BucketHash:          inventory.Energy,
 					ItemTypeDisplayName: "Shotgun",
 					TierType:            5,
+					IntrinsicFrame: telemetry.IntrinsicFrame{
+						Hash: 1322370662,
+						Name: "Precision Frame",
+					},
 				},
 				Power: &telemetry.WeaponSummary{
 					ItemHash:   1003,
@@ -135,6 +144,11 @@ func TestToAPITelemetryResponse(t *testing.T) {
 				BucketHash:          inventory.Kinetic,
 				ItemTypeDisplayName: "Hand Cannon",
 				TierType:            5,
+				IntrinsicFrame: telemetry.IntrinsicFrame{
+					Hash: 3661387068,
+					Name: "Lightweight Frame",
+					Icon: "https://www.bungie.net/lightweight.png",
+				},
 			},
 			4001: {
 				ItemHash: 4001,
@@ -187,7 +201,15 @@ func TestToAPITelemetryResponse(t *testing.T) {
 		(*s1.Kinetic.TraitPerks)[1].Icon != nil {
 		t.Fatalf("unexpected snap-1 kinetic traitPerks DTO: %+v", s1.Kinetic.TraitPerks)
 	}
-	if s1.Energy == nil || s1.Energy.ItemHash != 1002 || s1.Power == nil || s1.Power.ItemHash != 1003 {
+	if s1.Kinetic.IntrinsicFrame == nil || s1.Kinetic.IntrinsicFrame.Hash != 3661387068 ||
+		s1.Kinetic.IntrinsicFrame.Name != "Lightweight Frame" ||
+		s1.Kinetic.IntrinsicFrame.Icon == nil || *s1.Kinetic.IntrinsicFrame.Icon != "https://www.bungie.net/lightweight.png" {
+		t.Fatalf("unexpected snap-1 kinetic intrinsicFrame DTO: %+v", s1.Kinetic.IntrinsicFrame)
+	}
+	if s1.Energy == nil || s1.Energy.ItemHash != 1002 ||
+		s1.Energy.IntrinsicFrame == nil || s1.Energy.IntrinsicFrame.Hash != 1322370662 ||
+		s1.Energy.IntrinsicFrame.Name != "Precision Frame" || s1.Energy.IntrinsicFrame.Icon != nil ||
+		s1.Power == nil || s1.Power.ItemHash != 1003 || s1.Power.IntrinsicFrame != nil {
 		t.Fatalf("unexpected snap-1 energy/power DTOs: energy=%+v power=%+v", s1.Energy, s1.Power)
 	}
 	if s1.ExoticArmor == nil || s1.ExoticArmor.ItemHash != 2005 || s1.ExoticArmor.BucketHash != inventory.ClassArmor ||
@@ -208,10 +230,12 @@ func TestToAPITelemetryResponse(t *testing.T) {
 	}
 
 	if w := resp.Weapons["1001"]; w.ItemHash != 1001 || w.Name != "Rose" || w.BucketHash == nil || *w.BucketHash != inventory.Kinetic ||
-		w.InstanceID != nil || w.TraitPerks != nil {
+		w.InstanceID != nil || w.TraitPerks != nil ||
+		w.IntrinsicFrame == nil || w.IntrinsicFrame.Hash != 3661387068 || w.IntrinsicFrame.Name != "Lightweight Frame" ||
+		w.IntrinsicFrame.Icon == nil || *w.IntrinsicFrame.Icon != "https://www.bungie.net/lightweight.png" {
 		t.Fatalf("unexpected weapons[1001] DTO: %+v", w)
 	}
-	if w := resp.Weapons["4001"]; w.ItemHash != 4001 || w.BucketHash != nil || w.Icon != nil || w.ItemTypeDisplayName != nil || w.TierType != 0 {
+	if w := resp.Weapons["4001"]; w.ItemHash != 4001 || w.BucketHash != nil || w.Icon != nil || w.ItemTypeDisplayName != nil || w.TierType != 0 || w.IntrinsicFrame != nil {
 		t.Fatalf("unexpected sparse weapons[4001] DTO: %+v", w)
 	}
 }

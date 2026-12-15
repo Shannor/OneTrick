@@ -150,6 +150,13 @@ func toAPITelemetryWeaponSummary(w telemetry.WeaponSummary) api.TelemetryWeaponS
 		}
 		out.TraitPerks = new(perks)
 	}
+	if w.IntrinsicFrame.IsValid() {
+		out.IntrinsicFrame = &api.TelemetryIntrinsicFrame{
+			Hash: w.IntrinsicFrame.Hash,
+			Name: w.IntrinsicFrame.Name,
+			Icon: ptr.NonEmpty(w.IntrinsicFrame.Icon),
+		}
+	}
 	return out
 }
 

@@ -795,6 +795,16 @@ func TestGetCharacterTelemetryGearSlotsAndPrismaticClassItemPerks(t *testing.T) 
 								TierType:            domain.LegendaryTierType,
 								StyleBasicInfo:      &domain.BaseItemInfo{Icon: "/icons/rose-ornament.png"},
 							},
+							Sockets: []domain.Socket{
+								{
+									PlugHash:            3661387068,
+									Name:                "Lightweight Frame",
+									Icon:                "/icons/lightweight.png",
+									ItemTypeDisplayName: "Intrinsic",
+									IsEnabled:           new(true),
+									IsVisible:           new(true),
+								},
+							},
 						},
 					},
 					inventory.EnergyKey: {
@@ -808,6 +818,16 @@ func TestGetCharacterTelemetryGearSlotsAndPrismaticClassItemPerks(t *testing.T) 
 								ItemTypeDisplayName: "Shotgun",
 								TierType:            domain.LegendaryTierType,
 							},
+							Sockets: []domain.Socket{
+								{
+									PlugHash:            1322370662,
+									Name:                "Precision Frame",
+									Icon:                "/icons/precision.png",
+									ItemTypeDisplayName: "Intrinsic",
+									IsEnabled:           new(true),
+									IsVisible:           new(true),
+								},
+							},
 						},
 					},
 					inventory.PowerKey: {
@@ -820,6 +840,16 @@ func TestGetCharacterTelemetryGearSlotsAndPrismaticClassItemPerks(t *testing.T) 
 								BucketHash:          inventory.Power,
 								ItemTypeDisplayName: "Rocket Launcher",
 								TierType:            domain.ExoticTierType,
+							},
+							Sockets: []domain.Socket{
+								{
+									PlugHash:            2756455267,
+									Name:                "Mad Scientist",
+									Icon:                "/icons/mad-scientist.png",
+									ItemTypeDisplayName: "Intrinsic",
+									IsEnabled:           new(true),
+									IsVisible:           new(true),
+								},
 							},
 						},
 					},
@@ -921,14 +951,17 @@ func TestGetCharacterTelemetryGearSlotsAndPrismaticClassItemPerks(t *testing.T) 
 	if pris.Kinetic == nil || pris.Kinetic.ItemHash != 1001 || pris.Kinetic.Name != "Rose" ||
 		pris.Kinetic.Icon != "https://www.bungie.net/icons/rose-ornament.png" ||
 		pris.Kinetic.BucketHash != inventory.Kinetic || pris.Kinetic.ItemTypeDisplayName != "Hand Cannon" ||
-		pris.Kinetic.TierType != domain.LegendaryTierType {
+		pris.Kinetic.TierType != domain.LegendaryTierType ||
+		pris.Kinetic.IntrinsicFrame != (IntrinsicFrame{Hash: 3661387068, Name: "Lightweight Frame", Icon: "https://www.bungie.net/icons/lightweight.png"}) {
 		t.Fatalf("unexpected kinetic slot: %+v", pris.Kinetic)
 	}
 	if pris.Energy == nil || pris.Energy.ItemHash != 1002 || pris.Energy.Icon != "https://www.bungie.net/icons/matador.png" ||
-		pris.Energy.ItemTypeDisplayName != "Shotgun" {
+		pris.Energy.ItemTypeDisplayName != "Shotgun" ||
+		pris.Energy.IntrinsicFrame != (IntrinsicFrame{Hash: 1322370662, Name: "Precision Frame", Icon: "https://www.bungie.net/icons/precision.png"}) {
 		t.Fatalf("unexpected energy slot: %+v", pris.Energy)
 	}
-	if pris.Power == nil || pris.Power.ItemHash != 1003 || pris.Power.TierType != domain.ExoticTierType {
+	if pris.Power == nil || pris.Power.ItemHash != 1003 || pris.Power.TierType != domain.ExoticTierType ||
+		pris.Power.IntrinsicFrame != (IntrinsicFrame{Hash: 2756455267, Name: "Mad Scientist", Icon: "https://www.bungie.net/icons/mad-scientist.png"}) {
 		t.Fatalf("unexpected power slot: %+v", pris.Power)
 	}
 	if pris.ExoticArmor == nil || pris.ExoticArmor.ItemHash != 2005 || pris.ExoticArmor.Name != "Relativism" ||
@@ -1801,4 +1834,303 @@ func TestGetCharacterTelemetryProjectsSnapshotFocusState(t *testing.T) {
 	if regular.IsFocused || regular.FocusedAt != nil {
 		t.Fatalf("expected regular snapshot summary unfocused, got %+v", regular)
 	}
+}
+
+func TestGetCharacterTelemetryIntrinsicFrameExtractionAndFallback(t *testing.T) {
+	base := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	users := &fakeUserReader{
+		users: map[string]User{"u1": {ID: "u1", CharacterIDs: []string{"c1"}}},
+	}
+
+	t.Run("hydrates inline sockets, legacy untyped sockets, sparse snapshots, and match-only weapons", func(t *testing.T) {
+		snaps := &fakeSnapshotReader{
+			snaps: map[string]Snapshot{
+				"snap-inline": {
+					ID:          "snap-inline",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Inline Build",
+					Loadout: domain.Loadout{
+						inventory.KineticKey: {
+							ItemHash: 1001,
+							Name:     "Rose",
+							Details: domain.ItemProperties{
+								BaseInfo: domain.BaseItemInfo{
+									ItemHash:            1001,
+									Name:                "Rose",
+									Icon:                "/icons/rose.png",
+									BucketHash:          inventory.Kinetic,
+									ItemTypeDisplayName: "Hand Cannon",
+									TierType:            domain.LegendaryTierType,
+								},
+								Sockets: []domain.Socket{
+									{
+										PlugHash:            3661387068,
+										Name:                "Lightweight Frame",
+										Icon:                "/icons/lightweight.png",
+										ItemTypeDisplayName: "Enhanced Intrinsic",
+										IsEnabled:           new(true),
+										IsVisible:           new(true),
+									},
+								},
+							},
+						},
+					},
+				},
+				"snap-untyped": {
+					ID:          "snap-untyped",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Legacy Untyped Sockets",
+					Loadout: domain.Loadout{
+						inventory.KineticKey: {
+							ItemHash: 1002,
+							Name:     "Traveler's Chosen",
+							Details: domain.ItemProperties{
+								BaseInfo: domain.BaseItemInfo{
+									ItemHash:            1002,
+									Name:                "Traveler's Chosen",
+									Icon:                "/icons/travelers.png",
+									BucketHash:          inventory.Kinetic,
+									ItemTypeDisplayName: "Sidearm",
+									TierType:            domain.ExoticTierType,
+								},
+								Sockets: []domain.Socket{
+									{PlugHash: 445755707, Name: "QuickDot SAS", IsEnabled: new(true), IsVisible: new(true)},
+									{PlugHash: 975429949, Name: "Gathering Light", IsEnabled: new(true), IsVisible: new(true)},
+								},
+							},
+						},
+					},
+				},
+				"snap-socketless": {
+					ID:          "snap-socketless",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Historical Socketless",
+					Loadout: domain.Loadout{
+						inventory.KineticKey: {
+							ItemHash: 1003,
+							Name:     "Ace of Spades",
+							Details: domain.ItemProperties{
+								BaseInfo: domain.BaseItemInfo{
+									ItemHash:            1003,
+									Name:                "Ace of Spades",
+									Icon:                "/icons/ace.png",
+									BucketHash:          inventory.Kinetic,
+									ItemTypeDisplayName: "Hand Cannon",
+									TierType:            domain.ExoticTierType,
+								},
+							},
+						},
+						inventory.EnergyKey: {
+							ItemHash: 1004,
+							Name:     "Igneous Hammer",
+							Details: domain.ItemProperties{
+								BaseInfo: domain.BaseItemInfo{
+									ItemHash:            1004,
+									Name:                "Igneous Hammer",
+									Icon:                "/icons/igneous.png",
+									BucketHash:          inventory.Energy,
+									ItemTypeDisplayName: "Hand Cannon",
+									TierType:            domain.LegendaryTierType,
+								},
+							},
+						},
+						inventory.PowerKey: {
+							ItemHash: 1005,
+							Name:     "Mystery Launcher",
+							Details: domain.ItemProperties{
+								BaseInfo: domain.BaseItemInfo{
+									ItemHash:            1005,
+									Name:                "Mystery Launcher",
+									Icon:                "/icons/mystery.png",
+									BucketHash:          inventory.Power,
+									ItemTypeDisplayName: "Rocket Launcher",
+									TierType:            domain.LegendaryTierType,
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		store := &fakeMatchStore{
+			matches: []RawMatch{
+				{
+					ActivityID:         "act-1",
+					Period:             base.Add(20 * time.Minute),
+					RawSnapshotID:      "snap-inline",
+					SnapshotConfidence: ConfidenceHigh,
+					WeaponKills: []RawWeaponKill{
+						{ItemHash: 1001, Kills: 8, Name: "Rose", Icon: "/icons/rose.png", BucketHash: inventory.Kinetic, ItemTypeDisplayName: "Hand Cannon", TierType: domain.LegendaryTierType},
+					},
+				},
+				{
+					ActivityID:         "act-2",
+					Period:             base.Add(10 * time.Minute),
+					RawSnapshotID:      "snap-untyped",
+					SnapshotConfidence: ConfidenceHigh,
+					WeaponKills: []RawWeaponKill{
+						{ItemHash: 1002, Kills: 5, Name: "Traveler's Chosen", Icon: "/icons/travelers.png", BucketHash: inventory.Kinetic, ItemTypeDisplayName: "Sidearm", TierType: domain.ExoticTierType},
+					},
+				},
+				{
+					ActivityID:         "act-3",
+					Period:             base,
+					RawSnapshotID:      "snap-socketless",
+					SnapshotConfidence: ConfidenceHigh,
+					WeaponKills: []RawWeaponKill{
+						{ItemHash: 1003, Kills: 6, Name: "Ace of Spades", Icon: "/icons/ace.png", BucketHash: inventory.Kinetic, ItemTypeDisplayName: "Hand Cannon", TierType: domain.ExoticTierType},
+						{ItemHash: 4001, Kills: 4, Name: "Matador 64", Icon: "/icons/matador.png", BucketHash: inventory.Energy, ItemTypeDisplayName: "Shotgun", TierType: domain.LegendaryTierType},
+					},
+				},
+			},
+		}
+
+		manifests := &fakeItemManifestReader{
+			items: map[int64]domain.ItemManifest{
+				445755707: {Hash: 445755707, Name: "QuickDot SAS", ItemTypeDisplayName: "Sight"},
+				975429949: {Hash: 975429949, Name: "Gathering Light", IconURL: "/icons/gathering.png", ItemTypeDisplayName: "Intrinsic"},
+				1003: {
+					Hash:                      1003,
+					Name:                      "Ace of Spades",
+					IconURL:                   "https://www.bungie.net/icons/ace.png",
+					BucketHash:                inventory.Kinetic,
+					ItemTypeDisplayName:       "Hand Cannon",
+					TierType:                  domain.ExoticTierType,
+					IntrinsicSocketPlugHashes: []int64{647617635},
+				},
+				1004: {
+					Hash:                      1004,
+					Name:                      "Igneous Hammer",
+					IconURL:                   "https://www.bungie.net/icons/igneous.png",
+					BucketHash:                inventory.Energy,
+					ItemTypeDisplayName:       "Hand Cannon",
+					TierType:                  domain.LegendaryTierType,
+					IntrinsicSocketPlugHashes: []int64{1831499663},
+				},
+				4001: {
+					Hash:                      4001,
+					Name:                      "Matador 64",
+					IconURL:                   "https://www.bungie.net/icons/matador.png",
+					BucketHash:                inventory.Energy,
+					ItemTypeDisplayName:       "Shotgun",
+					TierType:                  domain.LegendaryTierType,
+					IntrinsicSocketPlugHashes: []int64{1322370662},
+				},
+				647617635:  {Hash: 647617635, Name: "Memento Mori", IconURL: "/icons/memento.png", ItemTypeDisplayName: "Intrinsic"},
+				1831499663: {Hash: 1831499663, Name: "Aggressive Frame", IconURL: "/icons/aggressive.png", ItemTypeDisplayName: "Intrinsic"},
+				1322370662: {Hash: 1322370662, Name: "Precision Frame", IconURL: "/icons/precision.png", ItemTypeDisplayName: "Intrinsic"},
+			},
+		}
+
+		svc := NewService(users, snaps, store, manifests)
+		res, err := svc.GetCharacterTelemetry(t.Context(), Query{UserID: "u1", CharacterID: "c1"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		// Inline weapon (1001) should not trigger a manifest lookup; only missing weapons/plugs are fetched.
+		if len(manifests.calls) != 2 {
+			t.Fatalf("expected 2 batched manifest calls (items + intrinsic plugs), got %d (%v)", len(manifests.calls), manifests.calls)
+		}
+		if slices.Contains(manifests.calls[0], 1001) {
+			t.Fatalf("did not expect complete inline weapon 1001 in manifest batch, got %v", manifests.calls[0])
+		}
+		wantPlugBatch := []int64{647617635, 1322370662, 1831499663}
+		if !slices.Equal(manifests.calls[1], wantPlugBatch) {
+			t.Fatalf("intrinsic plug batch = %v, want %v", manifests.calls[1], wantPlugBatch)
+		}
+
+		wantRoseFrame := IntrinsicFrame{Hash: 3661387068, Name: "Lightweight Frame", Icon: "https://www.bungie.net/icons/lightweight.png"}
+		wantTravelersFrame := IntrinsicFrame{Hash: 975429949, Name: "Gathering Light", Icon: "https://www.bungie.net/icons/gathering.png"}
+		wantAceFrame := IntrinsicFrame{Hash: 647617635, Name: "Memento Mori", Icon: "https://www.bungie.net/icons/memento.png"}
+		wantIgneousFrame := IntrinsicFrame{Hash: 1831499663, Name: "Aggressive Frame", Icon: "https://www.bungie.net/icons/aggressive.png"}
+		wantMatadorFrame := IntrinsicFrame{Hash: 1322370662, Name: "Precision Frame", Icon: "https://www.bungie.net/icons/precision.png"}
+
+		if got := res.Snapshots["snap-inline"].Kinetic.IntrinsicFrame; got != wantRoseFrame {
+			t.Fatalf("snap-inline kinetic intrinsicFrame = %+v, want %+v", got, wantRoseFrame)
+		}
+		if got := res.Snapshots["snap-untyped"].Kinetic.IntrinsicFrame; got != wantTravelersFrame {
+			t.Fatalf("snap-untyped kinetic intrinsicFrame = %+v, want %+v", got, wantTravelersFrame)
+		}
+		if got := res.Snapshots["snap-socketless"].Kinetic.IntrinsicFrame; got != wantAceFrame {
+			t.Fatalf("snap-socketless kinetic intrinsicFrame = %+v, want %+v", got, wantAceFrame)
+		}
+		if got := res.Snapshots["snap-socketless"].Energy.IntrinsicFrame; got != wantIgneousFrame {
+			t.Fatalf("snap-socketless energy intrinsicFrame = %+v, want %+v", got, wantIgneousFrame)
+		}
+		if got := res.Snapshots["snap-socketless"].Power.IntrinsicFrame; got.IsValid() {
+			t.Fatalf("expected unknown power weapon to omit intrinsicFrame, got %+v", got)
+		}
+
+		if got := res.Weapons[1001].IntrinsicFrame; got != wantRoseFrame {
+			t.Fatalf("weapons[1001] intrinsicFrame = %+v, want %+v", got, wantRoseFrame)
+		}
+		if got := res.Weapons[1002].IntrinsicFrame; got != wantTravelersFrame {
+			t.Fatalf("weapons[1002] intrinsicFrame = %+v, want %+v", got, wantTravelersFrame)
+		}
+		if got := res.Weapons[1003].IntrinsicFrame; got != wantAceFrame {
+			t.Fatalf("weapons[1003] intrinsicFrame = %+v, want %+v", got, wantAceFrame)
+		}
+		if got := res.Weapons[4001].IntrinsicFrame; got != wantMatadorFrame {
+			t.Fatalf("weapons[4001] intrinsicFrame = %+v, want %+v", got, wantMatadorFrame)
+		}
+	})
+
+	t.Run("degrades gracefully when intrinsic plug manifest lookup fails", func(t *testing.T) {
+		store := &fakeMatchStore{
+			matches: []RawMatch{
+				{
+					ActivityID:         "act-1",
+					Period:             base,
+					SnapshotConfidence: ConfidenceNoMatch,
+					WeaponKills: []RawWeaponKill{
+						{ItemHash: 4001, Kills: 3},
+					},
+				},
+			},
+		}
+		manifests := &failingSecondManifestReader{
+			firstItems: map[int64]domain.ItemManifest{
+				4001: {
+					Hash:                      4001,
+					Name:                      "Matador 64",
+					BucketHash:                inventory.Energy,
+					ItemTypeDisplayName:       "Shotgun",
+					TierType:                  domain.LegendaryTierType,
+					IntrinsicSocketPlugHashes: []int64{1322370662},
+				},
+			},
+			secondErr: errors.New("plug lookup failed"),
+		}
+
+		ctx := clog.NewContext(t.Context())
+		svc := NewService(users, &fakeSnapshotReader{}, store, manifests)
+		res, err := svc.GetCharacterTelemetry(ctx, Query{UserID: "u1", CharacterID: "c1"})
+		if err != nil {
+			t.Fatalf("expected graceful degradation on plug lookup error, got %v", err)
+		}
+		w := res.Weapons[4001]
+		if w.Name != "Matador 64" || w.IntrinsicFrame.IsValid() {
+			t.Fatalf("expected weapon metadata preserved and intrinsicFrame omitted, got %+v", w)
+		}
+	})
+}
+
+type failingSecondManifestReader struct {
+	firstItems map[int64]domain.ItemManifest
+	secondErr  error
+	calls      int
+}
+
+func (f *failingSecondManifestReader) GetItemsByIDs(_ context.Context, _ []int64) (map[int64]domain.ItemManifest, error) {
+	f.calls++
+	if f.calls == 1 {
+		return f.firstItems, nil
+	}
+	return nil, f.secondErr
 }

@@ -247,3 +247,174 @@ func TestWeaponTraitPerks(t *testing.T) {
 		}
 	})
 }
+
+func TestWeaponIntrinsicFrame(t *testing.T) {
+	t.Run("extracts visible enabled intrinsic socket and ignores noise", func(t *testing.T) {
+		item := ItemSnapshot{
+			Details: ItemProperties{
+				HasSockets: true,
+				Sockets: []Socket{
+					{PlugHash: 10, Name: "Hidden Frame", ItemTypeDisplayName: "Intrinsic", IsEnabled: new(true), IsVisible: new(false)},
+					{PlugHash: 11, Name: "Disabled Frame", ItemTypeDisplayName: "Intrinsic", IsEnabled: new(false), IsVisible: new(true)},
+					{PlugHash: 12, Name: "Empty Intrinsic", ItemTypeDisplayName: "Intrinsic", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 13, Name: "Broken", ItemTypeDisplayName: "Empty Intrinsic Socket", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 14, Name: "Smallbore", ItemTypeDisplayName: "Barrel", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 1294026524, Name: " Adaptive Frame ", Icon: "/icons/adaptive.png", ItemTypeDisplayName: "Intrinsic", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 99, Name: "Secondary Frame", ItemTypeDisplayName: "Intrinsic", IsEnabled: new(true), IsVisible: new(true)},
+				},
+			},
+		}
+		got, ok := item.WeaponIntrinsicFrame()
+		want := WeaponIntrinsicFrame{
+			Hash: 1294026524,
+			Name: "Adaptive Frame",
+			Icon: bungieAssetBaseURL + "/icons/adaptive.png",
+		}
+		if !ok || got != want {
+			t.Fatalf("WeaponIntrinsicFrame() = (%+v, %v), want (%+v, true)", got, ok, want)
+		}
+	})
+
+	t.Run("supports enhanced intrinsic, exotic intrinsic, and tiered-only type display", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			socket Socket
+			want   WeaponIntrinsicFrame
+		}{
+			{
+				name: "enhanced intrinsic",
+				socket: Socket{
+					PlugHash:            489506521,
+					Name:                "Adaptive Frame",
+					Icon:                "https://www.bungie.net/icons/adaptive.png",
+					ItemTypeDisplayName: "Enhanced Intrinsic",
+					IsEnabled:           new(true),
+					IsVisible:           new(true),
+				},
+				want: WeaponIntrinsicFrame{
+					Hash: 489506521,
+					Name: "Adaptive Frame",
+					Icon: "https://www.bungie.net/icons/adaptive.png",
+				},
+			},
+			{
+				name: "exotic intrinsic via tiered display name",
+				socket: Socket{
+					PlugHash:                  647617635,
+					Name:                      "Memento Mori",
+					Icon:                      "/icons/memento.png",
+					ItemTypeTieredDisplayName: "Exotic Intrinsic",
+					IsEnabled:                 new(true),
+					IsVisible:                 new(true),
+				},
+				want: WeaponIntrinsicFrame{
+					Hash: 647617635,
+					Name: "Memento Mori",
+					Icon: bungieAssetBaseURL + "/icons/memento.png",
+				},
+			},
+			{
+				name: "negative int32-wrapped uint32 plug hash",
+				socket: Socket{
+					PlugHash:            -374114608,
+					Name:                "Rapid-Fire Frame",
+					ItemTypeDisplayName: "Intrinsic",
+					IsEnabled:           new(true),
+					IsVisible:           new(true),
+				},
+				want: WeaponIntrinsicFrame{
+					Hash: int64(uint32(3920852688)),
+					Name: "Rapid-Fire Frame",
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				item := ItemSnapshot{Details: ItemProperties{Sockets: []Socket{tc.socket}}}
+				got, ok := item.WeaponIntrinsicFrame()
+				if !ok || got != tc.want {
+					t.Fatalf("WeaponIntrinsicFrame() = (%+v, %v), want (%+v, true)", got, ok, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("returns false when sockets are absent or untyped", func(t *testing.T) {
+		socketless := ItemSnapshot{}
+		if got, ok := socketless.WeaponIntrinsicFrame(); ok || got.IsValid() {
+			t.Fatalf("expected no intrinsic frame for socketless item, got (%+v, %v)", got, ok)
+		}
+
+		untyped := ItemSnapshot{
+			Details: ItemProperties{
+				Sockets: []Socket{
+					{PlugHash: 1019291327, Name: "High-Impact Frame", IsEnabled: new(true), IsVisible: new(true)},
+				},
+			},
+		}
+		if got, ok := untyped.WeaponIntrinsicFrame(); ok || got.IsValid() {
+			t.Fatalf("expected untyped legacy socket not to match inline without manifest, got (%+v, %v)", got, ok)
+		}
+	})
+}
+
+func TestWeaponIntrinsicFrameManifestResolution(t *testing.T) {
+	legacy := ItemSnapshot{
+		Details: ItemProperties{
+			Sockets: []Socket{
+				{PlugHash: 100, Name: "Smallbore", IsEnabled: new(true), IsVisible: new(true)},
+				{PlugHash: 100, Name: "Smallbore", IsEnabled: new(true), IsVisible: new(true)},
+				{PlugHash: 975429949, Name: "Gathering Light", Icon: "", IsEnabled: new(true), IsVisible: new(true)},
+				{PlugHash: 200, Name: "Hidden", IsEnabled: new(true), IsVisible: new(false)},
+				{PlugHash: 300, Name: "Typed Trait", ItemTypeDisplayName: "Trait", IsEnabled: new(true), IsVisible: new(true)},
+			},
+		},
+	}
+
+	gotUntyped := legacy.UntypedVisibleSocketPlugHashes()
+	if !slices.Equal(gotUntyped, []int64{100, 975429949}) {
+		t.Fatalf("UntypedVisibleSocketPlugHashes() = %v, want [100 975429949]", gotUntyped)
+	}
+
+	defs := map[int64]ItemManifest{
+		100: {Hash: 100, Name: "Smallbore", ItemTypeDisplayName: "Barrel"},
+		975429949: {
+			Hash:                975429949,
+			Name:                "Gathering Light",
+			IconURL:             "/icons/gathering-light.png",
+			ItemTypeDisplayName: "Intrinsic",
+		},
+		1294026524: {
+			Hash:                1294026524,
+			Name:                "Adaptive Frame",
+			IconURL:             "https://www.bungie.net/icons/adaptive.png",
+			ItemTypeDisplayName: "Intrinsic",
+		},
+	}
+
+	gotFrame, ok := legacy.ResolveWeaponIntrinsicFrameFromManifest(defs)
+	wantLegacy := WeaponIntrinsicFrame{
+		Hash: 975429949,
+		Name: "Gathering Light",
+		Icon: bungieAssetBaseURL + "/icons/gathering-light.png",
+	}
+	if !ok || gotFrame != wantLegacy {
+		t.Fatalf("ResolveWeaponIntrinsicFrameFromManifest() = (%+v, %v), want (%+v, true)", gotFrame, ok, wantLegacy)
+	}
+
+	weaponDef := ItemManifest{
+		Hash:                      882778888,
+		Name:                      "Bygones",
+		IntrinsicSocketPlugHashes: []int64{100, 1294026524},
+	}
+	gotManifestFrame, ok := weaponDef.ResolveIntrinsicFrame(defs)
+	wantManifest := WeaponIntrinsicFrame{
+		Hash: 1294026524,
+		Name: "Adaptive Frame",
+		Icon: "https://www.bungie.net/icons/adaptive.png",
+	}
+	if !ok || gotManifestFrame != wantManifest {
+		t.Fatalf("ResolveIntrinsicFrame() = (%+v, %v), want (%+v, true)", gotManifestFrame, ok, wantManifest)
+	}
+}

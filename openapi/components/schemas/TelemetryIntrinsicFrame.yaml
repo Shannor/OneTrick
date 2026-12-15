@@ -1,0 +1,13 @@
+type: object
+description: Weapon intrinsic frame / archetype metadata (e.g., Adaptive Frame, Precision Frame, or Exotic intrinsic trait)
+required:
+  - hash
+  - name
+properties:
+  hash:
+    type: integer
+    format: int64
+  name:
+    type: string
+  icon:
+    type: string

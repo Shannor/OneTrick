@@ -32,3 +32,5 @@ properties:
     description: Active gameplay trait perks equipped on a snapshot weapon slot (major trait columns and origin traits). Omitted on the top-level weapons dictionary.
     items:
       $ref: ./TelemetryTraitPerk.yaml
+  intrinsicFrame:
+    $ref: ./TelemetryIntrinsicFrame.yaml

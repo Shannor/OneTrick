@@ -22,10 +22,11 @@ const (
 	ExoticTierType    int32 = 6
 	LegendaryTierType int32 = 5
 
-	ornamentSocketType = "ornament"
-	superSocketType    = "super"
-	traitSocketType    = "trait"
-	emptySocketKeyword = "empty"
+	ornamentSocketType  = "ornament"
+	superSocketType     = "super"
+	traitSocketType     = "trait"
+	intrinsicSocketType = "intrinsic"
+	emptySocketKeyword  = "empty"
 	emptySocketPrefix  = "empty "
 	exoticTierName     = "exotic"
 	legendaryTierName  = "legendary"
@@ -137,6 +138,32 @@ type WeaponTraitPerk struct {
 	Icon string
 }
 
+type WeaponIntrinsicFrame struct {
+	Hash int64
+	Name string
+	Icon string
+}
+
+func (f WeaponIntrinsicFrame) IsValid() bool {
+	return f.Hash != 0 && strings.TrimSpace(f.Name) != ""
+}
+
+func normalizePlugHash(raw int) int64 {
+	hash := int64(raw)
+	if hash < 0 {
+		return int64(uint32(raw))
+	}
+	return hash
+}
+
+func IsIntrinsicItemType(itemTypeDisplayName, itemTypeAndTierDisplayName string) bool {
+	kind := strings.ToLower(strings.TrimSpace(cmp.Or(itemTypeDisplayName, itemTypeAndTierDisplayName)))
+	if kind == "" || strings.Contains(kind, emptySocketKeyword) {
+		return false
+	}
+	return strings.Contains(kind, intrinsicSocketType)
+}
+
 // WeaponTraitPerks extracts active gameplay trait perks for an equipped weapon
 // from visible, enabled trait sockets (major trait columns and origin traits).
 // Returns nil when socket metadata is absent or contains no active trait plugs,
@@ -153,10 +180,7 @@ func (i ItemSnapshot) WeaponTraitPerks() []WeaponTraitPerk {
 		if !socket.IsWeaponTrait() {
 			continue
 		}
-		hash := int64(socket.PlugHash)
-		if hash < 0 {
-			hash = int64(uint32(socket.PlugHash))
-		}
+		hash := normalizePlugHash(socket.PlugHash)
 		if seen == nil {
 			seen = set.New[int64]()
 		}
@@ -174,6 +198,86 @@ func (i ItemSnapshot) WeaponTraitPerks() []WeaponTraitPerk {
 		})
 	}
 	return out
+}
+
+// WeaponIntrinsicFrame extracts the active intrinsic frame / archetype plug for an equipped weapon
+// from visible, enabled intrinsic sockets.
+func (i ItemSnapshot) WeaponIntrinsicFrame() (WeaponIntrinsicFrame, bool) {
+	if len(i.Details.Sockets) == 0 {
+		return WeaponIntrinsicFrame{}, false
+	}
+	for _, socket := range i.Details.Sockets {
+		if !socket.IsWeaponIntrinsic() {
+			continue
+		}
+		return WeaponIntrinsicFrame{
+			Hash: normalizePlugHash(socket.PlugHash),
+			Name: strings.TrimSpace(socket.Name),
+			Icon: NormalizeBungieIconURL(socket.Icon),
+		}, true
+	}
+	return WeaponIntrinsicFrame{}, false
+}
+
+// UntypedVisibleSocketPlugHashes returns deduplicated plug hashes from visible, enabled sockets
+// whose display type metadata was omitted on legacy snapshots.
+func (i ItemSnapshot) UntypedVisibleSocketPlugHashes() []int64 {
+	if len(i.Details.Sockets) == 0 {
+		return nil
+	}
+	var (
+		out  []int64
+		seen *set.Set[int64]
+	)
+	for _, socket := range i.Details.Sockets {
+		if !socket.IsVisibleAndEnabled() || socket.PlugHash == 0 {
+			continue
+		}
+		if strings.TrimSpace(socket.ItemTypeDisplayName) != "" || strings.TrimSpace(socket.ItemTypeTieredDisplayName) != "" {
+			continue
+		}
+		hash := normalizePlugHash(socket.PlugHash)
+		if seen == nil {
+			seen = set.New[int64]()
+		}
+		if seen.Contains(hash) {
+			continue
+		}
+		seen.Add(hash)
+		out = append(out, hash)
+	}
+	return out
+}
+
+// ResolveWeaponIntrinsicFrameFromManifest inspects untyped visible sockets on legacy snapshots
+// against manifest plug definitions to identify the weapon's intrinsic frame.
+func (i ItemSnapshot) ResolveWeaponIntrinsicFrameFromManifest(defs map[int64]ItemManifest) (WeaponIntrinsicFrame, bool) {
+	if len(i.Details.Sockets) == 0 || len(defs) == 0 {
+		return WeaponIntrinsicFrame{}, false
+	}
+	for _, socket := range i.Details.Sockets {
+		if !socket.IsVisibleAndEnabled() || socket.PlugHash == 0 {
+			continue
+		}
+		if strings.TrimSpace(socket.ItemTypeDisplayName) != "" || strings.TrimSpace(socket.ItemTypeTieredDisplayName) != "" {
+			continue
+		}
+		hash := normalizePlugHash(socket.PlugHash)
+		def, ok := defs[hash]
+		if !ok || !def.IsIntrinsicPlug() {
+			continue
+		}
+		name := cmp.Or(strings.TrimSpace(socket.Name), strings.TrimSpace(def.Name))
+		if name == "" || strings.HasPrefix(strings.ToLower(name), emptySocketPrefix) {
+			continue
+		}
+		return WeaponIntrinsicFrame{
+			Hash: hash,
+			Name: name,
+			Icon: NormalizeBungieIconURL(cmp.Or(socket.IconPath(), def.IconURL)),
+		}, true
+	}
+	return WeaponIntrinsicFrame{}, false
 }
 
 func (l Loadout) FindInlineExoticArmor() (string, ItemSnapshot, bool) {
@@ -300,6 +404,17 @@ func (socket Socket) IsWeaponTrait() bool {
 		return false
 	}
 	return strings.Contains(kind, traitSocketType)
+}
+
+func (socket Socket) IsWeaponIntrinsic() bool {
+	if !socket.IsVisibleAndEnabled() || socket.PlugHash == 0 {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(socket.Name))
+	if name == "" || strings.HasPrefix(name, emptySocketPrefix) {
+		return false
+	}
+	return IsIntrinsicItemType(socket.ItemTypeDisplayName, socket.ItemTypeTieredDisplayName)
 }
 
 func (socket Socket) IsEnhancement() bool {

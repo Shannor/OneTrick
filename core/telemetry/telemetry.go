@@ -182,9 +182,20 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 			clog.WithGroupField(ctx, "telemetryService.getCharacterTelemetry", "itemManifestLookupError", err.Error())
 		}
 	}
+	if missingPlugHashes := collectMissingIntrinsicPlugHashes(referencedSnaps, weaponHints, itemDefs); len(missingPlugHashes) > 0 && s.manifests != nil {
+		plugDefs, plugErr := s.manifests.GetItemsByIDs(ctx, missingPlugHashes)
+		if plugErr != nil {
+			clog.WithGroupField(ctx, "telemetryService.getCharacterTelemetry", "intrinsicPlugManifestLookupError", plugErr.Error())
+		} else if len(plugDefs) > 0 {
+			combined := make(map[int64]domain.ItemManifest, len(itemDefs)+len(plugDefs))
+			maps.Copy(combined, itemDefs)
+			maps.Copy(combined, plugDefs)
+			itemDefs = combined
+		}
+	}
 
 	snapshotsMap := buildSnapshotSummaries(referencedSnaps, itemDefs)
-	weaponsMap := buildWeaponSummaries(weaponHints, itemDefs)
+	weaponsMap := buildWeaponSummaries(weaponHints, itemDefs, collectSnapshotIntrinsicFrames(snapshotsMap))
 
 	clog.WithGroupFields(ctx, "telemetryService.getCharacterTelemetry", clog.Fields{
 		"resolvedUserId": u.ID,

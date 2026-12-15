@@ -3120,6 +3120,20 @@ components:
           type: string
         icon:
           type: string
+    TelemetryIntrinsicFrame:
+      type: object
+      description: Weapon intrinsic frame / archetype metadata (e.g., Adaptive Frame, Precision Frame, or Exotic intrinsic trait)
+      required:
+        - hash
+        - name
+      properties:
+        hash:
+          type: integer
+          format: int64
+        name:
+          type: string
+        icon:
+          type: string
     TelemetryWeaponSummary:
       type: object
       description: Slim weapon metadata used in telemetry snapshot slots and the top-level weapons dictionary
@@ -3155,6 +3169,8 @@ components:
           description: Active gameplay trait perks equipped on a snapshot weapon slot (major trait columns and origin traits). Omitted on the top-level weapons dictionary.
           items:
             $ref: '#/components/schemas/TelemetryTraitPerk'
+        intrinsicFrame:
+          $ref: '#/components/schemas/TelemetryIntrinsicFrame'
     TelemetryExoticArmorSummary:
       type: object
       description: Slim equipped Exotic armor metadata on a telemetry snapshot summary
