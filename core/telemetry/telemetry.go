@@ -175,27 +175,38 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 
 	weaponHints = enrichWeaponHintsFromSnapshots(weaponHints, referencedSnaps)
 
-	var itemDefs map[int64]domain.ItemManifest
+	var (
+		itemDefs        map[int64]domain.ItemManifest
+		attemptedHashes *set.Set[int64]
+	)
 	if missingHashes := collectMissingManifestHashes(referencedSnaps, weaponHints); len(missingHashes) > 0 && s.manifests != nil {
 		itemDefs, err = s.manifests.GetItemsByIDs(ctx, missingHashes)
 		if err != nil {
 			clog.WithGroupField(ctx, "telemetryService.getCharacterTelemetry", "itemManifestLookupError", err.Error())
+		} else {
+			attemptedHashes = set.FromSlice(missingHashes)
+		}
+	}
+	if missingFrameHashes := collectMissingIntrinsicFrameManifestHashes(referencedSnaps, weaponHints, itemDefs, attemptedHashes); len(missingFrameHashes) > 0 && s.manifests != nil {
+		frameDefs, frameErr := s.manifests.GetItemsByIDs(ctx, missingFrameHashes)
+		if frameErr != nil {
+			clog.WithGroupField(ctx, "telemetryService.getCharacterTelemetry", "intrinsicFrameManifestLookupError", frameErr.Error())
+		} else {
+			itemDefs = mergeItemManifests(itemDefs, frameDefs)
 		}
 	}
 	if missingPlugHashes := collectMissingIntrinsicPlugHashes(referencedSnaps, weaponHints, itemDefs); len(missingPlugHashes) > 0 && s.manifests != nil {
 		plugDefs, plugErr := s.manifests.GetItemsByIDs(ctx, missingPlugHashes)
 		if plugErr != nil {
 			clog.WithGroupField(ctx, "telemetryService.getCharacterTelemetry", "intrinsicPlugManifestLookupError", plugErr.Error())
-		} else if len(plugDefs) > 0 {
-			combined := make(map[int64]domain.ItemManifest, len(itemDefs)+len(plugDefs))
-			maps.Copy(combined, itemDefs)
-			maps.Copy(combined, plugDefs)
-			itemDefs = combined
+		} else {
+			itemDefs = mergeItemManifests(itemDefs, plugDefs)
 		}
 	}
 
 	snapshotsMap := buildSnapshotSummaries(referencedSnaps, itemDefs)
-	weaponsMap := buildWeaponSummaries(weaponHints, itemDefs, collectSnapshotIntrinsicFrames(snapshotsMap))
+	observedLegacyFrames := collectObservedLegacyIntrinsicFrames(referencedSnaps, weaponHints, itemDefs)
+	weaponsMap := buildWeaponSummaries(weaponHints, itemDefs, observedLegacyFrames)
 
 	clog.WithGroupFields(ctx, "telemetryService.getCharacterTelemetry", clog.Fields{
 		"resolvedUserId": u.ID,

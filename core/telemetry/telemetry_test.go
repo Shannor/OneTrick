@@ -2119,6 +2119,316 @@ func TestGetCharacterTelemetryIntrinsicFrameExtractionAndFallback(t *testing.T) 
 			t.Fatalf("expected weapon metadata preserved and intrinsicFrame omitted, got %+v", w)
 		}
 	})
+
+	t.Run("prefers observed snapshot frames over manifest defaults in mixed history", func(t *testing.T) {
+		snaps := &fakeSnapshotReader{
+			snaps: map[string]Snapshot{
+				// Sorts alphabetically before snap-b-enhanced to ensure manifest defaults never shadow observed frames.
+				"snap-a-socketless": {
+					ID:          "snap-a-socketless",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Socketless Palindrome",
+					Loadout: domain.Loadout{
+						inventory.EnergyKey: {
+							ItemHash: 1001,
+							Name:     "The Palindrome (Adept)",
+							Details: domain.ItemProperties{
+								BaseInfo: domain.BaseItemInfo{
+									ItemHash:            1001,
+									Name:                "The Palindrome (Adept)",
+									Icon:                "/icons/palindrome.png",
+									BucketHash:          inventory.Energy,
+									ItemTypeDisplayName: "Hand Cannon",
+									TierType:            domain.LegendaryTierType,
+								},
+							},
+						},
+					},
+				},
+				"snap-b-enhanced": {
+					ID:          "snap-b-enhanced",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Enhanced Palindrome",
+					Loadout: domain.Loadout{
+						inventory.EnergyKey: {
+							ItemHash: 1001,
+							Name:     "The Palindrome (Adept)",
+							Details: domain.ItemProperties{
+								BaseInfo: domain.BaseItemInfo{
+									ItemHash:            1001,
+									Name:                "The Palindrome (Adept)",
+									Icon:                "/icons/palindrome.png",
+									BucketHash:          inventory.Energy,
+									ItemTypeDisplayName: "Hand Cannon",
+									TierType:            domain.LegendaryTierType,
+								},
+								Sockets: []domain.Socket{
+									{
+										PlugHash:            489506521,
+										Name:                "Adaptive Frame",
+										Icon:                "/icons/adaptive-enhanced.png",
+										ItemTypeDisplayName: "Enhanced Intrinsic",
+										IsEnabled:           new(true),
+										IsVisible:           new(true),
+									},
+								},
+							},
+						},
+					},
+				},
+				// Sorts alphabetically before snap-d-untyped to verify observed legacy socket beats manifest default.
+				"snap-c-socketless": {
+					ID:          "snap-c-socketless",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Socketless Sidearm",
+					Loadout: domain.Loadout{
+						inventory.KineticKey: {
+							ItemHash: 1002,
+							Name:     "Traveler's Chosen",
+							Details: domain.ItemProperties{
+								BaseInfo: domain.BaseItemInfo{
+									ItemHash:            1002,
+									Name:                "Traveler's Chosen",
+									Icon:                "/icons/travelers.png",
+									BucketHash:          inventory.Kinetic,
+									ItemTypeDisplayName: "Sidearm",
+									TierType:            domain.ExoticTierType,
+								},
+							},
+						},
+					},
+				},
+				"snap-d-untyped": {
+					ID:          "snap-d-untyped",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Legacy Untyped Sidearm",
+					Loadout: domain.Loadout{
+						inventory.KineticKey: {
+							ItemHash: 1002,
+							Name:     "Traveler's Chosen",
+							Details: domain.ItemProperties{
+								BaseInfo: domain.BaseItemInfo{
+									ItemHash:            1002,
+									Name:                "Traveler's Chosen",
+									Icon:                "/icons/travelers.png",
+									BucketHash:          inventory.Kinetic,
+									ItemTypeDisplayName: "Sidearm",
+									TierType:            domain.ExoticTierType,
+								},
+								Sockets: []domain.Socket{
+									{PlugHash: 975429949, Name: "Gathering Light", IsEnabled: new(true), IsVisible: new(true)},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		store := &fakeMatchStore{
+			matches: []RawMatch{
+				{
+					ActivityID:         "act-1",
+					Period:             base.Add(30 * time.Minute),
+					RawSnapshotID:      "snap-b-enhanced",
+					SnapshotConfidence: ConfidenceHigh,
+					WeaponKills: []RawWeaponKill{
+						{ItemHash: 1001, Kills: 9, Name: "The Palindrome (Adept)", Icon: "/icons/palindrome.png", BucketHash: inventory.Energy, ItemTypeDisplayName: "Hand Cannon", TierType: domain.LegendaryTierType},
+					},
+				},
+				{
+					ActivityID:         "act-2",
+					Period:             base.Add(20 * time.Minute),
+					RawSnapshotID:      "snap-a-socketless",
+					SnapshotConfidence: ConfidenceHigh,
+				},
+				{
+					ActivityID:         "act-3",
+					Period:             base.Add(10 * time.Minute),
+					RawSnapshotID:      "snap-d-untyped",
+					SnapshotConfidence: ConfidenceHigh,
+					WeaponKills: []RawWeaponKill{
+						{ItemHash: 1002, Kills: 5, Name: "Traveler's Chosen", Icon: "/icons/travelers.png", BucketHash: inventory.Kinetic, ItemTypeDisplayName: "Sidearm", TierType: domain.ExoticTierType},
+					},
+				},
+				{
+					ActivityID:         "act-4",
+					Period:             base,
+					RawSnapshotID:      "snap-c-socketless",
+					SnapshotConfidence: ConfidenceHigh,
+				},
+			},
+		}
+
+		manifests := &fakeItemManifestReader{
+			items: map[int64]domain.ItemManifest{
+				1001: {
+					Hash:                      1001,
+					Name:                      "The Palindrome (Adept)",
+					IconURL:                   "https://www.bungie.net/icons/palindrome.png",
+					BucketHash:                inventory.Energy,
+					ItemTypeDisplayName:       "Hand Cannon",
+					TierType:                  domain.LegendaryTierType,
+					IntrinsicSocketPlugHashes: []int64{1294026524},
+				},
+				1294026524: {
+					Hash:                1294026524,
+					Name:                "Adaptive Frame",
+					IconURL:             "/icons/adaptive-default.png",
+					ItemTypeDisplayName: "Intrinsic",
+				},
+				1002: {
+					Hash:                      1002,
+					Name:                      "Traveler's Chosen",
+					IconURL:                   "https://www.bungie.net/icons/travelers.png",
+					BucketHash:                inventory.Kinetic,
+					ItemTypeDisplayName:       "Sidearm",
+					TierType:                  domain.ExoticTierType,
+					IntrinsicSocketPlugHashes: []int64{111},
+				},
+				111: {
+					Hash:                111,
+					Name:                "Default Sidearm Frame",
+					IconURL:             "/icons/default-sidearm.png",
+					ItemTypeDisplayName: "Intrinsic",
+				},
+				975429949: {
+					Hash:                975429949,
+					Name:                "Gathering Light",
+					IconURL:             "/icons/gathering.png",
+					ItemTypeDisplayName: "Intrinsic",
+				},
+			},
+		}
+
+		svc := NewService(users, snaps, store, manifests)
+		res, err := svc.GetCharacterTelemetry(t.Context(), Query{UserID: "u1", CharacterID: "c1"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		wantEnhanced := IntrinsicFrame{Hash: 489506521, Name: "Adaptive Frame", Icon: "https://www.bungie.net/icons/adaptive-enhanced.png"}
+		wantDefault := IntrinsicFrame{Hash: 1294026524, Name: "Adaptive Frame", Icon: "https://www.bungie.net/icons/adaptive-default.png"}
+		wantLegacy := IntrinsicFrame{Hash: 975429949, Name: "Gathering Light", Icon: "https://www.bungie.net/icons/gathering.png"}
+		wantDefaultSidearm := IntrinsicFrame{Hash: 111, Name: "Default Sidearm Frame", Icon: "https://www.bungie.net/icons/default-sidearm.png"}
+
+		if got := res.Snapshots["snap-b-enhanced"].Energy.IntrinsicFrame; got != wantEnhanced {
+			t.Fatalf("snap-b-enhanced energy intrinsicFrame = %+v, want %+v", got, wantEnhanced)
+		}
+		if got := res.Snapshots["snap-a-socketless"].Energy.IntrinsicFrame; got != wantDefault {
+			t.Fatalf("snap-a-socketless energy intrinsicFrame = %+v, want %+v", got, wantDefault)
+		}
+		if got := res.Weapons[1001].IntrinsicFrame; got != wantEnhanced {
+			t.Fatalf("weapons[1001] intrinsicFrame = %+v, want observed enhanced frame %+v", got, wantEnhanced)
+		}
+
+		if got := res.Snapshots["snap-d-untyped"].Kinetic.IntrinsicFrame; got != wantLegacy {
+			t.Fatalf("snap-d-untyped kinetic intrinsicFrame = %+v, want %+v", got, wantLegacy)
+		}
+		if got := res.Snapshots["snap-c-socketless"].Kinetic.IntrinsicFrame; got != wantDefaultSidearm {
+			t.Fatalf("snap-c-socketless kinetic intrinsicFrame = %+v, want %+v", got, wantDefaultSidearm)
+		}
+		if got := res.Weapons[1002].IntrinsicFrame; got != wantLegacy {
+			t.Fatalf("weapons[1002] intrinsicFrame = %+v, want observed legacy frame %+v", got, wantLegacy)
+		}
+	})
+
+	t.Run("isolates optional frame lookup failures from core gear hydration", func(t *testing.T) {
+		snaps := &fakeSnapshotReader{
+			snaps: map[string]Snapshot{
+				"snap-legacy-core": {
+					ID:          "snap-legacy-core",
+					UserID:      "u1",
+					CharacterID: "c1",
+					Name:        "Legacy Build",
+					Loadout: domain.Loadout{
+						inventory.KineticKey: {
+							ItemHash: 1001,
+							Name:     "Traveler's Chosen",
+							Details: domain.ItemProperties{
+								BaseInfo: domain.BaseItemInfo{ItemHash: 1001},
+								Sockets: []domain.Socket{
+									{PlugHash: 975429949, Name: "Gathering Light", IsEnabled: new(true), IsVisible: new(true)},
+								},
+							},
+						},
+						inventory.GauntletsArmorKey: {
+							ItemHash: 2002,
+							Name:     "Ophidian Aspect",
+						},
+						inventory.SubClassKey: {
+							ItemHash: 3001,
+						},
+					},
+				},
+			},
+		}
+		store := &fakeMatchStore{
+			matches: []RawMatch{
+				{
+					ActivityID:         "act-1",
+					Period:             base,
+					RawSnapshotID:      "snap-legacy-core",
+					SnapshotConfidence: ConfidenceHigh,
+					WeaponKills: []RawWeaponKill{
+						{ItemHash: 1001, Kills: 4},
+					},
+				},
+			},
+		}
+		manifests := &failingSecondManifestReader{
+			firstItems: map[int64]domain.ItemManifest{
+				1001: {
+					Hash:                1001,
+					Name:                "Traveler's Chosen",
+					IconURL:             "https://www.bungie.net/icons/travelers.png",
+					BucketHash:          inventory.Kinetic,
+					ItemTypeDisplayName: "Sidearm",
+					TierType:            domain.ExoticTierType,
+				},
+				2002: {
+					Hash:                2002,
+					Name:                "Ophidian Aspect",
+					IconURL:             "https://www.bungie.net/icons/ophidian.png",
+					BucketHash:          inventory.GauntletsArmor,
+					ItemTypeDisplayName: "Gauntlets",
+					TierType:            domain.ExoticTierType,
+				},
+				3001: {
+					Hash:    3001,
+					Name:    "Dawnblade",
+					IconURL: "https://www.bungie.net/icons/dawnblade.png",
+				},
+			},
+			secondErr: errors.New("corrupt plug doc"),
+		}
+
+		ctx := clog.NewContext(t.Context())
+		svc := NewService(users, snaps, store, manifests)
+		res, err := svc.GetCharacterTelemetry(ctx, Query{UserID: "u1", CharacterID: "c1"})
+		if err != nil {
+			t.Fatalf("expected isolated frame lookup error to degrade gracefully, got %v", err)
+		}
+
+		snap := res.Snapshots["snap-legacy-core"]
+		if snap.Kinetic == nil || snap.Kinetic.Name != "Traveler's Chosen" || snap.Kinetic.TierType != domain.ExoticTierType ||
+			snap.Kinetic.ItemTypeDisplayName != "Sidearm" || snap.Kinetic.Icon != "https://www.bungie.net/icons/travelers.png" {
+			t.Fatalf("expected core kinetic metadata preserved despite frame lookup failure, got %+v", snap.Kinetic)
+		}
+		if snap.Kinetic.IntrinsicFrame.IsValid() {
+			t.Fatalf("expected intrinsicFrame omitted on plug lookup failure, got %+v", snap.Kinetic.IntrinsicFrame)
+		}
+		if snap.ExoticArmor == nil || snap.ExoticArmor.Name != "Ophidian Aspect" {
+			t.Fatalf("expected core exotic armor hydrated despite frame lookup failure, got %+v", snap.ExoticArmor)
+		}
+		if snap.Subclass == nil || snap.Subclass.Name != "Dawnblade" {
+			t.Fatalf("expected core subclass hydrated despite frame lookup failure, got %+v", snap.Subclass)
+		}
+	})
 }
 
 type failingSecondManifestReader struct {

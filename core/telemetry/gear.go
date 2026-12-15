@@ -104,18 +104,11 @@ func collectMissingManifestHashes(snaps map[string]Snapshot, weaponHints map[int
 			if hash == 0 {
 				continue
 			}
-			_, hasInlineFrame := item.WeaponIntrinsicFrame()
 			if item.DisplayName() == "" ||
 				item.Details.DisplayIcon() == "" ||
 				strings.TrimSpace(item.Details.BaseInfo.ItemTypeDisplayName) == "" ||
-				item.InlineTierType() == 0 ||
-				!hasInlineFrame {
+				item.InlineTierType() == 0 {
 				missing.Add(hash)
-			}
-			if !hasInlineFrame {
-				for _, plugHash := range item.UntypedVisibleSocketPlugHashes() {
-					missing.Add(plugHash)
-				}
 			}
 		}
 
@@ -151,7 +144,7 @@ func collectMissingManifestHashes(snaps map[string]Snapshot, weaponHints map[int
 		if hash == 0 {
 			continue
 		}
-		if hint.Name == "" || hint.Icon == "" || hint.BucketHash == 0 || hint.ItemTypeDisplayName == "" || hint.TierType == 0 || !hint.IntrinsicFrame.IsValid() {
+		if hint.Name == "" || hint.Icon == "" || hint.BucketHash == 0 || hint.ItemTypeDisplayName == "" || hint.TierType == 0 {
 			missing.Add(hash)
 		}
 	}
@@ -160,6 +153,77 @@ func collectMissingManifestHashes(snaps map[string]Snapshot, weaponHints map[int
 		return nil
 	}
 	return slices.Sorted(missing.All())
+}
+
+func collectMissingIntrinsicFrameManifestHashes(
+	snaps map[string]Snapshot,
+	weaponHints map[int64]weaponHint,
+	loadedDefs map[int64]domain.ItemManifest,
+	attemptedHashes *set.Set[int64],
+) []int64 {
+	missing := set.New[int64]()
+	addIfUnloaded := func(hash int64) {
+		if hash == 0 {
+			return
+		}
+		if attemptedHashes != nil && attemptedHashes.Contains(hash) {
+			return
+		}
+		if _, loaded := loadedDefs[hash]; !loaded {
+			missing.Add(hash)
+		}
+	}
+
+	for _, snap := range snaps {
+		if len(snap.Loadout) == 0 {
+			continue
+		}
+		for _, spec := range weaponSlotSpecs {
+			item, ok := snap.Loadout[spec.bucketKey]
+			if !ok {
+				continue
+			}
+			hash := item.EffectiveItemHash()
+			if hash == 0 {
+				continue
+			}
+			if _, ok := item.WeaponIntrinsicFrame(); ok {
+				continue
+			}
+			if _, ok := item.ResolveWeaponIntrinsicFrameFromManifest(loadedDefs); ok {
+				continue
+			}
+			addIfUnloaded(hash)
+			for _, plugHash := range item.UntypedVisibleSocketPlugHashes() {
+				addIfUnloaded(plugHash)
+			}
+		}
+	}
+
+	for hash, hint := range weaponHints {
+		if hash == 0 || hint.IntrinsicFrame.IsValid() {
+			continue
+		}
+		addIfUnloaded(hash)
+	}
+
+	if missing.Size() == 0 {
+		return nil
+	}
+	return slices.Sorted(missing.All())
+}
+
+func mergeItemManifests(base, extra map[int64]domain.ItemManifest) map[int64]domain.ItemManifest {
+	if len(extra) == 0 {
+		return base
+	}
+	if len(base) == 0 {
+		return maps.Clone(extra)
+	}
+	combined := make(map[int64]domain.ItemManifest, len(base)+len(extra))
+	maps.Copy(combined, base)
+	maps.Copy(combined, extra)
+	return combined
 }
 
 func collectMissingIntrinsicPlugHashes(
@@ -343,23 +407,41 @@ func projectSubclass(loadout domain.Loadout, defs map[int64]domain.ItemManifest)
 	}
 }
 
-func collectSnapshotIntrinsicFrames(summaries map[string]SnapshotSummary) map[int64]IntrinsicFrame {
-	if len(summaries) == 0 {
+func collectObservedLegacyIntrinsicFrames(
+	snaps map[string]Snapshot,
+	hints map[int64]weaponHint,
+	defs map[int64]domain.ItemManifest,
+) map[int64]IntrinsicFrame {
+	if len(hints) == 0 || len(snaps) == 0 || len(defs) == 0 {
 		return nil
 	}
 	var frames map[int64]IntrinsicFrame
-	for _, snapID := range slices.Sorted(maps.Keys(summaries)) {
-		summary := summaries[snapID]
-		for _, slot := range [...]*WeaponSummary{summary.Kinetic, summary.Energy, summary.Power} {
-			if slot == nil || slot.ItemHash == 0 || !slot.IntrinsicFrame.IsValid() {
+	for _, snapID := range slices.Sorted(maps.Keys(snaps)) {
+		snap := snaps[snapID]
+		for _, spec := range weaponSlotSpecs {
+			item, ok := snap.Loadout[spec.bucketKey]
+			if !ok {
+				continue
+			}
+			hash := item.EffectiveItemHash()
+			if hash == 0 {
+				continue
+			}
+			hint, needed := hints[hash]
+			if !needed || hint.IntrinsicFrame.IsValid() {
+				continue
+			}
+			if _, exists := frames[hash]; exists {
+				continue
+			}
+			frame, found := item.ResolveWeaponIntrinsicFrameFromManifest(defs)
+			if !found {
 				continue
 			}
 			if frames == nil {
-				frames = make(map[int64]IntrinsicFrame)
+				frames = make(map[int64]IntrinsicFrame, len(hints))
 			}
-			if _, exists := frames[slot.ItemHash]; !exists {
-				frames[slot.ItemHash] = slot.IntrinsicFrame
-			}
+			frames[hash] = frame
 		}
 	}
 	return frames
@@ -368,7 +450,7 @@ func collectSnapshotIntrinsicFrames(summaries map[string]SnapshotSummary) map[in
 func buildWeaponSummaries(
 	hints map[int64]weaponHint,
 	defs map[int64]domain.ItemManifest,
-	snapshotFrames map[int64]IntrinsicFrame,
+	observedLegacyFrames map[int64]IntrinsicFrame,
 ) map[int64]WeaponSummary {
 	weapons := make(map[int64]WeaponSummary, len(hints))
 	for hash, hint := range hints {
@@ -377,12 +459,12 @@ func buildWeaponSummaries(
 		}
 		def := defs[hash]
 		defTier := domain.ResolveTierType(def.TierType, def.TierTypeName, def.ItemTypeAndTierDisplayName)
-		intrinsicFrame, ok := def.ResolveIntrinsicFrame(defs)
-		if !ok {
-			if hint.IntrinsicFrame.IsValid() {
-				intrinsicFrame = hint.IntrinsicFrame
-			} else if snapFrame, found := snapshotFrames[hash]; found && snapFrame.IsValid() {
-				intrinsicFrame = snapFrame
+		intrinsicFrame := hint.IntrinsicFrame
+		if !intrinsicFrame.IsValid() {
+			if legacyFrame, found := observedLegacyFrames[hash]; found && legacyFrame.IsValid() {
+				intrinsicFrame = legacyFrame
+			} else if manifestFrame, ok := def.ResolveIntrinsicFrame(defs); ok {
+				intrinsicFrame = manifestFrame
 			}
 		}
 		weapons[hash] = WeaponSummary{
