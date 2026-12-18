@@ -1048,7 +1048,7 @@ func TestTickWorkflow_HandoverInterruptedRetryResumesTargetSession(t *testing.T)
 				StartedAt:    startedAt,
 				AggregateIDs: []string{},
 			}
-			store.finalizeHandoverErr = errors.New("transient firestore commit failure")
+			store.finalizeWriteErr = errors.New("transient firestore commit failure")
 
 			time.Sleep(10 * time.Minute)
 			now := time.Now().UTC()
@@ -1092,7 +1092,7 @@ func TestTickWorkflow_HandoverInterruptedRetryResumesTargetSession(t *testing.T)
 			}
 
 			// Clear error; even if player returned to A before Tick 2, S1 must finalize and delete itself rather than leaving two active sessions.
-			store.finalizeHandoverErr = nil
+			store.finalizeWriteErr = nil
 			time.Sleep(time.Minute)
 			now2 := time.Now().UTC()
 			liveReader.setProfile(membershipID, domain.LiveProfile{
@@ -1197,14 +1197,17 @@ func TestTickWorkflow_HandoverConcurrentUserStopPreservesManualCompletion(t *tes
 			time.Sleep(10 * time.Minute)
 			store, svc := newHarness(startedAt)
 			userStopAt := startedAt.Add(9 * time.Minute)
-			store.beforePrepareHandover = func(input PrepareHandoverTargetInput) {
-				_ = store.EndSession(
-					t.Context(),
-					input.SourceSessionID,
-					domain.AuditField{ID: userID, Username: "ManualStopper"},
-					userStopAt,
-					&domain.SessionSummary{TotalMatches: 1, Wins: 1},
-				)
+			var stopOnce sync.Once
+			store.beforeCreateHandover = func(sourceSessionID string) {
+				stopOnce.Do(func() {
+					_ = store.EndSession(
+						t.Context(),
+						sourceSessionID,
+						domain.AuditField{ID: userID, Username: "ManualStopper"},
+						userStopAt,
+						&domain.SessionSummary{TotalMatches: 1, Wins: 1},
+					)
+				})
 			}
 
 			res, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
@@ -1227,14 +1230,17 @@ func TestTickWorkflow_HandoverConcurrentUserStopPreservesManualCompletion(t *tes
 			time.Sleep(10 * time.Minute)
 			store, svc := newHarness(startedAt)
 			userStopAt := startedAt.Add(9 * time.Minute)
-			store.beforeFinalizeHandover = func(input FinalizeHandoverSourceInput) {
-				_ = store.EndSession(
-					t.Context(),
-					input.SourceSessionID,
-					domain.AuditField{ID: userID, Username: "ManualStopper"},
-					userStopAt,
-					&domain.SessionSummary{TotalMatches: 1, Wins: 1},
-				)
+			var stopOnce sync.Once
+			store.beforeFinalizeWrite = func(sourceSessionID string) {
+				stopOnce.Do(func() {
+					_ = store.EndSession(
+						t.Context(),
+						sourceSessionID,
+						domain.AuditField{ID: userID, Username: "ManualStopper"},
+						userStopAt,
+						&domain.SessionSummary{TotalMatches: 1, Wins: 1},
+					)
+				})
 			}
 
 			res, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})

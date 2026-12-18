@@ -381,11 +381,13 @@ func (r *tickRunner) stageAndCheckInCharacter(
 		},
 	)
 	if checkInErr != nil {
+		var persisted *domain.StagedHandover
 		if stageChanged {
-			r.persistStagedHandover(iterCtx, cand.Session.ID, &staged)
-			cand.StagedHandover = &staged
+			cand, persisted = r.persistStagedHandover(iterCtx, cand, &staged)
+		} else {
+			persisted = cand.StagedHandover
 		}
-		return cand, cand.StagedHandover, sessionTickOutcome{
+		return cand, persisted, sessionTickOutcome{
 			loadoutsFailed: 1,
 			errorsTotal:    1,
 		}, fmt.Errorf("failed to save staged handover loadout for session %s: %w", cand.Session.ID, checkInErr)
@@ -402,25 +404,17 @@ func (r *tickRunner) stageAndCheckInCharacter(
 		loadoutOut.loadoutsThrottled = 1
 	}
 
+	persisted := &staged
 	if stageChanged {
-		r.persistStagedHandover(iterCtx, cand.Session.ID, &staged)
+		cand, persisted = r.persistStagedHandover(iterCtx, cand, &staged)
+	} else {
+		cand.StagedHandover = persisted
 	}
-	cand.StagedHandover = &staged
-	return cand, &staged, loadoutOut, nil
-}
-
-func (r *tickRunner) persistStagedHandover(ctx context.Context, sessionID string, staged *domain.StagedHandover) {
-	if err := r.workflow.store.SetStagedHandover(ctx, sessionID, staged); err != nil {
-		clog.WithGroupFields(ctx, "sessionService.stageHandover", clog.Fields{
-			"warning":             "failed to persist staged handover metadata on session",
-			"sessionId":           sessionID,
-			"stagedHandoverError": err.Error(),
-		})
-	}
+	return cand, persisted, loadoutOut, nil
 }
 
 func (r *tickRunner) clearStagedHandover(ctx context.Context, sessionID string) {
-	if err := r.workflow.store.SetStagedHandover(ctx, sessionID, nil); err != nil {
+	if err := r.workflow.store.SetStagedHandover(ctx, sessionID, nil); err != nil && !errors.Is(err, domain.ErrSessionNotFound) {
 		clog.WithGroupFields(ctx, "sessionService.stageHandover", clog.Fields{
 			"warning":             "failed to clear staged handover metadata on session",
 			"sessionId":           sessionID,
@@ -785,33 +779,28 @@ func (r *tickRunner) tryCommitHandover(
 		r.clearStagedHandover(iterCtx, sourceCand.Session.ID)
 		return handoverClearedExternal, out, nil
 	}
-	prepRes, prepErr := r.workflow.store.PrepareHandoverTarget(iterCtx, PrepareHandoverTargetInput{
-		SourceSessionID:         sourceCand.Session.ID,
-		ExpectedStagedCharacter: destCharID,
-		TargetDraft:             s2Draft,
-		InitialSnapshot:         initialSnap,
-	})
+	prepRes, prepErr := r.prepareHandoverTarget(iterCtx, sourceCand.Session.ID, destCharID, s2Draft, initialSnap)
 	if prepErr != nil {
 		handoverMu.Unlock()
 		out.sessionsErrored++
 		out.errorsTotal++
 		return handoverFailed, out, fmt.Errorf("failed to prepare handover session from %s to character %s: %w", sourceCand.Session.ID, destCharID, prepErr)
 	}
-	switch prepRes.Status {
-	case HandoverTargetSourceInactive:
+	switch prepRes.status {
+	case handoverTargetSourceInactive:
 		handoverMu.Unlock()
 		r.unregisterActiveSession(sourceCand.Session.UserID, membership.user.ID, sourceCand.Session.CharacterID, sourceCand.Session.ID)
 		return handoverNoMatch, out, nil
-	case HandoverTargetAlreadyActive:
-		if prepRes.Target.ID != "" {
-			r.registerActiveSession(prepRes.Target.UserID, membership.user.ID, destCharID, prepRes.Target.ID)
+	case handoverTargetAlreadyActive:
+		if prepRes.target.ID != "" {
+			r.registerActiveSession(prepRes.target.UserID, membership.user.ID, destCharID, prepRes.target.ID)
 		}
 		handoverMu.Unlock()
 		return handoverClearedExternal, out, nil
-	case HandoverTargetCreated, HandoverTargetResumed:
+	case handoverTargetCreated, handoverTargetResumed:
 	}
 
-	s2 := prepRes.Target
+	s2 := prepRes.target
 	if s2.IsPending() {
 		r.registerActiveSession(s2.UserID, membership.user.ID, destCharID, s2.ID)
 	}
@@ -831,7 +820,7 @@ func (r *tickRunner) tryCommitHandover(
 			}
 			return handoverFailed, out, linkBErr
 		}
-		if prepRes.Status == HandoverTargetResumed && len(s2.AggregateIDs) == 0 && len(bLinkRes.aggregateIDs) == 0 {
+		if prepRes.status == handoverTargetResumed && len(s2.AggregateIDs) == 0 && len(bLinkRes.aggregateIDs) == 0 {
 			recoveredIDs, recoveredDirty, recErr := r.recoverTargetAggregateIDs(iterCtx, s2, destCharID, bLinkRes.aggregateIDs)
 			if recErr != nil {
 				out.sessionsErrored++
@@ -865,7 +854,7 @@ func (r *tickRunner) tryCommitHandover(
 			if persistBErr != nil {
 				return handoverFailed, out, persistBErr
 			}
-		} else if prepRes.Status == HandoverTargetCreated {
+		} else if prepRes.status == handoverTargetCreated {
 			out.extraSessions = append(out.extraSessions, s2)
 		}
 
@@ -889,36 +878,7 @@ func (r *tickRunner) tryCommitHandover(
 		}
 	}
 
-	completedBy := domain.AuditField{
-		ID:       "system",
-		Username: "system",
-	}
-	expectedMatches := len(sourceCand.Session.AggregateIDs)
-	var summaryPtr *domain.SessionSummary
-	if expectedMatches > 0 && r.workflow.summaries != nil {
-		completedDraft, _ := sourceCand.Session.Complete(s1CompletedAt)
-		completedDraft.CompletedBy = &completedBy
-		summary, sumErr := r.workflow.summaries.ComputeSessionSummary(iterCtx, completedDraft)
-		if sumErr != nil {
-			clog.WithGroupFields(iterCtx, "sessionService.endSession", clog.Fields{
-				"warning":      "failed to compute session summary while completing handover session",
-				"sessionId":    sourceCand.Session.ID,
-				"summaryError": sumErr.Error(),
-			})
-		} else {
-			summaryPtr = &summary
-		}
-	}
-
-	finRes, finErr := r.workflow.store.FinalizeHandoverSource(iterCtx, FinalizeHandoverSourceInput{
-		SourceSessionID:        sourceCand.Session.ID,
-		TargetSessionID:        s2.ID,
-		ExpectedCharacterID:    destCharID,
-		CompletedBy:            completedBy,
-		CompletedAt:            s1CompletedAt,
-		Summary:                summaryPtr,
-		ExpectedSummaryMatches: expectedMatches,
-	})
+	finRes, finErr := r.finalizeHandoverSource(iterCtx, sourceCand.Session.ID, s2.ID, destCharID, s1CompletedAt)
 	if finErr != nil {
 		out.sessionsErrored++
 		out.errorsTotal++
@@ -927,25 +887,22 @@ func (r *tickRunner) tryCommitHandover(
 
 	r.unregisterActiveSession(sourceCand.Session.UserID, membership.user.ID, sourceCand.Session.CharacterID, sourceCand.Session.ID)
 	sourceDeleted := false
-	switch finRes.Outcome {
-	case HandoverSourceDeleted:
+	switch finRes.outcome {
+	case handoverSourceDeleted, handoverSourceMissing:
 		out.deletedSessionID = sourceCand.Session.ID
 		sourceDeleted = true
-	case HandoverSourceMissing:
-		out.deletedSessionID = sourceCand.Session.ID
-		sourceDeleted = true
-	case HandoverSourceCompleted:
-		completedSource := finRes.Session
+	case handoverSourceCompleted:
+		completedSource := finRes.session
 		out.updatedSession = &completedSource
 		out.persistSessionMap = true
-		if finRes.SummaryNeedsUpdate || summaryPtr == nil {
+		if finRes.summaryNeedsUpdate {
 			out.dirtySessionIDs = append(out.dirtySessionIDs, completedSource.ID)
 		}
 		if completedSource.ShouldFinalizeComp() {
 			out.queueCompSessionID = completedSource.ID
 		}
-	case HandoverSourceAlreadyComplete:
-		out.updatedSession = new(finRes.Session)
+	case handoverSourceAlreadyComplete:
+		out.updatedSession = new(finRes.session)
 		out.persistSessionMap = true
 	}
 
