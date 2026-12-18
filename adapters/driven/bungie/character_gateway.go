@@ -136,7 +136,7 @@ func hydrateCharacters(
 
 // resolveCurrentCharacter selects the character with the latest non-zero dateLastPlayed.
 // Ties break deterministically by character ID so map iteration order never affects results.
-func resolveCurrentCharacter(data map[string]bungie.CharacterComponent) (string, time.Time) {
+func resolveCurrentCharacter(data map[string]bungie.CharacterComponent) string {
 	var bestID string
 	var bestTime time.Time
 	for key, item := range data {
@@ -153,7 +153,7 @@ func resolveCurrentCharacter(data map[string]bungie.CharacterComponent) (string,
 			bestTime = playedAt
 		}
 	}
-	return bestID, bestTime
+	return bestID
 }
 
 func transformCharacter(

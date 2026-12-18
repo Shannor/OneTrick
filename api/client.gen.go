@@ -3985,6 +3985,7 @@ type GetFireteamClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *[]FireteamMember
+	JSON401      *OneTrickError
 	JSON403      *OneTrickError
 	JSON404      *OneTrickError
 	JSON500      *OneTrickError
@@ -5792,6 +5793,13 @@ func ParseGetFireteamClientResponse(rsp *http.Response) (*GetFireteamClientRespo
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest OneTrickError

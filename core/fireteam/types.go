@@ -141,11 +141,13 @@ type PartySnapshot struct {
 	MembershipIDs      []string
 	CurrentCharacterID string
 	Characters         []Character
+	ObservedAt         time.Time
 }
 
 type LiveCharacterProfile struct {
 	CurrentCharacterID string
 	Characters         []Character
+	ObservedAt         time.Time
 	CompRank           CompRankSnapshot
 	HasCompRank        bool
 }
@@ -153,7 +155,7 @@ type LiveCharacterProfile struct {
 type UserStore interface {
 	GetUser(ctx context.Context, lookupID string) (Player, error)
 	FindByPartyMembershipIDs(ctx context.Context, membershipIDs []string) ([]Player, error)
-	UpdateCharacters(ctx context.Context, userID string, characters []Character, characterIDs []string, updatedAt time.Time) error
+	UpdateCharactersIfUnchanged(ctx context.Context, userID string, expectedUpdatedAt time.Time, characters []Character, characterIDs []string, observedAt time.Time) (bool, error)
 }
 
 type PartyReader interface {

@@ -20,11 +20,16 @@ const (
 	maxStartSessionTargets  = 12
 )
 
+type observedRoster struct {
+	characters []Character
+	observedAt time.Time
+}
+
 type authorizedParty struct {
 	caller                   Player
 	members                  map[string]Player
 	callerCurrentCharacterID string
-	callerCharacters         []Character
+	callerRoster             observedRoster
 }
 
 type compRankLookup struct {
@@ -189,7 +194,15 @@ func (s *service) StartSessions(
 		"trackComp":        trackComp,
 	})
 
-	party, err := s.authorizeMembersWithTimeout(ctx, actorID, uniqueUserIDs, s.bungieStartResolveTimeout())
+	hasAutoTarget := false
+	for _, target := range normalized {
+		if target.CharacterID == "" {
+			hasAutoTarget = true
+			break
+		}
+	}
+
+	party, err := s.authorizeMembersWithTimeout(ctx, actorID, uniqueUserIDs, s.bungieStartResolveTimeout(), hasAutoTarget)
 	if err != nil {
 		return nil, withFireteamRetryAfter(err)
 	}
@@ -311,7 +324,7 @@ func (s *service) resolveAutoStartTargets(
 	party authorizedParty,
 	targets []StartSessionTarget,
 	trackComp bool,
-) ([]StartSessionTarget, map[SessionKey]compRankLookup, map[string][]Character, error) {
+) ([]StartSessionTarget, map[SessionKey]compRankLookup, map[string]observedRoster, error) {
 	resolvedCharByUser := make(map[string]string)
 	autoUserIDs := set.NewOrdered[string]()
 	canonicalUserTargets := make([]StartSessionTarget, len(targets))
@@ -389,13 +402,16 @@ func (s *service) resolveAutoStartTargets(
 	if trackComp {
 		preloadedCompRanks = make(map[SessionKey]compRankLookup, len(userIDs))
 	}
-	liveRosters := make(map[string][]Character, len(userIDs))
+	liveRosters := make(map[string]observedRoster, len(userIDs))
 	for i, uid := range userIDs {
 		profile := profiles[i]
 		charID := strings.TrimSpace(profile.CurrentCharacterID)
 		resolvedCharByUser[uid] = charID
 		if len(profile.Characters) > 0 {
-			liveRosters[uid] = profile.Characters
+			liveRosters[uid] = observedRoster{
+				characters: profile.Characters,
+				observedAt: profile.ObservedAt,
+			}
 		}
 		if trackComp {
 			preloadedCompRanks[SessionKey{UserID: uid, CharacterID: charID}] = compRankLookup{
@@ -419,10 +435,10 @@ func (s *service) syncResolvedRosters(
 	ctx context.Context,
 	logGroup string,
 	party authorizedParty,
-	liveRosters map[string][]Character,
+	liveRosters map[string]observedRoster,
 ) {
 	syncedCaller := false
-	for uid, chars := range liveRosters {
+	for uid, roster := range liveRosters {
 		member, ok := party.members[uid]
 		if !ok {
 			continue
@@ -430,10 +446,10 @@ func (s *service) syncResolvedRosters(
 		if uid == party.caller.ID {
 			syncedCaller = true
 		}
-		s.syncRosterIfNeeded(ctx, logGroup, member, chars)
+		s.syncRosterIfNeeded(ctx, logGroup, member, roster.characters, roster.observedAt)
 	}
-	if !syncedCaller && len(party.callerCharacters) > 0 {
-		s.syncRosterIfNeeded(ctx, logGroup, party.caller, party.callerCharacters)
+	if !syncedCaller && len(party.callerRoster.characters) > 0 {
+		s.syncRosterIfNeeded(ctx, logGroup, party.caller, party.callerRoster.characters, party.callerRoster.observedAt)
 	}
 }
 
@@ -684,13 +700,20 @@ func buildStartSessionResults(
 }
 
 func (s *service) authorizeMembers(ctx context.Context, actorUserID string, targetUserIDs []string) (authorizedParty, error) {
-	return s.authorizeMembersWithTimeout(ctx, actorUserID, targetUserIDs, s.bungiePartyTimeout())
+	return s.authorizeMembersWithTimeout(ctx, actorUserID, targetUserIDs, s.bungiePartyTimeout(), false)
 }
 
 // authorizeMembersWithTimeout verifies that every non-self target user is present in the
 // caller's current Bungie party using at most 1 Bungie party call and 1 batched
-// user lookup. When all targets are the caller themselves, 0 Bungie calls are made.
-func (s *service) authorizeMembersWithTimeout(ctx context.Context, actorUserID string, targetUserIDs []string, timeout time.Duration) (authorizedParty, error) {
+// user lookup. When all targets are the caller themselves and requireOnlineParty is false,
+// 0 Bungie calls are made.
+func (s *service) authorizeMembersWithTimeout(
+	ctx context.Context,
+	actorUserID string,
+	targetUserIDs []string,
+	timeout time.Duration,
+	requireOnlineParty bool,
+) (authorizedParty, error) {
 	actorID := strings.TrimSpace(actorUserID)
 	clog.WithGroupFields(ctx, "fireteamService.authorizeMembers", clog.Fields{
 		"actorUserId": actorID,
@@ -712,7 +735,7 @@ func (s *service) authorizeMembersWithTimeout(ctx context.Context, actorUserID s
 		members[actorID] = caller
 	}
 
-	if len(nonSelfTargets) == 0 {
+	if len(nonSelfTargets) == 0 && !requireOnlineParty {
 		clog.WithGroupFields(ctx, "fireteamService.authorizeMembers", clog.Fields{
 			"nonSelfCount":      0,
 			"partyCheckSkipped": true,
@@ -731,10 +754,10 @@ func (s *service) authorizeMembersWithTimeout(ctx context.Context, actorUserID s
 	}
 
 	partyIDSet, lookupIDs := parsePartyMembershipIDs(partySnap.MembershipIDs, caller)
-	if partyIDSet.Size() == 0 {
+	if partyIDSet.Size() == 0 || (requireOnlineParty && !caller.MatchesAnyMembership(partyIDSet)) {
 		clog.WithGroupFields(ctx, "fireteamService.authorizeMembers", clog.Fields{
 			"nonSelfCount":      len(nonSelfTargets),
-			"partySize":         0,
+			"partySize":         partyIDSet.Size(),
 			"partyCheckSkipped": false,
 		})
 		return authorizedParty{}, ErrNotInFireteam
@@ -773,7 +796,10 @@ func (s *service) authorizeMembersWithTimeout(ctx context.Context, actorUserID s
 		caller:                   caller,
 		members:                  members,
 		callerCurrentCharacterID: partySnap.CurrentCharacterID,
-		callerCharacters:         partySnap.Characters,
+		callerRoster: observedRoster{
+			characters: partySnap.Characters,
+			observedAt: partySnap.ObservedAt,
+		},
 	}, nil
 }
 

@@ -16,7 +16,8 @@ import (
 const (
 	defaultBungiePartyTimeout        = 4 * time.Second
 	defaultBungieStartResolveTimeout = 8 * time.Second
-	defaultFireteamRetryAfterSeconds = 10
+	defaultFireteamRetryAfter        = 10 * time.Second
+	defaultFireteamRetryAfterSeconds = int(defaultFireteamRetryAfter / time.Second)
 )
 
 type Service interface {
@@ -90,7 +91,7 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 		return nil, err
 	}
 
-	caller = s.syncRosterIfNeeded(ctx, logGroup, caller, partySnap.Characters)
+	caller = s.syncRosterIfNeeded(ctx, logGroup, caller, partySnap.Characters, partySnap.ObservedAt)
 	rawPartyIDs := partySnap.MembershipIDs
 
 	if len(rawPartyIDs) == 0 {
@@ -180,17 +181,24 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 	return members, nil
 }
 
-func (s *service) syncRosterIfNeeded(ctx context.Context, logGroup string, player Player, liveCharacters []Character) Player {
+func (s *service) syncRosterIfNeeded(ctx context.Context, logGroup string, player Player, liveCharacters []Character, observedAt time.Time) Player {
 	if player.ID == "" || !player.CharacterRosterDiffers(liveCharacters) {
 		return player
 	}
-	now := time.Now().UTC()
+	if observedAt.IsZero() {
+		observedAt = time.Now().UTC()
+	}
 	characterIDs := domain.CharacterIDsFrom(liveCharacters)
-	if err := s.users.UpdateCharacters(ctx, player.ID, liveCharacters, characterIDs, now); err != nil {
+	updated, err := s.users.UpdateCharactersIfUnchanged(ctx, player.ID, player.LastUpdatedCharacters, liveCharacters, characterIDs, observedAt)
+	if err != nil {
 		clog.WithGroupField(ctx, logGroup, "rosterSyncWarning", err.Error())
 		return player
 	}
-	return player.WithCharacters(liveCharacters, now)
+	if !updated {
+		clog.WithGroupField(ctx, logGroup, "rosterSyncSkipped", true)
+		return player
+	}
+	return player.WithCharacters(liveCharacters, observedAt)
 }
 
 func indexPlayersByMembership(base map[string]Player, players ...Player) map[string]Player {

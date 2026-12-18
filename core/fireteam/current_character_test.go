@@ -98,6 +98,44 @@ func TestGetFireteamCurrentCharacterAndRosterSync(t *testing.T) {
 			t.Fatalf("expected zero roster updates when set matches, got %+v", users.updatedRosters)
 		}
 	})
+
+	t.Run("skips stale roster write when stored roster changed concurrently", func(t *testing.T) {
+		t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+		t1 := t0.Add(1 * time.Second)
+		t2 := t0.Add(2 * time.Second)
+
+		staleCaller := caller
+		staleCaller.LastUpdatedCharacters = t0
+		newerRoster := []Character{hunter, {ID: "char-newest", Class: "Titan", Light: 2025}}
+
+		users := &fakeUserReader{playersByID: map[string]Player{"u-caller": staleCaller}}
+		party := &fakePartyReader{
+			fn: func(_ context.Context, _ int64, _ int64) (PartySnapshot, error) {
+				// Simulate an overlapping GET /fireteam writing a fresher roster at t2 while this call observed t1.
+				users.mu.Lock()
+				users.playersByID["u-caller"] = staleCaller.WithCharacters(newerRoster, t2)
+				users.mu.Unlock()
+				return PartySnapshot{
+					MembershipIDs:      []string{"1001"},
+					CurrentCharacterID: "char-titan-new",
+					Characters:         []Character{hunter, titanNew},
+					ObservedAt:         t1,
+				}, nil
+			},
+		}
+		svc := NewService(users, party, nil, &fakeSessionStore{}, nil)
+
+		if _, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(users.updatedRosters) != 0 {
+			t.Fatalf("expected stale roster write to be skipped, got %+v", users.updatedRosters)
+		}
+		got := users.playersByID["u-caller"]
+		if !slices.Equal(got.CharacterIDs, []string{"char-hunter", "char-newest"}) || !got.LastUpdatedCharacters.Equal(t2) {
+			t.Fatalf("expected newer concurrent roster preserved, got ids=%v updatedAt=%v", got.CharacterIDs, got.LastUpdatedCharacters)
+		}
+	})
 }
 
 func TestStartSessionsCurrentCharacterResolution(t *testing.T) {
@@ -380,5 +418,58 @@ func TestStartSessionsCurrentCharacterResolution(t *testing.T) {
 				t.Fatalf("expected zero sessions written on timeout, got %d", storeTimeout.createCalls)
 			}
 		})
+	})
+
+	t.Run("requires caller online signal for self-only Auto starts while preserving offline explicit self starts", func(t *testing.T) {
+		users := &fakeUserReader{playersByID: map[string]Player{"u-caller": caller}}
+
+		// Offline caller requesting Auto self-start must fail and write zero sessions.
+		offlineParty := &fakePartyReader{membershipIDs: nil}
+		offlineStore := &fakeSessionStore{}
+		offlineProfiles := &fakeCurrentCharacterReader{
+			fn: func(context.Context, int64, int64, bool) (LiveCharacterProfile, error) {
+				t.Fatal("ResolveCurrentCharacter must not run when caller is offline")
+				return LiveCharacterProfile{}, nil
+			},
+		}
+		svcOffline := NewService(users, offlineParty, offlineProfiles, offlineStore, nil)
+		_, err := svcOffline.StartSessions(clog.NewContext(t.Context()), "u-caller", []StartSessionTarget{
+			{UserID: "u-caller"},
+		}, false)
+		if !errors.Is(err, ErrNotInFireteam) {
+			t.Fatalf("expected ErrNotInFireteam for offline self-only Auto start, got %v", err)
+		}
+		if offlineParty.calls != 1 || offlineStore.createCalls != 0 {
+			t.Fatalf("expected 1 party check and 0 created sessions, got party=%d creates=%d", offlineParty.calls, offlineStore.createCalls)
+		}
+
+		// Online caller requesting Auto self-start succeeds using caller's live Current Character.
+		onlineParty := &fakePartyReader{
+			membershipIDs:      []string{"1001"},
+			currentCharacterID: "char-c1",
+			characters:         caller.Characters,
+		}
+		onlineStore := &fakeSessionStore{}
+		svcOnline := NewService(users, onlineParty, offlineProfiles, onlineStore, nil)
+		results, err := svcOnline.StartSessions(clog.NewContext(t.Context()), "u-caller", []StartSessionTarget{
+			{UserID: "u-caller"},
+		}, false)
+		if err != nil {
+			t.Fatalf("expected online self-only Auto start to succeed, got %v", err)
+		}
+		if len(results) != 1 || results[0].CharacterID != "char-c1" || results[0].Outcome != StartSessionOutcomeStarted {
+			t.Fatalf("unexpected online self-only Auto result: %+v", results)
+		}
+
+		// Explicit self-start still skips party check (0 Bungie calls).
+		explicitParty := &fakePartyReader{err: errors.New("must not call party for explicit self start")}
+		explicitStore := &fakeSessionStore{}
+		svcExplicit := NewService(users, explicitParty, nil, explicitStore, nil)
+		explicitRes, err := svcExplicit.StartSessions(clog.NewContext(t.Context()), "u-caller", []StartSessionTarget{
+			{UserID: "u-caller", CharacterID: "char-c1"},
+		}, false)
+		if err != nil || len(explicitRes) != 1 || explicitParty.calls != 0 {
+			t.Fatalf("expected explicit self start to bypass party check, got res=%+v partyCalls=%d err=%v", explicitRes, explicitParty.calls, err)
+		}
 	})
 }

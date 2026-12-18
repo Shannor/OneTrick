@@ -59,19 +59,31 @@ func (s *memFireteamUserStore) FindByPartyMembershipIDs(_ context.Context, membe
 	return out, nil
 }
 
-func (s *memFireteamUserStore) UpdateCharacters(_ context.Context, userID string, characters []domain.Character, characterIDs []string, updatedAt time.Time) error {
+func (s *memFireteamUserStore) UpdateCharactersIfUnchanged(
+	_ context.Context,
+	userID string,
+	expectedUpdatedAt time.Time,
+	characters []domain.Character,
+	characterIDs []string,
+	observedAt time.Time,
+) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u, ok := s.byID[userID]
 	if !ok {
-		return domain.ErrUserNotFound
+		return false, domain.ErrUserNotFound
+	}
+	storedAt := u.LastUpdatedCharacters.UTC().Truncate(time.Microsecond)
+	expectedAt := expectedUpdatedAt.UTC().Truncate(time.Microsecond)
+	if !storedAt.Equal(expectedAt) || observedAt.UTC().Before(storedAt) {
+		return false, nil
 	}
 	u.Characters = slices.Clone(characters)
 	u.CharacterIDs = slices.Clone(characterIDs)
-	u.LastUpdatedCharacters = updatedAt
+	u.LastUpdatedCharacters = observedAt.UTC()
 	s.byID[userID] = u
 	s.updatedUsers = append(s.updatedUsers, userID)
-	return nil
+	return true, nil
 }
 
 type memFireteamSessionStore struct {
@@ -224,7 +236,8 @@ func TestFireteamHTTPToBungieStubSeam(t *testing.T) {
 		stubMu               sync.Mutex
 		profileCalls         []recordedBungieProfileCall
 		mate1FailMode        string
-		mate1TransientRemain int
+		mate1ThrottleUntil   time.Time
+		mate1ThrottlePending bool
 	)
 
 	older := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC).Format(time.RFC3339)
@@ -242,14 +255,20 @@ func TestFireteamHTTPToBungieStubSeam(t *testing.T) {
 			components:   components,
 		})
 		failMode := mate1FailMode
-		transientRemain := mate1TransientRemain
-		if memID == mate1MemID && transientRemain > 0 {
-			mate1TransientRemain--
+		shouldThrottleNow := false
+		if memID == mate1MemID {
+			if mate1ThrottlePending {
+				mate1ThrottlePending = false
+				mate1ThrottleUntil = time.Now().Add(900 * time.Millisecond)
+				shouldThrottleNow = true
+			} else if !mate1ThrottleUntil.IsZero() && time.Now().Before(mate1ThrottleUntil) {
+				shouldThrottleNow = true
+			}
 		}
 		stubMu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
-		if memID == mate1MemID && transientRemain > 0 {
+		if shouldThrottleNow {
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = fmt.Fprint(w, `{"ErrorCode":36,"ThrottleSeconds":1,"ErrorStatus":"ThrottleLimitExceededMomentarily"}`)
 			return
@@ -363,7 +382,7 @@ func TestFireteamHTTPToBungieStubSeam(t *testing.T) {
 		"test-key",
 		bungieStub.Client(),
 		bungiedriven.WithBaseURL(bungieStub.URL),
-		bungiedriven.WithThrottleRetry(2, 10*time.Millisecond),
+		bungiedriven.WithThrottleRetry(2, 1100*time.Millisecond),
 	)
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
@@ -423,7 +442,13 @@ func TestFireteamHTTPToBungieStubSeam(t *testing.T) {
 			AuthenticationFunc: validator.Authenticate,
 		},
 	}))
-	h := api.NewStrictHandler(Server{FireteamService: ftSvc}, []api.StrictMiddlewareFunc{
+	authWorkflow := &mockAuthWorkflow{
+		verifyUser: domain.User{
+			ID:                  callerID,
+			PrimaryMembershipID: callerMemID,
+		},
+	}
+	h := api.NewStrictHandler(Server{AuthWorkflow: authWorkflow, FireteamService: ftSvc}, []api.StrictMiddlewareFunc{
 		logger.GinStrictMiddleware[api.StrictHandlerFunc],
 	})
 	api.RegisterHandlersWithOptions(r, h, api.GinServerOptions{
@@ -434,6 +459,36 @@ func TestFireteamHTTPToBungieStubSeam(t *testing.T) {
 		stubMu.Lock()
 		profileCalls = nil
 		stubMu.Unlock()
+	}
+
+	// 0. Identity header mismatch against verified bearer principal returns 403 with zero Bungie calls and zero writes.
+	reqSpoofFT := httptest.NewRequest(http.MethodGet, "/fireteam", nil)
+	reqSpoofFT.Header.Set("Authorization", "Bearer test-token")
+	reqSpoofFT.Header.Set("X-User-ID", mate1ID)
+	reqSpoofFT.Header.Set("X-Membership-ID", mate1MemID)
+	wSpoofFT := httptest.NewRecorder()
+	r.ServeHTTP(wSpoofFT, reqSpoofFT)
+	if wSpoofFT.Code != http.StatusForbidden {
+		t.Fatalf("GET /fireteam with mismatched X-User-ID expected 403, got %d: %s", wSpoofFT.Code, wSpoofFT.Body.String())
+	}
+
+	reqSpoofStart := httptest.NewRequest(http.MethodPost, "/fireteam/sessions", strings.NewReader(`{"members":[{"userId":"user-mate1"}]}`))
+	reqSpoofStart.Header.Set("Content-Type", "application/json")
+	reqSpoofStart.Header.Set("Authorization", "Bearer test-token")
+	reqSpoofStart.Header.Set("X-User-ID", callerID)
+	reqSpoofStart.Header.Set("X-Membership-ID", mate1MemID)
+	wSpoofStart := httptest.NewRecorder()
+	r.ServeHTTP(wSpoofStart, reqSpoofStart)
+	if wSpoofStart.Code != http.StatusForbidden {
+		t.Fatalf("POST /fireteam/sessions with mismatched X-Membership-ID expected 403, got %d: %s", wSpoofStart.Code, wSpoofStart.Body.String())
+	}
+	stubMu.Lock()
+	if len(profileCalls) != 0 {
+		t.Fatalf("expected 0 Bungie calls on identity header mismatch, got %+v", profileCalls)
+	}
+	stubMu.Unlock()
+	if len(userStore.updatedUsers) != 0 || len(sessionStore.sessions) != 1 {
+		t.Fatalf("expected 0 roster writes and 0 new sessions on header mismatch, got updated=%v sessions=%d", userStore.updatedUsers, len(sessionStore.sessions))
 	}
 
 	// 1. GET /fireteam: single [1000, 200] call for caller, 0 teammate calls, caller currentCharacterId + roster sync.
@@ -509,11 +564,12 @@ func TestFireteamHTTPToBungieStubSeam(t *testing.T) {
 		t.Fatalf("expected zero new sessions written on 503 atomic failure, got %d total", len(sessionStore.sessions))
 	}
 
-	// 4. POST /fireteam/sessions succeeds after transient 429 retry, uses single [200, 202, 1100] per auto target, syncs mate1 roster, and upgrades mate2 skipped_active session.
+	// 4. POST /fireteam/sessions succeeds after waiting for body ThrottleSeconds=1 on 429 (without Retry-After header), uses single [200, 202, 1100] per auto target, syncs mate1 roster, and upgrades mate2 skipped_active session.
 	resetCalls()
 	stubMu.Lock()
 	mate1FailMode = ""
-	mate1TransientRemain = 1
+	mate1ThrottlePending = true
+	mate1ThrottleUntil = time.Time{}
 	stubMu.Unlock()
 	reqOK := httptest.NewRequest(http.MethodPost, "/fireteam/sessions", strings.NewReader(`{"members":[{"userId":"user-mate1"},{"userId":"user-mate2"}],"trackComp":true}`))
 	reqOK.Header.Set("Content-Type", "application/json")

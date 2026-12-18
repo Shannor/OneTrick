@@ -1,17 +1,20 @@
 package bungie
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"oneTrick/clients/bungie"
 	"oneTrick/core/domain"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -543,4 +546,59 @@ func TestBungieErrorCodes_ThrottleClassificationAndNonPGCR404(t *testing.T) {
 			t.Fatalf("expected ErrorCode 1672 retry to succeed on attempt 2, got ids=%v calls=%d err=%v", snap.MembershipIDs, calls1672.Load(), err)
 		}
 	})
+
+	t.Run("HTTP 429 without Retry-After header honors JSON body ThrottleSeconds before retrying", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts atomic.Int32
+			var firstAttemptAt time.Time
+			var secondAttemptDelay time.Duration
+
+			fakeRT := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				n := attempts.Add(1)
+				if n == 1 {
+					firstAttemptAt = time.Now()
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewBufferString(`{"ErrorCode":36,"ThrottleSeconds":1,"ErrorStatus":"ThrottleLimitExceededMomentarily"}`)),
+						Request:    req,
+					}, nil
+				}
+				secondAttemptDelay = time.Since(firstAttemptAt)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewBufferString(`{"ErrorCode":1,"Response":{"profileTransitoryData":{"data":{"partyMembers":[{"membershipId":"42"}]}}}}`)),
+					Request:    req,
+				}, nil
+			})
+
+			cli, err := NewClient(
+				"test-key",
+				&http.Client{Transport: fakeRT},
+				WithBaseURL("http://bungie.test"),
+				WithThrottleRetry(2, 2*time.Second),
+			)
+			if err != nil {
+				t.Fatalf("NewClient failed: %v", err)
+			}
+
+			snap, err := NewPartyGateway(cli, nil).GetParty(t.Context(), 1001, 3)
+			if err != nil {
+				t.Fatalf("expected 429 body ThrottleSeconds retry to succeed, got %v", err)
+			}
+			if len(snap.MembershipIDs) != 1 || snap.MembershipIDs[0] != "42" || attempts.Load() != 2 {
+				t.Fatalf("unexpected snap=%+v attempts=%d", snap, attempts.Load())
+			}
+			if secondAttemptDelay != time.Second {
+				t.Fatalf("expected retry to wait exact 1s from body ThrottleSeconds, got %v", secondAttemptDelay)
+			}
+		})
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }

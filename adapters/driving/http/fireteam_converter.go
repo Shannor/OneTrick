@@ -15,6 +15,8 @@ const defaultFireteamRetryAfterSeconds = 10
 
 func ToAPIGetFireteamError(ctx context.Context, err error) api.GetFireteamResponseObject {
 	switch {
+	case errors.Is(err, fireteam.ErrUnauthorized), errors.Is(err, domain.ErrInvalidCredentials):
+		return api.GetFireteam401JSONResponse{Message: "unauthorized", Status: api.ErrUnknownError}
 	case errors.Is(err, fireteam.ErrUserNotFound):
 		return api.GetFireteam404JSONResponse{Message: "user not found", Status: api.ErrUnknownError}
 	case errors.Is(err, domain.ErrPrivateProfile):

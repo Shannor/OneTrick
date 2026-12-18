@@ -2459,8 +2459,19 @@ func TestGetFireteamEndpoint(t *testing.T) {
 	}
 	swagger.Servers = nil
 
-	newRouter := func(ftMock *mockFireteamService) *gin.Engine {
-		server := Server{FireteamService: ftMock}
+	newRouterWithAuth := func(ftMock *mockFireteamService, authMock *mockAuthWorkflow) *gin.Engine {
+		if authMock == nil {
+			authMock = &mockAuthWorkflow{
+				verifyUser: domain.User{
+					ID:                  "u-1",
+					PrimaryMembershipID: "4611686018467484863",
+				},
+			}
+		}
+		server := Server{
+			AuthWorkflow:    authMock,
+			FireteamService: ftMock,
+		}
 		r := gin.New()
 		r.ContextWithFallback = true
 		r.Use(logger.CanonicalLogger())
@@ -2477,6 +2488,9 @@ func TestGetFireteamEndpoint(t *testing.T) {
 			ErrorHandler: httpadapter.GinParamErrorHandler,
 		})
 		return r
+	}
+	newRouter := func(ftMock *mockFireteamService) *gin.Engine {
+		return newRouterWithAuth(ftMock, nil)
 	}
 
 	t.Run("200 returns members converted to OpenAPI DTOs with activeSessions", func(t *testing.T) {
@@ -2563,7 +2577,7 @@ func TestGetFireteamEndpoint(t *testing.T) {
 			err: fmt.Errorf("failed to fetch user: %w", fireteam.ErrUserNotFound),
 		}
 
-		r := newRouter(ftMock)
+		r := newRouterWithAuth(ftMock, &mockAuthWorkflow{verifyErr: fireteam.ErrUserNotFound})
 		req := httptest.NewRequest(http.MethodGet, "/fireteam", nil)
 		req.Header.Set("Authorization", "Bearer test-token")
 		req.Header.Set("X-User-ID", "missing-user")
@@ -2580,6 +2594,34 @@ func TestGetFireteamEndpoint(t *testing.T) {
 		}
 		if body.Message != "user not found" {
 			t.Fatalf("expected message %q, got %q", "user not found", body.Message)
+		}
+	})
+
+	t.Run("401 on invalid token and 403 on identity header mismatch", func(t *testing.T) {
+		ftMock := &mockFireteamService{}
+		rUnauth := newRouterWithAuth(ftMock, &mockAuthWorkflow{verifyErr: domain.ErrInvalidCredentials})
+		reqUnauth := httptest.NewRequest(http.MethodGet, "/fireteam", nil)
+		reqUnauth.Header.Set("Authorization", "Bearer invalid-token")
+		reqUnauth.Header.Set("X-User-ID", "u-1")
+		reqUnauth.Header.Set("X-Membership-ID", "4611686018467484863")
+		wUnauth := httptest.NewRecorder()
+		rUnauth.ServeHTTP(wUnauth, reqUnauth)
+		if wUnauth.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on invalid token, got %d: %s", wUnauth.Code, wUnauth.Body.String())
+		}
+
+		rMismatch := newRouter(ftMock)
+		reqMismatch := httptest.NewRequest(http.MethodGet, "/fireteam", nil)
+		reqMismatch.Header.Set("Authorization", "Bearer test-token")
+		reqMismatch.Header.Set("X-User-ID", "spoofed-user")
+		reqMismatch.Header.Set("X-Membership-ID", "4611686018467484863")
+		wMismatch := httptest.NewRecorder()
+		rMismatch.ServeHTTP(wMismatch, reqMismatch)
+		if wMismatch.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 on X-User-ID mismatch, got %d: %s", wMismatch.Code, wMismatch.Body.String())
+		}
+		if ftMock.capturedUserID != "" {
+			t.Fatalf("expected FireteamService not to be called on header mismatch, got %q", ftMock.capturedUserID)
 		}
 	})
 
@@ -2621,7 +2663,15 @@ func TestStartFireteamSessionsEndpoint(t *testing.T) {
 	swagger.Servers = nil
 
 	newRouter := func(ftMock *mockFireteamService) *gin.Engine {
-		server := Server{FireteamService: ftMock}
+		server := Server{
+			AuthWorkflow: &mockAuthWorkflow{
+				verifyUser: domain.User{
+					ID:                  "actor-1",
+					PrimaryMembershipID: "4611686018467484863",
+				},
+			},
+			FireteamService: ftMock,
+		}
 		r := gin.New()
 		r.ContextWithFallback = true
 		r.Use(logger.CanonicalLogger())

@@ -57,22 +57,34 @@ func (f *fakeUserReader) FindByPartyMembershipIDs(_ context.Context, membershipI
 	return f.partyPlayers, nil
 }
 
-func (f *fakeUserReader) UpdateCharacters(_ context.Context, userID string, characters []Character, characterIDs []string, updatedAt time.Time) error {
+func (f *fakeUserReader) UpdateCharactersIfUnchanged(
+	_ context.Context,
+	userID string,
+	expectedUpdatedAt time.Time,
+	characters []Character,
+	characterIDs []string,
+	observedAt time.Time,
+) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.updateCharsErr != nil {
-		return f.updateCharsErr
+		return false, f.updateCharsErr
+	}
+	if p, ok := f.playersByID[userID]; ok {
+		storedAt := p.LastUpdatedCharacters.UTC().Truncate(time.Microsecond)
+		expectedAt := expectedUpdatedAt.UTC().Truncate(time.Microsecond)
+		if !storedAt.Equal(expectedAt) || observedAt.UTC().Before(storedAt) {
+			return false, nil
+		}
+		f.playersByID[userID] = p.WithCharacters(characters, observedAt)
 	}
 	f.updatedRosters = append(f.updatedRosters, updatedRosterCall{
 		userID:       userID,
 		characters:   append([]Character(nil), characters...),
 		characterIDs: append([]string(nil), characterIDs...),
-		updatedAt:    updatedAt,
+		updatedAt:    observedAt,
 	})
-	if p, ok := f.playersByID[userID]; ok {
-		f.playersByID[userID] = p.WithCharacters(characters, updatedAt)
-	}
-	return nil
+	return true, nil
 }
 
 type fakePartyReader struct {

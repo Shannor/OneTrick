@@ -52,23 +52,22 @@ func (g *PartyGateway) GetParty(
 	if err != nil {
 		return fireteam.PartySnapshot{}, err
 	}
+	observedAt := time.Now().UTC()
 
-	var ids []string
+	ids := make([]string, 0)
 	if transitory := profile.ProfileTransitoryData; transitory != nil && transitory.Data != nil && transitory.Data.PartyMembers != nil {
 		members := *transitory.Data.PartyMembers
 		ids = make([]string, 0, len(members))
 		for _, m := range members {
 			ids = append(ids, ptr.Deref(m.MembershipId))
 		}
-	} else {
-		ids = []string{}
 	}
 
 	var currentCharID string
 	var characters []domain.Character
 	if profile.Characters != nil && profile.Characters.Data != nil {
 		data := *profile.Characters.Data
-		currentCharID, _ = resolveCurrentCharacter(data)
+		currentCharID = resolveCurrentCharacter(data)
 		characters = g.hydrateOptionalCharacters(ctx, logGroup, data)
 	}
 
@@ -80,6 +79,7 @@ func (g *PartyGateway) GetParty(
 		MembershipIDs:      ids,
 		CurrentCharacterID: currentCharID,
 		Characters:         characters,
+		ObservedAt:         observedAt,
 	}, nil
 }
 
@@ -104,12 +104,13 @@ func (g *PartyGateway) ResolveCurrentCharacter(
 	if err != nil {
 		return fireteam.LiveCharacterProfile{}, err
 	}
+	observedAt := time.Now().UTC()
 	if profile.Characters == nil || profile.Characters.Data == nil {
 		return fireteam.LiveCharacterProfile{}, domain.ErrDestinyUnavailable
 	}
 
 	data := *profile.Characters.Data
-	currentCharID, _ := resolveCurrentCharacter(data)
+	currentCharID := resolveCurrentCharacter(data)
 	if currentCharID == "" {
 		return fireteam.LiveCharacterProfile{}, domain.ErrDestinyUnavailable
 	}
@@ -117,6 +118,7 @@ func (g *PartyGateway) ResolveCurrentCharacter(
 	result := fireteam.LiveCharacterProfile{
 		CurrentCharacterID: currentCharID,
 		Characters:         g.hydrateOptionalCharacters(ctx, logGroup, data),
+		ObservedAt:         observedAt,
 	}
 
 	if includeCompRank {

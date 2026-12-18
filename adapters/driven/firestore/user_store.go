@@ -459,6 +459,62 @@ func (s *UserStore) UpdateCharacters(ctx context.Context, userID string, charact
 	return nil
 }
 
+func (s *UserStore) UpdateCharactersIfUnchanged(
+	ctx context.Context,
+	userID string,
+	expectedUpdatedAt time.Time,
+	characters []domain.Character,
+	characterIDs []string,
+	observedAt time.Time,
+) (bool, error) {
+	if s.db == nil {
+		return false, errors.New("firestore client is nil")
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return false, domain.ErrUserNotFound
+	}
+	if observedAt.IsZero() {
+		observedAt = time.Now().UTC()
+	}
+
+	ref := s.db.Collection(usersCollection).Doc(userID)
+	updated := false
+	err := s.db.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		doc, err := tx.Get(ref)
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return domain.ErrUserNotFound
+			}
+			return fmt.Errorf("failed to load user for conditional character update: %w", err)
+		}
+		var raw userDoc
+		if err := doc.DataTo(&raw); err != nil {
+			return fmt.Errorf("failed to decode user for conditional character update: %w", err)
+		}
+		storedAt := raw.LastUpdatedCharacters.UTC().Truncate(time.Microsecond)
+		expectedAt := expectedUpdatedAt.UTC().Truncate(time.Microsecond)
+		if !storedAt.Equal(expectedAt) || observedAt.UTC().Before(storedAt) {
+			updated = false
+			return nil
+		}
+		updates := []firestore.Update{
+			{Path: "characterIds", Value: characterIDs},
+			{Path: "characters", Value: toCharacterDocs(characters)},
+			{Path: "lastUpdatedCharacters", Value: observedAt.UTC()},
+		}
+		if err := tx.Update(ref, updates); err != nil {
+			return fmt.Errorf("failed to update user characters: %w", err)
+		}
+		updated = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return updated, nil
+}
+
 func (s *UserStore) UpdateSearchFields(ctx context.Context, userID string, displayNameLower string, uniqueNameLower string) error {
 	if s.db == nil {
 		return errors.New("firestore client is nil")
