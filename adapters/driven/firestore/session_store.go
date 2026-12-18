@@ -1,7 +1,6 @@
 package firestore
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"oneTrick/core/domain"
@@ -501,164 +500,23 @@ func (s *SessionStore) PrepareHandoverTarget(
 		return coreticker.PrepareHandoverTargetResult{}, fmt.Errorf("handover target requires sourceSessionId, userId, and characterId")
 	}
 
-	sourceRef := s.db.Collection(sessionsCollection).Doc(input.SourceSessionID)
+	col := s.db.Collection(sessionsCollection)
+	sourceRef := col.Doc(input.SourceSessionID)
 	var res coreticker.PrepareHandoverTargetResult
+
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		res = coreticker.PrepareHandoverTargetResult{}
-
-		sourceSnap, err := tx.Get(sourceRef)
-		if status.Code(err) == codes.NotFound {
-			res = coreticker.PrepareHandoverTargetResult{
-				Status: coreticker.HandoverTargetSourceInactive,
-			}
-			return nil
-		}
+		source, savedTarget, activeTarget, err := txLoadHandoverTargetState(tx, col, input)
 		if err != nil {
 			return err
 		}
-		sourceMeta, err := decodeSessionWithMeta(sourceSnap)
-		if err != nil {
-			return err
-		}
-		if !sourceMeta.Session.IsPending() {
-			if sourceMeta.StagedHandover != nil {
-				if err := tx.Update(sourceRef, []firestore.Update{
-					{Path: "stagedHandover", Value: firestore.Delete},
-				}); err != nil {
-					return err
-				}
-			}
-			res = coreticker.PrepareHandoverTargetResult{
-				Status: coreticker.HandoverTargetSourceInactive,
-				Source: sourceMeta.Session,
-			}
-			return nil
-		}
-		if sourceMeta.StagedHandover != nil &&
-			input.ExpectedStagedCharacter != "" &&
-			sourceMeta.StagedHandover.CharacterID != "" &&
-			sourceMeta.StagedHandover.CharacterID != input.ExpectedStagedCharacter {
-			res = coreticker.PrepareHandoverTargetResult{
-				Status: coreticker.HandoverTargetSourceInactive,
-				Source: sourceMeta.Session,
-			}
-			return nil
-		}
 
-		var savedTargetID string
-		if sourceMeta.StagedHandover != nil {
-			savedTargetID = sourceMeta.StagedHandover.TargetSessionID
-		}
-		if savedTargetID != "" {
-			targetRef := s.db.Collection(sessionsCollection).Doc(savedTargetID)
-			targetSnap, targetErr := tx.Get(targetRef)
-			if targetErr != nil && status.Code(targetErr) != codes.NotFound {
-				return targetErr
-			}
-			if targetErr == nil && targetSnap.Exists() {
-				existingTarget, decErr := decodeSessionSnapshot(targetSnap)
-				if decErr != nil {
-					return decErr
-				}
-				if existingTarget.Key() == input.TargetDraft.Key() &&
-					(existingTarget.IsPending() || len(existingTarget.AggregateIDs) > 0) {
-					res = coreticker.PrepareHandoverTargetResult{
-						Status: coreticker.HandoverTargetResumed,
-						Target: existingTarget,
-						Source: sourceMeta.Session,
-					}
-					return nil
-				}
-			}
-		}
-
-		q := s.db.Collection(sessionsCollection).
-			Where("userId", "in", []string{input.TargetDraft.UserID}).
-			Where("status", "==", string(domain.SessionStatusPending))
-		docs, err := tx.Documents(q).GetAll()
-		if err != nil {
-			return err
-		}
-		var existing domain.Session
-		for _, doc := range docs {
-			cur, err := decodeSessionSnapshot(doc)
-			if err != nil {
-				return err
-			}
-			if cur.ID == input.SourceSessionID || cur.Key() != input.TargetDraft.Key() || !cur.IsPending() {
-				continue
-			}
-			if existing.ID == "" || cur.IsNewerThan(existing) {
-				existing = cur
-			}
-		}
-		if existing.ID != "" {
-			if savedTargetID != "" && existing.ID == savedTargetID {
-				res = coreticker.PrepareHandoverTargetResult{
-					Status: coreticker.HandoverTargetResumed,
-					Target: existing,
-					Source: sourceMeta.Session,
-				}
-				return nil
-			}
-			if sourceMeta.StagedHandover != nil {
-				if err := tx.Update(sourceRef, []firestore.Update{
-					{Path: "stagedHandover", Value: firestore.Delete},
-				}); err != nil {
-					return err
-				}
-			}
-			res = coreticker.PrepareHandoverTargetResult{
-				Status: coreticker.HandoverTargetAlreadyActive,
-				Target: existing,
-				Source: sourceMeta.Session,
-			}
-			return nil
-		}
-
-		ref := s.db.Collection(sessionsCollection).NewDoc()
-		candidate := input.TargetDraft
-		candidate.ID = ref.ID
-		if candidate.AggregateIDs == nil {
-			candidate.AggregateIDs = make([]string, 0)
-		}
-		doc := toSessionDoc(candidate)
-		if input.InitialSnapshot != nil && input.InitialSnapshot.SnapshotID != "" {
-			doc.LastSnapshotID = input.InitialSnapshot.SnapshotID
-			doc.LastSnapshotHash = input.InitialSnapshot.SnapshotHash
-			if !input.InitialSnapshot.RecordedAt.IsZero() {
-				doc.LastSnapshotRecordedAt = new(input.InitialSnapshot.RecordedAt)
-			}
-		}
-		if err := tx.Set(ref, doc); err != nil {
+		newTargetRef := col.NewDoc()
+		plan := coreticker.ResolveHandoverTarget(input, newTargetRef.ID, source, savedTarget, activeTarget)
+		if err := txApplyHandoverTargetPlan(tx, sourceRef, newTargetRef, input.InitialSnapshot, plan); err != nil {
 			return err
 		}
 
-		var staged domain.StagedHandover
-		if sourceMeta.StagedHandover != nil {
-			staged = *sourceMeta.StagedHandover
-		}
-		staged.CharacterID = cmp.Or(staged.CharacterID, input.ExpectedStagedCharacter, candidate.CharacterID)
-		if staged.DetectedAt.IsZero() {
-			staged.DetectedAt = candidate.StartedAt
-		}
-		if staged.LastSnapshotID == "" && input.InitialSnapshot != nil && input.InitialSnapshot.SnapshotID != "" {
-			staged.LastSnapshotID = input.InitialSnapshot.SnapshotID
-			staged.LastSnapshotHash = input.InitialSnapshot.SnapshotHash
-			staged.LastSnapshotRecordedAt = input.InitialSnapshot.RecordedAt
-		}
-		staged.TargetSessionID = candidate.ID
-		if err := tx.Update(sourceRef, []firestore.Update{
-			{Path: "stagedHandover", Value: toStagedHandoverDoc(&staged)},
-		}); err != nil {
-			return err
-		}
-
-		res = coreticker.PrepareHandoverTargetResult{
-			Status: coreticker.HandoverTargetCreated,
-			Target: candidate,
-			Source: sourceMeta.Session,
-		}
+		res = plan.Result
 		return nil
 	})
 	if err != nil {
@@ -677,97 +535,22 @@ func (s *SessionStore) FinalizeHandoverSource(
 
 	sourceRef := s.db.Collection(sessionsCollection).Doc(input.SourceSessionID)
 	var res coreticker.FinalizeHandoverSourceResult
+
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		res = coreticker.FinalizeHandoverSourceResult{}
-
-		doc, err := tx.Get(sourceRef)
-		if status.Code(err) == codes.NotFound {
-			res = coreticker.FinalizeHandoverSourceResult{
-				Outcome: coreticker.HandoverSourceMissing,
-			}
-			return nil
-		}
+		source, err := txGetOptionalSessionWithMeta(tx, sourceRef)
 		if err != nil {
 			return err
 		}
-		meta, err := decodeSessionWithMeta(doc)
+
+		plan, err := coreticker.ResolveHandoverSource(input, source)
 		if err != nil {
 			return err
 		}
-		live := meta.Session
-		if !live.IsPending() {
-			if meta.StagedHandover != nil {
-				if err := tx.Update(sourceRef, []firestore.Update{
-					{Path: "stagedHandover", Value: firestore.Delete},
-				}); err != nil {
-					return err
-				}
-			}
-			res = coreticker.FinalizeHandoverSourceResult{
-				Outcome: coreticker.HandoverSourceAlreadyComplete,
-				Session: live,
-			}
-			return nil
-		}
-		if meta.StagedHandover != nil {
-			if input.ExpectedCharacterID != "" &&
-				meta.StagedHandover.CharacterID != "" &&
-				meta.StagedHandover.CharacterID != input.ExpectedCharacterID {
-				return fmt.Errorf("source session %s staged handover character changed concurrently", input.SourceSessionID)
-			}
-			if input.TargetSessionID != "" &&
-				meta.StagedHandover.TargetSessionID != "" &&
-				meta.StagedHandover.TargetSessionID != input.TargetSessionID {
-				return fmt.Errorf("source session %s staged handover target changed concurrently", input.SourceSessionID)
-			}
-		}
-
-		if len(live.AggregateIDs) == 0 {
-			if err := tx.Delete(sourceRef); err != nil {
-				return err
-			}
-			res = coreticker.FinalizeHandoverSourceResult{
-				Outcome: coreticker.HandoverSourceDeleted,
-				Session: live,
-			}
-			return nil
-		}
-
-		completedAt := input.CompletedAt
-		if completedAt.IsZero() || completedAt.Before(live.StartedAt) {
-			completedAt = live.StartedAt
-		}
-		completedBy := input.CompletedBy
-		updates := make([]firestore.Update, 0, 6)
-		updates = append(updates,
-			firestore.Update{Path: "completedBy", Value: toAuditFieldDoc(&completedBy)},
-			firestore.Update{Path: "status", Value: string(domain.SessionStatusComplete)},
-			firestore.Update{Path: "completedAt", Value: completedAt},
-			firestore.Update{Path: "updatedAt", Value: completedAt},
-			firestore.Update{Path: "stagedHandover", Value: firestore.Delete},
-		)
-
-		completed, _ := live.Complete(completedAt)
-		completed.CompletedBy = &completedBy
-		summaryNeedsUpdate := false
-		if input.Summary != nil && input.ExpectedSummaryMatches == len(live.AggregateIDs) {
-			updates = append(updates, firestore.Update{
-				Path:  "sessionSummary",
-				Value: toSessionSummaryDoc(input.Summary),
-			})
-			completed.Summary = new(*input.Summary)
-		} else {
-			summaryNeedsUpdate = true
-		}
-		if err := tx.Update(sourceRef, updates); err != nil {
+		if err := txApplyHandoverSourcePlan(tx, sourceRef, plan); err != nil {
 			return err
 		}
 
-		res = coreticker.FinalizeHandoverSourceResult{
-			Outcome:            coreticker.HandoverSourceCompleted,
-			Session:            completed,
-			SummaryNeedsUpdate: summaryNeedsUpdate,
-		}
+		res = plan.Result
 		return nil
 	})
 	if err != nil {
@@ -782,37 +565,169 @@ func (s *SessionStore) SetStagedHandover(ctx context.Context, sessionID string, 
 	}
 	ref := s.db.Collection(sessionsCollection).Doc(sessionID)
 	if staged == nil {
-		_, err := ref.Update(ctx, []firestore.Update{
-			{Path: "stagedHandover", Value: firestore.Delete},
-		})
+		_, err := ref.Update(ctx, stagedHandoverUpdates(nil))
 		return mapSessionNotFound(err)
 	}
+
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		doc, err := tx.Get(ref)
+		meta, err := txGetSessionWithMeta(tx, ref)
 		if err != nil {
 			return err
 		}
-		meta, err := decodeSessionWithMeta(doc)
-		if err != nil {
-			return err
-		}
-		if !meta.Session.IsPending() {
-			if meta.StagedHandover != nil {
-				return tx.Update(ref, []firestore.Update{
-					{Path: "stagedHandover", Value: firestore.Delete},
-				})
-			}
+		next, changed := coreticker.ResolveStagedHandover(meta, staged)
+		if !changed {
 			return nil
 		}
-		next := *staged
-		if next.TargetSessionID == "" && meta.StagedHandover != nil && meta.StagedHandover.CharacterID == next.CharacterID {
-			next.TargetSessionID = meta.StagedHandover.TargetSessionID
-		}
-		return tx.Update(ref, []firestore.Update{
-			{Path: "stagedHandover", Value: toStagedHandoverDoc(&next)},
-		})
+		return tx.Update(ref, stagedHandoverUpdates(next))
 	})
 	return mapSessionNotFound(err)
+}
+
+func txLoadHandoverTargetState(
+	tx *firestore.Transaction,
+	col *firestore.CollectionRef,
+	input coreticker.PrepareHandoverTargetInput,
+) (*domain.SessionWithMeta, *domain.Session, *domain.Session, error) {
+	source, err := txGetOptionalSessionWithMeta(tx, col.Doc(input.SourceSessionID))
+	if err != nil || !coreticker.CanPrepareHandoverTarget(source, input.ExpectedStagedCharacter) {
+		return source, nil, nil, err
+	}
+
+	var savedTarget *domain.Session
+	if targetID := source.StagedTargetSessionID(); targetID != "" {
+		savedTarget, err = txGetOptionalSession(tx, col.Doc(targetID))
+		if err != nil || coreticker.CanResumeHandoverTarget(savedTarget, input.TargetDraft.Key()) {
+			return source, savedTarget, nil, err
+		}
+	}
+
+	activeTarget, err := txFindActiveSessionForKey(tx, col, input.TargetDraft.Key(), input.SourceSessionID)
+	return source, savedTarget, activeTarget, err
+}
+
+func txApplyHandoverTargetPlan(
+	tx *firestore.Transaction,
+	sourceRef, newTargetRef *firestore.DocumentRef,
+	initialSnapshot *domain.SessionCheckInResult,
+	plan coreticker.HandoverTargetPlan,
+) error {
+	if plan.CreateTarget {
+		if err := tx.Set(newTargetRef, toSessionDocWithInitialSnapshot(plan.Result.Target, initialSnapshot)); err != nil {
+			return err
+		}
+	}
+	switch {
+	case plan.UpdatedSourceStaged != nil:
+		return tx.Update(sourceRef, stagedHandoverUpdates(plan.UpdatedSourceStaged))
+	case plan.ClearSourceStaged:
+		return tx.Update(sourceRef, stagedHandoverUpdates(nil))
+	default:
+		return nil
+	}
+}
+
+func txApplyHandoverSourcePlan(tx *firestore.Transaction, sourceRef *firestore.DocumentRef, plan coreticker.HandoverSourcePlan) error {
+	switch {
+	case plan.DeleteSource:
+		return tx.Delete(sourceRef)
+	case plan.CompleteSource:
+		completed := plan.Result.Session
+		return tx.Update(sourceRef, sessionCompletionUpdates(*completed.CompletedBy, *completed.CompletedAt, plan.PersistSummary))
+	case plan.ClearSourceStaged:
+		return tx.Update(sourceRef, stagedHandoverUpdates(nil))
+	default:
+		return nil
+	}
+}
+
+func txGetSessionWithMeta(tx *firestore.Transaction, ref *firestore.DocumentRef) (domain.SessionWithMeta, error) {
+	doc, err := tx.Get(ref)
+	if err != nil {
+		return domain.SessionWithMeta{}, err
+	}
+	return decodeSessionWithMeta(doc)
+}
+
+func txGetOptionalSessionWithMeta(tx *firestore.Transaction, ref *firestore.DocumentRef) (*domain.SessionWithMeta, error) {
+	doc, err := tx.Get(ref)
+	if status.Code(err) == codes.NotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	meta, err := decodeSessionWithMeta(doc)
+	if err != nil {
+		return nil, err
+	}
+	return &meta, nil
+}
+
+func txGetOptionalSession(tx *firestore.Transaction, ref *firestore.DocumentRef) (*domain.Session, error) {
+	doc, err := tx.Get(ref)
+	if status.Code(err) == codes.NotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ses, err := decodeSessionSnapshot(doc)
+	if err != nil {
+		return nil, err
+	}
+	return &ses, nil
+}
+
+func txFindActiveSessionForKey(
+	tx *firestore.Transaction,
+	col *firestore.CollectionRef,
+	key domain.SessionKey,
+	excludeSessionID string,
+) (*domain.Session, error) {
+	q := col.
+		Where("userId", "in", []string{key.UserID}).
+		Where("status", "==", string(domain.SessionStatusPending))
+	docs, err := tx.Documents(q).GetAll()
+	if err != nil {
+		return nil, err
+	}
+	var newest domain.Session
+	for _, doc := range docs {
+		cur, err := decodeSessionSnapshot(doc)
+		if err != nil {
+			return nil, err
+		}
+		if cur.ID == excludeSessionID || cur.Key() != key || !cur.IsPending() {
+			continue
+		}
+		if newest.ID == "" || cur.IsNewerThan(newest) {
+			newest = cur
+		}
+	}
+	if newest.ID == "" {
+		return nil, nil
+	}
+	return &newest, nil
+}
+
+func stagedHandoverUpdates(staged *domain.StagedHandover) []firestore.Update {
+	var value any = firestore.Delete
+	if staged != nil {
+		value = toStagedHandoverDoc(staged)
+	}
+	return []firestore.Update{{Path: "stagedHandover", Value: value}}
+}
+
+func toSessionDocWithInitialSnapshot(ses domain.Session, initialSnapshot *domain.SessionCheckInResult) sessionDoc {
+	doc := toSessionDoc(ses)
+	if initialSnapshot != nil && initialSnapshot.SnapshotID != "" {
+		doc.LastSnapshotID = initialSnapshot.SnapshotID
+		doc.LastSnapshotHash = initialSnapshot.SnapshotHash
+		if !initialSnapshot.RecordedAt.IsZero() {
+			doc.LastSnapshotRecordedAt = new(initialSnapshot.RecordedAt)
+		}
+	}
+	return doc
 }
 
 func (s *SessionStore) UpdateMetadata(ctx context.Context, sessionID string, input coresession.UpdateInput) error {
@@ -873,28 +788,18 @@ func (s *SessionStore) EndSession(ctx context.Context, sessionID string, complet
 	if s.db == nil || sessionID == "" {
 		return domain.ErrSessionNotFound
 	}
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, sessionCompletionUpdates(completedBy, completedAt, summary))
+	return mapSessionNotFound(err)
+}
+
+func sessionCompletionUpdates(completedBy domain.AuditField, completedAt time.Time, summary *domain.SessionSummary) []firestore.Update {
 	updates := make([]firestore.Update, 0, 6)
 	updates = append(updates,
-		firestore.Update{
-			Path:  "completedBy",
-			Value: toAuditFieldDoc(&completedBy),
-		},
-		firestore.Update{
-			Path:  "status",
-			Value: string(domain.SessionStatusComplete),
-		},
-		firestore.Update{
-			Path:  "completedAt",
-			Value: completedAt,
-		},
-		firestore.Update{
-			Path:  "updatedAt",
-			Value: completedAt,
-		},
-		firestore.Update{
-			Path:  "stagedHandover",
-			Value: firestore.Delete,
-		},
+		firestore.Update{Path: "completedBy", Value: toAuditFieldDoc(&completedBy)},
+		firestore.Update{Path: "status", Value: string(domain.SessionStatusComplete)},
+		firestore.Update{Path: "completedAt", Value: completedAt},
+		firestore.Update{Path: "updatedAt", Value: completedAt},
+		firestore.Update{Path: "stagedHandover", Value: firestore.Delete},
 	)
 	if summary != nil {
 		updates = append(updates, firestore.Update{
@@ -902,8 +807,7 @@ func (s *SessionStore) EndSession(ctx context.Context, sessionID string, complet
 			Value: toSessionSummaryDoc(summary),
 		})
 	}
-	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, updates)
-	return mapSessionNotFound(err)
+	return updates
 }
 
 func (s *SessionStore) UpdateSummary(ctx context.Context, sessionID string, summary *domain.SessionSummary, updatedAt time.Time) error {

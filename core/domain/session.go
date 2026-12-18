@@ -158,6 +158,13 @@ type SessionWithMeta struct {
 	StagedHandover         *StagedHandover
 }
 
+func (m SessionWithMeta) StagedTargetSessionID() string {
+	if m.StagedHandover == nil {
+		return ""
+	}
+	return m.StagedHandover.TargetSessionID
+}
+
 type SessionCheckInOptions struct {
 	RequireEquippedGear    bool
 	MembershipType         int64
