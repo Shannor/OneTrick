@@ -350,6 +350,7 @@ type fakeLiveLoadoutReader struct {
 	ts                   *time.Time
 	lastMembershipType   int64
 	missingEquippedPerks bool
+	hydrateCalls         int
 }
 
 func (f *fakeLiveLoadoutReader) GetEquippedLoadout(context.Context, int64, int64, int64) (domain.Loadout, bool, error) {
@@ -367,6 +368,7 @@ func (f *fakeLiveLoadoutReader) GetLiveLoadout(_ context.Context, _ int64, membe
 }
 
 func (f *fakeLiveLoadoutReader) HydrateLiveLoadout(ctx context.Context, membershipID, membershipType int64, characterID string, profile domain.LiveProfile) (domain.LiveLoadout, error) {
+	f.hydrateCalls++
 	live, err := f.GetLiveLoadout(ctx, membershipID, membershipType, characterID)
 	if err != nil {
 		return domain.LiveLoadout{}, err
@@ -1272,4 +1274,28 @@ func TestSetFocusAndLifecycle(t *testing.T) {
 			t.Fatalf("expected retry Merge to transfer preserved focusedAt %v, got %+v", pinnedAt, merged)
 		}
 	})
+}
+
+func TestSaveSessionCheckIn_PreloadedLiveProfileRejectsNilMintedAtBeforeHydrating(t *testing.T) {
+	now := time.Now().UTC()
+	store := newMemSnapshotStore()
+	liveFake := &fakeLiveLoadoutReader{
+		loadout: makeLoadout("kin-inst-1", 1001, "en-inst-1", 2002, 3003, "pw-inst-1", 4004),
+		ts:      &now,
+	}
+	svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, liveFake, nil, nil)
+
+	_, err := svc.SaveSessionCheckIn(t.Context(), "user-1", "4611686018467484863", "char-1", snapshot.SessionCheckInOptions{
+		MembershipType: 3,
+		LiveProfile: &domain.LiveProfile{
+			CurrentCharacterID: "char-1",
+			MintedAt:           nil,
+		},
+	})
+	if err == nil {
+		t.Fatal("expected SaveSessionCheckIn to reject preloaded LiveProfile with nil MintedAt")
+	}
+	if liveFake.hydrateCalls != 0 {
+		t.Fatalf("expected 0 HydrateLiveLoadout calls when MintedAt is nil, got %d", liveFake.hydrateCalls)
+	}
 }

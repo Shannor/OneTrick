@@ -1,6 +1,7 @@
 package ticker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,10 @@ type lastSnapshotRecord struct {
 
 type memorySessionStore struct {
 	autoCompErr                  error
+	prepareHandoverErr           error
+	finalizeHandoverErr          error
+	beforePrepareHandover        func(PrepareHandoverTargetInput)
+	beforeFinalizeHandover       func(FinalizeHandoverSourceInput)
 	mu                           sync.Mutex
 	docs                         map[string]*domain.Session
 	updatedAt                    map[string]time.Time
@@ -300,35 +305,92 @@ func (m *memorySessionStore) SetStagedHandover(_ context.Context, sessionID stri
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writes.Add(1)
-	if _, ok := m.docs[sessionID]; !ok {
+	s, ok := m.docs[sessionID]
+	if !ok {
 		return domain.ErrSessionNotFound
 	}
 	if m.stagedHandovers == nil {
 		m.stagedHandovers = make(map[string]domain.StagedHandover)
 	}
-	if staged == nil {
+	if staged == nil || !s.IsPending() {
 		delete(m.stagedHandovers, sessionID)
 		return nil
 	}
-	m.stagedHandovers[sessionID] = *staged
+	next := *staged
+	if prev, hasPrev := m.stagedHandovers[sessionID]; hasPrev && next.TargetSessionID == "" && prev.CharacterID == next.CharacterID {
+		next.TargetSessionID = prev.TargetSessionID
+	}
+	m.stagedHandovers[sessionID] = next
 	return nil
 }
 
-func (m *memorySessionStore) CreateHandoverSession(_ context.Context, ses domain.Session, initialSnapshot *domain.SessionCheckInResult) (domain.Session, bool, error) {
+func (m *memorySessionStore) PrepareHandoverTarget(_ context.Context, input PrepareHandoverTargetInput) (PrepareHandoverTargetResult, error) {
+	if m.beforePrepareHandover != nil {
+		m.beforePrepareHandover(input)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.prepareHandoverErr != nil {
+		return PrepareHandoverTargetResult{}, m.prepareHandoverErr
+	}
+	source, ok := m.docs[input.SourceSessionID]
+	if !ok {
+		return PrepareHandoverTargetResult{Status: HandoverTargetSourceInactive}, nil
+	}
+	if !source.IsPending() {
+		delete(m.stagedHandovers, input.SourceSessionID)
+		return PrepareHandoverTargetResult{
+			Status: HandoverTargetSourceInactive,
+			Source: cloneSession(source),
+		}, nil
+	}
+	staged, hasStaged := m.stagedHandovers[input.SourceSessionID]
+	if hasStaged && input.ExpectedStagedCharacter != "" && staged.CharacterID != "" && staged.CharacterID != input.ExpectedStagedCharacter {
+		return PrepareHandoverTargetResult{
+			Status: HandoverTargetSourceInactive,
+			Source: cloneSession(source),
+		}, nil
+	}
+	if hasStaged && staged.TargetSessionID != "" {
+		if target, exists := m.docs[staged.TargetSessionID]; exists &&
+			target.Key() == input.TargetDraft.Key() &&
+			(target.IsPending() || len(target.AggregateIDs) > 0) {
+			return PrepareHandoverTargetResult{
+				Status: HandoverTargetResumed,
+				Target: cloneSession(target),
+				Source: cloneSession(source),
+			}, nil
+		}
+	}
+
 	var existing domain.Session
 	for _, cur := range m.docs {
-		if cur.Key() == ses.Key() && cur.IsPending() && (existing.ID == "" || cur.IsNewerThan(existing)) {
+		if cur.ID == input.SourceSessionID {
+			continue
+		}
+		if cur.Key() == input.TargetDraft.Key() && cur.IsPending() && (existing.ID == "" || cur.IsNewerThan(existing)) {
 			existing = cloneSession(cur)
 		}
 	}
 	if existing.ID != "" {
-		return existing, false, nil
+		if hasStaged && staged.TargetSessionID != "" && existing.ID == staged.TargetSessionID {
+			return PrepareHandoverTargetResult{
+				Status: HandoverTargetResumed,
+				Target: existing,
+				Source: cloneSession(source),
+			}, nil
+		}
+		delete(m.stagedHandovers, input.SourceSessionID)
+		return PrepareHandoverTargetResult{
+			Status: HandoverTargetAlreadyActive,
+			Target: existing,
+			Source: cloneSession(source),
+		}, nil
 	}
+
 	m.writes.Add(1)
 	m.nextHandoverSeq++
-	created := cloneSession(&ses)
+	created := cloneSession(&input.TargetDraft)
 	if created.ID == "" {
 		created.ID = fmt.Sprintf("ses-handover-%d", m.nextHandoverSeq)
 	}
@@ -336,14 +398,93 @@ func (m *memorySessionStore) CreateHandoverSession(_ context.Context, ses domain
 		created.AggregateIDs = make([]string, 0)
 	}
 	m.docs[created.ID] = &created
-	if initialSnapshot != nil && initialSnapshot.SnapshotID != "" {
+	if input.InitialSnapshot != nil && input.InitialSnapshot.SnapshotID != "" {
 		m.lastSnapshots[created.ID] = lastSnapshotRecord{
-			snapshotID: initialSnapshot.SnapshotID,
-			hash:       initialSnapshot.SnapshotHash,
-			recordedAt: initialSnapshot.RecordedAt,
+			snapshotID: input.InitialSnapshot.SnapshotID,
+			hash:       input.InitialSnapshot.SnapshotHash,
+			recordedAt: input.InitialSnapshot.RecordedAt,
 		}
 	}
-	return cloneSession(&created), true, nil
+	if m.stagedHandovers == nil {
+		m.stagedHandovers = make(map[string]domain.StagedHandover)
+	}
+	staged.CharacterID = cmp.Or(staged.CharacterID, input.ExpectedStagedCharacter, created.CharacterID)
+	if staged.DetectedAt.IsZero() {
+		staged.DetectedAt = created.StartedAt
+	}
+	staged.TargetSessionID = created.ID
+	m.stagedHandovers[input.SourceSessionID] = staged
+
+	return PrepareHandoverTargetResult{
+		Status: HandoverTargetCreated,
+		Target: cloneSession(&created),
+		Source: cloneSession(source),
+	}, nil
+}
+
+func (m *memorySessionStore) FinalizeHandoverSource(_ context.Context, input FinalizeHandoverSourceInput) (FinalizeHandoverSourceResult, error) {
+	if m.beforeFinalizeHandover != nil {
+		m.beforeFinalizeHandover(input)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.finalizeHandoverErr != nil {
+		return FinalizeHandoverSourceResult{}, m.finalizeHandoverErr
+	}
+	source, ok := m.docs[input.SourceSessionID]
+	if !ok {
+		return FinalizeHandoverSourceResult{Outcome: HandoverSourceMissing}, nil
+	}
+	if !source.IsPending() {
+		delete(m.stagedHandovers, input.SourceSessionID)
+		return FinalizeHandoverSourceResult{
+			Outcome: HandoverSourceAlreadyComplete,
+			Session: cloneSession(source),
+		}, nil
+	}
+	if staged, hasStaged := m.stagedHandovers[input.SourceSessionID]; hasStaged {
+		if input.ExpectedCharacterID != "" && staged.CharacterID != "" && staged.CharacterID != input.ExpectedCharacterID {
+			return FinalizeHandoverSourceResult{}, errors.New("staged handover character changed concurrently")
+		}
+		if input.TargetSessionID != "" && staged.TargetSessionID != "" && staged.TargetSessionID != input.TargetSessionID {
+			return FinalizeHandoverSourceResult{}, errors.New("staged handover target changed concurrently")
+		}
+	}
+	m.writes.Add(1)
+	if len(source.AggregateIDs) == 0 {
+		deleted := cloneSession(source)
+		delete(m.docs, input.SourceSessionID)
+		delete(m.updatedAt, input.SourceSessionID)
+		delete(m.lastSnapshots, input.SourceSessionID)
+		delete(m.stagedHandovers, input.SourceSessionID)
+		return FinalizeHandoverSourceResult{
+			Outcome: HandoverSourceDeleted,
+			Session: deleted,
+		}, nil
+	}
+
+	completedAt := input.CompletedAt
+	if completedAt.IsZero() || completedAt.Before(source.StartedAt) {
+		completedAt = source.StartedAt
+	}
+	completedBy := input.CompletedBy
+	source.CompletedBy = &completedBy
+	source.Status = domain.SessionStatusComplete
+	source.CompletedAt = &completedAt
+	m.updatedAt[input.SourceSessionID] = completedAt
+	delete(m.stagedHandovers, input.SourceSessionID)
+
+	summaryNeedsUpdate := false
+	if input.Summary != nil && input.ExpectedSummaryMatches == len(source.AggregateIDs) {
+		source.Summary = new(*input.Summary)
+	} else {
+		summaryNeedsUpdate = true
+	}
+	return FinalizeHandoverSourceResult{
+		Outcome:            HandoverSourceCompleted,
+		Session:            cloneSession(source),
+		SummaryNeedsUpdate: summaryNeedsUpdate,
+	}, nil
 }
 
 func (m *memorySessionStore) Delete(_ context.Context, sessionID string) error {

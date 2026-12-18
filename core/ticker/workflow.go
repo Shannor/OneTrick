@@ -12,6 +12,53 @@ type Runner interface {
 	Run(ctx context.Context, opts Options) (Result, error)
 }
 
+type HandoverTargetStatus string
+
+const (
+	HandoverTargetCreated        HandoverTargetStatus = "created"
+	HandoverTargetResumed        HandoverTargetStatus = "resumed"
+	HandoverTargetAlreadyActive  HandoverTargetStatus = "already_active"
+	HandoverTargetSourceInactive HandoverTargetStatus = "source_inactive"
+)
+
+type PrepareHandoverTargetInput struct {
+	SourceSessionID         string
+	ExpectedStagedCharacter string
+	TargetDraft             domain.Session
+	InitialSnapshot         *domain.SessionCheckInResult
+}
+
+type PrepareHandoverTargetResult struct {
+	Status HandoverTargetStatus
+	Target domain.Session
+	Source domain.Session
+}
+
+type FinalizeHandoverSourceOutcome string
+
+const (
+	HandoverSourceDeleted         FinalizeHandoverSourceOutcome = "deleted"
+	HandoverSourceCompleted       FinalizeHandoverSourceOutcome = "completed"
+	HandoverSourceAlreadyComplete FinalizeHandoverSourceOutcome = "already_complete"
+	HandoverSourceMissing         FinalizeHandoverSourceOutcome = "missing"
+)
+
+type FinalizeHandoverSourceInput struct {
+	SourceSessionID       string
+	TargetSessionID       string
+	ExpectedCharacterID   string
+	CompletedBy           domain.AuditField
+	CompletedAt           time.Time
+	Summary               *domain.SessionSummary
+	ExpectedSummaryMatches int
+}
+
+type FinalizeHandoverSourceResult struct {
+	Outcome            FinalizeHandoverSourceOutcome
+	Session            domain.Session
+	SummaryNeedsUpdate bool
+}
+
 type SessionTickStore interface {
 	Get(ctx context.Context, sessionID string) (domain.Session, error)
 	GetTickCandidates(ctx context.Context, completedSince time.Time) ([]domain.SessionWithMeta, error)
@@ -19,7 +66,8 @@ type SessionTickStore interface {
 	TouchLastSeen(ctx context.Context, sessionID string, seenAt time.Time) error
 	SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error
 	SetStagedHandover(ctx context.Context, sessionID string, staged *domain.StagedHandover) error
-	CreateHandoverSession(ctx context.Context, ses domain.Session, initialSnapshot *domain.SessionCheckInResult) (domain.Session, bool, error)
+	PrepareHandoverTarget(ctx context.Context, input PrepareHandoverTargetInput) (PrepareHandoverTargetResult, error)
+	FinalizeHandoverSource(ctx context.Context, input FinalizeHandoverSourceInput) (FinalizeHandoverSourceResult, error)
 	AddAggregateIDs(ctx context.Context, sessionID string, aggregateIDs []string) error
 	EnableCompTrackingAuto(ctx context.Context, sessionID string, start *domain.CompRankSnapshot, matchPeriod, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error)
 }

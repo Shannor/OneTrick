@@ -903,3 +903,956 @@ func TestTickWorkflow_PerUserLiveProfileSingleflightAndHeartbeatThrottling(t *te
 		}
 	})
 }
+
+func TestTickWorkflow_HandoverInterruptedRetryResumesTargetSession(t *testing.T) {
+	const (
+		userID        = "user-retry-1"
+		membershipID  = int64(4611686018467999101)
+		membershipStr = "4611686018467999101"
+		charA         = "char-retry-a"
+		charB         = "char-retry-b"
+		roseHash      = int64(882778888)
+	)
+
+	newBaseUser := func() *domain.User {
+		return &domain.User{
+			ID:                  userID,
+			PrimaryMembershipID: membershipStr,
+			DisplayName:         "RetryGuardian",
+			Memberships:         []domain.Membership{{ID: membershipStr, Type: 3}},
+			CharacterIDs:        []string{charA, charB},
+			Characters: []domain.Character{
+				{ID: charA, Class: "Hunter"},
+				{ID: charB, Class: "Warlock"},
+			},
+		}
+	}
+
+	t.Run("per-activity link failure after S2 creation keeps S1 alive and resumes TargetSessionID on retry", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			startedAt := time.Now().UTC()
+			store := newMemorySessionStore()
+			store.docs["ses-s1"] = &domain.Session{
+				ID:           "ses-s1",
+				UserID:       userID,
+				CharacterID:  charA,
+				Status:       domain.SessionStatusPending,
+				StartedAt:    startedAt,
+				AggregateIDs: []string{"agg-a1"},
+			}
+			aggSvc := newFakeSessionAggregateService()
+			aggSvc.seed(domain.Aggregate{
+				ID:         "agg-a1",
+				ActivityID: "act-a1",
+				ActivityDetails: domain.ActivityInfo{
+					InstanceID: "act-a1",
+					Period:     startedAt.Add(2 * time.Minute),
+					Mode:       "Control",
+				},
+				CharacterIDs:  []string{charA},
+				SessionIDs:    []string{"ses-s1"},
+				SnapshotLinks: map[string]domain.SnapshotLink{charA: {CharacterID: charA, SessionID: "ses-s1"}},
+				Performance:   map[string]domain.Performance{charA: handoverMatchPerf(15, 8, 4, 0, roseHash)},
+			})
+			store.docs["ses-s1"].LastSeenActivityID = "act-a1"
+
+			time.Sleep(10 * time.Minute)
+			now := time.Now().UTC()
+			liveReader := &fakeLiveProfileReader{}
+			liveReader.setProfile(membershipID, domain.LiveProfile{
+				CurrentCharacterID:         charB,
+				CurrentCharacterLastPlayed: startedAt.Add(6 * time.Minute),
+				MintedAt:                   &now,
+				ObservedAt:                 now,
+			})
+
+			d2Svc := &fakeSessionD2Service{
+				activitiesByChr: map[string][]domain.ActivityInfo{
+					charA: {{InstanceID: "act-a1", Period: startedAt.Add(2 * time.Minute), Mode: "Control"}},
+					charB: {{InstanceID: "act-b1", Period: startedAt.Add(8 * time.Minute), Mode: "Control", EstimatedGameMode: "Control"}},
+				},
+				perfsByAct: map[string]map[string]domain.Performance{
+					"act-b1": {charB: handoverMatchPerf(20, 6, 3, 0, roseHash)},
+				},
+			}
+
+			failBestFit := true
+			snapSvc := &fakeSessionSnapshotService{
+				findBestFitFn: func(_, characterID string, _ time.Time, _ map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error) {
+					if characterID == charB && failBestFit {
+						return nil, domain.SnapshotLink{}, errors.New("transient snapshot lookup timeout")
+					}
+					return nil, domain.SnapshotLink{CharacterID: characterID, SnapshotID: "snap-" + characterID}, nil
+				},
+			}
+
+			svc := &service{
+				store:            store,
+				aggregateService: aggSvc,
+				userService:      &fakeSessionUserService{u: newBaseUser()},
+				activityHistory:  d2Svc,
+				performances:     d2Svc,
+				snapshotService:  snapSvc,
+				liveProfiles:     liveReader,
+			}
+
+			// Tick 1 creates S2, fails linking act-b1, and must NOT finalize S1 while S2 has 0 matches.
+			_, _ = svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
+
+			s1Meta, err := store.GetWithMeta(t.Context(), "ses-s1")
+			if err != nil {
+				t.Fatalf("expected ses-s1 preserved when S2 linked 0 matches, got err=%v", err)
+			}
+			if !s1Meta.Session.IsPending() {
+				t.Fatalf("expected ses-s1 still pending after failed B link, got %+v", s1Meta.Session)
+			}
+			if s1Meta.StagedHandover == nil || s1Meta.StagedHandover.TargetSessionID == "" {
+				t.Fatalf("expected TargetSessionID persisted on ses-s1, got %+v", s1Meta.StagedHandover)
+			}
+			targetID := s1Meta.StagedHandover.TargetSessionID
+
+			// Tick 2 succeeds linking act-b1, resumes TargetSessionID, and completes S1.
+			failBestFit = false
+			time.Sleep(time.Minute)
+			res2, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 2})
+			if err != nil {
+				t.Fatalf("retry tick failed: %v", err)
+			}
+			if res2.ErrorsTotal != 0 {
+				t.Fatalf("expected 0 errors on retry tick, got %+v", res2)
+			}
+
+			s1After, err := store.GetWithMeta(t.Context(), "ses-s1")
+			if err != nil || !s1After.Session.IsCompleted() || s1After.StagedHandover != nil {
+				t.Fatalf("expected ses-s1 completed with StagedHandover cleared after retry, got %+v err=%v", s1After, err)
+			}
+			s2After, err := store.Get(t.Context(), targetID)
+			if err != nil || !s2After.IsPending() || len(s2After.AggregateIDs) != 1 {
+				t.Fatalf("expected resumed S2 (%s) pending with 1 linked match, got %+v err=%v", targetID, s2After, err)
+			}
+			if len(store.docs) != 2 {
+				t.Fatalf("expected exactly 2 sessions (completed S1 + resumed S2), got %d", len(store.docs))
+			}
+		})
+	})
+
+	t.Run("FinalizeHandoverSource failure after S2 links match resumes and finalizes 0-match S1 on next tick", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			startedAt := time.Now().UTC()
+			store := newMemorySessionStore()
+			store.docs["ses-zero"] = &domain.Session{
+				ID:           "ses-zero",
+				UserID:       userID,
+				CharacterID:  charA,
+				Status:       domain.SessionStatusPending,
+				StartedAt:    startedAt,
+				AggregateIDs: []string{},
+			}
+			store.finalizeHandoverErr = errors.New("transient firestore commit failure")
+
+			time.Sleep(10 * time.Minute)
+			now := time.Now().UTC()
+			liveReader := &fakeLiveProfileReader{}
+			liveReader.setProfile(membershipID, domain.LiveProfile{
+				CurrentCharacterID:         charB,
+				CurrentCharacterLastPlayed: startedAt.Add(5 * time.Minute),
+				MintedAt:                   &now,
+				ObservedAt:                 now,
+			})
+			d2Svc := &fakeSessionD2Service{
+				activitiesByChr: map[string][]domain.ActivityInfo{
+					charA: nil,
+					charB: {{InstanceID: "act-b1", Period: startedAt.Add(7 * time.Minute), Mode: "Control", EstimatedGameMode: "Control"}},
+				},
+				perfsByAct: map[string]map[string]domain.Performance{
+					"act-b1": {charB: handoverMatchPerf(18, 9, 2, 0, roseHash)},
+				},
+			}
+
+			svc := &service{
+				store:            store,
+				aggregateService: newFakeSessionAggregateService(),
+				userService:      &fakeSessionUserService{u: newBaseUser()},
+				activityHistory:  d2Svc,
+				performances:     d2Svc,
+				snapshotService:  &fakeSessionSnapshotService{},
+				liveProfiles:     liveReader,
+			}
+
+			_, _ = svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
+
+			s1Meta, err := store.GetWithMeta(t.Context(), "ses-zero")
+			if err != nil || s1Meta.StagedHandover == nil || s1Meta.StagedHandover.TargetSessionID == "" {
+				t.Fatalf("expected ses-zero still present with TargetSessionID after FinalizeHandoverSource error, got %+v err=%v", s1Meta, err)
+			}
+			targetID := s1Meta.StagedHandover.TargetSessionID
+			s2Mid, err := store.Get(t.Context(), targetID)
+			if err != nil || len(s2Mid.AggregateIDs) != 1 {
+				t.Fatalf("expected S2 already linked with 1 match before retry, got %+v err=%v", s2Mid, err)
+			}
+
+			// Clear error; even if player returned to A before Tick 2, S1 must finalize and delete itself rather than leaving two active sessions.
+			store.finalizeHandoverErr = nil
+			time.Sleep(time.Minute)
+			now2 := time.Now().UTC()
+			liveReader.setProfile(membershipID, domain.LiveProfile{
+				CurrentCharacterID:         charA,
+				CurrentCharacterLastPlayed: now2,
+				MintedAt:                   &now2,
+				ObservedAt:                 now2,
+			})
+
+			res2, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 2})
+			if err != nil || res2.ErrorsTotal != 0 {
+				t.Fatalf("retry tick failed: res=%+v err=%v", res2, err)
+			}
+			if _, err := store.Get(t.Context(), "ses-zero"); !errors.Is(err, domain.ErrSessionNotFound) {
+				t.Fatalf("expected 0-match ses-zero deleted on resumed handover finalization, got err=%v", err)
+			}
+			s2Final, err := store.Get(t.Context(), targetID)
+			if err != nil || !s2Final.IsPending() || len(s2Final.AggregateIDs) != 1 {
+				t.Fatalf("expected S2 active with 1 match, got %+v err=%v", s2Final, err)
+			}
+		})
+	})
+}
+
+func TestTickWorkflow_HandoverConcurrentUserStopPreservesManualCompletion(t *testing.T) {
+	const (
+		userID        = "user-stop-race"
+		membershipID  = int64(4611686018467999202)
+		membershipStr = "4611686018467999202"
+		charA         = "char-stop-a"
+		charB         = "char-stop-b"
+		roseHash      = int64(882778888)
+	)
+
+	newHarness := func(startedAt time.Time) (*memorySessionStore, *service) {
+		store := newMemorySessionStore()
+		store.docs["ses-s1"] = &domain.Session{
+			ID:                 "ses-s1",
+			UserID:             userID,
+			CharacterID:        charA,
+			Status:             domain.SessionStatusPending,
+			StartedAt:          startedAt,
+			AggregateIDs:       []string{"agg-a1"},
+			LastSeenActivityID: "act-a1",
+		}
+		aggSvc := newFakeSessionAggregateService()
+		aggSvc.seed(domain.Aggregate{
+			ID:         "agg-a1",
+			ActivityID: "act-a1",
+			ActivityDetails: domain.ActivityInfo{
+				InstanceID: "act-a1",
+				Period:     startedAt.Add(2 * time.Minute),
+				Mode:       "Control",
+			},
+			CharacterIDs:  []string{charA},
+			SessionIDs:    []string{"ses-s1"},
+			SnapshotLinks: map[string]domain.SnapshotLink{charA: {CharacterID: charA, SessionID: "ses-s1"}},
+			Performance:   map[string]domain.Performance{charA: handoverMatchPerf(12, 6, 3, 0, roseHash)},
+		})
+
+		now := startedAt.Add(10 * time.Minute)
+		liveReader := &fakeLiveProfileReader{}
+		liveReader.setProfile(membershipID, domain.LiveProfile{
+			CurrentCharacterID:         charB,
+			CurrentCharacterLastPlayed: startedAt.Add(6 * time.Minute),
+			MintedAt:                   &now,
+			ObservedAt:                 now,
+		})
+		d2Svc := &fakeSessionD2Service{
+			activitiesByChr: map[string][]domain.ActivityInfo{
+				charA: {{InstanceID: "act-a1", Period: startedAt.Add(2 * time.Minute), Mode: "Control"}},
+				charB: {{InstanceID: "act-b1", Period: startedAt.Add(8 * time.Minute), Mode: "Control", EstimatedGameMode: "Control"}},
+			},
+			perfsByAct: map[string]map[string]domain.Performance{
+				"act-b1": {charB: handoverMatchPerf(22, 7, 5, 0, roseHash)},
+			},
+		}
+		userSvc := &fakeSessionUserService{
+			u: &domain.User{
+				ID:                  userID,
+				PrimaryMembershipID: membershipStr,
+				DisplayName:         "ManualStopper",
+				Memberships:         []domain.Membership{{ID: membershipStr, Type: 3}},
+				CharacterIDs:        []string{charA, charB},
+				Characters:          []domain.Character{{ID: charA, Class: "Hunter"}, {ID: charB, Class: "Warlock"}},
+			},
+		}
+		return store, &service{
+			store:            store,
+			aggregateService: aggSvc,
+			userService:      userSvc,
+			activityHistory:  d2Svc,
+			performances:     d2Svc,
+			snapshotService:  &fakeSessionSnapshotService{},
+			liveProfiles:     liveReader,
+		}
+	}
+
+	t.Run("user stops S1 before PrepareHandoverTarget prevents creating S2", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			startedAt := time.Now().UTC()
+			time.Sleep(10 * time.Minute)
+			store, svc := newHarness(startedAt)
+			userStopAt := startedAt.Add(9 * time.Minute)
+			store.beforePrepareHandover = func(input PrepareHandoverTargetInput) {
+				_ = store.EndSession(
+					t.Context(),
+					input.SourceSessionID,
+					domain.AuditField{ID: userID, Username: "ManualStopper"},
+					userStopAt,
+					&domain.SessionSummary{TotalMatches: 1, Wins: 1},
+				)
+			}
+
+			res, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
+			if err != nil || res.ErrorsTotal != 0 {
+				t.Fatalf("unexpected tick error: res=%+v err=%v", res, err)
+			}
+			if len(store.docs) != 1 {
+				t.Fatalf("expected no handover session S2 created after user stopped S1, got %d docs", len(store.docs))
+			}
+			s1, err := store.GetWithMeta(t.Context(), "ses-s1")
+			if err != nil || s1.Session.CompletedBy == nil || s1.Session.CompletedBy.ID != userID || !s1.Session.CompletedAt.Equal(userStopAt) || s1.StagedHandover != nil {
+				t.Fatalf("expected user completion preserved and StagedHandover cleared, got %+v err=%v", s1, err)
+			}
+		})
+	})
+
+	t.Run("user stops S1 before FinalizeHandoverSource preserves user CompletedBy and CompletedAt", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			startedAt := time.Now().UTC()
+			time.Sleep(10 * time.Minute)
+			store, svc := newHarness(startedAt)
+			userStopAt := startedAt.Add(9 * time.Minute)
+			store.beforeFinalizeHandover = func(input FinalizeHandoverSourceInput) {
+				_ = store.EndSession(
+					t.Context(),
+					input.SourceSessionID,
+					domain.AuditField{ID: userID, Username: "ManualStopper"},
+					userStopAt,
+					&domain.SessionSummary{TotalMatches: 1, Wins: 1},
+				)
+			}
+
+			res, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
+			if err != nil || res.ErrorsTotal != 0 {
+				t.Fatalf("unexpected tick error: res=%+v err=%v", res, err)
+			}
+			s1, err := store.GetWithMeta(t.Context(), "ses-s1")
+			if err != nil || s1.Session.CompletedBy == nil || s1.Session.CompletedBy.ID != userID || !s1.Session.CompletedAt.Equal(userStopAt) {
+				t.Fatalf("expected user CompletedBy/CompletedAt preserved over system handover, got %+v err=%v", s1, err)
+			}
+		})
+	})
+}
+
+func TestTickWorkflow_HandoverDefersWhileSourceHasUnlinkedTrailingMatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			userID        = "user-trailing-a"
+			membershipID  = int64(4611686018467999303)
+			membershipStr = "4611686018467999303"
+			charA         = "char-trail-a"
+			charB         = "char-trail-b"
+			roseHash      = int64(882778888)
+		)
+
+		startedAt := time.Now().UTC()
+		store := newMemorySessionStore()
+		// 0-match S1 on A: if handover did NOT defer for act-a1's missing PGCR, S1 would be deleted as a 0-match start!
+		store.docs["ses-s1"] = &domain.Session{
+			ID:           "ses-s1",
+			UserID:       userID,
+			CharacterID:  charA,
+			Status:       domain.SessionStatusPending,
+			StartedAt:    startedAt,
+			AggregateIDs: []string{},
+		}
+
+		time.Sleep(12 * time.Minute)
+		now := time.Now().UTC()
+		liveReader := &fakeLiveProfileReader{}
+		liveReader.setProfile(membershipID, domain.LiveProfile{
+			CurrentCharacterID:         charB,
+			CurrentCharacterLastPlayed: startedAt.Add(7 * time.Minute),
+			MintedAt:                   &now,
+			ObservedAt:                 now,
+		})
+
+		d2Svc := &fakeSessionD2Service{
+			activitiesByChr: map[string][]domain.ActivityInfo{
+				charA: {{InstanceID: "act-a1", Period: startedAt.Add(3 * time.Minute), Mode: "Control", EstimatedGameMode: "Control"}},
+				charB: {{InstanceID: "act-b1", Period: startedAt.Add(9 * time.Minute), Mode: "Control", EstimatedGameMode: "Control"}},
+			},
+			// Tick 1: act-b1 PGCR is ready, but trailing act-a1 PGCR has NOT indexed charA yet!
+			perfsByAct: map[string]map[string]domain.Performance{
+				"act-a1": {},
+				"act-b1": {charB: handoverMatchPerf(21, 8, 4, 0, roseHash)},
+			},
+		}
+
+		svc := &service{
+			store:            store,
+			aggregateService: newFakeSessionAggregateService(),
+			userService: &fakeSessionUserService{
+				u: &domain.User{
+					ID:                  userID,
+					PrimaryMembershipID: membershipStr,
+					DisplayName:         "TrailingPGCRGuardian",
+					Memberships:         []domain.Membership{{ID: membershipStr, Type: 3}},
+					CharacterIDs:        []string{charA, charB},
+					Characters:          []domain.Character{{ID: charA, Class: "Hunter"}, {ID: charB, Class: "Warlock"}},
+				},
+			},
+			activityHistory: d2Svc,
+			performances:    d2Svc,
+			snapshotService: &fakeSessionSnapshotService{},
+			liveProfiles:    liveReader,
+		}
+
+		res1, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
+		if err != nil {
+			t.Fatalf("tick 1 failed: %v", err)
+		}
+		if len(store.docs) != 1 {
+			t.Fatalf("expected handover deferred while act-a1 PGCR is pending (1 session), got %d (res=%+v)", len(store.docs), res1)
+		}
+		s1Mid, err := store.GetWithMeta(t.Context(), "ses-s1")
+		if err != nil || !s1Mid.Session.IsPending() || s1Mid.StagedHandover == nil || s1Mid.StagedHandover.CharacterID != charB {
+			t.Fatalf("expected ses-s1 still pending with StagedHandover(%s), got %+v err=%v", charB, s1Mid, err)
+		}
+
+		// Tick 2: act-a1 PGCR arrives -> S1 links act-a1, completes with 1 match (NOT deleted!), and hands over to S2 on B.
+		d2Svc.perfsByAct["act-a1"] = map[string]domain.Performance{
+			charA: handoverMatchPerf(16, 10, 5, 0, roseHash),
+		}
+		time.Sleep(time.Minute)
+		res2, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
+		if err != nil || res2.ErrorsTotal != 0 {
+			t.Fatalf("tick 2 failed: res=%+v err=%v", res2, err)
+		}
+		if len(store.docs) != 2 {
+			t.Fatalf("expected completed S1 + new S2 on tick 2, got %d sessions", len(store.docs))
+		}
+		s1Final, err := store.GetWithMeta(t.Context(), "ses-s1")
+		if err != nil || !s1Final.Session.IsCompleted() || len(s1Final.Session.AggregateIDs) != 1 {
+			t.Fatalf("expected ses-s1 completed with trailing act-a1 linked, got %+v err=%v", s1Final, err)
+		}
+	})
+}
+
+func TestTickWorkflow_HandoverPollsPriorStagedCharacterBeforeClearingOrSwitching(t *testing.T) {
+	const (
+		userID        = "user-hop-1"
+		membershipID  = int64(4611686018467999404)
+		membershipStr = "4611686018467999404"
+		charA         = "char-hop-a"
+		charB         = "char-hop-b"
+		charC         = "char-hop-c"
+		roseHash      = int64(882778888)
+	)
+
+	newUser := func() *domain.User {
+		return &domain.User{
+			ID:                  userID,
+			PrimaryMembershipID: membershipStr,
+			DisplayName:         "HopGuardian",
+			Memberships:         []domain.Membership{{ID: membershipStr, Type: 3}},
+			CharacterIDs:        []string{charA, charB, charC},
+			Characters: []domain.Character{
+				{ID: charA, Class: "Hunter"},
+				{ID: charB, Class: "Warlock"},
+				{ID: charC, Class: "Titan"},
+			},
+		}
+	}
+
+	t.Run("match finished on staged B followed by return to A between ticks still commits B handover", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			startedAt := time.Now().UTC()
+			store := newMemorySessionStore()
+			store.docs["ses-s1"] = &domain.Session{
+				ID:                 "ses-s1",
+				UserID:             userID,
+				CharacterID:        charA,
+				Status:             domain.SessionStatusPending,
+				StartedAt:          startedAt,
+				AggregateIDs:       []string{"agg-a1"},
+				LastSeenActivityID: "act-a1",
+			}
+			_ = store.SetStagedHandover(t.Context(), "ses-s1", &domain.StagedHandover{
+				CharacterID:            charB,
+				DetectedAt:             startedAt.Add(5 * time.Minute),
+				LastSnapshotID:         "snap-" + charB,
+				LastSnapshotHash:       "hash-" + charB,
+				LastSnapshotRecordedAt: startedAt.Add(5 * time.Minute),
+			})
+			aggSvc := newFakeSessionAggregateService()
+			aggSvc.seed(domain.Aggregate{
+				ID:         "agg-a1",
+				ActivityID: "act-a1",
+				ActivityDetails: domain.ActivityInfo{
+					InstanceID: "act-a1",
+					Period:     startedAt.Add(2 * time.Minute),
+					Mode:       "Control",
+				},
+				CharacterIDs:  []string{charA},
+				SessionIDs:    []string{"ses-s1"},
+				SnapshotLinks: map[string]domain.SnapshotLink{charA: {CharacterID: charA, SessionID: "ses-s1"}},
+				Performance:   map[string]domain.Performance{charA: handoverMatchPerf(14, 7, 2, 0, roseHash)},
+			})
+
+			// Player played act-b1 at t+8m and switched back to A at t+11m before the tick ran at t+12m.
+			time.Sleep(12 * time.Minute)
+			now := time.Now().UTC()
+			liveReader := &fakeLiveProfileReader{}
+			liveReader.setProfile(membershipID, domain.LiveProfile{
+				CurrentCharacterID:         charA,
+				CurrentCharacterLastPlayed: startedAt.Add(11 * time.Minute),
+				MintedAt:                   &now,
+				ObservedAt:                 now,
+			})
+			d2Svc := &fakeSessionD2Service{
+				activitiesByChr: map[string][]domain.ActivityInfo{
+					charA: {{InstanceID: "act-a1", Period: startedAt.Add(2 * time.Minute), Mode: "Control"}},
+					charB: {{InstanceID: "act-b1", Period: startedAt.Add(8 * time.Minute), Mode: "Control", EstimatedGameMode: "Control"}},
+				},
+				perfsByAct: map[string]map[string]domain.Performance{
+					"act-b1": {charB: handoverMatchPerf(24, 6, 4, 0, roseHash)},
+				},
+			}
+
+			svc := &service{
+				store:            store,
+				aggregateService: aggSvc,
+				userService:      &fakeSessionUserService{u: newUser()},
+				activityHistory:  d2Svc,
+				performances:     d2Svc,
+				snapshotService:  &fakeSessionSnapshotService{},
+				liveProfiles:     liveReader,
+			}
+
+			res, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
+			if err != nil || res.ErrorsTotal != 0 {
+				t.Fatalf("tick failed: res=%+v err=%v", res, err)
+			}
+			s1, err := store.GetWithMeta(t.Context(), "ses-s1")
+			if err != nil || !s1.Session.IsCompleted() {
+				t.Fatalf("expected ses-s1 completed via B handover even though player returned to A, got %+v err=%v", s1, err)
+			}
+			var s2 *domain.Session
+			for id, doc := range store.docs {
+				if id != "ses-s1" {
+					cp := cloneSession(doc)
+					s2 = &cp
+				}
+			}
+			if s2 == nil || s2.CharacterID != charB || len(s2.AggregateIDs) != 1 {
+				t.Fatalf("expected handover session S2 on %s with 1 linked match, got %+v", charB, s2)
+			}
+		})
+	})
+
+	t.Run("delayed PGCR on staged B while player is back on A preserves StagedHandover until PGCR arrives", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			startedAt := time.Now().UTC()
+			store := newMemorySessionStore()
+			store.docs["ses-s1"] = &domain.Session{
+				ID:           "ses-s1",
+				UserID:       userID,
+				CharacterID:  charA,
+				Status:       domain.SessionStatusPending,
+				StartedAt:    startedAt,
+				AggregateIDs: []string{},
+			}
+			_ = store.SetStagedHandover(t.Context(), "ses-s1", &domain.StagedHandover{
+				CharacterID: charB,
+				DetectedAt:  startedAt.Add(4 * time.Minute),
+			})
+
+			time.Sleep(10 * time.Minute)
+			now := time.Now().UTC()
+			liveReader := &fakeLiveProfileReader{}
+			liveReader.setProfile(membershipID, domain.LiveProfile{
+				CurrentCharacterID:         charA,
+				CurrentCharacterLastPlayed: startedAt.Add(9 * time.Minute),
+				MintedAt:                   &now,
+				ObservedAt:                 now,
+			})
+			d2Svc := &fakeSessionD2Service{
+				activitiesByChr: map[string][]domain.ActivityInfo{
+					charA: nil,
+					charB: {{InstanceID: "act-b1", Period: startedAt.Add(7 * time.Minute), Mode: "Control", EstimatedGameMode: "Control"}},
+				},
+				perfsByAct: map[string]map[string]domain.Performance{
+					"act-b1": {},
+				},
+			}
+
+			svc := &service{
+				store:            store,
+				aggregateService: newFakeSessionAggregateService(),
+				userService:      &fakeSessionUserService{u: newUser()},
+				activityHistory:  d2Svc,
+				performances:     d2Svc,
+				snapshotService:  &fakeSessionSnapshotService{},
+				liveProfiles:     liveReader,
+			}
+
+			if _, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1}); err != nil {
+				t.Fatalf("tick 1 failed: %v", err)
+			}
+			s1Mid, err := store.GetWithMeta(t.Context(), "ses-s1")
+			if err != nil || s1Mid.StagedHandover == nil || s1Mid.StagedHandover.CharacterID != charB {
+				t.Fatalf("expected StagedHandover(%s) preserved while act-b1 PGCR is unindexed, got %+v err=%v", charB, s1Mid, err)
+			}
+
+			d2Svc.perfsByAct["act-b1"] = map[string]domain.Performance{
+				charB: handoverMatchPerf(19, 8, 3, 0, roseHash),
+			}
+			time.Sleep(time.Minute)
+			if _, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1}); err != nil {
+				t.Fatalf("tick 2 failed: %v", err)
+			}
+			if _, err := store.Get(t.Context(), "ses-s1"); !errors.Is(err, domain.ErrSessionNotFound) {
+				t.Fatalf("expected 0-match ses-s1 deleted once act-b1 PGCR arrived, got err=%v", err)
+			}
+			if len(store.docs) != 1 {
+				t.Fatalf("expected 1 active session on B, got %d", len(store.docs))
+			}
+		})
+	})
+
+	t.Run("match finished on staged B followed by hop to C commits B handover rather than overwriting with C", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			startedAt := time.Now().UTC()
+			store := newMemorySessionStore()
+			store.docs["ses-s1"] = &domain.Session{
+				ID:           "ses-s1",
+				UserID:       userID,
+				CharacterID:  charA,
+				Status:       domain.SessionStatusPending,
+				StartedAt:    startedAt,
+				AggregateIDs: []string{},
+			}
+			_ = store.SetStagedHandover(t.Context(), "ses-s1", &domain.StagedHandover{
+				CharacterID: charB,
+				DetectedAt:  startedAt.Add(4 * time.Minute),
+			})
+
+			time.Sleep(12 * time.Minute)
+			now := time.Now().UTC()
+			liveReader := &fakeLiveProfileReader{}
+			liveReader.setProfile(membershipID, domain.LiveProfile{
+				CurrentCharacterID:         charC,
+				CurrentCharacterLastPlayed: startedAt.Add(11 * time.Minute),
+				MintedAt:                   &now,
+				ObservedAt:                 now,
+			})
+			d2Svc := &fakeSessionD2Service{
+				activitiesByChr: map[string][]domain.ActivityInfo{
+					charA: nil,
+					charB: {{InstanceID: "act-b1", Period: startedAt.Add(7 * time.Minute), Mode: "Control", EstimatedGameMode: "Control"}},
+					charC: nil,
+				},
+				perfsByAct: map[string]map[string]domain.Performance{
+					"act-b1": {charB: handoverMatchPerf(23, 5, 6, 0, roseHash)},
+				},
+			}
+
+			svc := &service{
+				store:            store,
+				aggregateService: newFakeSessionAggregateService(),
+				userService:      &fakeSessionUserService{u: newUser()},
+				activityHistory:  d2Svc,
+				performances:     d2Svc,
+				snapshotService:  &fakeSessionSnapshotService{},
+				liveProfiles:     liveReader,
+			}
+
+			res, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
+			if err != nil || res.ErrorsTotal != 0 {
+				t.Fatalf("tick failed: res=%+v err=%v", res, err)
+			}
+			if _, err := store.Get(t.Context(), "ses-s1"); !errors.Is(err, domain.ErrSessionNotFound) {
+				t.Fatalf("expected 0-match ses-s1 deleted on handover to B, got err=%v", err)
+			}
+			var remaining domain.Session
+			for _, doc := range store.docs {
+				remaining = cloneSession(doc)
+			}
+			if remaining.CharacterID != charB || len(remaining.AggregateIDs) != 1 {
+				t.Fatalf("expected handover session created on %s with act-b1, got %+v", charB, remaining)
+			}
+		})
+	})
+
+	t.Run("0 matches on staged B followed by hop to C with match transitions stage to C and commits C handover", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			startedAt := time.Now().UTC()
+			store := newMemorySessionStore()
+			store.docs["ses-s1"] = &domain.Session{
+				ID:           "ses-s1",
+				UserID:       userID,
+				CharacterID:  charA,
+				Status:       domain.SessionStatusPending,
+				StartedAt:    startedAt,
+				AggregateIDs: []string{},
+			}
+			_ = store.SetStagedHandover(t.Context(), "ses-s1", &domain.StagedHandover{
+				CharacterID: charB,
+				DetectedAt:  startedAt.Add(3 * time.Minute),
+			})
+
+			time.Sleep(12 * time.Minute)
+			now := time.Now().UTC()
+			liveReader := &fakeLiveProfileReader{}
+			liveReader.setProfile(membershipID, domain.LiveProfile{
+				CurrentCharacterID:         charC,
+				CurrentCharacterLastPlayed: startedAt.Add(8 * time.Minute),
+				MintedAt:                   &now,
+				ObservedAt:                 now,
+			})
+			d2Svc := &fakeSessionD2Service{
+				activitiesByChr: map[string][]domain.ActivityInfo{
+					charA: nil,
+					charB: nil,
+					charC: {{InstanceID: "act-c1", Period: startedAt.Add(10 * time.Minute), Mode: "Control", EstimatedGameMode: "Control"}},
+				},
+				perfsByAct: map[string]map[string]domain.Performance{
+					"act-c1": {charC: handoverMatchPerf(20, 10, 4, 0, roseHash)},
+				},
+			}
+
+			svc := &service{
+				store:            store,
+				aggregateService: newFakeSessionAggregateService(),
+				userService:      &fakeSessionUserService{u: newUser()},
+				activityHistory:  d2Svc,
+				performances:     d2Svc,
+				snapshotService:  &fakeSessionSnapshotService{},
+				liveProfiles:     liveReader,
+			}
+
+			res, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
+			if err != nil || res.ErrorsTotal != 0 {
+				t.Fatalf("tick failed: res=%+v err=%v", res, err)
+			}
+			if _, err := store.Get(t.Context(), "ses-s1"); !errors.Is(err, domain.ErrSessionNotFound) {
+				t.Fatalf("expected 0-match ses-s1 deleted on handover to C, got err=%v", err)
+			}
+			var remaining domain.Session
+			for _, doc := range store.docs {
+				remaining = cloneSession(doc)
+			}
+			if remaining.CharacterID != charC || len(remaining.AggregateIDs) != 1 {
+				t.Fatalf("expected handover session created on %s with act-c1, got %+v", charC, remaining)
+			}
+			metaC, err := store.GetWithMeta(t.Context(), remaining.ID)
+			if err != nil || metaC.LastSnapshotID != "snap-"+charC {
+				t.Fatalf("expected C handover session seeded with C check-in snapshot, got %+v err=%v", metaC, err)
+			}
+		})
+	})
+}
+
+func TestTickWorkflow_PGCRSingleflightCoalescedUncoveredCharacterRefetches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			activityID = "act-shared-pgcr"
+			charX      = "char-initial-x"
+			charB      = "char-discovered-b"
+			roseHash   = int64(882778888)
+		)
+
+		var fetchCount atomic.Int32
+		firstCallEntered := make(chan struct{})
+		releaseFirstCall := make(chan struct{})
+
+		d2Svc := &fakeSessionD2Service{
+			getPerformancesFn: func(_ context.Context, actID string, characterIDs []string) (map[string]domain.Performance, error) {
+				callNum := fetchCount.Add(1)
+				if callNum == 1 {
+					close(firstCallEntered)
+					<-releaseFirstCall
+				}
+				all := map[string]domain.Performance{
+					charX: handoverMatchPerf(15, 5, 2, 0, roseHash),
+					charB: handoverMatchPerf(22, 8, 3, 0, roseHash),
+				}
+				out := make(map[string]domain.Performance, len(characterIDs))
+				for _, id := range characterIDs {
+					if perf, ok := all[id]; ok {
+						out[id] = perf
+					}
+				}
+				if actID != activityID {
+					return nil, errors.New("unexpected activity id " + actID)
+				}
+				return out, nil
+			},
+		}
+
+		wf := NewTickWorkflow(
+			newMemorySessionStore(),
+			nil,
+			newFakeSessionAggregateService(),
+			newFakeSessionAggregateService(),
+			&fakeSessionUserService{},
+			d2Svc,
+			d2Svc,
+			&fakeSessionSnapshotService{},
+			nil,
+			nil,
+			nil,
+			nil,
+			nil,
+		)
+		runner := newTickRunner(wf, Options{})
+		runner.trackCharacterIDs(charX)
+
+		tickCtx := clog.NewContext(t.Context())
+		var (
+			wg       sync.WaitGroup
+			perfsX   map[string]domain.Performance
+			perfsB   map[string]domain.Performance
+			errX     error
+			errB     error
+			bWaiting atomic.Bool
+		)
+
+		wg.Go(func() {
+			perfsX, errX = runner.getPerformances(tickCtx, activityID, charX)
+		})
+
+		<-firstCallEntered
+		runner.trackCharacterIDs(charB)
+
+		wg.Go(func() {
+			bWaiting.Store(true)
+			perfsB, errB = runner.getPerformances(tickCtx, activityID, charB)
+		})
+
+		// Wait inside synctest bubble until Caller 2 parks on pgcrFlight.Do before releasing Caller 1.
+		synctest.Wait()
+		if !bWaiting.Load() {
+			t.Fatal("expected second caller to be in flight")
+		}
+		close(releaseFirstCall)
+		wg.Wait()
+
+		if errX != nil || errB != nil {
+			t.Fatalf("unexpected getPerformances errors: errX=%v errB=%v", errX, errB)
+		}
+		if _, ok := perfsX[charX]; !ok {
+			t.Fatalf("expected charX in perfsX, got %+v", perfsX)
+		}
+		if _, ok := perfsB[charB]; !ok {
+			t.Fatalf("expected coalesced uncovered charB caller to refetch and return charB performance, got %+v", perfsB)
+		}
+		if fetchCount.Load() != 2 {
+			t.Fatalf("expected 2 PGCR fetches (initial charX + follow-up covering charB), got %d", fetchCount.Load())
+		}
+		if runner.pgcrCacheHits.Load() != 0 {
+			t.Fatalf("expected 0 false cache hits when both callers triggered fetches, got %d", runner.pgcrCacheHits.Load())
+		}
+	})
+}
+
+func TestTickWorkflow_HandoverClampsCompletionToSourceLastMatchPeriod(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			userID        = "user-clamp-1"
+			membershipID  = int64(4611686018467999505)
+			membershipStr = "4611686018467999505"
+			charA         = "char-clamp-a"
+			charB         = "char-clamp-b"
+			roseHash      = int64(882778888)
+		)
+
+		startedAt := time.Now().UTC()
+		detectedAt := startedAt.Add(5 * time.Minute)
+		trailingAPeriod := startedAt.Add(12 * time.Minute)
+		firstBPeriod := startedAt.Add(18 * time.Minute)
+
+		store := newMemorySessionStore()
+		store.docs["ses-s1"] = &domain.Session{
+			ID:           "ses-s1",
+			UserID:       userID,
+			CharacterID:  charA,
+			Status:       domain.SessionStatusPending,
+			StartedAt:    startedAt,
+			AggregateIDs: []string{},
+		}
+		// B was staged at t+5m, then between ticks player dipped back to A for a match at t+12m, then played B at t+18m.
+		_ = store.SetStagedHandover(t.Context(), "ses-s1", &domain.StagedHandover{
+			CharacterID: charB,
+			DetectedAt:  detectedAt,
+		})
+
+		time.Sleep(20 * time.Minute)
+		now := time.Now().UTC()
+		liveReader := &fakeLiveProfileReader{}
+		liveReader.setProfile(membershipID, domain.LiveProfile{
+			CurrentCharacterID:         charB,
+			CurrentCharacterLastPlayed: startedAt.Add(15 * time.Minute),
+			MintedAt:                   &now,
+			ObservedAt:                 now,
+		})
+		d2Svc := &fakeSessionD2Service{
+			activitiesByChr: map[string][]domain.ActivityInfo{
+				charA: {{InstanceID: "act-a2", Period: trailingAPeriod, Mode: "Control", EstimatedGameMode: "Control"}},
+				charB: {{InstanceID: "act-b1", Period: firstBPeriod, Mode: "Control", EstimatedGameMode: "Control"}},
+			},
+			perfsByAct: map[string]map[string]domain.Performance{
+				"act-a2": {charA: handoverMatchPerf(18, 9, 3, 0, roseHash)},
+				"act-b1": {charB: handoverMatchPerf(24, 6, 4, 0, roseHash)},
+			},
+		}
+
+		svc := &service{
+			store:            store,
+			aggregateService: newFakeSessionAggregateService(),
+			userService: &fakeSessionUserService{
+				u: &domain.User{
+					ID:                  userID,
+					PrimaryMembershipID: membershipStr,
+					DisplayName:         "ClampGuardian",
+					Memberships:         []domain.Membership{{ID: membershipStr, Type: 3}},
+					CharacterIDs:        []string{charA, charB},
+					Characters:          []domain.Character{{ID: charA, Class: "Hunter"}, {ID: charB, Class: "Warlock"}},
+				},
+			},
+			activityHistory: d2Svc,
+			performances:    d2Svc,
+			snapshotService: &fakeSessionSnapshotService{},
+			liveProfiles:    liveReader,
+		}
+
+		res, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
+		if err != nil || res.ErrorsTotal != 0 {
+			t.Fatalf("tick failed: res=%+v err=%v", res, err)
+		}
+
+		s1, err := store.Get(t.Context(), "ses-s1")
+		if err != nil || !s1.IsCompleted() || s1.CompletedAt == nil {
+			t.Fatalf("expected ses-s1 completed, got %+v err=%v", s1, err)
+		}
+		if s1.CompletedAt.Before(trailingAPeriod) || !s1.IncludesActivityAt(trailingAPeriod) {
+			t.Fatalf("expected S1.CompletedAt (%v) >= trailingAPeriod (%v) so S1 includes its trailing match", *s1.CompletedAt, trailingAPeriod)
+		}
+
+		var s2 domain.Session
+		for id, doc := range store.docs {
+			if id != "ses-s1" {
+				s2 = cloneSession(doc)
+			}
+		}
+		if s2.ID == "" || s2.StartedAt.Before(*s1.CompletedAt) || s2.StartedAt.After(firstBPeriod) {
+			t.Fatalf("expected S2.StartedAt (%v) in [%v, %v]", s2.StartedAt, *s1.CompletedAt, firstBPeriod)
+		}
+	})
+}

@@ -11,6 +11,7 @@ import (
 	"oneTrick/utils"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -308,7 +309,7 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 		return out, err
 	}
 
-	updatedCand, membership, staged, loadoutOut, err := r.prepareSessionAndLoadout(tickCtx, iterCtx, cand, membership)
+	updatedCand, membership, plan, loadoutOut, err := r.prepareSessionAndLoadout(tickCtx, iterCtx, cand, membership)
 	out.loadoutsSaved += loadoutOut.loadoutsSaved
 	out.loadoutsThrottled += loadoutOut.loadoutsThrottled
 	out.loadoutsFailed += loadoutOut.loadoutsFailed
@@ -366,17 +367,21 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 		sourceProcessed = true
 	}
 
-	if staged != nil && !r.opts.DryRun {
+	if plan.primary != nil && !linkRes.hasUnlinkedPending && !r.opts.DryRun {
 		unlockSourceChar()
-		handedOver, handoverOut, handoverErr := r.tryCommitHandover(
+		handedOver, handoverOut, handoverErr := r.executeHandoverPlan(
 			tickCtx,
 			iterCtx,
 			updatedCand,
-			*staged,
 			membership,
+			plan,
 			lastMatchPeriod,
 			sourceProcessed,
 		)
+		out.loadoutsSaved += handoverOut.loadoutsSaved
+		out.loadoutsThrottled += handoverOut.loadoutsThrottled
+		out.loadoutsFailed += handoverOut.loadoutsFailed
+		out.activitiesFound += handoverOut.activitiesFound
 		if handedOver {
 			if handoverOut.queueCompSessionID != "" {
 				out.queueCompSessionID = handoverOut.queueCompSessionID
@@ -397,7 +402,6 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 			out.dirtySessionIDs = append(out.dirtySessionIDs, handoverOut.dirtySessionIDs...)
 			out.sessionsProcessed += handoverOut.sessionsProcessed
 			out.sessionsErrored += handoverOut.sessionsErrored
-			out.activitiesFound += handoverOut.activitiesFound
 			out.aggregatesAdded += handoverOut.aggregatesAdded
 			out.aggregatesRefreshed += handoverOut.aggregatesRefreshed
 			out.errorsTotal += handoverOut.errorsTotal
@@ -561,12 +565,13 @@ func (r *tickRunner) fetchNewActivities(ctx context.Context, cand domain.Session
 }
 
 type linkActivitiesResult struct {
-	firstCompetitive time.Time
-	aggregateIDs     []string
-	dirtySessionIDs  []string
-	refreshedCount   int
-	activityErrors   int
-	hasPendingRetry  bool
+	firstCompetitive   time.Time
+	aggregateIDs       []string
+	dirtySessionIDs    []string
+	refreshedCount     int
+	activityErrors     int
+	hasPendingRetry    bool
+	hasUnlinkedPending bool
 }
 
 type activityLinkOutcome struct {
@@ -632,14 +637,21 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain
 
 	_ = clog.LoopRollup(iterCtx, "aggregateService.processActivity", histories, func(actCtx context.Context, _ int, history domain.ActivityInfo) error {
 		existing := existingByActivity[history.InstanceID]
+		alreadyLinked := hasSessionLink(existing, ses.CharacterID)
 		outcome, err := r.linkSingleActivity(tickCtx, actCtx, ses, participant, history, existing)
 		if err != nil {
 			res.activityErrors++
 			res.hasPendingRetry = true
+			if !alreadyLinked {
+				res.hasUnlinkedPending = true
+			}
 			return err
 		}
 		if outcome.pendingRetry {
 			res.hasPendingRetry = true
+			if !outcome.linked && !alreadyLinked {
+				res.hasUnlinkedPending = true
+			}
 		}
 		if outcome.linked {
 			res.aggregateIDs = append(res.aggregateIDs, outcome.aggregateID)
@@ -667,6 +679,7 @@ func earliestCompetitive(first time.Time, history domain.ActivityInfo) time.Time
 }
 
 func (r *tickRunner) getPerformances(tickCtx context.Context, activityID, requiredCharacterID string) (map[string]domain.Performance, error) {
+	requiredCharacterID = strings.TrimSpace(requiredCharacterID)
 	r.pgcrMu.RLock()
 	cached, ok := r.pgcrCache[activityID]
 	r.pgcrMu.RUnlock()
@@ -674,51 +687,59 @@ func (r *tickRunner) getPerformances(tickCtx context.Context, activityID, requir
 		r.pgcrCacheHits.Add(1)
 		return cached.performances, nil
 	}
-	fetchedByCaller := false
-	val, err, _ := r.pgcrFlight.Do(activityID, func() (any, error) {
-		r.pgcrMu.RLock()
-		cached, ok := r.pgcrCache[activityID]
-		r.pgcrMu.RUnlock()
-		if ok && cached.covers(requiredCharacterID) {
-			return cached.performances, nil
-		}
 
-		var prevRequested []string
-		if ok && cached.requested != nil {
-			prevRequested = cached.requested.ToSlice()
-		}
-		extra := make([]string, 0, 1+len(prevRequested))
-		if requiredCharacterID != "" {
-			extra = append(extra, requiredCharacterID)
-		}
-		extra = append(extra, prevRequested...)
-		requestIDs := r.snapshotTrackedCharacterIDs(extra...)
+	const maxFlightAttempts = 8
+	for range maxFlightAttempts {
+		fetchedByCaller := false
+		val, err, _ := r.pgcrFlight.Do(activityID, func() (any, error) {
+			r.pgcrMu.RLock()
+			cached, ok := r.pgcrCache[activityID]
+			r.pgcrMu.RUnlock()
+			if ok && cached.covers(requiredCharacterID) {
+				return cached, nil
+			}
 
-		performances, err := r.workflow.performances.GetPerformances(clog.NewContext(tickCtx), activityID, requestIDs)
+			var prevRequested []string
+			if ok && cached.requested != nil {
+				prevRequested = cached.requested.ToSlice()
+			}
+			extra := make([]string, 0, 1+len(prevRequested))
+			if requiredCharacterID != "" {
+				extra = append(extra, requiredCharacterID)
+			}
+			extra = append(extra, prevRequested...)
+			requestIDs := r.snapshotTrackedCharacterIDs(extra...)
+
+			performances, err := r.workflow.performances.GetPerformances(clog.NewContext(tickCtx), activityID, requestIDs)
+			if err != nil {
+				return cachedPGCR{}, err
+			}
+			fetchedByCaller = true
+
+			merged := mergePGCRMaps(cached.performances, performances)
+			entry := cachedPGCR{
+				performances: merged,
+				requestedAll: len(requestIDs) == 0,
+				requested:    set.FromSlice(requestIDs),
+			}
+
+			r.pgcrMu.Lock()
+			r.pgcrCache[activityID] = entry
+			r.pgcrMu.Unlock()
+			return entry, nil
+		})
 		if err != nil {
 			return nil, err
 		}
-		fetchedByCaller = true
-
-		merged := mergePGCRMaps(cached.performances, performances)
-		entry := cachedPGCR{
-			performances: merged,
-			requestedAll: len(requestIDs) == 0,
-			requested:    set.FromSlice(requestIDs),
+		entry := val.(cachedPGCR)
+		if entry.covers(requiredCharacterID) {
+			if !fetchedByCaller {
+				r.pgcrCacheHits.Add(1)
+			}
+			return entry.performances, nil
 		}
-
-		r.pgcrMu.Lock()
-		r.pgcrCache[activityID] = entry
-		r.pgcrMu.Unlock()
-		return merged, nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	if !fetchedByCaller {
-		r.pgcrCacheHits.Add(1)
-	}
-	return val.(map[string]domain.Performance), nil
+	return nil, fmt.Errorf("pgcr cache failed to cover character %s for activity %s", requiredCharacterID, activityID)
 }
 
 func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses domain.Session, participant domain.SnapshotLinkParticipant, history domain.ActivityInfo, existing domain.Aggregate) (activityLinkOutcome, error) {

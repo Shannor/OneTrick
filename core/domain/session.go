@@ -143,6 +143,7 @@ type StagedHandover struct {
 	LastSnapshotID         string
 	LastSnapshotHash       string
 	LastSnapshotRecordedAt time.Time
+	TargetSessionID        string
 }
 
 // SessionWithMeta pairs a Session with internal persistence/tick metadata that

@@ -7,6 +7,7 @@ import (
 	"oneTrick/core/domain"
 	corefireteam "oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
+	coreticker "oneTrick/core/ticker"
 	"os"
 	"slices"
 	"sync"
@@ -811,14 +812,15 @@ func TestFirestoreEmulatorSessionStore_EnableCompTrackingForActiveSession(t *tes
 		}
 	})
 
-	t.Run("SetStagedHandover, CreateHandoverSession deduplication, and EndSession cleanup", func(t *testing.T) {
+	t.Run("SetStagedHandover, PrepareHandoverTarget, and FinalizeHandoverSource transactions", func(t *testing.T) {
 		owner := fmt.Sprintf("handover-owner-%d", time.Now().UnixNano())
 		sourceRef := seed(t, domain.Session{
-			UserID:      owner,
-			CharacterID: "char-a",
-			Status:      domain.SessionStatusPending,
-			StartedAt:   now,
-			StartedBy:   &domain.AuditField{ID: "leader-1", Username: "Leader"},
+			UserID:       owner,
+			CharacterID:  "char-a",
+			Status:       domain.SessionStatusPending,
+			StartedAt:    now,
+			StartedBy:    &domain.AuditField{ID: "leader-1", Username: "Leader"},
+			AggregateIDs: []string{"agg-a1"},
 		})
 
 		detectedAt := now.Add(2 * time.Minute)
@@ -847,7 +849,7 @@ func TestFirestoreEmulatorSessionStore_EnableCompTrackingForActiveSession(t *tes
 			t.Fatalf("expected nil StagedHandover after clear, got meta=%+v err=%v", clearedMeta, err)
 		}
 
-		// Re-stage char-c, commit handover session S2, and verify EndSession clears stagedHandover.
+		// Re-stage char-c, prepare handover target S2, and verify TargetSessionID is stamped on S1.
 		stagedC := &domain.StagedHandover{
 			CharacterID:            "char-c",
 			DetectedAt:             detectedAt.Add(time.Minute),
@@ -859,47 +861,182 @@ func TestFirestoreEmulatorSessionStore_EnableCompTrackingForActiveSession(t *tes
 			t.Fatalf("SetStagedHandover(char-c) failed: %v", err)
 		}
 
-		s2, created, err := store.CreateHandoverSession(ctx, domain.Session{
-			UserID:      owner,
-			CharacterID: "char-c",
-			Name:        "Fresh Handover Session",
-			Status:      domain.SessionStatusPending,
-			StartedAt:   stagedC.DetectedAt,
-			StartedBy:   &domain.AuditField{ID: "leader-1", Username: "Leader"},
-		}, &domain.SessionCheckInResult{
-			SnapshotID:   stagedC.LastSnapshotID,
-			SnapshotHash: stagedC.LastSnapshotHash,
-			RecordedAt:   stagedC.LastSnapshotRecordedAt,
+		prep, err := store.PrepareHandoverTarget(ctx, coreticker.PrepareHandoverTargetInput{
+			SourceSessionID:         sourceRef.ID,
+			ExpectedStagedCharacter: "char-c",
+			TargetDraft: domain.Session{
+				UserID:      owner,
+				CharacterID: "char-c",
+				Name:        "Fresh Handover Session",
+				Status:      domain.SessionStatusPending,
+				StartedAt:   stagedC.DetectedAt,
+				StartedBy:   &domain.AuditField{ID: "leader-1", Username: "Leader"},
+			},
+			InitialSnapshot: &domain.SessionCheckInResult{
+				SnapshotID:   stagedC.LastSnapshotID,
+				SnapshotHash: stagedC.LastSnapshotHash,
+				RecordedAt:   stagedC.LastSnapshotRecordedAt,
+			},
 		})
-		if err != nil || !created || s2.ID == "" {
-			t.Fatalf("CreateHandoverSession first call = %+v, created=%v, err=%v", s2, created, err)
+		if err != nil || prep.Status != coreticker.HandoverTargetCreated || prep.Target.ID == "" {
+			t.Fatalf("PrepareHandoverTarget first call = %+v, err=%v", prep, err)
 		}
+		s2 := prep.Target
 		t.Cleanup(func() {
 			_, _ = db.Collection(sessionsCollection).Doc(s2.ID).Delete(context.Background())
 		})
+
+		afterPrepMeta, err := store.GetWithMeta(ctx, sourceRef.ID)
+		if err != nil || afterPrepMeta.StagedHandover == nil || afterPrepMeta.StagedHandover.TargetSessionID != s2.ID {
+			t.Fatalf("expected source StagedHandover.TargetSessionID=%s, got %+v err=%v", s2.ID, afterPrepMeta.StagedHandover, err)
+		}
+
+		// Subsequent SetStagedHandover heartbeat update on char-c preserves TargetSessionID.
+		heartbeatUpdate := *stagedC
+		heartbeatUpdate.LastSnapshotRecordedAt = stagedC.LastSnapshotRecordedAt.Add(30 * time.Minute)
+		if err := store.SetStagedHandover(ctx, sourceRef.ID, &heartbeatUpdate); err != nil {
+			t.Fatalf("SetStagedHandover(heartbeat) failed: %v", err)
+		}
+		afterHeartbeatMeta, err := store.GetWithMeta(ctx, sourceRef.ID)
+		if err != nil || afterHeartbeatMeta.StagedHandover == nil || afterHeartbeatMeta.StagedHandover.TargetSessionID != s2.ID {
+			t.Fatalf("expected heartbeat SetStagedHandover to preserve TargetSessionID=%s, got %+v err=%v", s2.ID, afterHeartbeatMeta.StagedHandover, err)
+		}
 
 		s2Meta, err := store.GetWithMeta(ctx, s2.ID)
 		if err != nil || s2Meta.LastSnapshotID != "snap-c-1" || s2Meta.LastSnapshotHash != "hash-c-1" {
 			t.Fatalf("expected handover session seeded with staged snapshot metadata, got %+v err=%v", s2Meta, err)
 		}
 
-		// Duplicate CreateHandoverSession on (owner, char-c) returns created=false and existing S2.
-		dup, dupCreated, err := store.CreateHandoverSession(ctx, domain.Session{
-			UserID:      owner,
-			CharacterID: "char-c",
-			Status:      domain.SessionStatusPending,
-			StartedAt:   stagedC.DetectedAt.Add(time.Minute),
-		}, nil)
-		if err != nil || dupCreated || dup.ID != s2.ID {
-			t.Fatalf("expected duplicate CreateHandoverSession skipped onto %s, got %+v created=%v err=%v", s2.ID, dup, dupCreated, err)
+		// Retrying PrepareHandoverTarget for the same source resumes S2 rather than treating it as an external conflict.
+		resumed, err := store.PrepareHandoverTarget(ctx, coreticker.PrepareHandoverTargetInput{
+			SourceSessionID:         sourceRef.ID,
+			ExpectedStagedCharacter: "char-c",
+			TargetDraft: domain.Session{
+				UserID:      owner,
+				CharacterID: "char-c",
+				Status:      domain.SessionStatusPending,
+				StartedAt:   stagedC.DetectedAt.Add(time.Minute),
+			},
+		})
+		if err != nil || resumed.Status != coreticker.HandoverTargetResumed || resumed.Target.ID != s2.ID {
+			t.Fatalf("expected retry PrepareHandoverTarget to resume %s, got %+v err=%v", s2.ID, resumed, err)
 		}
 
-		if err := store.EndSession(ctx, sourceRef.ID, domain.AuditField{ID: "system", Username: "system"}, stagedC.DetectedAt, nil); err != nil {
-			t.Fatalf("EndSession failed: %v", err)
+		// Another source session trying to hand over onto already-active (owner, char-c) gets AlreadyActive and clears its stage.
+		otherSourceRef := seed(t, domain.Session{
+			UserID:      owner,
+			CharacterID: "char-d",
+			Status:      domain.SessionStatusPending,
+			StartedAt:   now,
+		})
+		if err := store.SetStagedHandover(ctx, otherSourceRef.ID, &domain.StagedHandover{CharacterID: "char-c", DetectedAt: detectedAt}); err != nil {
+			t.Fatalf("SetStagedHandover(otherSource) failed: %v", err)
+		}
+		conflict, err := store.PrepareHandoverTarget(ctx, coreticker.PrepareHandoverTargetInput{
+			SourceSessionID:         otherSourceRef.ID,
+			ExpectedStagedCharacter: "char-c",
+			TargetDraft: domain.Session{
+				UserID:      owner,
+				CharacterID: "char-c",
+				Status:      domain.SessionStatusPending,
+				StartedAt:   detectedAt,
+			},
+		})
+		if err != nil || conflict.Status != coreticker.HandoverTargetAlreadyActive || conflict.Target.ID != s2.ID {
+			t.Fatalf("expected conflict PrepareHandoverTarget=AlreadyActive(%s), got %+v err=%v", s2.ID, conflict, err)
+		}
+		otherMeta, err := store.GetWithMeta(ctx, otherSourceRef.ID)
+		if err != nil || otherMeta.StagedHandover != nil {
+			t.Fatalf("expected conflict PrepareHandoverTarget to clear otherSource StagedHandover, got %+v err=%v", otherMeta, err)
+		}
+
+		// FinalizeHandoverSource completes S1 (since it has 1 match) and clears StagedHandover.
+		finRes, err := store.FinalizeHandoverSource(ctx, coreticker.FinalizeHandoverSourceInput{
+			SourceSessionID:        sourceRef.ID,
+			TargetSessionID:        s2.ID,
+			ExpectedCharacterID:    "char-c",
+			CompletedBy:            domain.AuditField{ID: "system", Username: "system"},
+			CompletedAt:            stagedC.DetectedAt,
+			Summary:                &domain.SessionSummary{TotalMatches: 1, Wins: 1},
+			ExpectedSummaryMatches: 1,
+		})
+		if err != nil || finRes.Outcome != coreticker.HandoverSourceCompleted || finRes.SummaryNeedsUpdate {
+			t.Fatalf("FinalizeHandoverSource(complete) = %+v err=%v", finRes, err)
 		}
 		endedMeta, err := store.GetWithMeta(ctx, sourceRef.ID)
-		if err != nil || !endedMeta.Session.IsCompleted() || endedMeta.StagedHandover != nil {
-			t.Fatalf("expected EndSession to complete S1 and clear StagedHandover, got %+v err=%v", endedMeta, err)
+		if err != nil || !endedMeta.Session.IsCompleted() || endedMeta.StagedHandover != nil || endedMeta.Session.Summary == nil || endedMeta.Session.Summary.TotalMatches != 1 {
+			t.Fatalf("expected FinalizeHandoverSource to complete S1 with summary and clear StagedHandover, got %+v err=%v", endedMeta, err)
+		}
+
+		// SetStagedHandover and PrepareHandoverTarget on an already-completed source must no-op without spawning a session.
+		if err := store.SetStagedHandover(ctx, sourceRef.ID, staged); err != nil {
+			t.Fatalf("SetStagedHandover on completed session failed: %v", err)
+		}
+		afterCompletedSet, err := store.GetWithMeta(ctx, sourceRef.ID)
+		if err != nil || afterCompletedSet.StagedHandover != nil {
+			t.Fatalf("expected SetStagedHandover to no-op on completed session, got %+v err=%v", afterCompletedSet, err)
+		}
+		inactivePrep, err := store.PrepareHandoverTarget(ctx, coreticker.PrepareHandoverTargetInput{
+			SourceSessionID:         sourceRef.ID,
+			ExpectedStagedCharacter: "char-b",
+			TargetDraft: domain.Session{
+				UserID:      owner,
+				CharacterID: "char-b",
+				Status:      domain.SessionStatusPending,
+				StartedAt:   detectedAt,
+			},
+		})
+		if err != nil || inactivePrep.Status != coreticker.HandoverTargetSourceInactive || inactivePrep.Target.ID != "" {
+			t.Fatalf("expected PrepareHandoverTarget on completed source to return SourceInactive, got %+v err=%v", inactivePrep, err)
+		}
+
+		// Concurrent manual user completion before FinalizeHandoverSource preserves user's CompletedBy/CompletedAt.
+		manualSourceRef := seed(t, domain.Session{
+			UserID:       owner,
+			CharacterID:  "char-manual-a",
+			Status:       domain.SessionStatusPending,
+			StartedAt:    now,
+			AggregateIDs: []string{"agg-m1"},
+		})
+		manualCompletedAt := now.Add(4 * time.Minute)
+		if err := store.EndSession(ctx, manualSourceRef.ID, domain.AuditField{ID: owner, Username: "Player"}, manualCompletedAt, &domain.SessionSummary{TotalMatches: 1}); err != nil {
+			t.Fatalf("manual EndSession failed: %v", err)
+		}
+		manualFin, err := store.FinalizeHandoverSource(ctx, coreticker.FinalizeHandoverSourceInput{
+			SourceSessionID:        manualSourceRef.ID,
+			ExpectedCharacterID:    "char-b",
+			CompletedBy:            domain.AuditField{ID: "system", Username: "system"},
+			CompletedAt:            now.Add(10 * time.Minute),
+			Summary:                &domain.SessionSummary{TotalMatches: 99},
+			ExpectedSummaryMatches: 1,
+		})
+		if err != nil || manualFin.Outcome != coreticker.HandoverSourceAlreadyComplete {
+			t.Fatalf("expected HandoverSourceAlreadyComplete, got %+v err=%v", manualFin, err)
+		}
+		preserved, err := store.Get(ctx, manualSourceRef.ID)
+		if err != nil || preserved.CompletedBy == nil || preserved.CompletedBy.ID != owner || preserved.Summary == nil || preserved.Summary.TotalMatches != 1 {
+			t.Fatalf("expected manual completion preserved untouched, got %+v err=%v", preserved, err)
+		}
+
+		// FinalizeHandoverSource deletes a 0-match pending source session.
+		zeroSourceRef := seed(t, domain.Session{
+			UserID:       owner,
+			CharacterID:  "char-zero-a",
+			Status:       domain.SessionStatusPending,
+			StartedAt:    now,
+			AggregateIDs: []string{},
+		})
+		zeroFin, err := store.FinalizeHandoverSource(ctx, coreticker.FinalizeHandoverSourceInput{
+			SourceSessionID:     zeroSourceRef.ID,
+			ExpectedCharacterID: "char-b",
+			CompletedBy:         domain.AuditField{ID: "system", Username: "system"},
+			CompletedAt:         detectedAt,
+		})
+		if err != nil || zeroFin.Outcome != coreticker.HandoverSourceDeleted {
+			t.Fatalf("expected 0-match FinalizeHandoverSource=Deleted, got %+v err=%v", zeroFin, err)
+		}
+		if _, err := store.Get(ctx, zeroSourceRef.ID); !errors.Is(err, domain.ErrSessionNotFound) {
+			t.Fatalf("expected deleted 0-match source session NotFound, got err=%v", err)
 		}
 	})
 }

@@ -669,6 +669,9 @@ func (s *service) generateSnapshot(ctx context.Context, userID, membershipID, ch
 	}
 	var live domain.LiveLoadout
 	if preloaded != nil {
+		if preloaded.MintedAt == nil {
+			return domain.CharacterSnapshot{}, errors.New("failed to fetch timestamp for profile data")
+		}
 		live, err = s.liveLoadout.HydrateLiveLoadout(ctx, memID, membershipType, characterID, *preloaded)
 	} else {
 		live, err = s.liveLoadout.GetLiveLoadout(ctx, memID, membershipType, characterID)
