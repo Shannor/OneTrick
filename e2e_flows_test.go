@@ -105,17 +105,17 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 	env := newE2EEnv(t)
 
 	const (
-		userID       = "user_session_owner"
-		otherUserID  = "user_other"
-		charID       = "2305843009900000101"
-		altCharID    = "2305843009900000102"
-		primaryMemID = "4611686018499000101"
-		otherMemID   = "4611686018499000102"
+		userID      = "user_session_owner"
+		otherUserID = "user_other"
+		charID      = "2305843009900000101"
+		altCharID   = "2305843009900000102"
+		otherMemID  = "4611686018499000102"
 	)
+	primaryMemID := env.bungie.destinyMemberID
 
 	env.seedUser(e2eSeedUser{
 		ID:                  userID,
-		MemberID:            "90000101",
+		MemberID:            env.bungie.bungieMemberID,
 		PrimaryMembershipID: primaryMemID,
 		DisplayName:         "SessionOwner",
 		UniqueName:          "SessionOwner#1001",
@@ -277,7 +277,7 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 	ftReq := api.StartFireteamSessionsJSONRequestBody{
 		TrackComp: new(false),
 		Members: []api.FireteamSessionMemberTarget{
-			{UserID: userID, CharacterID: altCharID},
+			{UserID: userID, CharacterID: new(altCharID)},
 		},
 	}
 	rawFT1, err := env.client.StartFireteamSessionsWithResponse(

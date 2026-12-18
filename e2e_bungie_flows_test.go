@@ -195,12 +195,18 @@ func TestE2E_LiveFireteamAndCompSessionTickFlow(t *testing.T) {
 	)
 	ftResp := requireStatus(t, "GetFireteam", http.StatusOK, rawFT, err)
 	ftMembers := requirePayload(t, "GetFireteam", ftResp.Body, ftResp.JSON200)
-	ftByID := make(map[string]string, len(*ftMembers))
+	ftByID := make(map[string]api.FireteamMember, len(*ftMembers))
 	for _, member := range *ftMembers {
-		ftByID[member.ID] = member.MembershipID
+		ftByID[member.ID] = member
 	}
-	if len(ftByID) != 2 || ftByID[actorID] != env.bungie.destinyMemberID || ftByID[teammateID] != teammateMemID {
+	if len(ftByID) != 2 || ftByID[actorID].MembershipID != env.bungie.destinyMemberID || ftByID[teammateID].MembershipID != teammateMemID {
 		t.Fatalf("expected actor %s and registered teammate %s in fireteam response, got %+v", actorID, teammateID, *ftMembers)
+	}
+	if ftByID[actorID].CurrentCharacterID == nil || *ftByID[actorID].CurrentCharacterID != actorCharID {
+		t.Fatalf("expected caller currentCharacterId=%s, got %+v", actorCharID, ftByID[actorID].CurrentCharacterID)
+	}
+	if ftByID[teammateID].CurrentCharacterID != nil {
+		t.Fatalf("expected teammate currentCharacterId omitted on GET /fireteam, got %v", *ftByID[teammateID].CurrentCharacterID)
 	}
 
 	rawStart, err := env.client.StartSessionWithResponse(env.ctx, &api.StartSessionParams{

@@ -7,8 +7,10 @@ import (
 	"oneTrick/clients/bungie"
 	coreauth "oneTrick/core/auth"
 	"oneTrick/core/domain"
+	"oneTrick/ptr"
 	"slices"
 	"strings"
+	"time"
 
 	clog "github.com/Shannor/canonical-logger"
 )
@@ -75,16 +77,32 @@ func (g *CharacterGateway) GetCharacters(
 		return nil, fmt.Errorf("no response found")
 	}
 
-	classes, err := g.manifest.GetClasses(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("manifest required for characters: %w", err)
-	}
-	races, err := g.manifest.GetRaces(ctx)
+	results, err := hydrateCharacters(ctx, *resp.JSON200.Response.Characters.Data, g.manifest)
 	if err != nil {
 		return nil, err
 	}
 
-	data := *resp.JSON200.Response.Characters.Data
+	clog.WithGroupField(ctx, "bungieCharacter.getCharacters", "characterCount", len(results))
+	return results, nil
+}
+
+func hydrateCharacters(
+	ctx context.Context,
+	data map[string]bungie.CharacterComponent,
+	manifest CharacterManifestReader,
+) ([]domain.Character, error) {
+	if manifest == nil {
+		return nil, fmt.Errorf("manifest required for characters")
+	}
+	classes, err := manifest.GetClasses(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("manifest required for characters: %w", err)
+	}
+	races, err := manifest.GetRaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	records := make(map[int64]domain.RecordManifest)
 	for _, d := range data {
 		if d.TitleRecordHash != nil {
@@ -92,7 +110,7 @@ func (g *CharacterGateway) GetCharacters(
 			if _, seen := records[hash]; seen {
 				continue
 			}
-			record, found, recErr := g.manifest.GetRecord(ctx, hash)
+			record, found, recErr := manifest.GetRecord(ctx, hash)
 			if recErr == nil && found {
 				records[hash] = record
 			}
@@ -100,8 +118,12 @@ func (g *CharacterGateway) GetCharacters(
 	}
 
 	results := make([]domain.Character, 0, len(data))
-	for _, c := range data {
-		results = append(results, transformCharacter(c, classes, races, records))
+	for key, c := range data {
+		char := transformCharacter(c, classes, races, records)
+		if char.ID == "" {
+			char.ID = strings.TrimSpace(key)
+		}
+		results = append(results, char)
 	}
 	slices.SortFunc(results, func(a, b domain.Character) int {
 		if a.Light != b.Light {
@@ -109,9 +131,29 @@ func (g *CharacterGateway) GetCharacters(
 		}
 		return strings.Compare(a.Class, b.Class)
 	})
-
-	clog.WithGroupField(ctx, "bungieCharacter.getCharacters", "characterCount", len(results))
 	return results, nil
+}
+
+// resolveCurrentCharacter selects the character with the latest non-zero dateLastPlayed.
+// Ties break deterministically by character ID so map iteration order never affects results.
+func resolveCurrentCharacter(data map[string]bungie.CharacterComponent) string {
+	var bestID string
+	var bestTime time.Time
+	for key, item := range data {
+		if item.DateLastPlayed == nil || item.DateLastPlayed.IsZero() {
+			continue
+		}
+		charID := cmp.Or(strings.TrimSpace(ptr.Deref(item.CharacterId)), strings.TrimSpace(key))
+		if charID == "" {
+			continue
+		}
+		playedAt := item.DateLastPlayed.UTC()
+		if bestID == "" || playedAt.After(bestTime) || (playedAt.Equal(bestTime) && charID < bestID) {
+			bestID = charID
+			bestTime = playedAt
+		}
+	}
+	return bestID
 }
 
 func transformCharacter(

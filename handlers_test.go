@@ -58,6 +58,9 @@ func TestRouterReturnsTypedHandlerErrors(t *testing.T) {
 		updateErr:          missingSession,
 	}
 	server := Server{
+		AuthWorkflow: &mockAuthWorkflow{
+			verifyUser: domain.User{ID: "user-1", PrimaryMembershipID: "123"},
+		},
 		SessionService:            sessions,
 		SessionCompletionWorkflow: sessions,
 		StatsService: &mockStatsService{
@@ -174,6 +177,9 @@ func TestRouterRedactsInternalErrorsAndReportsActivityThrottle(t *testing.T) {
 		updateErr:          cause,
 	}
 	router := newHandlerTestRouter(t, Server{
+		AuthWorkflow: &mockAuthWorkflow{
+			verifyUser: domain.User{ID: "user-1", PrimaryMembershipID: "123"},
+		},
 		SessionService:            sessions,
 		SessionCompletionWorkflow: sessions,
 		SnapshotService: snapshotReadWriteStub{

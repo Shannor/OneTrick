@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"oneTrick/set"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -118,4 +119,42 @@ func CharacterIDsFrom(characters []Character) []string {
 		ids = append(ids, c.ID)
 	}
 	return ids
+}
+
+// CharacterRosterDiffers reports whether liveCharacters contains a different set of
+// character IDs than the user's cached CharacterIDs. An empty live roster never
+// reports a difference so partial or failed lookups cannot wipe cached metadata.
+func (u User) CharacterRosterDiffers(liveCharacters []Character) bool {
+	liveIDs := set.New[string]()
+	for _, c := range liveCharacters {
+		if id := strings.TrimSpace(c.ID); id != "" {
+			liveIDs.Add(id)
+		}
+	}
+	if liveIDs.Size() == 0 {
+		return false
+	}
+	cachedIDs := set.New[string]()
+	for _, id := range u.CharacterIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			cachedIDs.Add(trimmed)
+		}
+	}
+	if cachedIDs.Size() != liveIDs.Size() {
+		return true
+	}
+	for id := range liveIDs.All() {
+		if !cachedIDs.Contains(id) {
+			return true
+		}
+	}
+	return false
+}
+
+func (u User) WithCharacters(characters []Character, updatedAt time.Time) User {
+	cloned := slices.Clone(characters)
+	u.Characters = cloned
+	u.CharacterIDs = CharacterIDsFrom(cloned)
+	u.LastUpdatedCharacters = updatedAt
+	return u
 }

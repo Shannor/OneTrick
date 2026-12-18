@@ -13,7 +13,12 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
-const defaultBungiePartyTimeout = 4 * time.Second
+const (
+	defaultBungiePartyTimeout        = 4 * time.Second
+	defaultBungieStartResolveTimeout = 8 * time.Second
+	defaultFireteamRetryAfter        = 10 * time.Second
+	defaultFireteamRetryAfterSeconds = int(defaultFireteamRetryAfter / time.Second)
+)
 
 type Service interface {
 	EnableCompTracking(ctx context.Context, actorUserID, sessionID string) (Session, error)
@@ -23,19 +28,28 @@ type Service interface {
 }
 
 type service struct {
-	users        UserReader
-	party        PartyReader
-	sessions     SessionStore
-	compRanks    CompRankReader
-	partyTimeout time.Duration
+	users               UserStore
+	party               PartyReader
+	profiles            CurrentCharacterReader
+	sessions            SessionStore
+	compRanks           CompRankReader
+	partyTimeout        time.Duration
+	startResolveTimeout time.Duration
 }
 
 var _ Service = (*service)(nil)
 
-func NewService(users UserReader, party PartyReader, sessions SessionStore, compRanks CompRankReader) Service {
+func NewService(
+	users UserStore,
+	party PartyReader,
+	profiles CurrentCharacterReader,
+	sessions SessionStore,
+	compRanks CompRankReader,
+) Service {
 	return &service{
 		users:     users,
 		party:     party,
+		profiles:  profiles,
 		sessions:  sessions,
 		compRanks: compRanks,
 	}
@@ -48,8 +62,19 @@ func (s *service) bungiePartyTimeout() time.Duration {
 	return defaultBungiePartyTimeout
 }
 
+func (s *service) bungieStartResolveTimeout() time.Duration {
+	if s.startResolveTimeout > 0 {
+		return s.startResolveTimeout
+	}
+	if s.partyTimeout > 0 {
+		return s.partyTimeout
+	}
+	return defaultBungieStartResolveTimeout
+}
+
 func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, error) {
-	clog.WithGroupField(ctx, "fireteamService.getFireteam", "userId", userID)
+	const logGroup = "fireteamService.getFireteam"
+	clog.WithGroupField(ctx, logGroup, "userId", userID)
 
 	caller, err := s.users.GetUser(ctx, userID)
 	if err != nil {
@@ -61,13 +86,16 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 		return nil, err
 	}
 
-	rawPartyIDs, err := fetchPartyMembershipIDs(ctx, s.party, s.bungiePartyTimeout(), pmID, membershipType)
+	partySnap, err := fetchPartySnapshot(ctx, s.party, s.bungiePartyTimeout(), pmID, membershipType)
 	if err != nil {
 		return nil, err
 	}
 
+	caller = s.syncRosterIfNeeded(ctx, logGroup, caller, partySnap.Characters, partySnap.ObservedAt)
+	rawPartyIDs := partySnap.MembershipIDs
+
 	if len(rawPartyIDs) == 0 {
-		clog.WithGroupFields(ctx, "fireteamService.getFireteam", clog.Fields{
+		clog.WithGroupFields(ctx, logGroup, clog.Fields{
 			"partySize":      0,
 			"matchedMembers": 0,
 			"activeSessions": 0,
@@ -130,22 +158,47 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 		if chars == nil {
 			chars = []Character{}
 		}
+		var currentCharacterID string
+		if p.ID == caller.ID {
+			currentCharacterID = partySnap.CurrentCharacterID
+		}
 		members = append(members, Member{
-			ID:             p.ID,
-			MembershipID:   p.PrimaryMembershipID,
-			DisplayName:    p.DisplayName,
-			Characters:     chars,
-			ActiveSessions: domain.SortActiveSessions(sessionsByUser[p.ID]),
+			ID:                 p.ID,
+			MembershipID:       p.PrimaryMembershipID,
+			DisplayName:        p.DisplayName,
+			Characters:         chars,
+			CurrentCharacterID: currentCharacterID,
+			ActiveSessions:     domain.SortActiveSessions(sessionsByUser[p.ID]),
 		})
 	}
 
-	clog.WithGroupFields(ctx, "fireteamService.getFireteam", clog.Fields{
+	clog.WithGroupFields(ctx, logGroup, clog.Fields{
 		"partySize":            len(rawPartyIDs),
 		"missingMembershipIds": missingMembershipIDs,
 		"matchedMembers":       len(members),
 		"activeSessions":       totalActiveSessions,
 	})
 	return members, nil
+}
+
+func (s *service) syncRosterIfNeeded(ctx context.Context, logGroup string, player Player, liveCharacters []Character, observedAt time.Time) Player {
+	if player.ID == "" || !player.CharacterRosterDiffers(liveCharacters) {
+		return player
+	}
+	if observedAt.IsZero() {
+		observedAt = time.Now().UTC()
+	}
+	characterIDs := domain.CharacterIDsFrom(liveCharacters)
+	updated, err := s.users.UpdateCharactersIfUnchanged(ctx, player.ID, player.LastUpdatedCharacters, liveCharacters, characterIDs, observedAt)
+	if err != nil {
+		clog.WithGroupField(ctx, logGroup, "rosterSyncWarning", err.Error())
+		return player
+	}
+	if !updated {
+		clog.WithGroupField(ctx, logGroup, "rosterSyncSkipped", true)
+		return player
+	}
+	return player.WithCharacters(liveCharacters, observedAt)
 }
 
 func indexPlayersByMembership(base map[string]Player, players ...Player) map[string]Player {

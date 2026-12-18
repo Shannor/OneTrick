@@ -232,22 +232,20 @@ func cloneReplayableRequest(req *http.Request, rewindBody bool) (*http.Request, 
 }
 
 func (rt *bungieRoundTripper) inspectThrottle(resp *http.Response) (bool, time.Duration, error) {
-	var retryAfter time.Duration
-	if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
-		if secs, err := strconv.Atoi(ra); err == nil && secs > 0 {
-			retryAfter = time.Duration(secs) * time.Second
-		}
-	}
-
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return true, rt.clampBackoff(retryAfter), nil
-	}
+	retryAfter := parseRetryAfterHeader(resp.Header.Get("Retry-After"))
+	is429 := resp.StatusCode == http.StatusTooManyRequests
 
 	if resp.Body == nil {
+		if is429 {
+			return true, rt.clampBackoff(retryAfter), nil
+		}
 		return false, 0, nil
 	}
 	ct := resp.Header.Get("Content-Type")
 	if ct != "" && !strings.Contains(strings.ToLower(ct), "json") {
+		if is429 {
+			return true, rt.clampBackoff(retryAfter), nil
+		}
 		return false, 0, nil
 	}
 
@@ -255,23 +253,45 @@ func (rt *bungieRoundTripper) inspectThrottle(resp *http.Response) (bool, time.D
 	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
 	if err != nil || len(raw) == 0 {
+		if is429 {
+			return true, rt.clampBackoff(retryAfter), nil
+		}
 		return false, 0, err
 	}
 
-	var env bungieEnvelope
 	if resp.StatusCode == http.StatusOK && retryAfter == 0 && isHealthySuccessEnvelope(raw) {
 		return false, 0, nil
 	}
+	var env bungieEnvelope
 	if unmarshalErr := json.Unmarshal(raw, &env); unmarshalErr != nil {
-		return false, 0, nil
-	}
-	if !isThrottleEnvelope(env) {
+		if is429 {
+			return true, rt.clampBackoff(retryAfter), nil
+		}
 		return false, 0, nil
 	}
 	if env.ThrottleSeconds != nil && *env.ThrottleSeconds > 0 {
-		retryAfter = time.Duration(*env.ThrottleSeconds) * time.Second
+		retryAfter = max(retryAfter, time.Duration(*env.ThrottleSeconds)*time.Second)
 	}
-	return true, rt.clampBackoff(retryAfter), nil
+	if is429 || isThrottleEnvelope(env) {
+		return true, rt.clampBackoff(retryAfter), nil
+	}
+	return false, 0, nil
+}
+
+func parseRetryAfterHeader(raw string) time.Duration {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(trimmed); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(trimmed); err == nil {
+		if wait := time.Until(t); wait > 0 {
+			return wait
+		}
+	}
+	return 0
 }
 
 const envelopeEdgeScanBytes = 512

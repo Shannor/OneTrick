@@ -1,16 +1,17 @@
 type: object
 required:
   - userId
-  - characterId
 properties:
   userId:
     type: string
     x-go-name: UserID
   characterId:
     type: string
+    minLength: 1
     x-go-name: CharacterID
+    description: Optional explicit override; omit to auto-resolve the member's Current Character.
   expectedSessionId:
     type: string
     minLength: 1
     x-go-name: ExpectedSessionID
-    description: Enable Competitive tracking only on this specific active session for the target user and character.
+    description: Enable Competitive tracking only on this specific active session for the target user and character. Requires characterId.

@@ -287,6 +287,7 @@ func (fb *fakeBungieServer) handleGetProfile(w http.ResponseWriter, r *http.Requ
 					"classHash":            e2eHunterClassHash,
 					"raceHash":             e2eHumanRaceHash,
 					"titleRecordHash":      e2eFlawlessRecordHash,
+					"dateLastPlayed":       time.Now().UTC().Format(time.RFC3339),
 					"emblemPath":           "/common/destiny2_content/icons/e2e_hunter.jpg",
 					"emblemBackgroundPath": "/common/destiny2_content/icons/e2e_hunter_bg.jpg",
 					"emblemColor":          map[string]any{"red": 25, "green": 55, "blue": 120, "alpha": 255},

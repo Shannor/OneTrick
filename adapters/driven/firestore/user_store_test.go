@@ -372,6 +372,20 @@ func TestFirestoreEmulatorUserStoreWireCompatibility(t *testing.T) {
 		t.Fatalf("UpdateCharacters failed: %v", err)
 	}
 
+	// Verify conditional roster sync skips stale expectedUpdatedAt and older observedAt, and applies when unchanged.
+	staleUpdated, err := store.UpdateCharactersIfUnchanged(ctx, createdID, now, []domain.Character{{ID: "char-stale-" + runID}}, []string{"char-stale-" + runID}, now.Add(2*time.Minute))
+	if err != nil || staleUpdated {
+		t.Fatalf("expected stale conditional update to be skipped, got updated=%v err=%v", staleUpdated, err)
+	}
+	olderObsUpdated, err := store.UpdateCharactersIfUnchanged(ctx, createdID, now.Add(time.Minute), []domain.Character{{ID: "char-older-" + runID}}, []string{"char-older-" + runID}, now.Add(30*time.Second))
+	if err != nil || olderObsUpdated {
+		t.Fatalf("expected older observation time to be skipped, got updated=%v err=%v", olderObsUpdated, err)
+	}
+	matchedUpdated, err := store.UpdateCharactersIfUnchanged(ctx, createdID, now.Add(time.Minute), updatedChars, []string{"char-fresh-" + runID}, now.Add(2*time.Minute))
+	if err != nil || !matchedUpdated {
+		t.Fatalf("expected matching conditional update to succeed, got updated=%v err=%v", matchedUpdated, err)
+	}
+
 	snap, err := db.Collection(usersCollection).Doc(createdID).Get(ctx)
 	if err != nil {
 		t.Fatalf("raw Get failed: %v", err)

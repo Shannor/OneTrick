@@ -11,8 +11,12 @@ import (
 	"strings"
 )
 
+const defaultFireteamRetryAfterSeconds = 10
+
 func ToAPIGetFireteamError(ctx context.Context, err error) api.GetFireteamResponseObject {
 	switch {
+	case errors.Is(err, fireteam.ErrUnauthorized), errors.Is(err, domain.ErrInvalidCredentials):
+		return api.GetFireteam401JSONResponse{Message: "unauthorized", Status: api.ErrUnknownError}
 	case errors.Is(err, fireteam.ErrUserNotFound):
 		return api.GetFireteam404JSONResponse{Message: "user not found", Status: api.ErrUnknownError}
 	case errors.Is(err, domain.ErrPrivateProfile):
@@ -40,12 +44,17 @@ func ToAPIFireteamMembers(members []fireteam.Member) []api.FireteamMember {
 				TrackComp:   new(ses.TrackComp),
 			})
 		}
+		var currentCharacterID *string
+		if m.CurrentCharacterID != "" {
+			currentCharacterID = new(m.CurrentCharacterID)
+		}
 		out = append(out, api.FireteamMember{
-			ID:             m.ID,
-			MembershipID:   m.MembershipID,
-			DisplayName:    m.DisplayName,
-			Characters:     chars,
-			ActiveSessions: new(active),
+			ID:                 m.ID,
+			MembershipID:       m.MembershipID,
+			DisplayName:        m.DisplayName,
+			Characters:         chars,
+			CurrentCharacterID: currentCharacterID,
+			ActiveSessions:     new(active),
 		})
 	}
 	return out
@@ -90,7 +99,13 @@ func ToAPICharacter(c fireteam.Character) api.Character {
 func ToStartSessionTargets(members []api.FireteamSessionMemberTarget) ([]fireteam.StartSessionTarget, error) {
 	out := make([]fireteam.StartSessionTarget, 0, len(members))
 	for _, m := range members {
-		target := fireteam.StartSessionTarget{UserID: m.UserID, CharacterID: m.CharacterID}
+		target := fireteam.StartSessionTarget{UserID: m.UserID}
+		if m.CharacterID != nil {
+			if strings.TrimSpace(*m.CharacterID) == "" {
+				return nil, fmt.Errorf("%w: characterId cannot be blank", fireteam.ErrInvalidRequest)
+			}
+			target.CharacterID = *m.CharacterID
+		}
 		if m.ExpectedSessionID != nil {
 			if strings.TrimSpace(*m.ExpectedSessionID) == "" {
 				return nil, fmt.Errorf("%w: invalid expectedSessionId", fireteam.ErrInvalidRequest)
@@ -178,7 +193,15 @@ func ToAPIStartFireteamSessionsError(err error) api.StartFireteamSessionsRespons
 	case http.StatusNotFound:
 		return api.StartFireteamSessions404JSONResponse(body)
 	case http.StatusServiceUnavailable:
-		return api.StartFireteamSessions503JSONResponse(body)
+		retryAfter, _ := domain.RetryAfterSeconds(err)
+		retryAfter = max(defaultFireteamRetryAfterSeconds, retryAfter)
+		body.RetryAfterSeconds = new(retryAfter)
+		return api.StartFireteamSessions503JSONResponse{
+			Body: body,
+			Headers: api.StartFireteamSessions503ResponseHeaders{
+				RetryAfter: retryAfter,
+			},
+		}
 	default:
 		return api.StartFireteamSessions500JSONResponse(body)
 	}

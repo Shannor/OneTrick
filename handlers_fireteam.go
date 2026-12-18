@@ -2,20 +2,55 @@ package main
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
+	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 	"oneTrick/ptr"
 	"oneTrick/validator"
-	"strings"
 
 	clog "github.com/Shannor/canonical-logger"
 )
 
+var errIdentityHeaderMismatch = errors.New("identity headers do not match the authenticated user")
+
+func (s Server) verifyFireteamPrincipal(
+	ctx context.Context,
+	userIDHeader string,
+	membershipIDHeader string,
+) (domain.User, error) {
+	actorHeader := strings.TrimSpace(userIDHeader)
+	access, ok := validator.FromContext(ctx)
+	if actorHeader == "" || !ok || s.AuthWorkflow == nil {
+		return domain.User{}, fireteam.ErrUnauthorized
+	}
+	principal, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
+	if err != nil {
+		return domain.User{}, err
+	}
+	membershipHeader := strings.TrimSpace(membershipIDHeader)
+	if actorHeader != principal.ID || (membershipHeader != "" && membershipHeader != principal.PrimaryMembershipID) {
+		return domain.User{}, errIdentityHeaderMismatch
+	}
+	return principal, nil
+}
+
 func (s Server) GetFireteam(ctx context.Context, request api.GetFireteamRequestObject) (api.GetFireteamResponseObject, error) {
-	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
-	members, err := s.FireteamService.GetFireteam(ctx, request.Params.XUserID)
+	principal, err := s.verifyFireteamPrincipal(ctx, request.Params.XUserID, request.Params.XMembershipID)
+	if err != nil {
+		if errors.Is(err, errIdentityHeaderMismatch) {
+			return api.GetFireteam403JSONResponse{
+				Message: errIdentityHeaderMismatch.Error(),
+				Status:  api.ErrUnknownError,
+			}, nil
+		}
+		return httpadapter.ToAPIGetFireteamError(ctx, err), nil
+	}
+	clog.WithGroupField(ctx, "actor", "userId", principal.ID)
+	members, err := s.FireteamService.GetFireteam(ctx, principal.ID)
 	if err != nil {
 		return httpadapter.ToAPIGetFireteamError(ctx, err), nil
 	}
@@ -23,13 +58,23 @@ func (s Server) GetFireteam(ctx context.Context, request api.GetFireteamRequestO
 }
 
 func (s Server) StartFireteamSessions(ctx context.Context, request api.StartFireteamSessionsRequestObject) (api.StartFireteamSessionsResponseObject, error) {
-	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
 	if request.Body == nil || len(request.Body.Members) == 0 {
 		return api.StartFireteamSessions400JSONResponse{
 			Message: "members must contain at least one target",
 			Status:  api.ErrUnknownError,
 		}, nil
 	}
+	principal, err := s.verifyFireteamPrincipal(ctx, request.Params.XUserID, request.Params.XMembershipID)
+	if err != nil {
+		if errors.Is(err, errIdentityHeaderMismatch) {
+			return api.StartFireteamSessions403JSONResponse{
+				Message: errIdentityHeaderMismatch.Error(),
+				Status:  api.ErrUnknownError,
+			}, nil
+		}
+		return httpadapter.ToAPIStartFireteamSessionsError(err), nil
+	}
+	clog.WithGroupField(ctx, "actor", "userId", principal.ID)
 	trackComp := request.Body.TrackComp != nil && *request.Body.TrackComp
 	clog.WithGroupFields(ctx, "request", clog.Fields{
 		"memberCount": len(request.Body.Members),
@@ -42,7 +87,7 @@ func (s Server) StartFireteamSessions(ctx context.Context, request api.StartFire
 	}
 	results, err := s.FireteamService.StartSessions(
 		ctx,
-		request.Params.XUserID,
+		principal.ID,
 		targets,
 		trackComp,
 	)
@@ -55,20 +100,15 @@ func (s Server) StartFireteamSessions(ctx context.Context, request api.StartFire
 
 func (s Server) EnableSessionCompTracking(ctx context.Context, request api.EnableSessionCompTrackingRequestObject) (api.EnableSessionCompTrackingResponseObject, error) {
 	clog.WithGroupField(ctx, "request", "sessionId", request.SessionID)
-	actorHeader := strings.TrimSpace(ptr.Deref(request.Params.XUserID))
-	access, ok := validator.FromContext(ctx)
-	if actorHeader == "" || !ok {
-		return httpadapter.ToAPIEnableCompTrackingError(ctx, fireteam.ErrUnauthorized), nil
-	}
-	principal, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
+	principal, err := s.verifyFireteamPrincipal(ctx, ptr.Deref(request.Params.XUserID), ptr.Deref(request.Params.XMembershipID))
 	if err != nil {
+		if errors.Is(err, errIdentityHeaderMismatch) {
+			return api.EnableSessionCompTracking403JSONResponse{
+				Message: errIdentityHeaderMismatch.Error(),
+				Status:  api.ErrUnknownError,
+			}, nil
+		}
 		return httpadapter.ToAPIEnableCompTrackingError(ctx, err), nil
-	}
-	if actorHeader != principal.ID || (request.Params.XMembershipID != nil && *request.Params.XMembershipID != principal.PrimaryMembershipID) {
-		return api.EnableSessionCompTracking403JSONResponse{
-			Message: "identity headers do not match the authenticated user",
-			Status:  api.ErrUnknownError,
-		}, nil
 	}
 	clog.WithGroupField(ctx, "actor", "userId", principal.ID)
 	session, err := s.FireteamService.EnableCompTracking(ctx, principal.ID, request.SessionID)
