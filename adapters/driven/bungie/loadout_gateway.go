@@ -4,13 +4,18 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"oneTrick/clients/bungie"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
+	coresnapshot "oneTrick/core/snapshot"
+	coreticker "oneTrick/core/ticker"
 	"oneTrick/ptr"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	clog "github.com/Shannor/canonical-logger"
 )
@@ -18,6 +23,7 @@ import (
 const maxConcurrentItemFetches = 5
 
 type LoadoutManifestReader interface {
+	CharacterManifestReader
 	GetStats(ctx context.Context) (map[int64]domain.StatManifest, error)
 	GetDamageTypes(ctx context.Context) (map[int64]domain.DamageTypeManifest, error)
 	GetEquipableItemSets(ctx context.Context) (map[int64]domain.EquipableItemSetManifest, error)
@@ -30,6 +36,11 @@ type LiveLoadoutGateway struct {
 	manifest LoadoutManifestReader
 }
 
+var (
+	_ coresnapshot.LiveLoadoutReader = (*LiveLoadoutGateway)(nil)
+	_ coreticker.LiveProfileReader   = (*LiveLoadoutGateway)(nil)
+)
+
 func NewLiveLoadoutGateway(
 	client bungie.ClientWithResponsesInterface,
 	manifest LoadoutManifestReader,
@@ -40,22 +51,22 @@ func NewLiveLoadoutGateway(
 	}
 }
 
-func (g *LiveLoadoutGateway) GetLiveLoadout(
+func (g *LiveLoadoutGateway) GetLiveProfile(
 	ctx context.Context,
 	membershipID int64,
 	membershipType int64,
-	characterID string,
-) (domain.LiveLoadout, error) {
+) (domain.LiveProfile, error) {
+	const logGroup = "bungieLoadout.getLiveProfile"
 	components := []int32{componentCharacterEquipment, componentCharacters}
 	params := &bungie.Destiny2GetProfileParams{
 		Components: &components,
 	}
 	resp, err := g.client.Destiny2GetProfileWithResponse(ctx, int32(membershipType), membershipID, params)
 	if err != nil {
-		return domain.LiveLoadout{}, err
+		return domain.LiveProfile{}, err
 	}
 	if resp == nil {
-		return domain.LiveLoadout{}, fmt.Errorf("no response found")
+		return domain.LiveProfile{}, fmt.Errorf("no response found")
 	}
 
 	var env bungieEnvelope
@@ -67,25 +78,105 @@ func (g *LiveLoadoutGateway) GetLiveLoadout(
 			Message:         resp.JSON200.Message,
 		}
 	}
-	if err := checkBungieResponse(ctx, "bungieLoadout.getLiveLoadout", resp.StatusCode(), resp.Body, env); err != nil {
-		return domain.LiveLoadout{}, err
+	if err := checkBungieResponse(ctx, logGroup, resp.StatusCode(), resp.Body, env); err != nil {
+		return domain.LiveProfile{}, err
 	}
 	if resp.JSON200 == nil || resp.JSON200.Response == nil {
-		return domain.LiveLoadout{}, fmt.Errorf("no response found")
+		return domain.LiveProfile{}, fmt.Errorf("no response found")
 	}
 
+	observedAt := time.Now().UTC()
 	profile := resp.JSON200.Response
-	var equipped []bungie.ItemComponent
+
+	statDefs, err := g.manifest.GetStats(ctx)
+	if err != nil {
+		clog.WithGroupField(ctx, logGroup, "warning", "failed to get stat definitions")
+	}
+
+	equipmentByChar := make(map[string]domain.LiveCharacterEquipment)
 	if profile.CharacterEquipment != nil && profile.CharacterEquipment.Data != nil {
-		if charEquip, ok := (*profile.CharacterEquipment.Data)[characterID]; ok && charEquip.Items != nil {
-			for _, item := range *charEquip.Items {
-				if item.BucketHash != nil && inventory.IsEquippedLoadoutBucket(*item.BucketHash) {
-					equipped = append(equipped, item)
-				}
+		for rawCharID, charEquip := range *profile.CharacterEquipment.Data {
+			charID := strings.TrimSpace(rawCharID)
+			if charID == "" || charEquip.Items == nil {
+				continue
 			}
+			var items []domain.EquippedItemRef
+			for _, item := range *charEquip.Items {
+				if item.BucketHash == nil || !inventory.IsEquippedLoadoutBucket(*item.BucketHash) {
+					continue
+				}
+				var overrideStyle int64
+				if item.OverrideStyleItemHash != nil {
+					overrideStyle = int64(*item.OverrideStyleItemHash)
+				}
+				var itemHash int64
+				if item.ItemHash != nil {
+					itemHash = int64(*item.ItemHash)
+				}
+				items = append(items, domain.EquippedItemRef{
+					InstanceID:            ptr.Deref(item.ItemInstanceId),
+					ItemHash:              itemHash,
+					BucketHash:            int64(*item.BucketHash),
+					OverrideStyleItemHash: overrideStyle,
+				})
+			}
+			entry := equipmentByChar[charID]
+			entry.Items = items
+			equipmentByChar[charID] = entry
 		}
 	}
 
+	var (
+		currentCharID     string
+		currentLastPlayed time.Time
+		characters        []domain.Character
+	)
+	if profile.Characters != nil && profile.Characters.Data != nil {
+		charData := *profile.Characters.Data
+		currentCharID, currentLastPlayed = resolveCurrentCharacterWithLastPlayed(charData)
+		if g.manifest != nil && len(charData) > 0 {
+			hydrated, hydrateErr := hydrateCharacters(ctx, charData, g.manifest)
+			if hydrateErr != nil {
+				clog.WithGroupField(ctx, logGroup, "characterHydrationWarning", hydrateErr.Error())
+			} else {
+				characters = hydrated
+			}
+		}
+		for rawCharID, charComp := range charData {
+			charID := cmp.Or(strings.TrimSpace(ptr.Deref(charComp.CharacterId)), strings.TrimSpace(rawCharID))
+			if charID == "" || charComp.Stats == nil {
+				continue
+			}
+			entry := equipmentByChar[charID]
+			entry.Stats = generateClassStats(statDefs, *charComp.Stats)
+			equipmentByChar[charID] = entry
+		}
+	}
+
+	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+		"membershipId":       membershipID,
+		"membershipType":     membershipType,
+		"currentCharacterId": currentCharID,
+		"characterCount":     len(characters),
+	})
+
+	return domain.LiveProfile{
+		CurrentCharacterID:         currentCharID,
+		CurrentCharacterLastPlayed: currentLastPlayed,
+		Characters:                 characters,
+		EquipmentByCharacter:       equipmentByChar,
+		MintedAt:                   profile.ResponseMintedTimestamp,
+		ObservedAt:                 observedAt,
+	}, nil
+}
+
+func (g *LiveLoadoutGateway) HydrateLiveLoadout(
+	ctx context.Context,
+	membershipID int64,
+	membershipType int64,
+	characterID string,
+	profile domain.LiveProfile,
+) (domain.LiveLoadout, error) {
 	clog.WithGroupFields(ctx, "bungieLoadout.getLiveLoadout", clog.Fields{
 		"membershipId":   membershipID,
 		"membershipType": membershipType,
@@ -97,14 +188,11 @@ func (g *LiveLoadoutGateway) GetLiveLoadout(
 		clog.WithGroupField(ctx, "bungieLoadout.getLiveLoadout", "warning", "failed to get stat definitions")
 	}
 
-	stats := make(map[string]domain.ClassStat)
-	if profile.Characters != nil && profile.Characters.Data != nil {
-		if charComp, ok := (*profile.Characters.Data)[characterID]; ok && charComp.Stats != nil {
-			stats = generateClassStats(statDefs, *charComp.Stats)
-		}
-	}
+	equip := profile.EquipmentByCharacter[characterID]
+	stats := make(map[string]domain.ClassStat, len(equip.Stats))
+	maps.Copy(stats, equip.Stats)
 
-	loadout, armorSetBonuses, err := g.buildLoadout(ctx, membershipID, membershipType, equipped, statDefs)
+	loadout, armorSetBonuses, err := g.buildLoadout(ctx, membershipID, membershipType, equip.Items, statDefs)
 	if err != nil {
 		return domain.LiveLoadout{}, err
 	}
@@ -118,8 +206,21 @@ func (g *LiveLoadoutGateway) GetLiveLoadout(
 		Loadout:         loadout,
 		Stats:           stats,
 		ArmorSetBonuses: armorSetBonuses,
-		MintedAt:        profile.ResponseMintedTimestamp,
+		MintedAt:        profile.MintedAt,
 	}, nil
+}
+
+func (g *LiveLoadoutGateway) GetLiveLoadout(
+	ctx context.Context,
+	membershipID int64,
+	membershipType int64,
+	characterID string,
+) (domain.LiveLoadout, error) {
+	profile, err := g.GetLiveProfile(ctx, membershipID, membershipType)
+	if err != nil {
+		return domain.LiveLoadout{}, err
+	}
+	return g.HydrateLiveLoadout(ctx, membershipID, membershipType, characterID, profile)
 }
 
 func (g *LiveLoadoutGateway) getItemDetails(
@@ -241,11 +342,11 @@ func (g *LiveLoadoutGateway) fetchEquippedItems(
 	ctx context.Context,
 	membershipID int64,
 	membershipType int64,
-	items []bungie.ItemComponent,
+	items []domain.EquippedItemRef,
 ) ([]fetchedItem, error) {
-	targets := make([]bungie.ItemComponent, 0, len(items))
+	targets := make([]domain.EquippedItemRef, 0, len(items))
 	for _, item := range items {
-		if item.ItemInstanceId != nil {
+		if item.InstanceID != "" {
 			targets = append(targets, item)
 		}
 	}
@@ -280,7 +381,7 @@ func (g *LiveLoadoutGateway) fetchEquippedItems(
 				return
 			}
 
-			instanceID := *item.ItemInstanceId
+			instanceID := item.InstanceID
 			detail, err := g.getItemDetails(fetchCtx, membershipID, membershipType, instanceID)
 			if err != nil {
 				recordErr(fmt.Errorf("failed to fetch item details for instance %s: %w", instanceID, err))
@@ -290,14 +391,10 @@ func (g *LiveLoadoutGateway) fetchEquippedItems(
 				recordErr(fmt.Errorf("empty item details for instance %s", instanceID))
 				return
 			}
-			var fallbackStyle uint32
-			if item.OverrideStyleItemHash != nil {
-				fallbackStyle = *item.OverrideStyleItemHash
-			}
 			fetched[i] = fetchedItem{
 				instanceID:                instanceID,
 				detail:                    detail,
-				fallbackOverrideStyleHash: fallbackStyle,
+				fallbackOverrideStyleHash: uint32(item.OverrideStyleItemHash),
 			}
 		})
 	}
@@ -370,7 +467,7 @@ func (g *LiveLoadoutGateway) buildLoadout(
 	ctx context.Context,
 	membershipID int64,
 	membershipType int64,
-	items []bungie.ItemComponent,
+	items []domain.EquippedItemRef,
 	stats map[int64]domain.StatManifest,
 ) (domain.Loadout, []domain.ArmorSetBonus, error) {
 	damageTypes, err := g.manifest.GetDamageTypes(ctx)

@@ -6,6 +6,7 @@ import (
 	"oneTrick/core/domain"
 	corefireteam "oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
+	coreticker "oneTrick/core/ticker"
 	"oneTrick/ptr"
 	"oneTrick/set"
 	"oneTrick/utils"
@@ -31,6 +32,8 @@ var (
 	_ coresession.CompletionStore       = (*SessionStore)(nil)
 	_ coresession.CompFinalizationStore = (*SessionStore)(nil)
 	_ coresession.MaintenanceStore      = (*SessionStore)(nil)
+	_ coreticker.SessionTickStore       = (*SessionStore)(nil)
+	_ coreticker.SessionMaintenanceStore = (*SessionStore)(nil)
 )
 
 func NewSessionStore(db *firestore.Client) *SessionStore {
@@ -110,6 +113,14 @@ type sessionSummaryDoc struct {
 	WeaponKills  *int                       `firestore:"weaponKills,omitempty"`
 }
 
+type stagedHandoverDoc struct {
+	CharacterID            string     `firestore:"characterId"`
+	DetectedAt             time.Time  `firestore:"detectedAt"`
+	LastSnapshotID         string     `firestore:"lastSnapshotId,omitempty"`
+	LastSnapshotHash       string     `firestore:"lastSnapshotHash,omitempty"`
+	LastSnapshotRecordedAt *time.Time `firestore:"lastSnapshotRecordedAt,omitempty"`
+}
+
 type sessionDoc struct {
 	AggregateIDs           []string           `firestore:"aggregateIds"`
 	CharacterID            string             `firestore:"characterId"`
@@ -130,6 +141,7 @@ type sessionDoc struct {
 	LastSnapshotID         string             `firestore:"lastSnapshotId,omitempty"`
 	LastSnapshotHash       string             `firestore:"lastSnapshotHash,omitempty"`
 	LastSnapshotRecordedAt *time.Time         `firestore:"lastSnapshotRecordedAt,omitempty"`
+	StagedHandover         *stagedHandoverDoc `firestore:"stagedHandover,omitempty"`
 }
 
 func (s *SessionStore) Get(ctx context.Context, sessionID string) (domain.Session, error) {
@@ -476,6 +488,90 @@ func (s *SessionStore) CreateSessionsIfInactive(
 	return results, nil
 }
 
+func (s *SessionStore) CreateHandoverSession(
+	ctx context.Context,
+	ses domain.Session,
+	initialSnapshot *domain.SessionCheckInResult,
+) (domain.Session, bool, error) {
+	if s.db == nil {
+		return domain.Session{}, false, fmt.Errorf("firestore client not configured")
+	}
+	if ses.UserID == "" || ses.CharacterID == "" {
+		return domain.Session{}, false, fmt.Errorf("handover session requires userId and characterId")
+	}
+
+	var (
+		persisted domain.Session
+		created   bool
+	)
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		created = false
+		q := s.db.Collection(sessionsCollection).
+			Where("userId", "in", []string{ses.UserID}).
+			Where("status", "==", string(domain.SessionStatusPending))
+		docs, err := tx.Documents(q).GetAll()
+		if err != nil {
+			return err
+		}
+		var existing domain.Session
+		for _, doc := range docs {
+			cur, err := decodeSessionSnapshot(doc)
+			if err != nil {
+				return err
+			}
+			if cur.Key() != ses.Key() || !cur.IsPending() {
+				continue
+			}
+			if existing.ID == "" || cur.IsNewerThan(existing) {
+				existing = cur
+			}
+		}
+		if existing.ID != "" {
+			persisted = existing
+			return nil
+		}
+
+		ref := s.db.Collection(sessionsCollection).NewDoc()
+		candidate := ses
+		candidate.ID = ref.ID
+		if candidate.AggregateIDs == nil {
+			candidate.AggregateIDs = make([]string, 0)
+		}
+		doc := toSessionDoc(candidate)
+		if initialSnapshot != nil && initialSnapshot.SnapshotID != "" {
+			doc.LastSnapshotID = initialSnapshot.SnapshotID
+			doc.LastSnapshotHash = initialSnapshot.SnapshotHash
+			if !initialSnapshot.RecordedAt.IsZero() {
+				doc.LastSnapshotRecordedAt = new(initialSnapshot.RecordedAt)
+			}
+		}
+		if err := tx.Set(ref, doc); err != nil {
+			return err
+		}
+		persisted = candidate
+		created = true
+		return nil
+	})
+	if err != nil {
+		return domain.Session{}, false, fmt.Errorf("failed to create handover session in transaction: %w", err)
+	}
+	return persisted, created, nil
+}
+
+func (s *SessionStore) SetStagedHandover(ctx context.Context, sessionID string, staged *domain.StagedHandover) error {
+	if s.db == nil || sessionID == "" {
+		return domain.ErrSessionNotFound
+	}
+	var value any = firestore.Delete
+	if staged != nil {
+		value = toStagedHandoverDoc(staged)
+	}
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, []firestore.Update{
+		{Path: "stagedHandover", Value: value},
+	})
+	return mapSessionNotFound(err)
+}
+
 func (s *SessionStore) UpdateMetadata(ctx context.Context, sessionID string, input coresession.UpdateInput) error {
 	if s.db == nil || sessionID == "" {
 		return domain.ErrSessionNotFound
@@ -522,6 +618,10 @@ func (s *SessionStore) Complete(ctx context.Context, sessionID string, completed
 			Path:  "status",
 			Value: string(domain.SessionStatusComplete),
 		},
+		{
+			Path:  "stagedHandover",
+			Value: firestore.Delete,
+		},
 	})
 	return mapSessionNotFound(err)
 }
@@ -530,7 +630,7 @@ func (s *SessionStore) EndSession(ctx context.Context, sessionID string, complet
 	if s.db == nil || sessionID == "" {
 		return domain.ErrSessionNotFound
 	}
-	updates := make([]firestore.Update, 0, 5)
+	updates := make([]firestore.Update, 0, 6)
 	updates = append(updates,
 		firestore.Update{
 			Path:  "completedBy",
@@ -547,6 +647,10 @@ func (s *SessionStore) EndSession(ctx context.Context, sessionID string, complet
 		firestore.Update{
 			Path:  "updatedAt",
 			Value: completedAt,
+		},
+		firestore.Update{
+			Path:  "stagedHandover",
+			Value: firestore.Delete,
 		},
 	)
 	if summary != nil {
@@ -816,11 +920,44 @@ func fromSessionWithMetaDoc(doc sessionDoc) domain.SessionWithMeta {
 		UpdatedAt:        doc.UpdatedAt,
 		LastSnapshotID:   doc.LastSnapshotID,
 		LastSnapshotHash: doc.LastSnapshotHash,
+		StagedHandover:   fromStagedHandoverDoc(doc.StagedHandover),
 	}
 	if doc.LastSnapshotRecordedAt != nil {
 		meta.LastSnapshotRecordedAt = *doc.LastSnapshotRecordedAt
 	}
 	return meta
+}
+
+func toStagedHandoverDoc(staged *domain.StagedHandover) *stagedHandoverDoc {
+	if staged == nil {
+		return nil
+	}
+	doc := &stagedHandoverDoc{
+		CharacterID:      staged.CharacterID,
+		DetectedAt:       staged.DetectedAt,
+		LastSnapshotID:   staged.LastSnapshotID,
+		LastSnapshotHash: staged.LastSnapshotHash,
+	}
+	if !staged.LastSnapshotRecordedAt.IsZero() {
+		doc.LastSnapshotRecordedAt = new(staged.LastSnapshotRecordedAt)
+	}
+	return doc
+}
+
+func fromStagedHandoverDoc(doc *stagedHandoverDoc) *domain.StagedHandover {
+	if doc == nil {
+		return nil
+	}
+	staged := &domain.StagedHandover{
+		CharacterID:      doc.CharacterID,
+		DetectedAt:       doc.DetectedAt,
+		LastSnapshotID:   doc.LastSnapshotID,
+		LastSnapshotHash: doc.LastSnapshotHash,
+	}
+	if doc.LastSnapshotRecordedAt != nil {
+		staged.LastSnapshotRecordedAt = *doc.LastSnapshotRecordedAt
+	}
+	return staged
 }
 
 func toAuditFieldDoc(a *domain.AuditField) *auditFieldDoc {

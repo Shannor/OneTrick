@@ -15,6 +15,8 @@ import (
 const (
 	e2eCompProgressionHash = 3696598664
 	e2eHunterClassHash     = 671679327
+	e2eTitanClassHash      = 3655393761
+	e2eWarlockClassHash    = 2271682572
 	e2eHumanRaceHash       = 3887404748
 	e2eFlawlessRecordHash  = 3369119720
 	e2eKineticDamageHash   = 3373582085
@@ -23,6 +25,7 @@ const (
 	e2eRangeStatHash       = 1240592695
 	e2eSlideshotPerkHash   = 3161816588
 	e2eRoseItemHash        = 882778888
+	e2eHawkmoonItemHash    = 3856705927
 	e2eMatadorItemHash     = 2563012876
 	e2eCataphractItemHash  = 2512266603
 	e2eNightstalkerHash    = 2453351420
@@ -58,6 +61,14 @@ type fakeBungieEquippedItem struct {
 	BucketHash uint32
 }
 
+type fakeBungieCharacterState struct {
+	CharacterID    string
+	ClassHash      uint32
+	Light          int
+	DateLastPlayed time.Time
+	Equipped       []fakeBungieEquippedItem
+}
+
 type fakeBungieServer struct {
 	server *httptest.Server
 
@@ -80,9 +91,11 @@ type fakeBungieServer struct {
 	compStepIndex   int32
 	partyMembers    []string
 	equipped        []fakeBungieEquippedItem
+	characters      []fakeBungieCharacterState
 	activities      []fakeBungieActivity
 	searchResults   []map[string]any
 	requests        map[string]int
+	itemRequests    []string
 }
 
 func newFakeBungieServer() *fakeBungieServer {
@@ -134,6 +147,31 @@ func (fb *fakeBungieServer) setPartyMembers(members []string) {
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
 	fb.partyMembers = append([]string(nil), members...)
+}
+
+func (fb *fakeBungieServer) setCharacters(chars []fakeBungieCharacterState) {
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	cloned := make([]fakeBungieCharacterState, len(chars))
+	for i, ch := range chars {
+		cp := ch
+		cp.Equipped = append([]fakeBungieEquippedItem(nil), ch.Equipped...)
+		cloned[i] = cp
+	}
+	fb.characters = cloned
+}
+
+func (fb *fakeBungieServer) resetItemRequests() {
+	fb.mu.Lock()
+	fb.itemRequests = nil
+	fb.mu.Unlock()
+	fb.itemCalls.Store(0)
+}
+
+func (fb *fakeBungieServer) requestedItems() []string {
+	fb.mu.RLock()
+	defer fb.mu.RUnlock()
+	return append([]string(nil), fb.itemRequests...)
 }
 
 func (fb *fakeBungieServer) setSearchResults(results []map[string]any) {
@@ -277,45 +315,100 @@ func (fb *fakeBungieServer) handleGetProfile(w http.ResponseWriter, r *http.Requ
 		party = append(party, map[string]any{"membershipId": memID})
 	}
 
+	charactersData := map[string]any{
+		fb.characterID: map[string]any{
+			"characterId":          fb.characterID,
+			"light":                2020,
+			"classHash":            e2eHunterClassHash,
+			"raceHash":             e2eHumanRaceHash,
+			"titleRecordHash":      e2eFlawlessRecordHash,
+			"dateLastPlayed":       time.Now().UTC().Format(time.RFC3339),
+			"emblemPath":           "/common/destiny2_content/icons/e2e_hunter.jpg",
+			"emblemBackgroundPath": "/common/destiny2_content/icons/e2e_hunter_bg.jpg",
+			"emblemColor":          map[string]any{"red": 25, "green": 55, "blue": 120, "alpha": 255},
+			"stats": map[string]any{
+				fmt.Sprintf("%d", e2eMobilityStatHash): 100,
+				fmt.Sprintf("%d", e2eRecoveryStatHash): 100,
+			},
+		},
+	}
+	equipmentData := map[string]any{
+		fb.characterID: map[string]any{
+			"items": equipItems,
+		},
+	}
+	progressionsData := map[string]any{
+		fb.characterID: map[string]any{
+			"progressions": map[string]any{
+				fmt.Sprintf("%d", e2eCompProgressionHash): map[string]any{
+					"currentProgress": fb.compPoints,
+					"stepIndex":       fb.compStepIndex,
+				},
+			},
+		},
+	}
+
+	if len(fb.characters) > 0 {
+		charactersData = make(map[string]any, len(fb.characters))
+		equipmentData = make(map[string]any, len(fb.characters))
+		progressionsData = make(map[string]any, len(fb.characters))
+		for _, ch := range fb.characters {
+			light := ch.Light
+			if light == 0 {
+				light = 2020
+			}
+			classHash := ch.ClassHash
+			if classHash == 0 {
+				classHash = e2eHunterClassHash
+			}
+			playedAt := ch.DateLastPlayed
+			if playedAt.IsZero() {
+				playedAt = time.Now().UTC()
+			}
+			charactersData[ch.CharacterID] = map[string]any{
+				"characterId":          ch.CharacterID,
+				"light":                light,
+				"classHash":            classHash,
+				"raceHash":             e2eHumanRaceHash,
+				"titleRecordHash":      e2eFlawlessRecordHash,
+				"dateLastPlayed":       playedAt.UTC().Format(time.RFC3339),
+				"emblemPath":           "/common/destiny2_content/icons/e2e_hunter.jpg",
+				"emblemBackgroundPath": "/common/destiny2_content/icons/e2e_hunter_bg.jpg",
+				"emblemColor":          map[string]any{"red": 25, "green": 55, "blue": 120, "alpha": 255},
+				"stats": map[string]any{
+					fmt.Sprintf("%d", e2eMobilityStatHash): 100,
+					fmt.Sprintf("%d", e2eRecoveryStatHash): 100,
+				},
+			}
+			chEquip := equipItems
+			if len(ch.Equipped) > 0 {
+				chEquip = make([]map[string]any, 0, len(ch.Equipped))
+				for _, item := range ch.Equipped {
+					chEquip = append(chEquip, item.component())
+				}
+			}
+			equipmentData[ch.CharacterID] = map[string]any{"items": chEquip}
+			progressionsData[ch.CharacterID] = map[string]any{
+				"progressions": map[string]any{
+					fmt.Sprintf("%d", e2eCompProgressionHash): map[string]any{
+						"currentProgress": fb.compPoints,
+						"stepIndex":       fb.compStepIndex,
+					},
+				},
+			}
+		}
+	}
+
 	resp := map[string]any{
 		"responseMintedTimestamp": time.Now().UTC().Format(time.RFC3339),
 		"characters": map[string]any{
-			"data": map[string]any{
-				fb.characterID: map[string]any{
-					"characterId":          fb.characterID,
-					"light":                2020,
-					"classHash":            e2eHunterClassHash,
-					"raceHash":             e2eHumanRaceHash,
-					"titleRecordHash":      e2eFlawlessRecordHash,
-					"dateLastPlayed":       time.Now().UTC().Format(time.RFC3339),
-					"emblemPath":           "/common/destiny2_content/icons/e2e_hunter.jpg",
-					"emblemBackgroundPath": "/common/destiny2_content/icons/e2e_hunter_bg.jpg",
-					"emblemColor":          map[string]any{"red": 25, "green": 55, "blue": 120, "alpha": 255},
-					"stats": map[string]any{
-						fmt.Sprintf("%d", e2eMobilityStatHash): 100,
-						fmt.Sprintf("%d", e2eRecoveryStatHash): 100,
-					},
-				},
-			},
+			"data": charactersData,
 		},
 		"characterEquipment": map[string]any{
-			"data": map[string]any{
-				fb.characterID: map[string]any{
-					"items": equipItems,
-				},
-			},
+			"data": equipmentData,
 		},
 		"characterProgressions": map[string]any{
-			"data": map[string]any{
-				fb.characterID: map[string]any{
-					"progressions": map[string]any{
-						fmt.Sprintf("%d", e2eCompProgressionHash): map[string]any{
-							"currentProgress": fb.compPoints,
-							"stepIndex":       fb.compStepIndex,
-						},
-					},
-				},
-			},
+			"data": progressionsData,
 		},
 		"profileTransitoryData": map[string]any{
 			"data": map[string]any{
@@ -373,20 +466,36 @@ func fakeEquippedItemPerks() map[string]any {
 }
 
 func (fb *fakeBungieServer) handleGetItem(w http.ResponseWriter, r *http.Request) {
-	fb.mu.RLock()
-	defer fb.mu.RUnlock()
-
 	trimmed := strings.TrimSuffix(r.URL.Path, "/")
 	parts := strings.Split(trimmed, "/")
 	instID := parts[len(parts)-1]
 
+	fb.mu.Lock()
+	fb.itemRequests = append(fb.itemRequests, instID)
 	var found fakeBungieEquippedItem
-	for _, it := range fb.equipped {
-		if it.InstanceID == instID {
-			found = it
+	ownerCharID := fb.characterID
+	for _, ch := range fb.characters {
+		for _, it := range ch.Equipped {
+			if it.InstanceID == instID {
+				found = it
+				ownerCharID = ch.CharacterID
+				break
+			}
+		}
+		if found.InstanceID != "" {
 			break
 		}
 	}
+	if found.InstanceID == "" {
+		for _, it := range fb.equipped {
+			if it.InstanceID == instID {
+				found = it
+				break
+			}
+		}
+	}
+	fb.mu.Unlock()
+
 	if found.InstanceID == "" {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -396,7 +505,7 @@ func (fb *fakeBungieServer) handleGetItem(w http.ResponseWriter, r *http.Request
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ErrorCode": 1,
 		"Response": map[string]any{
-			"characterId": fb.characterID,
+			"characterId": ownerCharID,
 			"item":        map[string]any{"data": found.component()},
 			"instance": map[string]any{
 				"data": map[string]any{
@@ -439,12 +548,20 @@ func (fb *fakeBungieServer) handleGlobalSearch(w http.ResponseWriter, _ *http.Re
 	})
 }
 
-func (fb *fakeBungieServer) handleActivityHistory(w http.ResponseWriter, _ *http.Request) {
+func (fb *fakeBungieServer) handleActivityHistory(w http.ResponseWriter, r *http.Request) {
 	fb.mu.RLock()
 	defer fb.mu.RUnlock()
 
+	var requestedCharID string
+	if _, after, ok := strings.Cut(r.URL.Path, "/Character/"); ok {
+		requestedCharID, _, _ = strings.Cut(after, "/")
+	}
+
 	acts := make([]map[string]any, 0, len(fb.activities))
 	for _, a := range fb.activities {
+		if requestedCharID != "" && a.CharacterID != "" && a.CharacterID != requestedCharID {
+			continue
+		}
 		acts = append(acts, map[string]any{
 			"period": a.Period.UTC().Format(time.RFC3339),
 			"activityDetails": map[string]any{
@@ -594,14 +711,24 @@ func (e *e2eEnv) seedManifest() {
 		}
 	}
 
-	mustSet("d2Classes", fmt.Sprintf("%d", e2eHunterClassHash), map[string]any{
-		"hash":      e2eHunterClassHash,
-		"classType": 1,
-		"displayProperties": map[string]any{
-			"name":    "Hunter",
-			"hasIcon": false,
-		},
-	})
+	for _, cls := range []struct {
+		hash      int64
+		classType int
+		name      string
+	}{
+		{e2eHunterClassHash, 1, "Hunter"},
+		{e2eTitanClassHash, 0, "Titan"},
+		{e2eWarlockClassHash, 2, "Warlock"},
+	} {
+		mustSet("d2Classes", fmt.Sprintf("%d", cls.hash), map[string]any{
+			"hash":      cls.hash,
+			"classType": cls.classType,
+			"displayProperties": map[string]any{
+				"name":    cls.name,
+				"hasIcon": false,
+			},
+		})
+	}
 
 	mustSet("d2Races", fmt.Sprintf("%d", e2eHumanRaceHash), map[string]any{
 		"hash":     float64(e2eHumanRaceHash),
@@ -674,6 +801,7 @@ func (e *e2eEnv) seedManifest() {
 		tierType   int
 	}{
 		{e2eRoseItemHash, "Rose", inventory.Kinetic, "Hand Cannon", "Legendary", 5},
+		{e2eHawkmoonItemHash, "Hawkmoon", inventory.Kinetic, "Hand Cannon", "Exotic", 6},
 		{e2eMatadorItemHash, "Matador 64", inventory.Energy, "Shotgun", "Legendary", 5},
 		{e2eCataphractItemHash, "Cataphract GL3", inventory.Power, "Grenade Launcher", "Legendary", 5},
 		{e2eNightstalkerHash, "Nightstalker", inventory.SubClass, "Void Subclass", "Common", 2},

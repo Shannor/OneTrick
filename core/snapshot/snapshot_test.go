@@ -366,6 +366,17 @@ func (f *fakeLiveLoadoutReader) GetLiveLoadout(_ context.Context, _ int64, membe
 	}, nil
 }
 
+func (f *fakeLiveLoadoutReader) HydrateLiveLoadout(ctx context.Context, membershipID, membershipType int64, characterID string, profile domain.LiveProfile) (domain.LiveLoadout, error) {
+	live, err := f.GetLiveLoadout(ctx, membershipID, membershipType, characterID)
+	if err != nil {
+		return domain.LiveLoadout{}, err
+	}
+	if profile.MintedAt != nil {
+		live.MintedAt = profile.MintedAt
+	}
+	return live, nil
+}
+
 type mockAggregateLinkUpdater struct {
 	aggs            map[string]domain.Aggregate
 	removedSnapshot string

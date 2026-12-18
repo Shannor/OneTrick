@@ -32,6 +32,8 @@ type memorySessionStore struct {
 	docs                         map[string]*domain.Session
 	updatedAt                    map[string]time.Time
 	lastSnapshots                map[string]lastSnapshotRecord
+	stagedHandovers              map[string]domain.StagedHandover
+	nextHandoverSeq              int
 	candidateOrder               []string
 	getDocCalls                  atomic.Int32
 	writes                       atomic.Int32
@@ -48,9 +50,10 @@ var (
 
 func newMemorySessionStore() *memorySessionStore {
 	return &memorySessionStore{
-		docs:          make(map[string]*domain.Session),
-		updatedAt:     make(map[string]time.Time),
-		lastSnapshots: make(map[string]lastSnapshotRecord),
+		docs:            make(map[string]*domain.Session),
+		updatedAt:       make(map[string]time.Time),
+		lastSnapshots:   make(map[string]lastSnapshotRecord),
+		stagedHandovers: make(map[string]domain.StagedHandover),
 	}
 }
 
@@ -95,12 +98,17 @@ func (m *memorySessionStore) GetWithMeta(_ context.Context, sessionID string) (d
 		upd = &t
 	}
 	rec := m.lastSnapshots[sessionID]
+	var stagedPtr *domain.StagedHandover
+	if staged, hasStaged := m.stagedHandovers[sessionID]; hasStaged {
+		stagedPtr = new(staged)
+	}
 	return domain.SessionWithMeta{
 		Session:                cloneSession(s),
 		UpdatedAt:              upd,
 		LastSnapshotID:         rec.snapshotID,
 		LastSnapshotHash:       rec.hash,
 		LastSnapshotRecordedAt: rec.recordedAt,
+		StagedHandover:         stagedPtr,
 	}, nil
 }
 
@@ -147,12 +155,17 @@ func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince
 			upd = &t
 		}
 		rec := m.lastSnapshots[id]
+		var stagedPtr *domain.StagedHandover
+		if staged, hasStaged := m.stagedHandovers[id]; hasStaged {
+			stagedPtr = new(staged)
+		}
 		out = append(out, domain.SessionWithMeta{
 			Session:                cloneSession(s),
 			UpdatedAt:              upd,
 			LastSnapshotID:         rec.snapshotID,
 			LastSnapshotHash:       rec.hash,
 			LastSnapshotRecordedAt: rec.recordedAt,
+			StagedHandover:         stagedPtr,
 		})
 	}
 	return out, nil
@@ -185,6 +198,7 @@ func (m *memorySessionStore) Complete(_ context.Context, sessionID string, compl
 	}
 	s.CompletedAt = &completedAt
 	s.Status = domain.SessionStatusComplete
+	delete(m.stagedHandovers, sessionID)
 	return nil
 }
 
@@ -203,6 +217,7 @@ func (m *memorySessionStore) EndSession(_ context.Context, sessionID string, com
 		s.Summary = summary
 	}
 	m.updatedAt[sessionID] = completedAt
+	delete(m.stagedHandovers, sessionID)
 	return nil
 }
 
@@ -281,6 +296,56 @@ func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID, sna
 	return nil
 }
 
+func (m *memorySessionStore) SetStagedHandover(_ context.Context, sessionID string, staged *domain.StagedHandover) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.writes.Add(1)
+	if _, ok := m.docs[sessionID]; !ok {
+		return domain.ErrSessionNotFound
+	}
+	if m.stagedHandovers == nil {
+		m.stagedHandovers = make(map[string]domain.StagedHandover)
+	}
+	if staged == nil {
+		delete(m.stagedHandovers, sessionID)
+		return nil
+	}
+	m.stagedHandovers[sessionID] = *staged
+	return nil
+}
+
+func (m *memorySessionStore) CreateHandoverSession(_ context.Context, ses domain.Session, initialSnapshot *domain.SessionCheckInResult) (domain.Session, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var existing domain.Session
+	for _, cur := range m.docs {
+		if cur.Key() == ses.Key() && cur.IsPending() && (existing.ID == "" || cur.IsNewerThan(existing)) {
+			existing = cloneSession(cur)
+		}
+	}
+	if existing.ID != "" {
+		return existing, false, nil
+	}
+	m.writes.Add(1)
+	m.nextHandoverSeq++
+	created := cloneSession(&ses)
+	if created.ID == "" {
+		created.ID = fmt.Sprintf("ses-handover-%d", m.nextHandoverSeq)
+	}
+	if created.AggregateIDs == nil {
+		created.AggregateIDs = make([]string, 0)
+	}
+	m.docs[created.ID] = &created
+	if initialSnapshot != nil && initialSnapshot.SnapshotID != "" {
+		m.lastSnapshots[created.ID] = lastSnapshotRecord{
+			snapshotID: initialSnapshot.SnapshotID,
+			hash:       initialSnapshot.SnapshotHash,
+			recordedAt: initialSnapshot.RecordedAt,
+		}
+	}
+	return cloneSession(&created), true, nil
+}
+
 func (m *memorySessionStore) Delete(_ context.Context, sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -288,6 +353,7 @@ func (m *memorySessionStore) Delete(_ context.Context, sessionID string) error {
 	delete(m.docs, sessionID)
 	delete(m.updatedAt, sessionID)
 	delete(m.lastSnapshots, sessionID)
+	delete(m.stagedHandovers, sessionID)
 	return nil
 }
 
@@ -358,15 +424,18 @@ func (m *memorySessionStore) ListCompletedInWindow(_ context.Context, since, unt
 }
 
 type fakeSessionUserService struct {
+	mu                      sync.Mutex
 	u                       *domain.User
 	users                   map[string]*domain.User
 	getUserErr              error
 	findByCharErr           error
+	updateCharsErr          error
 	getPrimaryMembershipErr error
 	getPrimaryMembershipFn  func(ctx context.Context, userID string) (int64, int64, error)
 	membershipCalls         atomic.Int32
 	userCalls               atomic.Int32
 	findByCharCalls         atomic.Int32
+	updateCharsCalls        atomic.Int32
 }
 
 func (f *fakeSessionUserService) FindByCharacterIDs(_ context.Context, characterIDs []string) ([]domain.User, error) {
@@ -374,6 +443,8 @@ func (f *fakeSessionUserService) FindByCharacterIDs(_ context.Context, character
 	if f.findByCharErr != nil {
 		return nil, f.findByCharErr
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	wanted := make(map[string]struct{}, len(characterIDs))
 	for _, cid := range characterIDs {
 		if cid != "" {
@@ -433,16 +504,58 @@ func (f *fakeSessionUserService) GetUser(_ context.Context, userID string) (doma
 	if f.getPrimaryMembershipErr != nil {
 		return domain.User{}, f.getPrimaryMembershipErr
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.users != nil {
 		if u, ok := f.users[userID]; ok && u != nil {
-			return *u, nil
+			cp := *u
+			cp.Characters = slices.Clone(u.Characters)
+			cp.CharacterIDs = slices.Clone(u.CharacterIDs)
+			return cp, nil
 		}
 		return domain.User{}, domain.ErrUserNotFound
 	}
 	if f.u == nil {
 		return domain.User{}, domain.ErrUserNotFound
 	}
-	return *f.u, nil
+	cp := *f.u
+	cp.Characters = slices.Clone(f.u.Characters)
+	cp.CharacterIDs = slices.Clone(f.u.CharacterIDs)
+	return cp, nil
+}
+
+func (f *fakeSessionUserService) UpdateCharactersIfUnchanged(
+	_ context.Context,
+	userID string,
+	expectedUpdatedAt time.Time,
+	characters []domain.Character,
+	characterIDs []string,
+	observedAt time.Time,
+) (bool, error) {
+	f.updateCharsCalls.Add(1)
+	if f.updateCharsErr != nil {
+		return false, f.updateCharsErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var target *domain.User
+	if f.users != nil {
+		target = f.users[userID]
+	} else if f.u != nil && (f.u.ID == userID || f.u.ID == "") {
+		target = f.u
+	}
+	if target == nil {
+		return false, domain.ErrUserNotFound
+	}
+	storedAt := target.LastUpdatedCharacters.UTC().Truncate(time.Microsecond)
+	expectedAt := expectedUpdatedAt.UTC().Truncate(time.Microsecond)
+	if !storedAt.Equal(expectedAt) || (!observedAt.IsZero() && observedAt.UTC().Before(storedAt)) {
+		return false, nil
+	}
+	target.Characters = slices.Clone(characters)
+	target.CharacterIDs = slices.Clone(characterIDs)
+	target.LastUpdatedCharacters = observedAt.UTC()
+	return true, nil
 }
 
 func (f *fakeSessionUserService) GetPrimaryMembership(ctx context.Context, userID string) (int64, int64, error) {
@@ -885,6 +998,7 @@ type service struct {
 	performances     CarnageReportGateway
 	snapshotService  *fakeSessionSnapshotService
 	manifestService  coresession.ManifestReader
+	liveProfiles     LiveProfileReader
 }
 
 func (s *service) Run(ctx context.Context, opts Options) (Result, error) {
@@ -932,7 +1046,7 @@ func (s *service) Run(ctx context.Context, opts Options) (Result, error) {
 	if compStore != nil && compUser != nil && s.compRanks != nil {
 		compFinalizer = coresession.NewCompFinalizationWorkflow(compStore, compUser, s.compRanks)
 	}
-	t := NewTickWorkflow(tickStore, maintenance, aggReader, aggSvc, tickUser, s.activityHistory, s.performances, snapSvc, summaries, s.compRanks, compFinalizer, cleaner, nil)
+	t := NewTickWorkflow(tickStore, maintenance, aggReader, aggSvc, tickUser, s.activityHistory, s.performances, snapSvc, summaries, s.compRanks, compFinalizer, cleaner, nil, s.liveProfiles)
 	return t.Run(ctx, opts)
 }
 

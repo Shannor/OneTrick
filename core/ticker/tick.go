@@ -58,6 +58,7 @@ type tickMembership struct {
 	primaryID      int64
 	id             string
 	membershipType int64
+	user           domain.User
 	participant    domain.SnapshotLinkParticipant
 }
 
@@ -66,6 +67,7 @@ type sessionTickOutcome struct {
 	compAutoTriggered   bool
 	deletedSessionID    string
 	updatedSession      *domain.Session
+	extraSessions       []domain.Session
 	persistSessionMap   bool
 	dirtySessionIDs     []string
 	sessionsProcessed   int
@@ -84,26 +86,33 @@ type sessionTickOutcome struct {
 }
 
 type tickRunner struct {
-	workflow              *TickWorkflow
-	opts                  Options
-	now                   time.Time
-	resp                  Result
-	compQueue             *set.OrderedSet[string]
-	dirtySessionIDs       *set.OrderedSet[string]
-	deletedSessionIDs     *set.Set[string]
-	sessionsByID          map[string]domain.Session
-	userMu                sync.RWMutex
-	userFlight            singleflight.Group
-	usersByID             map[string]domain.User
-	pgcrMu                sync.RWMutex
-	pgcrFlight            singleflight.Group
-	pgcrCache             map[string]map[string]domain.Performance
-	charLocks             [64]sync.Mutex
-	candidateCharacterIDs []string
-	loadoutsThrottled     int
-	aggregatesRefreshed   int
-	pgcrCacheHits         atomic.Int64
-	summariesUpdated      int
+	workflow          *TickWorkflow
+	opts              Options
+	now               time.Time
+	resp              Result
+	compQueue         *set.OrderedSet[string]
+	dirtySessionIDs   *set.OrderedSet[string]
+	deletedSessionIDs *set.Set[string]
+	sessionsByID      map[string]domain.Session
+	activeMu          sync.RWMutex
+	activePairs       map[domain.SessionKey]string
+	userMu            sync.RWMutex
+	userFlight        singleflight.Group
+	usersByID         map[string]domain.User
+	profileMu         sync.RWMutex
+	profileFlight     singleflight.Group
+	profilesByUser    map[string]profileLookupResult
+	pgcrMu            sync.RWMutex
+	pgcrFlight        singleflight.Group
+	pgcrCache         map[string]cachedPGCR
+	charIDMu          sync.RWMutex
+	trackedCharIDs    *set.OrderedSet[string]
+	charLocks         [64]sync.Mutex
+	handoverLocks     [64]sync.Mutex
+	loadoutsThrottled int
+	aggregatesRefreshed int
+	pgcrCacheHits     atomic.Int64
+	summariesUpdated  int
 }
 
 func newTickRunner(t *TickWorkflow, opts Options) *tickRunner {
@@ -116,8 +125,11 @@ func newTickRunner(t *TickWorkflow, opts Options) *tickRunner {
 		dirtySessionIDs:   set.NewOrdered[string](),
 		deletedSessionIDs: set.New[string](),
 		sessionsByID:      make(map[string]domain.Session),
+		activePairs:       make(map[domain.SessionKey]string),
 		usersByID:         make(map[string]domain.User),
-		pgcrCache:         make(map[string]map[string]domain.Performance),
+		profilesByUser:    make(map[string]profileLookupResult),
+		pgcrCache:         make(map[string]cachedPGCR),
+		trackedCharIDs:    set.NewOrdered[string](),
 	}
 }
 
@@ -175,12 +187,15 @@ func (r *tickRunner) run(ctx context.Context) error {
 		return fmt.Errorf("failed to get sessions: %w", err)
 	}
 	r.resp.TotalSessions = len(candidates)
-	r.candidateCharacterIDs = collectCandidateCharacterIDs(candidates, r.now)
+	r.trackCharacterIDs(collectCandidateCharacterIDs(candidates, r.now)...)
 	for _, cand := range candidates {
 		if cand.Session.ID != "" {
 			ses := cand.Session
 			ses.AggregateIDs = slices.Clone(ses.AggregateIDs)
 			r.sessionsByID[ses.ID] = ses
+			if !ses.IsCompleted() && !isCandidateStale(cand, r.now) && !isCandidateInactive(cand, r.now) {
+				r.registerActiveSession(ses.UserID, "", ses.CharacterID, ses.ID)
+			}
 		}
 	}
 
@@ -235,6 +250,11 @@ func (r *tickRunner) applyCandidateOutcomes(outcomes []sessionTickOutcome) {
 		if out.persistSessionMap && out.updatedSession != nil && out.updatedSession.ID != "" {
 			r.sessionsByID[out.updatedSession.ID] = *out.updatedSession
 		}
+		for _, extra := range out.extraSessions {
+			if extra.ID != "" {
+				r.sessionsByID[extra.ID] = extra
+			}
+		}
 		for _, dirtyID := range out.dirtySessionIDs {
 			if dirtyID != "" {
 				r.dirtySessionIDs.Add(dirtyID)
@@ -247,10 +267,17 @@ func (r *tickRunner) applyCandidateOutcomes(outcomes []sessionTickOutcome) {
 }
 
 func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domain.SessionWithMeta) (out sessionTickOutcome, err error) {
+	var charLock *sync.Mutex
 	if cand.Session.CharacterID != "" {
-		mu := lockStripe(&r.charLocks, cand.Session.CharacterID)
-		defer mu.Unlock()
+		charLock = lockStripe(&r.charLocks, cand.Session.CharacterID)
 	}
+	unlockSourceChar := func() {
+		if charLock != nil {
+			charLock.Unlock()
+			charLock = nil
+		}
+	}
+	defer unlockSourceChar()
 
 	clog.WithGroupFields(iterCtx, "session", clog.Fields{
 		"sessionId":   cand.Session.ID,
@@ -281,7 +308,7 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 		return out, err
 	}
 
-	updatedCand, loadoutOut, err := r.saveLoadoutIfNeeded(iterCtx, cand, membership)
+	updatedCand, membership, staged, loadoutOut, err := r.prepareSessionAndLoadout(tickCtx, iterCtx, cand, membership)
 	out.loadoutsSaved += loadoutOut.loadoutsSaved
 	out.loadoutsThrottled += loadoutOut.loadoutsThrottled
 	out.loadoutsFailed += loadoutOut.loadoutsFailed
@@ -299,7 +326,7 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 		}()
 	}
 
-	latestID, histories, err := r.fetchNewActivities(iterCtx, updatedCand, membership)
+	latestID, histories, lastMatchPeriod, err := r.fetchNewActivities(iterCtx, updatedCand, membership)
 	if err != nil {
 		out.sessionsErrored++
 		out.errorsTotal++
@@ -316,28 +343,79 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 		}
 		return out, err
 	}
-	if len(linkRes.aggregateIDs) == 0 {
+
+	sourceProcessed := false
+	var postSourceErr error
+	if len(linkRes.aggregateIDs) > 0 {
+		progressOut, persistErr := r.persistSessionProgress(iterCtx, updatedCand, membership, latestID, linkRes)
+		out.updatedSession = progressOut.updatedSession
+		out.compAutoTriggered = progressOut.compAutoTriggered
+		out.persistSessionMap = progressOut.persistSessionMap
+		out.dirtySessionIDs = progressOut.dirtySessionIDs
+		out.sessionsProcessed += progressOut.sessionsProcessed
+		out.sessionsErrored += progressOut.sessionsErrored
+		out.aggregatesAdded += progressOut.aggregatesAdded
+		out.aggregatesRefreshed += progressOut.aggregatesRefreshed
+		out.errorsTotal += progressOut.errorsTotal
+		if persistErr != nil {
+			return out, persistErr
+		}
+		if progressOut.updatedSession != nil {
+			updatedCand.Session = *progressOut.updatedSession
+		}
+		sourceProcessed = true
+	}
+
+	if staged != nil && !r.opts.DryRun {
+		unlockSourceChar()
+		handedOver, handoverOut, handoverErr := r.tryCommitHandover(
+			tickCtx,
+			iterCtx,
+			updatedCand,
+			*staged,
+			membership,
+			lastMatchPeriod,
+			sourceProcessed,
+		)
+		if handedOver {
+			if handoverOut.queueCompSessionID != "" {
+				out.queueCompSessionID = handoverOut.queueCompSessionID
+			}
+			if handoverOut.compAutoTriggered {
+				out.compAutoTriggered = true
+			}
+			if handoverOut.deletedSessionID != "" {
+				out.deletedSessionID = handoverOut.deletedSessionID
+				out.updatedSession = nil
+				out.persistSessionMap = false
+			}
+			if handoverOut.updatedSession != nil {
+				out.updatedSession = handoverOut.updatedSession
+				out.persistSessionMap = handoverOut.persistSessionMap
+			}
+			out.extraSessions = append(out.extraSessions, handoverOut.extraSessions...)
+			out.dirtySessionIDs = append(out.dirtySessionIDs, handoverOut.dirtySessionIDs...)
+			out.sessionsProcessed += handoverOut.sessionsProcessed
+			out.sessionsErrored += handoverOut.sessionsErrored
+			out.activitiesFound += handoverOut.activitiesFound
+			out.aggregatesAdded += handoverOut.aggregatesAdded
+			out.aggregatesRefreshed += handoverOut.aggregatesRefreshed
+			out.errorsTotal += handoverOut.errorsTotal
+			return out, handoverErr
+		}
+	}
+
+	if !sourceProcessed {
 		if !linkRes.hasPendingRetry && !updatedCand.Session.IsCompleted() && !r.opts.DryRun && latestID != "" && !hasSeenActivity(updatedCand.Session, latestID) {
 			if err := r.workflow.store.SetLastActivity(iterCtx, updatedCand.Session.ID, latestID, time.Now()); err != nil {
 				out.errorsTotal++
-				return out, fmt.Errorf("failed to save last activity for session %s: %w", updatedCand.Session.ID, err)
+				postSourceErr = fmt.Errorf("failed to save last activity for session %s: %w", updatedCand.Session.ID, err)
+				return out, postSourceErr
 			}
 		}
 		out.sessionsSkipped++
-		return out, nil
 	}
-
-	progressOut, err := r.persistSessionProgress(iterCtx, updatedCand, membership, latestID, linkRes)
-	out.updatedSession = progressOut.updatedSession
-	out.compAutoTriggered = progressOut.compAutoTriggered
-	out.persistSessionMap = progressOut.persistSessionMap
-	out.dirtySessionIDs = progressOut.dirtySessionIDs
-	out.sessionsProcessed += progressOut.sessionsProcessed
-	out.sessionsErrored += progressOut.sessionsErrored
-	out.aggregatesAdded += progressOut.aggregatesAdded
-	out.aggregatesRefreshed += progressOut.aggregatesRefreshed
-	out.errorsTotal += progressOut.errorsTotal
-	return out, err
+	return out, nil
 }
 
 func (r *tickRunner) expireIfNeeded(ctx context.Context, cand domain.SessionWithMeta) (bool, sessionTickOutcome, error) {
@@ -413,6 +491,7 @@ func (r *tickRunner) getUser(tickCtx context.Context, userID string) (domain.Use
 			r.usersByID[u.ID] = u
 		}
 		r.userMu.Unlock()
+		r.trackCharacterIDs(u.CharacterIDs...)
 		return u, nil
 	})
 	if err != nil {
@@ -430,6 +509,9 @@ func (r *tickRunner) resolveMembership(tickCtx context.Context, ses domain.Sessi
 	if err != nil {
 		return tickMembership{}, fmt.Errorf("failed to fetch user for session %s: %w", ses.ID, err)
 	}
+	if u.ID != "" && u.ID != ses.UserID && !ses.IsCompleted() {
+		r.registerActiveSession(ses.UserID, u.ID, ses.CharacterID, ses.ID)
+	}
 	pmID, membershipType, err := u.PrimaryMembership()
 	if err != nil {
 		return tickMembership{}, fmt.Errorf("failed to fetch membership type for session %s: %w", ses.ID, err)
@@ -438,67 +520,35 @@ func (r *tickRunner) resolveMembership(tickCtx context.Context, ses domain.Sessi
 		primaryID:      pmID,
 		id:             strconv.FormatInt(pmID, 10),
 		membershipType: membershipType,
+		user:           u,
 		participant:    buildTickParticipant(ses.UserID, ses.CharacterID, u),
 	}, nil
 }
 
-func (r *tickRunner) saveLoadoutIfNeeded(ctx context.Context, cand domain.SessionWithMeta, membership tickMembership) (domain.SessionWithMeta, sessionTickOutcome, error) {
-	if cand.Session.IsCompleted() || r.opts.SkipSave || r.opts.DryRun {
-		return cand, sessionTickOutcome{}, nil
-	}
-	if r.workflow.snapshots == nil {
-		return cand, sessionTickOutcome{
-			loadoutsFailed: 1,
-			errorsTotal:    1,
-		}, fmt.Errorf("snapshot service not configured for session %s", cand.Session.ID)
-	}
-	res, err := r.workflow.snapshots.SaveSessionCheckIn(ctx, cand.Session.UserID, membership.id, cand.Session.CharacterID, domain.SessionCheckInOptions{
-		MembershipType:         membership.membershipType,
-		LastSnapshotID:         cand.LastSnapshotID,
-		LastSnapshotHash:       cand.LastSnapshotHash,
-		LastSnapshotRecordedAt: cand.LastSnapshotRecordedAt,
-		HeartbeatInterval:      snapshotHeartbeatPeriod,
-	})
-	if err != nil {
-		return cand, sessionTickOutcome{
-			loadoutsFailed: 1,
-			errorsTotal:    1,
-		}, fmt.Errorf("failed to save loadout for session %s: %w", cand.Session.ID, err)
-	}
-	if !res.HistoryRecorded {
-		return cand, sessionTickOutcome{loadoutsThrottled: 1}, nil
-	}
-	if err := r.workflow.store.SetLastSnapshot(ctx, cand.Session.ID, res.SnapshotID, res.SnapshotHash, res.RecordedAt); err != nil {
-		clog.WithGroupFields(ctx, "sessionService.saveLoadout", clog.Fields{
-			"warning":           "failed to persist last snapshot metadata on session",
-			"sessionId":         cand.Session.ID,
-			"lastSnapshotError": err.Error(),
-		})
-	} else {
-		cand.LastSnapshotID = res.SnapshotID
-		cand.LastSnapshotHash = res.SnapshotHash
-		cand.LastSnapshotRecordedAt = res.RecordedAt
-	}
-	return cand, sessionTickOutcome{loadoutsSaved: 1}, nil
-}
-
-func (r *tickRunner) fetchNewActivities(ctx context.Context, cand domain.SessionWithMeta, membership tickMembership) (string, []domain.ActivityInfo, error) {
+func (r *tickRunner) fetchNewActivities(ctx context.Context, cand domain.SessionWithMeta, membership tickMembership) (string, []domain.ActivityInfo, time.Time, error) {
 	rawActivities, err := r.workflow.activityHistory.GetActivityHistory(ctx, membership.id, membership.membershipType, cand.Session.CharacterID, domain.ActivityQueryAllPvP, tickActivityPageSize, 0)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to get activities for session %s: %w", cand.Session.ID, err)
+		return "", nil, time.Time{}, fmt.Errorf("failed to get activities for session %s: %w", cand.Session.ID, err)
 	}
 
 	activityHistories := filterTickActivities(rawActivities)
 	if len(activityHistories) == 0 {
-		return "", nil, nil
+		return "", nil, time.Time{}, nil
+	}
+
+	graceCutoff := activityGraceCutoff(cand.Session)
+	var lastMatchPeriod time.Time
+	for _, activity := range activityHistories {
+		if activity.Period.After(graceCutoff) && cand.Session.IncludesActivityAt(activity.Period) && activity.Period.After(lastMatchPeriod) {
+			lastMatchPeriod = activity.Period
+		}
 	}
 
 	latestID := activityHistories[0].InstanceID
 	if hasSeenActivity(cand.Session, latestID) {
-		return "", nil, nil
+		return "", nil, lastMatchPeriod, nil
 	}
 
-	graceCutoff := activityGraceCutoff(cand.Session)
 	histories := make([]domain.ActivityInfo, 0, len(activityHistories))
 	for _, activity := range activityHistories {
 		if activity.Period.After(graceCutoff) && cand.Session.IncludesActivityAt(activity.Period) {
@@ -507,7 +557,7 @@ func (r *tickRunner) fetchNewActivities(ctx context.Context, cand domain.Session
 	}
 	// Link the oldest match first so any reader sees windows in play order while a tick is writing.
 	slices.Reverse(histories)
-	return latestID, histories, nil
+	return latestID, histories, lastMatchPeriod, nil
 }
 
 type linkActivitiesResult struct {
@@ -616,33 +666,51 @@ func earliestCompetitive(first time.Time, history domain.ActivityInfo) time.Time
 	return first
 }
 
-func (r *tickRunner) getPerformances(tickCtx context.Context, activityID string) (map[string]domain.Performance, error) {
+func (r *tickRunner) getPerformances(tickCtx context.Context, activityID, requiredCharacterID string) (map[string]domain.Performance, error) {
 	r.pgcrMu.RLock()
 	cached, ok := r.pgcrCache[activityID]
 	r.pgcrMu.RUnlock()
-	if ok {
+	if ok && cached.covers(requiredCharacterID) {
 		r.pgcrCacheHits.Add(1)
-		return cached, nil
+		return cached.performances, nil
 	}
 	fetchedByCaller := false
 	val, err, _ := r.pgcrFlight.Do(activityID, func() (any, error) {
 		r.pgcrMu.RLock()
 		cached, ok := r.pgcrCache[activityID]
 		r.pgcrMu.RUnlock()
-		if ok {
-			return cached, nil
+		if ok && cached.covers(requiredCharacterID) {
+			return cached.performances, nil
 		}
 
-		performances, err := r.workflow.performances.GetPerformances(clog.NewContext(tickCtx), activityID, r.candidateCharacterIDs)
+		var prevRequested []string
+		if ok && cached.requested != nil {
+			prevRequested = cached.requested.ToSlice()
+		}
+		extra := make([]string, 0, 1+len(prevRequested))
+		if requiredCharacterID != "" {
+			extra = append(extra, requiredCharacterID)
+		}
+		extra = append(extra, prevRequested...)
+		requestIDs := r.snapshotTrackedCharacterIDs(extra...)
+
+		performances, err := r.workflow.performances.GetPerformances(clog.NewContext(tickCtx), activityID, requestIDs)
 		if err != nil {
 			return nil, err
 		}
 		fetchedByCaller = true
 
+		merged := mergePGCRMaps(cached.performances, performances)
+		entry := cachedPGCR{
+			performances: merged,
+			requestedAll: len(requestIDs) == 0,
+			requested:    set.FromSlice(requestIDs),
+		}
+
 		r.pgcrMu.Lock()
-		r.pgcrCache[activityID] = performances
+		r.pgcrCache[activityID] = entry
 		r.pgcrMu.Unlock()
-		return performances, nil
+		return merged, nil
 	})
 	if err != nil {
 		return nil, err
@@ -664,7 +732,7 @@ func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses dom
 		refreshing = true
 	}
 
-	performances, err := r.getPerformances(tickCtx, history.InstanceID)
+	performances, err := r.getPerformances(tickCtx, history.InstanceID, ses.CharacterID)
 	if err != nil {
 		return activityLinkOutcome{}, fmt.Errorf("failed to fetch performances for activity %s: %w", history.InstanceID, err)
 	}
@@ -775,6 +843,9 @@ func collectCandidateCharacterIDs(candidates []domain.SessionWithMeta, now time.
 		}
 		if cand.Session.CharacterID != "" {
 			charIDs.Add(cand.Session.CharacterID)
+		}
+		if cand.StagedHandover != nil && cand.StagedHandover.CharacterID != "" {
+			charIDs.Add(cand.StagedHandover.CharacterID)
 		}
 	}
 	return charIDs.ToSlice()

@@ -116,12 +116,29 @@ func TestSessionStoreDocRoundTrip(t *testing.T) {
 	doc.LastSnapshotID = "snap-7"
 	doc.LastSnapshotHash = "hash-7"
 	doc.LastSnapshotRecordedAt = &recordedAt
+	detectedAt := startedAt.Add(10 * time.Minute)
+	stagedSnapAt := detectedAt.Add(30 * time.Second)
+	doc.StagedHandover = toStagedHandoverDoc(&domain.StagedHandover{
+		CharacterID:            "char-2",
+		DetectedAt:             detectedAt,
+		LastSnapshotID:         "snap-char-2",
+		LastSnapshotHash:       "hash-char-2",
+		LastSnapshotRecordedAt: stagedSnapAt,
+	})
 	meta := fromSessionWithMetaDoc(doc)
 	if meta.UpdatedAt == nil || !meta.UpdatedAt.Equal(updatedAt) {
 		t.Fatalf("updatedAt mismatch: %v", meta.UpdatedAt)
 	}
 	if meta.LastSnapshotID != "snap-7" || meta.LastSnapshotHash != "hash-7" || !meta.LastSnapshotRecordedAt.Equal(recordedAt) {
 		t.Fatalf("snapshot metadata mismatch: %+v", meta)
+	}
+	if meta.StagedHandover == nil ||
+		meta.StagedHandover.CharacterID != "char-2" ||
+		!meta.StagedHandover.DetectedAt.Equal(detectedAt) ||
+		meta.StagedHandover.LastSnapshotID != "snap-char-2" ||
+		meta.StagedHandover.LastSnapshotHash != "hash-char-2" ||
+		!meta.StagedHandover.LastSnapshotRecordedAt.Equal(stagedSnapAt) {
+		t.Fatalf("stagedHandover metadata mismatch: %+v", meta.StagedHandover)
 	}
 }
 
@@ -791,6 +808,98 @@ func TestFirestoreEmulatorSessionStore_EnableCompTrackingForActiveSession(t *tes
 			a.session.CompTracking.Start == nil || b.session.CompTracking.Start == nil ||
 			a.session.CompTracking.Start.Points != b.session.CompTracking.Start.Points {
 			t.Fatalf("concurrent exact upgrades = %+v and %+v", a, b)
+		}
+	})
+
+	t.Run("SetStagedHandover, CreateHandoverSession deduplication, and EndSession cleanup", func(t *testing.T) {
+		owner := fmt.Sprintf("handover-owner-%d", time.Now().UnixNano())
+		sourceRef := seed(t, domain.Session{
+			UserID:      owner,
+			CharacterID: "char-a",
+			Status:      domain.SessionStatusPending,
+			StartedAt:   now,
+			StartedBy:   &domain.AuditField{ID: "leader-1", Username: "Leader"},
+		})
+
+		detectedAt := now.Add(2 * time.Minute)
+		recordedAt := detectedAt.Add(15 * time.Second)
+		staged := &domain.StagedHandover{
+			CharacterID:            "char-b",
+			DetectedAt:             detectedAt,
+			LastSnapshotID:         "snap-b-1",
+			LastSnapshotHash:       "hash-b-1",
+			LastSnapshotRecordedAt: recordedAt,
+		}
+		if err := store.SetStagedHandover(ctx, sourceRef.ID, staged); err != nil {
+			t.Fatalf("SetStagedHandover(set) failed: %v", err)
+		}
+		meta, err := store.GetWithMeta(ctx, sourceRef.ID)
+		if err != nil || meta.StagedHandover == nil || meta.StagedHandover.CharacterID != "char-b" || meta.StagedHandover.LastSnapshotID != "snap-b-1" {
+			t.Fatalf("expected persisted StagedHandover on GetWithMeta, got meta=%+v err=%v", meta, err)
+		}
+
+		// Clearing with nil removes the field.
+		if err := store.SetStagedHandover(ctx, sourceRef.ID, nil); err != nil {
+			t.Fatalf("SetStagedHandover(clear) failed: %v", err)
+		}
+		clearedMeta, err := store.GetWithMeta(ctx, sourceRef.ID)
+		if err != nil || clearedMeta.StagedHandover != nil {
+			t.Fatalf("expected nil StagedHandover after clear, got meta=%+v err=%v", clearedMeta, err)
+		}
+
+		// Re-stage char-c, commit handover session S2, and verify EndSession clears stagedHandover.
+		stagedC := &domain.StagedHandover{
+			CharacterID:            "char-c",
+			DetectedAt:             detectedAt.Add(time.Minute),
+			LastSnapshotID:         "snap-c-1",
+			LastSnapshotHash:       "hash-c-1",
+			LastSnapshotRecordedAt: recordedAt.Add(time.Minute),
+		}
+		if err := store.SetStagedHandover(ctx, sourceRef.ID, stagedC); err != nil {
+			t.Fatalf("SetStagedHandover(char-c) failed: %v", err)
+		}
+
+		s2, created, err := store.CreateHandoverSession(ctx, domain.Session{
+			UserID:      owner,
+			CharacterID: "char-c",
+			Name:        "Fresh Handover Session",
+			Status:      domain.SessionStatusPending,
+			StartedAt:   stagedC.DetectedAt,
+			StartedBy:   &domain.AuditField{ID: "leader-1", Username: "Leader"},
+		}, &domain.SessionCheckInResult{
+			SnapshotID:   stagedC.LastSnapshotID,
+			SnapshotHash: stagedC.LastSnapshotHash,
+			RecordedAt:   stagedC.LastSnapshotRecordedAt,
+		})
+		if err != nil || !created || s2.ID == "" {
+			t.Fatalf("CreateHandoverSession first call = %+v, created=%v, err=%v", s2, created, err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.Collection(sessionsCollection).Doc(s2.ID).Delete(context.Background())
+		})
+
+		s2Meta, err := store.GetWithMeta(ctx, s2.ID)
+		if err != nil || s2Meta.LastSnapshotID != "snap-c-1" || s2Meta.LastSnapshotHash != "hash-c-1" {
+			t.Fatalf("expected handover session seeded with staged snapshot metadata, got %+v err=%v", s2Meta, err)
+		}
+
+		// Duplicate CreateHandoverSession on (owner, char-c) returns created=false and existing S2.
+		dup, dupCreated, err := store.CreateHandoverSession(ctx, domain.Session{
+			UserID:      owner,
+			CharacterID: "char-c",
+			Status:      domain.SessionStatusPending,
+			StartedAt:   stagedC.DetectedAt.Add(time.Minute),
+		}, nil)
+		if err != nil || dupCreated || dup.ID != s2.ID {
+			t.Fatalf("expected duplicate CreateHandoverSession skipped onto %s, got %+v created=%v err=%v", s2.ID, dup, dupCreated, err)
+		}
+
+		if err := store.EndSession(ctx, sourceRef.ID, domain.AuditField{ID: "system", Username: "system"}, stagedC.DetectedAt, nil); err != nil {
+			t.Fatalf("EndSession failed: %v", err)
+		}
+		endedMeta, err := store.GetWithMeta(ctx, sourceRef.ID)
+		if err != nil || !endedMeta.Session.IsCompleted() || endedMeta.StagedHandover != nil {
+			t.Fatalf("expected EndSession to complete S1 and clear StagedHandover, got %+v err=%v", endedMeta, err)
 		}
 	})
 }

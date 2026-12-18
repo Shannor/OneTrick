@@ -18,6 +18,8 @@ type SessionTickStore interface {
 	SetLastActivity(ctx context.Context, sessionID, activityID string, seenAt time.Time) error
 	TouchLastSeen(ctx context.Context, sessionID string, seenAt time.Time) error
 	SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error
+	SetStagedHandover(ctx context.Context, sessionID string, staged *domain.StagedHandover) error
+	CreateHandoverSession(ctx context.Context, ses domain.Session, initialSnapshot *domain.SessionCheckInResult) (domain.Session, bool, error)
 	AddAggregateIDs(ctx context.Context, sessionID string, aggregateIDs []string) error
 	EnableCompTrackingAuto(ctx context.Context, sessionID string, start *domain.CompRankSnapshot, matchPeriod, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error)
 }
@@ -50,6 +52,18 @@ type EmptySessionCleaner interface {
 
 type UserReader interface {
 	GetUser(ctx context.Context, lookupID string) (domain.User, error)
+	UpdateCharactersIfUnchanged(
+		ctx context.Context,
+		userID string,
+		expectedUpdatedAt time.Time,
+		characters []domain.Character,
+		characterIDs []string,
+		observedAt time.Time,
+	) (bool, error)
+}
+
+type LiveProfileReader interface {
+	GetLiveProfile(ctx context.Context, membershipID, membershipType int64) (domain.LiveProfile, error)
 }
 
 type AggregateTickStore interface {
@@ -120,6 +134,7 @@ type TickWorkflow struct {
 	compFinalizer   CompFinalizer
 	cleaner         EmptySessionCleaner
 	goals           GoalProgressRefresher
+	liveProfiles    LiveProfileReader
 }
 
 func NewTickWorkflow(
@@ -136,7 +151,12 @@ func NewTickWorkflow(
 	compFinalizer CompFinalizer,
 	cleaner EmptySessionCleaner,
 	goals GoalProgressRefresher,
+	liveProfiles ...LiveProfileReader,
 ) *TickWorkflow {
+	var profileReader LiveProfileReader
+	if len(liveProfiles) > 0 {
+		profileReader = liveProfiles[0]
+	}
 	return &TickWorkflow{
 		store:           store,
 		maintenance:     maintenance,
@@ -151,5 +171,6 @@ func NewTickWorkflow(
 		compFinalizer:   compFinalizer,
 		cleaner:         cleaner,
 		goals:           goals,
+		liveProfiles:    profileReader,
 	}
 }

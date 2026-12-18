@@ -350,3 +350,299 @@ func TestE2E_EnableSessionCompTracking(t *testing.T) {
 		}
 	}
 }
+
+func TestE2E_SessionHandoverAndZeroMatchSelfHealFlow(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	env.seedManifest()
+
+	const (
+		userID      = "user_e2e_handover"
+		hunterChar  = "2305843009900001001"
+		warlockChar = "2305843009900001002"
+		titanChar   = "2305843009900001003"
+
+		hunterRoseInst      = "6917529000000002001"
+		warlockHawkmoonInst = "6917529000000002002"
+		titanMatadorInst    = "6917529000000002003"
+	)
+
+	hunterEquip := []fakeBungieEquippedItem{
+		{InstanceID: hunterRoseInst, ItemHash: e2eRoseItemHash, BucketHash: uint32(inventory.Kinetic)},
+	}
+	warlockEquip := []fakeBungieEquippedItem{
+		{InstanceID: warlockHawkmoonInst, ItemHash: e2eHawkmoonItemHash, BucketHash: uint32(inventory.Kinetic)},
+	}
+	titanEquip := []fakeBungieEquippedItem{
+		{InstanceID: titanMatadorInst, ItemHash: e2eMatadorItemHash, BucketHash: uint32(inventory.Energy)},
+	}
+
+	// User initially only has Hunter cached; Bungie live profile also has Warlock and Titan.
+	env.seedUser(e2eSeedUser{
+		ID:                  userID,
+		MemberID:            env.bungie.bungieMemberID,
+		PrimaryMembershipID: env.bungie.destinyMemberID,
+		DisplayName:         env.bungie.displayName,
+		UniqueName:          env.bungie.uniqueName,
+		Characters:          []domain.Character{{ID: hunterChar, Class: "Hunter", Light: 2015}},
+	})
+
+	base := time.Now().UTC()
+	setActiveChar := func(activeID string, playedAt time.Time) {
+		hunterPlayed := base.Add(-30 * time.Minute)
+		warlockPlayed := base.Add(-25 * time.Minute)
+		titanPlayed := base.Add(-20 * time.Minute)
+		switch activeID {
+		case hunterChar:
+			hunterPlayed = playedAt
+		case warlockChar:
+			warlockPlayed = playedAt
+		case titanChar:
+			titanPlayed = playedAt
+		}
+		env.bungie.setCharacters([]fakeBungieCharacterState{
+			{CharacterID: hunterChar, ClassHash: e2eHunterClassHash, Light: 2015, DateLastPlayed: hunterPlayed, Equipped: hunterEquip},
+			{CharacterID: warlockChar, ClassHash: e2eWarlockClassHash, Light: 2020, DateLastPlayed: warlockPlayed, Equipped: warlockEquip},
+			{CharacterID: titanChar, ClassHash: e2eTitanClassHash, Light: 2018, DateLastPlayed: titanPlayed, Equipped: titanEquip},
+		})
+	}
+
+	// Player is already logged into Warlock when a 0-match session is accidentally started on Hunter.
+	setActiveChar(warlockChar, base.Add(10*time.Second))
+
+	rawStart, err := env.client.StartSessionWithResponse(env.ctx, &api.StartSessionParams{
+		XUserID:       userID,
+		XMembershipID: env.bungie.destinyMemberID,
+	}, api.StartSessionJSONRequestBody{
+		UserID:      userID,
+		CharacterID: hunterChar,
+	})
+	startResp := requireStatus(t, "StartSession(wrong character Hunter)", http.StatusCreated, rawStart, err)
+	wrongSession := requirePayload(t, "StartSession(wrong character Hunter)", startResp.Body, startResp.JSON201)
+
+	runTick := func(label string) *api.SessionTickResponse {
+		t.Helper()
+		rawTick, tickErr := env.client.RunSessionTickWithResponse(env.ctx, nil, api.RunSessionTickJSONRequestBody{
+			DryRun:   new(false),
+			SkipSave: new(false),
+		}, withInternalKey(e2eInternalAPIKey))
+		tickResp := requireStatus(t, label, http.StatusOK, rawTick, tickErr)
+		return requirePayload(t, label, tickResp.Body, tickResp.JSON200)
+	}
+
+	// Tick 1: Pre-match staging on Warlock (0 matches yet). Must make 1 GetProfile call,
+	// skip GetItem on inactive Hunter, save Warlock's Hawkmoon loadout, sync User roster,
+	// and create zero ghost sessions.
+	env.bungie.profileCalls.Store(0)
+	env.bungie.resetItemRequests()
+	tick1 := runTick("Tick 1 (stage Warlock)")
+	if env.bungie.profileCalls.Load() != 1 {
+		t.Fatalf("expected 1 GetProfile call on Tick 1, got %d", env.bungie.profileCalls.Load())
+	}
+	items1 := env.bungie.requestedItems()
+	if len(items1) != 1 || items1[0] != warlockHawkmoonInst {
+		t.Fatalf("expected GetItem only for Warlock Hawkmoon (%s), got %v", warlockHawkmoonInst, items1)
+	}
+	if tick1.LoadoutsSaved != 1 || tick1.ErrorsTotal != 0 {
+		t.Fatalf("expected 1 pre-match loadout saved and 0 errors, got %+v", tick1)
+	}
+
+	rawUser, err := env.client.GetUserWithResponse(env.ctx, userID)
+	userResp := requireStatus(t, "GetUser after roster sync", http.StatusOK, rawUser, err)
+	userBody := requirePayload(t, "GetUser after roster sync", userResp.Body, userResp.JSON200)
+	if len(userBody.Characters) != 3 {
+		t.Fatalf("expected 3 synced characters on user profile, got %+v", userBody.Characters)
+	}
+
+	rawPending1, err := env.client.GetSessionsWithResponse(env.ctx, &api.GetSessionsParams{
+		UserID: new(userID),
+		Status: new(api.GetSessionsParamsStatusSessionRequestPending),
+		Count:  10,
+		Page:   0,
+	})
+	pending1Resp := requireStatus(t, "GetSessions(pending after stage)", http.StatusOK, rawPending1, err)
+	pending1 := requirePayload(t, "GetSessions(pending after stage)", pending1Resp.Body, pending1Resp.JSON200)
+	if len(*pending1) != 1 || (*pending1)[0].ID != wrongSession.ID {
+		t.Fatalf("expected only original pending session before Warlock completes a match, got %+v", *pending1)
+	}
+	var rawSessionMap []map[string]json.RawMessage
+	if err := json.Unmarshal(pending1Resp.Body, &rawSessionMap); err != nil {
+		t.Fatalf("decode GetSessions JSON: %v", err)
+	}
+	if _, exposed := rawSessionMap[0]["stagedHandover"]; exposed {
+		t.Fatal("internal stagedHandover leaked onto public Session DTO")
+	}
+
+	// Tick 2: Warlock finishes first Crucible match -> 0-match wrongSession deleted, S1 created on Warlock.
+	warlockMatchTime := time.Now().UTC().Add(time.Minute)
+	env.bungie.setActivities([]fakeBungieActivity{
+		{
+			ActivityID:     "9900012501",
+			ReferenceHash:  e2eJavelin4RefHash,
+			Mode:           10,
+			Period:         warlockMatchTime,
+			Standing:       0,
+			Kills:          23,
+			Deaths:         7,
+			Assists:        4,
+			TeamID:         16,
+			FireteamID:     1,
+			WeaponRefHash:  e2eHawkmoonItemHash,
+			WeaponKills:    17,
+			CharacterID:    warlockChar,
+			CharacterClass: "Warlock",
+			MembershipID:   env.bungie.destinyMemberID,
+			MembershipType: env.bungie.membershipType,
+			DisplayName:    env.bungie.displayName,
+			DisplayCode:    4242,
+		},
+	})
+	tick2 := runTick("Tick 2 (self-heal 0-match Hunter -> Warlock)")
+	if tick2.AggregatesAddedTotal != 1 || tick2.ErrorsTotal != 0 {
+		t.Fatalf("expected 1 aggregate added on Warlock self-heal, got %+v", tick2)
+	}
+
+	deletedResp, err := env.client.GetSessionWithResponse(env.ctx, wrongSession.ID)
+	requireStatus(t, "GetSession(deleted 0-match Hunter session)", http.StatusNotFound, deletedResp, err)
+
+	rawPending2, err := env.client.GetSessionsWithResponse(env.ctx, &api.GetSessionsParams{
+		UserID: new(userID),
+		Status: new(api.GetSessionsParamsStatusSessionRequestPending),
+		Count:  10,
+		Page:   0,
+	})
+	pending2Resp := requireStatus(t, "GetSessions(pending after self-heal)", http.StatusOK, rawPending2, err)
+	pending2 := requirePayload(t, "GetSessions(pending after self-heal)", pending2Resp.Body, pending2Resp.JSON200)
+	if len(*pending2) != 1 || (*pending2)[0].CharacterID != warlockChar {
+		t.Fatalf("expected single active session on Warlock (%s), got %+v", warlockChar, *pending2)
+	}
+	warlockSession := (*pending2)[0]
+	if warlockSession.StartedBy == nil || wrongSession.StartedBy == nil || warlockSession.StartedBy.ID != wrongSession.StartedBy.ID {
+		t.Fatalf("expected Warlock session to inherit StartedBy=%+v, got %+v", wrongSession.StartedBy, warlockSession.StartedBy)
+	}
+
+	rawWarlockDetail, err := env.client.GetSessionDetailWithResponse(env.ctx, warlockSession.ID)
+	warlockDetailResp := requireStatus(t, "GetSessionDetail(Warlock)", http.StatusOK, rawWarlockDetail, err)
+	warlockDetail := requirePayload(t, "GetSessionDetail(Warlock)", warlockDetailResp.Body, warlockDetailResp.JSON200)
+	if len(warlockDetail.Matches) != 1 || len(warlockDetail.Loadouts) != 1 {
+		t.Fatalf("expected 1 match and 1 pre-match Hawkmoon loadout on Warlock session, got matches=%d loadouts=%d", len(warlockDetail.Matches), len(warlockDetail.Loadouts))
+	}
+
+	// Tick 3 & 4: Brief non-PvP Tower errand to Hunter (0 matches on Hunter) and back to Warlock.
+	setActiveChar(hunterChar, warlockMatchTime.Add(2*time.Minute))
+	_ = runTick("Tick 3 (Tower visit on Hunter)")
+	setActiveChar(warlockChar, warlockMatchTime.Add(3*time.Minute))
+	_ = runTick("Tick 4 (return to Warlock after Tower visit)")
+
+	rawAllAfterErrand, err := env.client.GetSessionsWithResponse(env.ctx, &api.GetSessionsParams{
+		UserID: new(userID),
+		Count:  10,
+		Page:   0,
+	})
+	allAfterErrandResp := requireStatus(t, "GetSessions(after errand)", http.StatusOK, rawAllAfterErrand, err)
+	allAfterErrand := requirePayload(t, "GetSessions(after errand)", allAfterErrandResp.Body, allAfterErrandResp.JSON200)
+	if len(*allAfterErrand) != 1 || (*allAfterErrand)[0].ID != warlockSession.ID || (*allAfterErrand)[0].Status == nil || *(*allAfterErrand)[0].Status != api.SessionPending {
+		t.Fatalf("expected Warlock session uninterrupted with zero ghost sessions after errand, got %+v", *allAfterErrand)
+	}
+
+	// Tick 5: Mid-session switch from Warlock (1 match) to Titan (pre-match staging).
+	setActiveChar(titanChar, warlockMatchTime.Add(4*time.Minute))
+	env.bungie.profileCalls.Store(0)
+	env.bungie.resetItemRequests()
+	tick5 := runTick("Tick 5 (stage Titan mid-session)")
+	if env.bungie.profileCalls.Load() != 1 {
+		t.Fatalf("expected 1 GetProfile call on Tick 5, got %d", env.bungie.profileCalls.Load())
+	}
+	items5 := env.bungie.requestedItems()
+	if len(items5) != 1 || items5[0] != titanMatadorInst {
+		t.Fatalf("expected GetItem only for Titan Matador (%s), skipping inactive Warlock, got %v", titanMatadorInst, items5)
+	}
+	if tick5.LoadoutsSaved != 1 {
+		t.Fatalf("expected Titan pre-match loadout saved, got %+v", tick5)
+	}
+
+	// Tick 6: Titan finishes Crucible match -> Warlock session completed by system, Titan session S2 created.
+	titanMatchTime := warlockMatchTime.Add(6 * time.Minute)
+	env.bungie.setActivities([]fakeBungieActivity{
+		{
+			ActivityID:     "9900012501",
+			ReferenceHash:  e2eJavelin4RefHash,
+			Mode:           10,
+			Period:         warlockMatchTime,
+			Standing:       0,
+			Kills:          23,
+			Deaths:         7,
+			Assists:        4,
+			TeamID:         16,
+			FireteamID:     1,
+			WeaponRefHash:  e2eHawkmoonItemHash,
+			WeaponKills:    17,
+			CharacterID:    warlockChar,
+			CharacterClass: "Warlock",
+			MembershipID:   env.bungie.destinyMemberID,
+			MembershipType: env.bungie.membershipType,
+			DisplayName:    env.bungie.displayName,
+			DisplayCode:    4242,
+		},
+		{
+			ActivityID:     "9900012502",
+			ReferenceHash:  e2eJavelin4RefHash,
+			Mode:           10,
+			Period:         titanMatchTime,
+			Standing:       0,
+			Kills:          27,
+			Deaths:         6,
+			Assists:        5,
+			TeamID:         16,
+			FireteamID:     1,
+			WeaponRefHash:  e2eMatadorItemHash,
+			WeaponKills:    19,
+			CharacterID:    titanChar,
+			CharacterClass: "Titan",
+			MembershipID:   env.bungie.destinyMemberID,
+			MembershipType: env.bungie.membershipType,
+			DisplayName:    env.bungie.displayName,
+			DisplayCode:    4242,
+		},
+	})
+	tick6 := runTick("Tick 6 (commit Warlock -> Titan handover)")
+	if tick6.AggregatesAddedTotal != 1 || tick6.ErrorsTotal != 0 {
+		t.Fatalf("expected 1 Titan aggregate added on handover, got %+v", tick6)
+	}
+
+	rawWarlockDone, err := env.client.GetSessionWithResponse(env.ctx, warlockSession.ID)
+	warlockDoneResp := requireStatus(t, "GetSession(completed Warlock)", http.StatusOK, rawWarlockDone, err)
+	completedWarlock := requirePayload(t, "GetSession(completed Warlock)", warlockDoneResp.Body, warlockDoneResp.JSON200)
+	if completedWarlock.Status == nil || *completedWarlock.Status != api.SessionComplete || completedWarlock.CompletedBy == nil || completedWarlock.CompletedBy.ID != "system" {
+		t.Fatalf("expected Warlock session completed by system, got %+v", completedWarlock)
+	}
+	if completedWarlock.Summary == nil || completedWarlock.Summary.TotalMatches == nil || *completedWarlock.Summary.TotalMatches != 1 {
+		t.Fatalf("expected recomputed summary on completed Warlock session, got %+v", completedWarlock.Summary)
+	}
+
+	rawPending6, err := env.client.GetSessionsWithResponse(env.ctx, &api.GetSessionsParams{
+		UserID: new(userID),
+		Status: new(api.GetSessionsParamsStatusSessionRequestPending),
+		Count:  10,
+		Page:   0,
+	})
+	pending6Resp := requireStatus(t, "GetSessions(pending Titan after handover)", http.StatusOK, rawPending6, err)
+	pending6 := requirePayload(t, "GetSessions(pending Titan after handover)", pending6Resp.Body, pending6Resp.JSON200)
+	if len(*pending6) != 1 || (*pending6)[0].CharacterID != titanChar {
+		t.Fatalf("expected single active session on Titan (%s), got %+v", titanChar, *pending6)
+	}
+	titanSession := (*pending6)[0]
+	if completedWarlock.CompletedAt == nil || completedWarlock.CompletedAt.After(titanSession.StartedAt) {
+		t.Fatalf("expected non-overlapping CompletedAt <= Titan StartedAt, got completedAt=%v startedAt=%v", completedWarlock.CompletedAt, titanSession.StartedAt)
+	}
+	if titanSession.StartedBy == nil || titanSession.StartedBy.ID != wrongSession.StartedBy.ID {
+		t.Fatalf("expected Titan session to inherit StartedBy, got %+v", titanSession.StartedBy)
+	}
+
+	rawTitanDetail, err := env.client.GetSessionDetailWithResponse(env.ctx, titanSession.ID)
+	titanDetailResp := requireStatus(t, "GetSessionDetail(Titan)", http.StatusOK, rawTitanDetail, err)
+	titanDetail := requirePayload(t, "GetSessionDetail(Titan)", titanDetailResp.Body, titanDetailResp.JSON200)
+	if len(titanDetail.Matches) != 1 || titanDetail.Matches[0].ActivityID != "9900012502" || len(titanDetail.Loadouts) != 1 {
+		t.Fatalf("expected Titan match and pre-match loadout linked on Titan session, got matches=%+v loadouts=%d", titanDetail.Matches, len(titanDetail.Loadouts))
+	}
+}

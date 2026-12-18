@@ -10,7 +10,9 @@ import (
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,6 +120,9 @@ func (f *fakeLoadoutClient) Destiny2GetItemWithResponse(
 }
 
 type fakeLoadoutManifest struct {
+	classes map[int64]domain.ClassManifest
+	races   map[int64]domain.RaceManifest
+	records map[int64]domain.RecordManifest
 	stats   map[int64]domain.StatManifest
 	damages map[int64]domain.DamageTypeManifest
 	sets    map[int64]domain.EquipableItemSetManifest
@@ -125,6 +130,16 @@ type fakeLoadoutManifest struct {
 	perks   map[int64]domain.PerkManifest
 }
 
+func (f fakeLoadoutManifest) GetClasses(_ context.Context) (map[int64]domain.ClassManifest, error) {
+	return f.classes, nil
+}
+func (f fakeLoadoutManifest) GetRaces(_ context.Context) (map[int64]domain.RaceManifest, error) {
+	return f.races, nil
+}
+func (f fakeLoadoutManifest) GetRecord(_ context.Context, hash int64) (domain.RecordManifest, bool, error) {
+	rec, ok := f.records[hash]
+	return rec, ok, nil
+}
 func (f fakeLoadoutManifest) GetStats(_ context.Context) (map[int64]domain.StatManifest, error) {
 	return f.stats, nil
 }
@@ -328,10 +343,10 @@ func TestLiveLoadoutGateway_NonMutatingStyleFallbackConcurrencyAndArmorSets(t *t
 		}
 		gw := NewLiveLoadoutGateway(cli, fakeLoadoutManifest{})
 
-		items := make([]bungie.ItemComponent, 0, 8)
-		for i := 1; i <= 8; i++ {
-			id := fmt.Sprintf("%d", 1000+i)
-			items = append(items, bungie.ItemComponent{ItemInstanceId: &id})
+		items := make([]domain.EquippedItemRef, 0, 8)
+		for i := range 8 {
+			id := strconv.Itoa(1001 + i)
+			items = append(items, domain.EquippedItemRef{InstanceID: id})
 		}
 		fetched, err := gw.fetchEquippedItems(context.Background(), 123, 3, items)
 		if err != nil || len(fetched) != 8 {
@@ -339,6 +354,109 @@ func TestLiveLoadoutGateway_NonMutatingStyleFallbackConcurrencyAndArmorSets(t *t
 		}
 		if maxSeen.Load() > maxConcurrentItemFetches {
 			t.Fatalf("expected concurrency <= %d, got %d", maxConcurrentItemFetches, maxSeen.Load())
+		}
+	})
+
+	t.Run("GetLiveProfile resolves CurrentCharacter max(dateLastPlayed) and HydrateLiveLoadout fetches only target character items", func(t *testing.T) {
+		const (
+			hunterInst  = "6917529000001"
+			warlockInst = "6917529000002"
+		)
+		var (
+			profileCalls       atomic.Int32
+			instMu             sync.Mutex
+			requestedInstances []string
+		)
+		older := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+		newer := time.Date(2026, 12, 17, 15, 30, 0, 0, time.UTC)
+		minted := time.Date(2026, 12, 17, 15, 31, 0, 0, time.UTC)
+		kinBucket := uint32(inventory.Kinetic)
+		roseHash := uint32(1001)
+		hawkHash := uint32(1002)
+		hunterClass := uint32(671679327)
+		warlockClass := uint32(2271682572)
+		humanRace := uint32(3887404748)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.Contains(r.URL.Path, "/Item/"):
+				parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+				instanceID := parts[len(parts)-1]
+				instMu.Lock()
+				requestedInstances = append(requestedInstances, instanceID)
+				instMu.Unlock()
+				itemHash := roseHash
+				if instanceID == warlockInst {
+					itemHash = hawkHash
+				}
+				_, _ = fmt.Fprintf(w, `{"ErrorCode":1,"Response":{"item":{"data":{"itemHash":%d,"itemInstanceId":%q,"bucketHash":%d}}}}`, itemHash, instanceID, kinBucket)
+			case strings.Contains(r.URL.Path, "/Profile/"):
+				profileCalls.Add(1)
+				_, _ = fmt.Fprintf(w, `{
+					"ErrorCode":1,
+					"Response":{
+						"responseMintedTimestamp":%q,
+						"characters":{"data":{
+							"char-hunter":{"characterId":"char-hunter","classHash":%d,"raceHash":%d,"light":2010,"dateLastPlayed":%q},
+							"char-warlock":{"characterId":"char-warlock","classHash":%d,"raceHash":%d,"light":2020,"dateLastPlayed":%q}
+						}},
+						"characterEquipment":{"data":{
+							"char-hunter":{"items":[{"itemHash":%d,"itemInstanceId":%q,"bucketHash":%d}]},
+							"char-warlock":{"items":[{"itemHash":%d,"itemInstanceId":%q,"bucketHash":%d}]}
+						}}
+					}
+				}`, minted.Format(time.RFC3339), hunterClass, humanRace, older.Format(time.RFC3339), warlockClass, humanRace, newer.Format(time.RFC3339), roseHash, hunterInst, kinBucket, hawkHash, warlockInst, kinBucket)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		cli, err := bungie.NewClientWithResponses(srv.URL)
+		if err != nil {
+			t.Fatalf("NewClientWithResponses: %v", err)
+		}
+		gw := NewLiveLoadoutGateway(cli, fakeLoadoutManifest{
+			classes: map[int64]domain.ClassManifest{
+				671679327:  {Hash: 671679327, Name: "Hunter"},
+				2271682572: {Hash: 2271682572, Name: "Warlock"},
+			},
+			races: map[int64]domain.RaceManifest{
+				3887404748: {Hash: 3887404748, Name: "Human"},
+			},
+			items: map[int64]domain.ItemManifest{
+				1001: {Hash: 1001, Name: "Rose"},
+				1002: {Hash: 1002, Name: "Hawkmoon"},
+			},
+		})
+
+		profile, err := gw.GetLiveProfile(t.Context(), 123, 3)
+		if err != nil {
+			t.Fatalf("GetLiveProfile failed: %v", err)
+		}
+		if profileCalls.Load() != 1 || len(requestedInstances) != 0 {
+			t.Fatalf("expected 1 GetProfile call and 0 GetItem calls during GetLiveProfile, got profile=%d items=%v", profileCalls.Load(), requestedInstances)
+		}
+		if profile.CurrentCharacterID != "char-warlock" || !profile.CurrentCharacterLastPlayed.Equal(newer) {
+			t.Fatalf("expected CurrentCharacterID=char-warlock at %v, got %q at %v", newer, profile.CurrentCharacterID, profile.CurrentCharacterLastPlayed)
+		}
+		if len(profile.Characters) != 2 || profile.Characters[0].ID != "char-warlock" || profile.Characters[0].Class != "Warlock" {
+			t.Fatalf("expected hydrated characters sorted by Light, got %+v", profile.Characters)
+		}
+
+		hydrated, err := gw.HydrateLiveLoadout(t.Context(), 123, 3, "char-warlock", profile)
+		if err != nil {
+			t.Fatalf("HydrateLiveLoadout failed: %v", err)
+		}
+		if profileCalls.Load() != 1 {
+			t.Fatalf("expected 0 extra GetProfile calls during HydrateLiveLoadout, got %d", profileCalls.Load())
+		}
+		if len(requestedInstances) != 1 || requestedInstances[0] != warlockInst {
+			t.Fatalf("expected GetItem called only for %s (skipping inactive %s), got %v", warlockInst, hunterInst, requestedInstances)
+		}
+		if hydrated.Loadout[inventory.KineticKey].Name != "Hawkmoon" {
+			t.Fatalf("expected hydrated Hawkmoon loadout, got %+v", hydrated.Loadout)
 		}
 	})
 }

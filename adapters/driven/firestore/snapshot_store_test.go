@@ -142,6 +142,10 @@ func (s *staticLiveLoadout) GetLiveLoadout(_ context.Context, _ int64, _ int64, 
 	}, nil
 }
 
+func (s *staticLiveLoadout) HydrateLiveLoadout(ctx context.Context, membershipID, membershipType int64, characterID string, _ domain.LiveProfile) (domain.LiveLoadout, error) {
+	return s.GetLiveLoadout(ctx, membershipID, membershipType, characterID)
+}
+
 type staticUserReader struct{}
 
 func (staticUserReader) GetUser(_ context.Context, userID string) (domain.User, error) {

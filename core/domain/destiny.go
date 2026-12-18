@@ -223,6 +223,27 @@ type LiveLoadout struct {
 	MintedAt        *time.Time
 }
 
+type EquippedItemRef struct {
+	InstanceID            string
+	ItemHash              int64
+	BucketHash            int64
+	OverrideStyleItemHash int64
+}
+
+type LiveCharacterEquipment struct {
+	Items []EquippedItemRef
+	Stats map[string]ClassStat
+}
+
+type LiveProfile struct {
+	CurrentCharacterID         string
+	CurrentCharacterLastPlayed time.Time
+	Characters                 []Character
+	EquipmentByCharacter       map[string]LiveCharacterEquipment
+	MintedAt                   *time.Time
+	ObservedAt                 time.Time
+}
+
 type StatValuePair struct {
 	Value        float64
 	DisplayValue string
