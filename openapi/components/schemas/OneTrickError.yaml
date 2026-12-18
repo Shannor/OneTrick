@@ -9,3 +9,7 @@ properties:
     description: User friendly description of the error
   status:
     $ref: ./InternalError.yaml
+  retryAfterSeconds:
+    type: integer
+    minimum: 1
+    description: Suggested wait time in seconds before retrying a throttled or unavailable request

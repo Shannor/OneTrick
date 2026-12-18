@@ -9,31 +9,145 @@ import (
 	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 	"oneTrick/ptr"
+	"time"
 
 	clog "github.com/Shannor/canonical-logger"
 )
 
-var _ fireteam.PartyReader = (*PartyGateway)(nil)
+type FireteamManifestReader interface {
+	CharacterManifestReader
+	ProgressionManifestReader
+}
+
+var (
+	_ fireteam.PartyReader            = (*PartyGateway)(nil)
+	_ fireteam.CurrentCharacterReader = (*PartyGateway)(nil)
+)
 
 type PartyGateway struct {
-	client bungie.ClientWithResponsesInterface
+	client   bungie.ClientWithResponsesInterface
+	manifest FireteamManifestReader
 }
 
-func NewPartyGateway(client bungie.ClientWithResponsesInterface) *PartyGateway {
-	return &PartyGateway{client: client}
+func NewPartyGateway(client bungie.ClientWithResponsesInterface, manifest FireteamManifestReader) *PartyGateway {
+	return &PartyGateway{
+		client:   client,
+		manifest: manifest,
+	}
 }
 
-func (g *PartyGateway) GetPartyMembershipIDs(
+func (g *PartyGateway) GetParty(
 	ctx context.Context,
 	primaryMembershipID int64,
 	membershipType int64,
-) ([]string, error) {
-	clog.WithGroupFields(ctx, "bungieParty.getPartyMembers", clog.Fields{
+) (fireteam.PartySnapshot, error) {
+	const logGroup = "bungieParty.getPartyMembers"
+	clog.WithGroupFields(ctx, logGroup, clog.Fields{
 		"primaryMembershipId": primaryMembershipID,
 		"membershipType":      membershipType,
 	})
 
-	components := []int32{componentTransitory}
+	components := []int32{componentTransitory, componentCharacters}
+	profile, err := g.fetchProfile(ctx, logGroup, primaryMembershipID, membershipType, components)
+	if err != nil {
+		return fireteam.PartySnapshot{}, err
+	}
+
+	var ids []string
+	if transitory := profile.ProfileTransitoryData; transitory != nil && transitory.Data != nil && transitory.Data.PartyMembers != nil {
+		members := *transitory.Data.PartyMembers
+		ids = make([]string, 0, len(members))
+		for _, m := range members {
+			ids = append(ids, ptr.Deref(m.MembershipId))
+		}
+	} else {
+		ids = []string{}
+	}
+
+	var currentCharID string
+	var characters []domain.Character
+	if profile.Characters != nil && profile.Characters.Data != nil {
+		data := *profile.Characters.Data
+		currentCharID, _ = resolveCurrentCharacter(data)
+		characters = g.hydrateOptionalCharacters(ctx, logGroup, data)
+	}
+
+	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+		"partySize":          len(ids),
+		"currentCharacterId": currentCharID,
+	})
+	return fireteam.PartySnapshot{
+		MembershipIDs:      ids,
+		CurrentCharacterID: currentCharID,
+		Characters:         characters,
+	}, nil
+}
+
+func (g *PartyGateway) ResolveCurrentCharacter(
+	ctx context.Context,
+	primaryMembershipID int64,
+	membershipType int64,
+	includeCompRank bool,
+) (fireteam.LiveCharacterProfile, error) {
+	const logGroup = "bungieParty.resolveCurrentCharacter"
+	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+		"primaryMembershipId": primaryMembershipID,
+		"membershipType":      membershipType,
+		"includeCompRank":     includeCompRank,
+	})
+
+	components := []int32{componentCharacters}
+	if includeCompRank {
+		components = []int32{componentCharacters, componentCharacterProgressions, componentMetrics}
+	}
+	profile, err := g.fetchProfile(ctx, logGroup, primaryMembershipID, membershipType, components)
+	if err != nil {
+		return fireteam.LiveCharacterProfile{}, err
+	}
+	if profile.Characters == nil || profile.Characters.Data == nil {
+		return fireteam.LiveCharacterProfile{}, domain.ErrDestinyUnavailable
+	}
+
+	data := *profile.Characters.Data
+	currentCharID, _ := resolveCurrentCharacter(data)
+	if currentCharID == "" {
+		return fireteam.LiveCharacterProfile{}, domain.ErrDestinyUnavailable
+	}
+
+	result := fireteam.LiveCharacterProfile{
+		CurrentCharacterID: currentCharID,
+		Characters:         g.hydrateOptionalCharacters(ctx, logGroup, data),
+	}
+
+	if includeCompRank {
+		var progDef *domain.ProgressionManifest
+		if g.manifest != nil {
+			def, found, manifestErr := g.manifest.GetProgression(ctx, compProgressionHashInt64)
+			if manifestErr != nil {
+				clog.WithGroupField(ctx, logGroup, "manifestWarning", manifestErr.Error())
+			} else if found {
+				progDef = &def
+			}
+		}
+		snap, hasComp := extractCompetitiveRank(ctx, profile, currentCharID, progDef, time.Now().UTC())
+		result.CompRank = snap
+		result.HasCompRank = hasComp
+	}
+
+	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+		"currentCharacterId": currentCharID,
+		"hasCompRank":        result.HasCompRank,
+	})
+	return result, nil
+}
+
+func (g *PartyGateway) fetchProfile(
+	ctx context.Context,
+	logGroup string,
+	primaryMembershipID int64,
+	membershipType int64,
+	components []int32,
+) (*bungie.DestinyResponsesDestinyProfileResponse, error) {
 	params := &bungie.Destiny2GetProfileParams{
 		Components: &components,
 	}
@@ -57,28 +171,33 @@ func (g *PartyGateway) GetPartyMembershipIDs(
 			Message:         resp.JSON200.Message,
 		}
 	}
-	if err := checkBungieResponse(ctx, "bungieParty.getPartyMembers", resp.StatusCode(), resp.Body, env); err != nil {
+	headers := httpResponseHeaders(resp.HTTPResponse)
+	if err := checkBungieResponseWithHeaders(ctx, logGroup, resp.StatusCode(), headers, resp.Body, env); err != nil {
 		if resp.StatusCode() >= http.StatusInternalServerError && !errors.Is(err, domain.ErrBungieThrottled) &&
 			!errors.Is(err, domain.ErrPrivateProfile) && !errors.Is(err, domain.ErrDestinyUnavailable) {
-			return nil, fmt.Errorf("%w: %w", domain.ErrDestinyUnavailable, err)
+			wrapped := fmt.Errorf("%w: %w", domain.ErrDestinyUnavailable, err)
+			return nil, domain.WithRetryAfter(wrapped, extractRetryAfterSeconds(headers, env))
 		}
 		return nil, err
 	}
 	if resp.JSON200 == nil || resp.JSON200.Response == nil {
 		return nil, domain.ErrDestinyUnavailable
 	}
+	return resp.JSON200.Response, nil
+}
 
-	transitory := resp.JSON200.Response.ProfileTransitoryData
-	if transitory == nil || transitory.Data == nil || transitory.Data.PartyMembers == nil {
-		clog.WithGroupField(ctx, "bungieParty.getPartyMembers", "partySize", 0)
-		return []string{}, nil
+func (g *PartyGateway) hydrateOptionalCharacters(
+	ctx context.Context,
+	logGroup string,
+	data map[string]bungie.CharacterComponent,
+) []domain.Character {
+	if g.manifest == nil || len(data) == 0 {
+		return nil
 	}
-
-	members := *transitory.Data.PartyMembers
-	ids := make([]string, 0, len(members))
-	for _, m := range members {
-		ids = append(ids, ptr.Deref(m.MembershipId))
+	chars, err := hydrateCharacters(ctx, data, g.manifest)
+	if err != nil {
+		clog.WithGroupField(ctx, logGroup, "characterHydrationWarning", err.Error())
+		return nil
 	}
-	clog.WithGroupField(ctx, "bungieParty.getPartyMembers", "partySize", len(ids))
-	return ids, nil
+	return chars
 }

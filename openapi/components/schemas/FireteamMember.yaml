@@ -17,6 +17,10 @@ properties:
     type: array
     items:
       $ref: ./Character.yaml
+  currentCharacterId:
+    type: string
+    x-go-name: CurrentCharacterID
+    description: Live Current Character ID (max dateLastPlayed) for the caller when resolvable from Bungie.
   activeSessions:
     type: array
     items:

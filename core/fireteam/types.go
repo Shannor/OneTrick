@@ -75,14 +75,34 @@ type StartSessionTarget struct {
 }
 
 func (t StartSessionTarget) Normalized() (StartSessionTarget, error) {
+	return t.normalize(false)
+}
+
+func (t StartSessionTarget) NormalizedForBulk() (StartSessionTarget, error) {
+	return t.normalize(true)
+}
+
+func (t StartSessionTarget) normalize(allowAutoCharacter bool) (StartSessionTarget, error) {
 	uID := strings.TrimSpace(t.UserID)
 	cID := strings.TrimSpace(t.CharacterID)
-	if uID == "" || cID == "" {
+	sessionID := strings.TrimSpace(t.ExpectedSessionID)
+	if uID == "" {
+		if allowAutoCharacter {
+			return StartSessionTarget{}, fmt.Errorf("%w: each member must include userId", ErrInvalidRequest)
+		}
 		return StartSessionTarget{}, fmt.Errorf("%w: each member must include userId and characterId", ErrInvalidRequest)
 	}
-	sessionID := strings.TrimSpace(t.ExpectedSessionID)
+	if t.CharacterID != "" && cID == "" {
+		return StartSessionTarget{}, fmt.Errorf("%w: characterId cannot be blank", ErrInvalidRequest)
+	}
 	if t.ExpectedSessionID != "" && (sessionID == "" || strings.Contains(sessionID, "/") || sessionID == "." || sessionID == "..") {
 		return StartSessionTarget{}, fmt.Errorf("%w: invalid expectedSessionId", ErrInvalidRequest)
+	}
+	if sessionID != "" && cID == "" {
+		return StartSessionTarget{}, fmt.Errorf("%w: expectedSessionId requires characterId", ErrInvalidRequest)
+	}
+	if !allowAutoCharacter && cID == "" {
+		return StartSessionTarget{}, fmt.Errorf("%w: each member must include userId and characterId", ErrInvalidRequest)
 	}
 	return StartSessionTarget{UserID: uID, CharacterID: cID, ExpectedSessionID: sessionID}, nil
 }
@@ -109,20 +129,39 @@ type StartSessionResult struct {
 }
 
 type Member struct {
-	ID             string
-	MembershipID   string
-	DisplayName    string
-	Characters     []Character
-	ActiveSessions []ActiveSession
+	ID                 string
+	MembershipID       string
+	DisplayName        string
+	Characters         []Character
+	CurrentCharacterID string
+	ActiveSessions     []ActiveSession
 }
 
-type UserReader interface {
+type PartySnapshot struct {
+	MembershipIDs      []string
+	CurrentCharacterID string
+	Characters         []Character
+}
+
+type LiveCharacterProfile struct {
+	CurrentCharacterID string
+	Characters         []Character
+	CompRank           CompRankSnapshot
+	HasCompRank        bool
+}
+
+type UserStore interface {
 	GetUser(ctx context.Context, lookupID string) (Player, error)
 	FindByPartyMembershipIDs(ctx context.Context, membershipIDs []string) ([]Player, error)
+	UpdateCharacters(ctx context.Context, userID string, characters []Character, characterIDs []string, updatedAt time.Time) error
 }
 
 type PartyReader interface {
-	GetPartyMembershipIDs(ctx context.Context, primaryMembershipID int64, membershipType int64) ([]string, error)
+	GetParty(ctx context.Context, primaryMembershipID int64, membershipType int64) (PartySnapshot, error)
+}
+
+type CurrentCharacterReader interface {
+	ResolveCurrentCharacter(ctx context.Context, primaryMembershipID int64, membershipType int64, includeCompRank bool) (LiveCharacterProfile, error)
 }
 
 type CreateSessionResult struct {

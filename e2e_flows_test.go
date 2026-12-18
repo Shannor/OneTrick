@@ -277,7 +277,7 @@ func TestE2E_SessionLifecycleAndFireteam(t *testing.T) {
 	ftReq := api.StartFireteamSessionsJSONRequestBody{
 		TrackComp: new(false),
 		Members: []api.FireteamSessionMemberTarget{
-			{UserID: userID, CharacterID: altCharID},
+			{UserID: userID, CharacterID: new(altCharID)},
 		},
 	}
 	rawFT1, err := env.client.StartFireteamSessionsWithResponse(

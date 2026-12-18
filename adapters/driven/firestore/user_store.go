@@ -49,7 +49,7 @@ type UserStore struct {
 var (
 	_ coreuser.Store           = (*UserStore)(nil)
 	_ coreactivity.UserLookup  = (*UserStore)(nil)
-	_ corefireteam.UserReader  = (*UserStore)(nil)
+	_ corefireteam.UserStore   = (*UserStore)(nil)
 	_ coresnapshot.UserReader  = (*UserStore)(nil)
 	_ coretelemetry.UserReader = (*UserStore)(nil)
 )

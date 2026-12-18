@@ -89,7 +89,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	manifestCache := cachedriven.NewManifestCache(firestoredriven.NewManifestStore(manifestDB))
 
 	oauthGateway := bungiedriven.NewOAuthGateway(hc, bungieClient, cfg.bungieClientID, cfg.bungieClientSecret, oauthOpts...)
-	partyGateway := bungiedriven.NewPartyGateway(bungieClient)
+	partyGateway := bungiedriven.NewPartyGateway(bungieClient, manifestCache)
 	compRankGateway := bungiedriven.NewCompRankGateway(bungieClient, manifestCache)
 	carnageGateway := bungiedriven.NewCarnageGateway(bungieClient, manifestCache)
 	liveLoadoutGateway := bungiedriven.NewLiveLoadoutGateway(bungieClient, manifestCache)
@@ -156,6 +156,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	)
 	fireteamService := fireteam.NewService(
 		userStore,
+		partyGateway,
 		partyGateway,
 		sessionStore,
 		compRankGateway,

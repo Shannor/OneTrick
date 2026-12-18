@@ -2,6 +2,7 @@ package httpadapter
 
 import (
 	"oneTrick/api"
+	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 	"testing"
 	"time"
@@ -12,9 +13,10 @@ func TestToAPIFireteamMembers(t *testing.T) {
 
 	got := ToAPIFireteamMembers([]fireteam.Member{
 		{
-			ID:           "u-1",
-			MembershipID: "4611686018467484863",
-			DisplayName:  "GuardianOne",
+			ID:                 "u-1",
+			MembershipID:       "4611686018467484863",
+			DisplayName:        "GuardianOne",
+			CurrentCharacterID: "char-1",
 			Characters: []fireteam.Character{
 				{
 					ID:                  "char-1",
@@ -64,6 +66,9 @@ func TestToAPIFireteamMembers(t *testing.T) {
 	if m0.ID != "u-1" || len(m0.Characters) != 1 || m0.Characters[0].Id != "char-1" {
 		t.Fatalf("unexpected first member: %+v", m0)
 	}
+	if m0.CurrentCharacterID == nil || *m0.CurrentCharacterID != "char-1" {
+		t.Fatalf("expected CurrentCharacterID=char-1 on caller, got %v", m0.CurrentCharacterID)
+	}
 	if m0.Characters[0].EmblemColor.Red != 10 || m0.Characters[0].Stats == nil || (*m0.Characters[0].Stats)["mobility"].Value != 100 {
 		t.Fatalf("unexpected character conversion: %+v", m0.Characters[0])
 	}
@@ -82,17 +87,22 @@ func TestToAPIFireteamMembers(t *testing.T) {
 	if m1.ActiveSessions == nil || len(*m1.ActiveSessions) != 0 {
 		t.Fatalf("expected non-nil empty activeSessions slice, got %#v", m1.ActiveSessions)
 	}
+	if m1.CurrentCharacterID != nil {
+		t.Fatalf("expected nil CurrentCharacterID for teammate, got %v", *m1.CurrentCharacterID)
+	}
 }
 
 func TestFireteamSessionConverters(t *testing.T) {
 	startedAt := time.Date(2026, 5, 2, 18, 0, 0, 0, time.UTC)
 	targets, err := ToStartSessionTargets([]api.FireteamSessionMemberTarget{
-		{UserID: "u-1", CharacterID: "c-1"},
-		{UserID: "u-2", CharacterID: "c-2", ExpectedSessionID: new("ses-2")},
+		{UserID: "u-1", CharacterID: new("c-1")},
+		{UserID: "u-2", CharacterID: new("c-2"), ExpectedSessionID: new("ses-2")},
+		{UserID: "u-3"},
 	})
-	if err != nil || len(targets) != 2 || targets[0].UserID != "u-1" || targets[0].ExpectedSessionID != "" ||
-		targets[1].CharacterID != "c-2" || targets[1].ExpectedSessionID != "ses-2" {
-		t.Fatalf("unexpected converted targets: %+v", targets)
+	if err != nil || len(targets) != 3 || targets[0].UserID != "u-1" || targets[0].ExpectedSessionID != "" ||
+		targets[1].CharacterID != "c-2" || targets[1].ExpectedSessionID != "ses-2" ||
+		targets[2].UserID != "u-3" || targets[2].CharacterID != "" {
+		t.Fatalf("unexpected converted targets: %+v (err=%v)", targets, err)
 	}
 
 	resp := ToAPIStartFireteamSessionsResponse([]fireteam.StartSessionResult{
@@ -181,10 +191,16 @@ func TestFireteamSessionConverters(t *testing.T) {
 
 func TestFireteamUpgradeConverters(t *testing.T) {
 	_, err := ToStartSessionTargets([]api.FireteamSessionMemberTarget{
-		{UserID: "u-1", CharacterID: "c-1", ExpectedSessionID: new(" ")},
+		{UserID: "u-1", CharacterID: new("c-1"), ExpectedSessionID: new(" ")},
 	})
 	if err == nil {
 		t.Fatal("blank expectedSessionId was accepted")
+	}
+	_, err = ToStartSessionTargets([]api.FireteamSessionMemberTarget{
+		{UserID: "u-1", CharacterID: new("   ")},
+	})
+	if err == nil {
+		t.Fatal("blank characterId was accepted")
 	}
 	updated := fireteam.Session{ID: "ses-1", CompTracking: &fireteam.CompTracking{Enabled: true}}
 	resp := ToAPIStartFireteamSessionsResponse([]fireteam.StartSessionResult{
@@ -220,8 +236,19 @@ func TestFireteamSessionErrorConverters(t *testing.T) {
 	if _, ok := ToAPIStartFireteamSessionsError(fireteam.ErrUserNotFound).(api.StartFireteamSessions404JSONResponse); !ok {
 		t.Fatalf("expected 404 for ErrUserNotFound")
 	}
-	if _, ok := ToAPIStartFireteamSessionsError(fireteam.ErrDestinyUnavailable).(api.StartFireteamSessions503JSONResponse); !ok {
+	resp503, ok := ToAPIStartFireteamSessionsError(fireteam.ErrDestinyUnavailable).(api.StartFireteamSessions503JSONResponse)
+	if !ok {
 		t.Fatalf("expected 503 for ErrDestinyUnavailable")
+	}
+	if resp503.Headers.RetryAfter != 10 || resp503.Body.RetryAfterSeconds == nil || *resp503.Body.RetryAfterSeconds != 10 {
+		t.Fatalf("expected default 10s Retry-After floor, got header=%d body=%+v", resp503.Headers.RetryAfter, resp503.Body)
+	}
+	resp503Throttled, ok := ToAPIStartFireteamSessionsError(domain.WithRetryAfter(domain.ErrBungieThrottled, 25)).(api.StartFireteamSessions503JSONResponse)
+	if !ok {
+		t.Fatalf("expected 503 for throttled error")
+	}
+	if resp503Throttled.Headers.RetryAfter != 25 || resp503Throttled.Body.RetryAfterSeconds == nil || *resp503Throttled.Body.RetryAfterSeconds != 25 {
+		t.Fatalf("expected upstream 25s Retry-After preserved, got header=%d body=%+v", resp503Throttled.Headers.RetryAfter, resp503Throttled.Body)
 	}
 	if _, ok := ToAPIStartSessionError(fireteam.ErrAlreadyActive).(api.StartSession400JSONResponse); !ok {
 		t.Fatalf("expected 400 for StartSession ErrAlreadyActive")

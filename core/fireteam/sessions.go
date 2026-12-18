@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"oneTrick/core/domain"
 	"oneTrick/set"
 	"oneTrick/utils"
 	"strings"
@@ -19,8 +21,10 @@ const (
 )
 
 type authorizedParty struct {
-	caller  Player
-	members map[string]Player
+	caller                   Player
+	members                  map[string]Player
+	callerCurrentCharacterID string
+	callerCharacters         []Character
 }
 
 type compRankLookup struct {
@@ -157,6 +161,7 @@ func (s *service) StartSessions(
 	targets []StartSessionTarget,
 	trackComp bool,
 ) ([]StartSessionResult, error) {
+	const logGroup = "fireteamService.startSessions"
 	actorID := strings.TrimSpace(actorUserID)
 	if actorID == "" {
 		return nil, ErrUnauthorized
@@ -176,7 +181,7 @@ func (s *service) StartSessions(
 		return nil, err
 	}
 
-	clog.WithGroupFields(ctx, "fireteamService.startSessions", clog.Fields{
+	clog.WithGroupFields(ctx, logGroup, clog.Fields{
 		"actorUserId":      actorID,
 		"requestedCount":   len(targets),
 		"uniquePairCount":  len(normalized),
@@ -184,15 +189,22 @@ func (s *service) StartSessions(
 		"trackComp":        trackComp,
 	})
 
-	party, err := s.authorizeMembers(ctx, actorID, uniqueUserIDs)
+	party, err := s.authorizeMembersWithTimeout(ctx, actorID, uniqueUserIDs, s.bungieStartResolveTimeout())
+	if err != nil {
+		return nil, withFireteamRetryAfter(err)
+	}
+
+	resolvedTargets, preloadedCompRanks, liveRosters, err := s.resolveAutoStartTargets(ctx, party, normalized, trackComp)
 	if err != nil {
 		return nil, err
 	}
 
-	canonicalTargets, canonicalUserIDs, err := party.canonicalizeTargets(normalized)
+	canonicalTargets, canonicalUserIDs, err := party.canonicalizeTargets(resolvedTargets)
 	if err != nil {
 		return nil, err
 	}
+
+	s.syncResolvedRosters(ctx, logGroup, party, liveRosters)
 
 	activeDocs, err := s.sessions.GetActiveSessionsByUserIDs(ctx, canonicalUserIDs)
 	if err != nil {
@@ -204,6 +216,9 @@ func (s *service) StartSessions(
 	rankTargets := make([]StartSessionTarget, 0, len(canonicalTargets))
 	var pendingByPair map[SessionKey]Session
 	for _, target := range canonicalTargets {
+		if _, preloaded := preloadedCompRanks[target.Key()]; preloaded {
+			continue
+		}
 		if target.ExpectedSessionID != "" {
 			if pendingByPair == nil {
 				pendingByPair = indexLatestActiveSessions(activeDocs, true)
@@ -219,10 +234,19 @@ func (s *service) StartSessions(
 			rankTargets = append(rankTargets, target)
 		}
 	}
-	var compRanks map[SessionKey]compRankLookup
+
+	compRanks := maps.Clone(preloadedCompRanks)
 	var compRankFailedCount int
 	if len(rankTargets) > 0 {
-		compRanks, compRankFailedCount = s.fetchBulkStartingCompRanks(ctx, rankTargets, party)
+		fetchedCompRanks, failedCount := s.fetchBulkStartingCompRanks(ctx, rankTargets, party)
+		compRankFailedCount = failedCount
+		if len(fetchedCompRanks) > 0 {
+			if compRanks == nil {
+				compRanks = fetchedCompRanks
+			} else {
+				maps.Copy(compRanks, fetchedCompRanks)
+			}
+		}
 	}
 
 	var writeResults []CreateSessionResult
@@ -274,12 +298,185 @@ func (s *service) StartSessions(
 		results[i].Session = updated
 	}
 
-	clog.WithGroupFields(ctx, "fireteamService.startSessions", clog.Fields{
+	clog.WithGroupFields(ctx, logGroup, clog.Fields{
 		"startedCount":        startedCount,
 		"skippedCount":        skippedCount,
 		"compRankFailedCount": compRankFailedCount,
 	})
 	return results, nil
+}
+
+func (s *service) resolveAutoStartTargets(
+	ctx context.Context,
+	party authorizedParty,
+	targets []StartSessionTarget,
+	trackComp bool,
+) ([]StartSessionTarget, map[SessionKey]compRankLookup, map[string][]Character, error) {
+	resolvedCharByUser := make(map[string]string)
+	autoUserIDs := set.NewOrdered[string]()
+	canonicalUserTargets := make([]StartSessionTarget, len(targets))
+
+	for i, target := range targets {
+		resolved := party.canonicalizeTarget(target)
+		canonicalUserTargets[i] = resolved
+		if resolved.CharacterID != "" {
+			continue
+		}
+		if resolved.UserID == party.caller.ID && !trackComp && party.callerCurrentCharacterID != "" {
+			resolvedCharByUser[resolved.UserID] = party.callerCurrentCharacterID
+			continue
+		}
+		autoUserIDs.Add(resolved.UserID)
+	}
+
+	if autoUserIDs.Size() == 0 {
+		out := make([]StartSessionTarget, len(canonicalUserTargets))
+		for i, target := range canonicalUserTargets {
+			if target.CharacterID == "" {
+				target.CharacterID = resolvedCharByUser[target.UserID]
+			}
+			out[i] = target
+		}
+		return out, nil, nil, nil
+	}
+
+	if s.profiles == nil {
+		return nil, nil, nil, errors.New("current character resolver not configured")
+	}
+
+	userIDs := autoUserIDs.ToSlice()
+	profiles := make([]LiveCharacterProfile, len(userIDs))
+	resolveErrs := make([]error, len(userIDs))
+
+	resolveCtx, cancel := context.WithTimeout(ctx, s.bungieStartResolveTimeout())
+	defer cancel()
+
+	g, gCtx := errgroup.WithContext(resolveCtx)
+	g.SetLimit(bulkCompRankConcurrency)
+
+	for idx, uid := range userIDs {
+		member, hasMember := party.members[uid]
+		g.Go(func() error {
+			if !hasMember {
+				err := fmt.Errorf("%w: user %s", ErrNotInFireteam, uid)
+				resolveErrs[idx] = err
+				return err
+			}
+			pmID, membershipType, err := member.PrimaryMembership()
+			if err != nil {
+				resolveErrs[idx] = err
+				return err
+			}
+			profile, fetchErr := s.profiles.ResolveCurrentCharacter(gCtx, pmID, membershipType, trackComp)
+			if fetchErr != nil {
+				resolveErrs[idx] = fetchErr
+				return fetchErr
+			}
+			if strings.TrimSpace(profile.CurrentCharacterID) == "" {
+				resolveErrs[idx] = ErrDestinyUnavailable
+				return ErrDestinyUnavailable
+			}
+			profiles[idx] = profile
+			return nil
+		})
+	}
+
+	if waitErr := g.Wait(); waitErr != nil {
+		return nil, nil, nil, classifyAutoResolveError(ctx, waitErr, resolveErrs)
+	}
+
+	var preloadedCompRanks map[SessionKey]compRankLookup
+	if trackComp {
+		preloadedCompRanks = make(map[SessionKey]compRankLookup, len(userIDs))
+	}
+	liveRosters := make(map[string][]Character, len(userIDs))
+	for i, uid := range userIDs {
+		profile := profiles[i]
+		charID := strings.TrimSpace(profile.CurrentCharacterID)
+		resolvedCharByUser[uid] = charID
+		if len(profile.Characters) > 0 {
+			liveRosters[uid] = profile.Characters
+		}
+		if trackComp {
+			preloadedCompRanks[SessionKey{UserID: uid, CharacterID: charID}] = compRankLookup{
+				snapshot: profile.CompRank,
+				ok:       profile.HasCompRank,
+			}
+		}
+	}
+
+	out := make([]StartSessionTarget, len(canonicalUserTargets))
+	for i, target := range canonicalUserTargets {
+		if target.CharacterID == "" {
+			target.CharacterID = resolvedCharByUser[target.UserID]
+		}
+		out[i] = target
+	}
+	return out, preloadedCompRanks, liveRosters, nil
+}
+
+func (s *service) syncResolvedRosters(
+	ctx context.Context,
+	logGroup string,
+	party authorizedParty,
+	liveRosters map[string][]Character,
+) {
+	syncedCaller := false
+	for uid, chars := range liveRosters {
+		member, ok := party.members[uid]
+		if !ok {
+			continue
+		}
+		if uid == party.caller.ID {
+			syncedCaller = true
+		}
+		s.syncRosterIfNeeded(ctx, logGroup, member, chars)
+	}
+	if !syncedCaller && len(party.callerCharacters) > 0 {
+		s.syncRosterIfNeeded(ctx, logGroup, party.caller, party.callerCharacters)
+	}
+}
+
+func classifyAutoResolveError(parentCtx context.Context, waitErr error, errs []error) error {
+	if parentCtx.Err() != nil {
+		return parentCtx.Err()
+	}
+
+	maxRetryAfter := 0
+	primaryErr := waitErr
+	if secs, ok := domain.RetryAfterSeconds(waitErr); ok {
+		maxRetryAfter = max(maxRetryAfter, secs)
+	}
+	for _, e := range errs {
+		if e == nil || errors.Is(e, context.Canceled) {
+			continue
+		}
+		if secs, ok := domain.RetryAfterSeconds(e); ok {
+			maxRetryAfter = max(maxRetryAfter, secs)
+		}
+		if errors.Is(primaryErr, context.Canceled) {
+			primaryErr = e
+		}
+	}
+
+	if errors.Is(primaryErr, context.DeadlineExceeded) && !errors.Is(primaryErr, ErrDestinyUnavailable) {
+		primaryErr = fmt.Errorf("%w: %w", ErrDestinyUnavailable, primaryErr)
+	}
+	if errors.Is(primaryErr, ErrDestinyUnavailable) || errors.Is(primaryErr, domain.ErrBungieThrottled) {
+		return domain.WithRetryAfter(primaryErr, max(defaultFireteamRetryAfterSeconds, maxRetryAfter))
+	}
+	return primaryErr
+}
+
+func withFireteamRetryAfter(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrDestinyUnavailable) || errors.Is(err, domain.ErrBungieThrottled) {
+		upstream, _ := domain.RetryAfterSeconds(err)
+		return domain.WithRetryAfter(err, max(defaultFireteamRetryAfterSeconds, upstream))
+	}
+	return err
 }
 
 func normalizeStartTargets(actorID string, targets []StartSessionTarget) ([]StartSessionTarget, []string, int, error) {
@@ -289,7 +486,7 @@ func normalizeStartTargets(actorID string, targets []StartSessionTarget) ([]Star
 	nonSelfUserIDs := set.New[string]()
 
 	for _, raw := range targets {
-		target, err := raw.Normalized()
+		target, err := raw.NormalizedForBulk()
 		if err != nil {
 			return nil, nil, 0, err
 		}
@@ -486,10 +683,14 @@ func buildStartSessionResults(
 	return results, startedCount, skippedCount
 }
 
-// authorizeMembers verifies that every non-self target user is present in the
+func (s *service) authorizeMembers(ctx context.Context, actorUserID string, targetUserIDs []string) (authorizedParty, error) {
+	return s.authorizeMembersWithTimeout(ctx, actorUserID, targetUserIDs, s.bungiePartyTimeout())
+}
+
+// authorizeMembersWithTimeout verifies that every non-self target user is present in the
 // caller's current Bungie party using at most 1 Bungie party call and 1 batched
 // user lookup. When all targets are the caller themselves, 0 Bungie calls are made.
-func (s *service) authorizeMembers(ctx context.Context, actorUserID string, targetUserIDs []string) (authorizedParty, error) {
+func (s *service) authorizeMembersWithTimeout(ctx context.Context, actorUserID string, targetUserIDs []string, timeout time.Duration) (authorizedParty, error) {
 	actorID := strings.TrimSpace(actorUserID)
 	clog.WithGroupFields(ctx, "fireteamService.authorizeMembers", clog.Fields{
 		"actorUserId": actorID,
@@ -524,12 +725,12 @@ func (s *service) authorizeMembers(ctx context.Context, actorUserID string, targ
 		return authorizedParty{}, err
 	}
 
-	rawPartyIDs, err := fetchPartyMembershipIDs(ctx, s.party, s.bungiePartyTimeout(), pmID, membershipType)
+	partySnap, err := fetchPartySnapshot(ctx, s.party, timeout, pmID, membershipType)
 	if err != nil {
 		return authorizedParty{}, err
 	}
 
-	partyIDSet, lookupIDs := parsePartyMembershipIDs(rawPartyIDs, caller)
+	partyIDSet, lookupIDs := parsePartyMembershipIDs(partySnap.MembershipIDs, caller)
 	if partyIDSet.Size() == 0 {
 		clog.WithGroupFields(ctx, "fireteamService.authorizeMembers", clog.Fields{
 			"nonSelfCount":      len(nonSelfTargets),
@@ -568,7 +769,12 @@ func (s *service) authorizeMembers(ctx context.Context, actorUserID string, targ
 		"partySize":         partyIDSet.Size(),
 		"partyCheckSkipped": false,
 	})
-	return authorizedParty{caller: caller, members: members}, nil
+	return authorizedParty{
+		caller:                   caller,
+		members:                  members,
+		callerCurrentCharacterID: partySnap.CurrentCharacterID,
+		callerCharacters:         partySnap.Characters,
+	}, nil
 }
 
 func collectNonSelfTargetIDs(actorID, callerID string, targetUserIDs []string) []string {
@@ -617,21 +823,24 @@ func (s *service) fetchStartingCompRank(ctx context.Context, member Player, char
 	return snap, ok, nil
 }
 
-func fetchPartyMembershipIDs(
+func fetchPartySnapshot(
 	ctx context.Context,
 	party PartyReader,
 	timeout time.Duration,
 	primaryMembershipID int64,
 	membershipType int64,
-) ([]string, error) {
+) (PartySnapshot, error) {
 	partyCtx, cancel := context.WithTimeout(ctx, timeout)
-	rawPartyIDs, err := party.GetPartyMembershipIDs(partyCtx, primaryMembershipID, membershipType)
+	snap, err := party.GetParty(partyCtx, primaryMembershipID, membershipType)
 	cancel()
 	if err != nil {
 		if errors.Is(err, ErrDestinyUnavailable) || (ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded)) {
-			return nil, fmt.Errorf("%w: %w", ErrDestinyUnavailable, err)
+			return PartySnapshot{}, fmt.Errorf("%w: %w", ErrDestinyUnavailable, err)
 		}
-		return nil, fmt.Errorf("failed to fetch party members: %w", err)
+		if errors.Is(err, domain.ErrBungieThrottled) {
+			return PartySnapshot{}, err
+		}
+		return PartySnapshot{}, fmt.Errorf("failed to fetch party members: %w", err)
 	}
-	return rawPartyIDs, nil
+	return snap, nil
 }

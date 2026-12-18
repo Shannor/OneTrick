@@ -274,7 +274,7 @@ paths:
   /fireteam/sessions:
     post:
       operationId: StartFireteamSessions
-      description: Start sessions and enable Competitive tracking for multiple fireteam members in one request. Targets with expectedSessionId request an upgrade of that exact active session, even when trackComp is omitted or false. These targets return comp_tracking_enabled, comp_tracking_already_enabled, or stale_session. For targets without expectedSessionId, trackComp applies to new or existing pending sessions, and already-active pairs return skipped_active.
+      description: Start sessions and enable Competitive tracking for multiple fireteam members in one request. Targets with expectedSessionId require characterId and request an upgrade of that exact active session, even when trackComp is omitted or false. These targets return comp_tracking_enabled, comp_tracking_already_enabled, or stale_session. For targets without expectedSessionId, omitting characterId resolves the member's live Current Character before writing any sessions; trackComp applies to new or existing pending sessions, and already-active pairs return skipped_active.
       parameters:
         - $ref: '#/components/parameters/X-User-ID'
         - $ref: '#/components/parameters/X-Membership-ID'
@@ -325,7 +325,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
         '503':
-          description: Destiny 2 servers are currently unavailable
+          description: Destiny 2 servers are currently unavailable or throttling requests
+          headers:
+            Retry-After:
+              description: Suggested wait time in seconds before retrying
+              required: true
+              schema:
+                type: integer
+                minimum: 1
           content:
             application/json:
               schema:
@@ -2464,6 +2471,10 @@ components:
           description: User friendly description of the error
         status:
           $ref: '#/components/schemas/InternalError'
+        retryAfterSeconds:
+          type: integer
+          minimum: 1
+          description: Suggested wait time in seconds before retrying a throttled or unavailable request
     Color:
       type: object
       required:
@@ -2625,6 +2636,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Character'
+        currentCharacterId:
+          type: string
+          x-go-name: CurrentCharacterID
+          description: Live Current Character ID (max dateLastPlayed) for the caller when resolvable from Bungie.
         activeSessions:
           type: array
           items:
@@ -2633,19 +2648,20 @@ components:
       type: object
       required:
         - userId
-        - characterId
       properties:
         userId:
           type: string
           x-go-name: UserID
         characterId:
           type: string
+          minLength: 1
           x-go-name: CharacterID
+          description: Optional explicit override; omit to auto-resolve the member's Current Character.
         expectedSessionId:
           type: string
           minLength: 1
           x-go-name: ExpectedSessionID
-          description: Enable Competitive tracking only on this specific active session for the target user and character.
+          description: Enable Competitive tracking only on this specific active session for the target user and character. Requires characterId.
     StartFireteamSessionsRequest:
       type: object
       required:

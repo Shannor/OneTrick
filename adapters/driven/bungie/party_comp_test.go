@@ -8,6 +8,7 @@ import (
 	"oneTrick/core/domain"
 	"slices"
 	"testing"
+	"time"
 )
 
 type fakeProfileBungieClient struct {
@@ -77,8 +78,49 @@ func testCompProgressionManifest() domain.ProgressionManifest {
 	}
 }
 
+type fakeFireteamManifest struct {
+	fakeProgressionManifest
+	classes    map[int64]domain.ClassManifest
+	races      map[int64]domain.RaceManifest
+	records    map[int64]domain.RecordManifest
+	classesErr error
+}
+
+func (f fakeFireteamManifest) GetClasses(_ context.Context) (map[int64]domain.ClassManifest, error) {
+	if f.classesErr != nil {
+		return nil, f.classesErr
+	}
+	return f.classes, nil
+}
+
+func (f fakeFireteamManifest) GetRaces(_ context.Context) (map[int64]domain.RaceManifest, error) {
+	return f.races, nil
+}
+
+func (f fakeFireteamManifest) GetRecord(_ context.Context, hash int64) (domain.RecordManifest, bool, error) {
+	rec, ok := f.records[hash]
+	return rec, ok, nil
+}
+
+func testFireteamManifest() fakeFireteamManifest {
+	return fakeFireteamManifest{
+		fakeProgressionManifest: fakeProgressionManifest{def: testCompProgressionManifest(), found: true},
+		classes: map[int64]domain.ClassManifest{
+			671679327:  {Hash: 671679327, Name: "Hunter"},
+			3655393761: {Hash: 3655393761, Name: "Titan"},
+			2271682572: {Hash: 2271682572, Name: "Warlock"},
+		},
+		races: map[int64]domain.RaceManifest{
+			3887404748: {Hash: 3887404748, Name: "Human"},
+		},
+	}
+}
+
 func TestPartyGateway(t *testing.T) {
-	t.Run("extracts party membership IDs and requests component 1000", func(t *testing.T) {
+	older := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	newer := time.Date(2026, 6, 1, 12, 30, 0, 0, time.UTC)
+
+	t.Run("extracts party membership IDs, currentCharacterId, and hydrated characters in one [1000, 200] call", func(t *testing.T) {
 		cli := &fakeProfileBungieClient{
 			resp: &bungie.Destiny2GetProfileResponse{
 				HTTPResponse: &http.Response{StatusCode: http.StatusOK},
@@ -93,32 +135,63 @@ func TestPartyGateway(t *testing.T) {
 								},
 							},
 						},
+						Characters: &bungie.DictionaryComponentResponseOfint64AndDestinyCharacterComponent{
+							Data: &map[string]bungie.CharacterComponent{
+								"char-old": {
+									CharacterId:    new("char-old"),
+									Light:          new(int32(2020)),
+									ClassHash:      new(uint32(671679327)),
+									RaceHash:       new(uint32(3887404748)),
+									DateLastPlayed: new(older),
+								},
+								"char-active": {
+									CharacterId:    new("char-active"),
+									Light:          new(int32(2010)),
+									ClassHash:      new(uint32(2271682572)),
+									RaceHash:       new(uint32(3887404748)),
+									DateLastPlayed: new(newer),
+								},
+							},
+						},
 					},
 				},
 			},
 		}
 
-		gw := NewPartyGateway(cli)
-		ids, err := gw.GetPartyMembershipIDs(context.Background(), 9001, 3)
+		gw := NewPartyGateway(cli, testFireteamManifest())
+		snap, err := gw.GetParty(t.Context(), 9001, 3)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !slices.Equal(cli.capturedComponents, []int32{componentTransitory}) {
-			t.Fatalf("expected component [1000], got %v", cli.capturedComponents)
+		if !slices.Equal(cli.capturedComponents, []int32{componentTransitory, componentCharacters}) {
+			t.Fatalf("expected components [1000, 200], got %v", cli.capturedComponents)
 		}
-		if !slices.Equal(ids, []string{"m-1", "m-2"}) {
-			t.Fatalf("unexpected party IDs: %+v", ids)
+		if !slices.Equal(snap.MembershipIDs, []string{"m-1", "m-2"}) {
+			t.Fatalf("unexpected party IDs: %+v", snap.MembershipIDs)
+		}
+		if snap.CurrentCharacterID != "char-active" {
+			t.Fatalf("expected CurrentCharacterID=char-active (max dateLastPlayed), got %q", snap.CurrentCharacterID)
+		}
+		if len(snap.Characters) != 2 || snap.Characters[0].ID != "char-old" || snap.Characters[1].Class != "Warlock" {
+			t.Fatalf("unexpected hydrated characters: %+v", snap.Characters)
 		}
 	})
 
-	t.Run("maps 503 and ErrorCode 1665 to domain sentinels", func(t *testing.T) {
+	t.Run("maps 503, Retry-After header, ThrottleSeconds, and ErrorCode 1665 to domain sentinels", func(t *testing.T) {
 		downGW := NewPartyGateway(&fakeProfileBungieClient{
 			resp: &bungie.Destiny2GetProfileResponse{
-				HTTPResponse: &http.Response{StatusCode: http.StatusServiceUnavailable},
+				HTTPResponse: &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Header:     http.Header{"Retry-After": []string{"22"}},
+				},
 			},
-		})
-		if _, err := downGW.GetPartyMembershipIDs(context.Background(), 9001, 3); !errors.Is(err, domain.ErrDestinyUnavailable) {
+		}, nil)
+		_, err := downGW.GetParty(t.Context(), 9001, 3)
+		if !errors.Is(err, domain.ErrDestinyUnavailable) {
 			t.Fatalf("expected ErrDestinyUnavailable, got %v", err)
+		}
+		if secs, ok := domain.RetryAfterSeconds(err); !ok || secs != 22 {
+			t.Fatalf("expected RetryAfterSeconds=22 from header, got (%d, %v)", secs, ok)
 		}
 
 		privGW := NewPartyGateway(&fakeProfileBungieClient{
@@ -128,9 +201,130 @@ func TestPartyGateway(t *testing.T) {
 					ErrorCode: new(int32(bungieErrorCodePrivacyRestriction)),
 				},
 			},
-		})
-		if _, err := privGW.GetPartyMembershipIDs(context.Background(), 9001, 3); !errors.Is(err, domain.ErrPrivateProfile) {
+		}, nil)
+		if _, err := privGW.GetParty(t.Context(), 9001, 3); !errors.Is(err, domain.ErrPrivateProfile) {
 			t.Fatalf("expected ErrPrivateProfile, got %v", err)
+		}
+	})
+
+	t.Run("ResolveCurrentCharacter requests [200] when includeCompRank is false", func(t *testing.T) {
+		cli := &fakeProfileBungieClient{
+			resp: &bungie.Destiny2GetProfileResponse{
+				HTTPResponse: &http.Response{StatusCode: http.StatusOK},
+				JSON200: &bungie.DestinyProfileResponse{
+					ErrorCode: new(int32(1)),
+					Response: &bungie.DestinyResponsesDestinyProfileResponse{
+						Characters: &bungie.DictionaryComponentResponseOfint64AndDestinyCharacterComponent{
+							Data: &map[string]bungie.CharacterComponent{
+								"char-1": {
+									CharacterId:    new("char-1"),
+									Light:          new(int32(2020)),
+									ClassHash:      new(uint32(671679327)),
+									RaceHash:       new(uint32(3887404748)),
+									DateLastPlayed: new(older),
+								},
+								"char-2": {
+									CharacterId:    new("char-2"),
+									Light:          new(int32(2005)),
+									ClassHash:      new(uint32(3655393761)),
+									RaceHash:       new(uint32(3887404748)),
+									DateLastPlayed: new(newer),
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		gw := NewPartyGateway(cli, testFireteamManifest())
+		got, err := gw.ResolveCurrentCharacter(t.Context(), 9001, 3, false)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !slices.Equal(cli.capturedComponents, []int32{componentCharacters}) {
+			t.Fatalf("expected components [200], got %v", cli.capturedComponents)
+		}
+		if got.CurrentCharacterID != "char-2" || got.HasCompRank || len(got.Characters) != 2 {
+			t.Fatalf("unexpected LiveCharacterProfile: %+v", got)
+		}
+	})
+
+	t.Run("ResolveCurrentCharacter requests [200, 202, 1100] and extracts comp rank in one call when includeCompRank is true", func(t *testing.T) {
+		cli := &fakeProfileBungieClient{
+			resp: &bungie.Destiny2GetProfileResponse{
+				HTTPResponse: &http.Response{StatusCode: http.StatusOK},
+				JSON200: &bungie.DestinyProfileResponse{
+					ErrorCode: new(int32(1)),
+					Response: &bungie.DestinyResponsesDestinyProfileResponse{
+						Characters: &bungie.DictionaryComponentResponseOfint64AndDestinyCharacterComponent{
+							Data: &map[string]bungie.CharacterComponent{
+								"char-1": {
+									CharacterId:    new("char-1"),
+									Light:          new(int32(2020)),
+									ClassHash:      new(uint32(671679327)),
+									RaceHash:       new(uint32(3887404748)),
+									DateLastPlayed: new(older),
+								},
+								"char-2": {
+									CharacterId:    new("char-2"),
+									Light:          new(int32(2005)),
+									ClassHash:      new(uint32(3655393761)),
+									RaceHash:       new(uint32(3887404748)),
+									DateLastPlayed: new(newer),
+								},
+							},
+						},
+						CharacterProgressions: &bungie.DictionaryComponentResponseOfint64AndDestinyCharacterProgressionComponent{
+							Data: &map[string]bungie.DestinyEntitiesCharactersDestinyCharacterProgressionComponent{
+								"char-2": {
+									Progressions: &map[string]bungie.DestinyDestinyProgression{
+										compProgressionHash: {
+											CurrentProgress: new(int32(5800)),
+											StepIndex:       new(int32(21)),
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		gw := NewPartyGateway(cli, testFireteamManifest())
+		got, err := gw.ResolveCurrentCharacter(t.Context(), 9001, 3, true)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !slices.Equal(cli.capturedComponents, []int32{componentCharacters, componentCharacterProgressions, componentMetrics}) {
+			t.Fatalf("expected components [200, 202, 1100], got %v", cli.capturedComponents)
+		}
+		if got.CurrentCharacterID != "char-2" || !got.HasCompRank || got.CompRank.Points != 5800 || got.CompRank.DivisionName != "Platinum III" {
+			t.Fatalf("unexpected LiveCharacterProfile with comp rank: %+v", got)
+		}
+	})
+
+	t.Run("ResolveCurrentCharacter returns ErrDestinyUnavailable when dateLastPlayed cannot be resolved", func(t *testing.T) {
+		cli := &fakeProfileBungieClient{
+			resp: &bungie.Destiny2GetProfileResponse{
+				HTTPResponse: &http.Response{StatusCode: http.StatusOK},
+				JSON200: &bungie.DestinyProfileResponse{
+					ErrorCode: new(int32(1)),
+					Response: &bungie.DestinyResponsesDestinyProfileResponse{
+						Characters: &bungie.DictionaryComponentResponseOfint64AndDestinyCharacterComponent{
+							Data: &map[string]bungie.CharacterComponent{
+								"char-1": {CharacterId: new("char-1")},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		gw := NewPartyGateway(cli, nil)
+		if _, err := gw.ResolveCurrentCharacter(t.Context(), 9001, 3, false); !errors.Is(err, domain.ErrDestinyUnavailable) {
+			t.Fatalf("expected ErrDestinyUnavailable when dateLastPlayed missing, got %v", err)
 		}
 	})
 }

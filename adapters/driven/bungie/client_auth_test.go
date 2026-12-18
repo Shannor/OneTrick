@@ -81,13 +81,13 @@ func TestNewClient_HeadersMidRequestOAuthRefreshAndThrottleRetry(t *testing.T) {
 			},
 		})
 
-		partyGW := NewPartyGateway(cli)
-		ids, err := partyGW.GetPartyMembershipIDs(ctx, 1001, 3)
+		partyGW := NewPartyGateway(cli, nil)
+		snap, err := partyGW.GetParty(ctx, 1001, 3)
 		if err != nil {
 			t.Fatalf("expected 401 refresh replay to succeed, got %v", err)
 		}
-		if len(ids) != 1 || ids[0] != "42" {
-			t.Fatalf("unexpected party IDs: %+v", ids)
+		if len(snap.MembershipIDs) != 1 || snap.MembershipIDs[0] != "42" {
+			t.Fatalf("unexpected party IDs: %+v", snap.MembershipIDs)
 		}
 		if refresher.calls.Load() != 1 {
 			t.Fatalf("expected 1 refresh call, got %d", refresher.calls.Load())
@@ -121,18 +121,18 @@ func TestNewClient_HeadersMidRequestOAuthRefreshAndThrottleRetry(t *testing.T) {
 			t.Fatalf("NewClient failed: %v", err)
 		}
 
-		partyGW := NewPartyGateway(cli)
-		ids, err := partyGW.GetPartyMembershipIDs(context.Background(), 1001, 3)
+		partyGW := NewPartyGateway(cli, nil)
+		snap, err := partyGW.GetParty(context.Background(), 1001, 3)
 		if err != nil {
 			t.Fatalf("expected retry after transient 429 to succeed, got %v", err)
 		}
-		if len(ids) != 1 || ids[0] != "99" || calls.Load() != 2 {
-			t.Fatalf("unexpected ids=%+v calls=%d", ids, calls.Load())
+		if len(snap.MembershipIDs) != 1 || snap.MembershipIDs[0] != "99" || calls.Load() != 2 {
+			t.Fatalf("unexpected ids=%+v calls=%d", snap.MembershipIDs, calls.Load())
 		}
 
 		alwaysThrottled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprint(w, `{"ErrorCode":36,"ThrottleSeconds":1,"ErrorStatus":"ThrottleLimitExceededMinutes"}`)
+			_, _ = fmt.Fprint(w, `{"ErrorCode":36,"ThrottleSeconds":15,"ErrorStatus":"ThrottleLimitExceededMinutes"}`)
 		}))
 		defer alwaysThrottled.Close()
 
@@ -145,9 +145,12 @@ func TestNewClient_HeadersMidRequestOAuthRefreshAndThrottleRetry(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewClient failed: %v", err)
 		}
-		_, err = NewPartyGateway(cliExhausted).GetPartyMembershipIDs(context.Background(), 1001, 3)
+		_, err = NewPartyGateway(cliExhausted, nil).GetParty(context.Background(), 1001, 3)
 		if !errors.Is(err, domain.ErrBungieThrottled) {
 			t.Fatalf("expected domain.ErrBungieThrottled after retry exhaustion, got %v", err)
+		}
+		if secs, ok := domain.RetryAfterSeconds(err); !ok || secs != 15 {
+			t.Fatalf("expected RetryAfterSeconds=15 preserved on throttled error, got (%d, %v)", secs, ok)
 		}
 	})
 }
@@ -451,7 +454,7 @@ func TestBungieErrorCodes_ThrottleClassificationAndNonPGCR404(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewClient failed: %v", err)
 		}
-		_, err = NewPartyGateway(cli).GetPartyMembershipIDs(context.Background(), 1001, 3)
+		_, err = NewPartyGateway(cli, nil).GetParty(context.Background(), 1001, 3)
 		if err == nil || errors.Is(err, domain.ErrBungieThrottled) {
 			t.Fatalf("expected non-throttle error for ErrorCode 39, got %v", err)
 		}
@@ -471,7 +474,7 @@ func TestBungieErrorCodes_ThrottleClassificationAndNonPGCR404(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewClient failed: %v", err)
 		}
-		_, err = NewPartyGateway(cli).GetPartyMembershipIDs(context.Background(), 1001, 3)
+		_, err = NewPartyGateway(cli, nil).GetParty(context.Background(), 1001, 3)
 		if err == nil {
 			t.Fatal("expected error on 404 response")
 		}
@@ -491,7 +494,7 @@ func TestBungieErrorCodes_ThrottleClassificationAndNonPGCR404(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewClient failed: %v", err)
 		}
-		_, err = NewPartyGateway(cli).GetPartyMembershipIDs(context.Background(), 1001, 3)
+		_, err = NewPartyGateway(cli, nil).GetParty(context.Background(), 1001, 3)
 		if err == nil {
 			t.Fatal("expected error on 401 API-key response")
 		}
@@ -535,9 +538,9 @@ func TestBungieErrorCodes_ThrottleClassificationAndNonPGCR404(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewClient failed: %v", err)
 		}
-		ids, err := NewPartyGateway(cli).GetPartyMembershipIDs(context.Background(), 1001, 3)
-		if err != nil || len(ids) != 1 || ids[0] != "77" || calls1672.Load() != 2 {
-			t.Fatalf("expected ErrorCode 1672 retry to succeed on attempt 2, got ids=%v calls=%d err=%v", ids, calls1672.Load(), err)
+		snap, err := NewPartyGateway(cli, nil).GetParty(context.Background(), 1001, 3)
+		if err != nil || len(snap.MembershipIDs) != 1 || snap.MembershipIDs[0] != "77" || calls1672.Load() != 2 {
+			t.Fatalf("expected ErrorCode 1672 retry to succeed on attempt 2, got ids=%v calls=%d err=%v", snap.MembershipIDs, calls1672.Load(), err)
 		}
 	})
 }

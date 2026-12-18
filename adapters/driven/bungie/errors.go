@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"oneTrick/core/domain"
 	"oneTrick/ptr"
+	"strconv"
+	"strings"
+	"time"
 
 	clog "github.com/Shannor/canonical-logger"
 )
@@ -90,15 +94,28 @@ func checkBungieResponse(
 	body []byte,
 	env bungieEnvelope,
 ) error {
+	return checkBungieResponseWithHeaders(ctx, logGroup, statusCode, nil, body, env)
+}
+
+func checkBungieResponseWithHeaders(
+	ctx context.Context,
+	logGroup string,
+	statusCode int,
+	headers http.Header,
+	body []byte,
+	env bungieEnvelope,
+) error {
 	if env.ErrorCode == nil && len(body) > 0 {
 		_ = json.Unmarshal(body, &env)
 	}
+
+	retryAfterSeconds := extractRetryAfterSeconds(headers, env)
 
 	if env.ErrorCode != nil && *env.ErrorCode != 0 && *env.ErrorCode != bungieErrorCodeSuccess {
 		clog.WithGroupField(ctx, logGroup, "bungieErrorCode", *env.ErrorCode)
 		switch *env.ErrorCode {
 		case bungieErrorCodeSystemDisabled:
-			return domain.ErrDestinyUnavailable
+			return domain.WithRetryAfter(domain.ErrDestinyUnavailable, retryAfterSeconds)
 		case bungieErrorCodePrivacyRestriction:
 			return domain.ErrPrivateProfile
 		case bungieErrorCodeDestinyCharacterNotFound:
@@ -107,20 +124,20 @@ func checkBungieResponse(
 			return domain.ErrActivityNotFound
 		}
 		if isThrottleErrorCode(*env.ErrorCode) {
-			return domain.ErrBungieThrottled
+			return domain.WithRetryAfter(domain.ErrBungieThrottled, retryAfterSeconds)
 		}
 	}
 	if env.ThrottleSeconds != nil && *env.ThrottleSeconds > 0 {
-		return domain.ErrBungieThrottled
+		return domain.WithRetryAfter(domain.ErrBungieThrottled, retryAfterSeconds)
 	}
 
 	if statusCode != 0 && statusCode != http.StatusOK {
 		clog.WithGroupField(ctx, logGroup, "statusCode", statusCode)
 		switch statusCode {
 		case http.StatusServiceUnavailable:
-			return domain.ErrDestinyUnavailable
+			return domain.WithRetryAfter(domain.ErrDestinyUnavailable, retryAfterSeconds)
 		case http.StatusTooManyRequests:
-			return domain.ErrBungieThrottled
+			return domain.WithRetryAfter(domain.ErrBungieThrottled, retryAfterSeconds)
 		}
 		if env.ErrorCode != nil && *env.ErrorCode != 0 && *env.ErrorCode != bungieErrorCodeSuccess {
 			return fmt.Errorf("bungie api error %d (%s): %s", *env.ErrorCode, ptr.Deref(env.ErrorStatus), ptr.Deref(env.Message))
@@ -133,4 +150,30 @@ func checkBungieResponse(
 	}
 
 	return nil
+}
+
+func extractRetryAfterSeconds(headers http.Header, env bungieEnvelope) int {
+	seconds := 0
+	if env.ThrottleSeconds != nil && *env.ThrottleSeconds > 0 {
+		seconds = int(*env.ThrottleSeconds)
+	}
+	if headers != nil {
+		if raw := strings.TrimSpace(headers.Get("Retry-After")); raw != "" {
+			if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+				seconds = max(seconds, parsed)
+			} else if t, err := http.ParseTime(raw); err == nil {
+				if wait := int(math.Ceil(time.Until(t).Seconds())); wait > 0 {
+					seconds = max(seconds, wait)
+				}
+			}
+		}
+	}
+	return seconds
+}
+
+func httpResponseHeaders(resp *http.Response) http.Header {
+	if resp == nil {
+		return nil
+	}
+	return resp.Header
 }
