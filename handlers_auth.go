@@ -11,6 +11,7 @@ import (
 )
 
 func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.LoginResponseObject, error) {
+	ctx = httpadapter.RequestContext(ctx)
 	if request.Body == nil {
 		return api.Login400JSONResponse{Message: "body cannot be empty", Status: api.ErrUnknownError}, nil
 	}

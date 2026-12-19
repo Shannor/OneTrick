@@ -150,25 +150,27 @@ func (s Server) StartUserSession(ctx context.Context, request api.StartUserSessi
 
 func (s Server) sessionStartOwner(ctx context.Context, actorID, targetID string) (context.Context, domain.User) {
 	requestContext, ok := ctx.(*gin.Context)
+	reqCtx := httpadapter.RequestContext(ctx)
 	if !ok || s.AuthWorkflow == nil || strings.TrimSpace(actorID) != strings.TrimSpace(targetID) {
-		return ctx, domain.User{}
+		return reqCtx, domain.User{}
 	}
 	token, err := validator.GetJWSFromRequest(requestContext.Request)
 	if err != nil || token == "" {
-		return ctx, domain.User{}
+		return reqCtx, domain.User{}
 	}
 
 	const verifyStartingOwnerTimeout = 2 * time.Second
-	authCtx, cancel := context.WithTimeout(ctx, verifyStartingOwnerTimeout)
+	authCtx, cancel := context.WithTimeout(reqCtx, verifyStartingOwnerTimeout)
 	defer cancel()
 	owner, err := s.AuthWorkflow.VerifyPrincipal(authCtx, token)
 	if err != nil || owner.ID != strings.TrimSpace(actorID) {
-		return ctx, domain.User{}
+		return reqCtx, domain.User{}
 	}
-	return bungiedriven.WithAuthCredentials(ctx, bungiedriven.AuthCredentials{AccessToken: token}), owner
+	return bungiedriven.WithAuthCredentials(reqCtx, bungiedriven.AuthCredentials{AccessToken: token}), owner
 }
 
 func (s Server) CompleteSession(ctx context.Context, request api.CompleteSessionRequestObject) (api.CompleteSessionResponseObject, error) {
+	ctx = httpadapter.RequestContext(ctx)
 	if request.Params.XUserID != "" {
 		clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
 	}
