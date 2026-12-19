@@ -144,6 +144,16 @@ type StagedHandover struct {
 	LastSnapshotHash       string
 	LastSnapshotRecordedAt time.Time
 	TargetSessionID        string
+	CompRankAtSwap         *CompRankSnapshot
+}
+
+func (s *StagedHandover) Clone() *StagedHandover {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.CompRankAtSwap = s.CompRankAtSwap.Clone()
+	return &cp
 }
 
 // SessionWithMeta pairs a Session with internal persistence/tick metadata that

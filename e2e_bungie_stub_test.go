@@ -149,6 +149,13 @@ func (fb *fakeBungieServer) setPartyMembers(members []string) {
 	fb.partyMembers = append([]string(nil), members...)
 }
 
+func (fb *fakeBungieServer) setCompRank(points, stepIndex int32) {
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	fb.compPoints = points
+	fb.compStepIndex = stepIndex
+}
+
 func (fb *fakeBungieServer) setCharacters(chars []fakeBungieCharacterState) {
 	fb.mu.Lock()
 	defer fb.mu.Unlock()

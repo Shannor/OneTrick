@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"oneTrick/core/domain"
+	"oneTrick/generator"
 	"time"
 
 	clog "github.com/Shannor/canonical-logger"
@@ -110,6 +111,7 @@ func (r *tickRunner) prepareHandoverTarget(
 	expectedStagedChar string,
 	targetDraft domain.Session,
 	initialSnapshot *domain.SessionCheckInResult,
+	candidateSwapRank *domain.CompRankSnapshot,
 ) (handoverTargetPrep, error) {
 	for range maxHandoverCASAttempts {
 		sourceMeta, err := r.workflow.store.GetWithMeta(ctx, sourceSessionID)
@@ -149,12 +151,18 @@ func (r *tickRunner) prepareHandoverTarget(
 			}
 		}
 
-		sourceStaged := buildTargetStagedHandover(sourceMeta.StagedHandover, expectedStagedChar, targetDraft, initialSnapshot)
+		var persistedSwapRank *domain.CompRankSnapshot
+		if sourceMeta.StagedHandover != nil {
+			persistedSwapRank = sourceMeta.StagedHandover.CompRankAtSwap
+		}
+		swapRank := cmp.Or(persistedSwapRank, candidateSwapRank).Clone()
+		draft := applyHandoverCompTracking(targetDraft, sourceMeta.Session, swapRank)
+		sourceStaged := buildTargetStagedHandover(sourceMeta.StagedHandover, expectedStagedChar, draft, initialSnapshot, swapRank)
 		persisted, created, createErr := r.workflow.store.CreateHandoverSession(
 			ctx,
 			sourceSessionID,
 			sourceMeta.Revision,
-			targetDraft,
+			draft,
 			initialSnapshot,
 			sourceStaged,
 		)
@@ -249,6 +257,23 @@ func (r *tickRunner) finalizeHandoverSource(
 		completed, _ := live.Complete(completedAt)
 		completed.CompletedBy = &completedBy
 
+		var (
+			compEnd        *domain.CompRankSnapshot
+			compPointDelta *int
+			endSnap        *domain.CompRankSnapshot
+		)
+		if sourceMeta.StagedHandover != nil {
+			endSnap = sourceMeta.StagedHandover.CompRankAtSwap
+		}
+		if endSnap != nil && completed.WantsCompFinalization() {
+			ct := *completed.CompTracking
+			ct.End = endSnap.Clone()
+			ct.PointDelta = completed.ComputeCompPointDelta(*endSnap)
+			completed.CompTracking = &ct
+			compEnd = ct.End
+			compPointDelta = ct.PointDelta
+		}
+
 		var summaryPtr *domain.SessionSummary
 		summaryNeedsUpdate := false
 		if r.workflow.summaries != nil {
@@ -266,7 +291,7 @@ func (r *tickRunner) finalizeHandoverSource(
 			}
 		}
 
-		endErr := r.workflow.store.EndSessionIfUnchanged(ctx, sourceSessionID, sourceMeta.Revision, completedBy, completedAt, summaryPtr)
+		endErr := r.workflow.store.EndSessionIfUnchanged(ctx, sourceSessionID, sourceMeta.Revision, completedBy, completedAt, summaryPtr, compEnd, compPointDelta)
 		if errors.Is(endErr, domain.ErrSessionRevisionConflict) {
 			continue
 		}
@@ -289,11 +314,50 @@ func resolveStagedHandover(meta domain.SessionWithMeta, staged *domain.StagedHan
 	if staged == nil || !meta.Session.IsPending() {
 		return nil, meta.StagedHandover != nil
 	}
-	next := *staged
-	if next.TargetSessionID == "" && meta.StagedHandover != nil && meta.StagedHandover.CharacterID == next.CharacterID {
-		next.TargetSessionID = meta.StagedHandover.TargetSessionID
+	next := *staged.Clone()
+	if meta.StagedHandover != nil && meta.StagedHandover.CharacterID == next.CharacterID {
+		if next.TargetSessionID == "" {
+			next.TargetSessionID = meta.StagedHandover.TargetSessionID
+		}
+		if next.CompRankAtSwap == nil {
+			next.CompRankAtSwap = meta.StagedHandover.CompRankAtSwap.Clone()
+		}
 	}
 	return &next, true
+}
+
+func buildHandoverTargetDraft(
+	source domain.Session,
+	destCharID string,
+	startedAt time.Time,
+	compRankAtSwap *domain.CompRankSnapshot,
+) domain.Session {
+	draft := domain.Session{
+		UserID:       source.UserID,
+		CharacterID:  destCharID,
+		Name:         generator.SessionName(),
+		Status:       domain.SessionStatusPending,
+		StartedAt:    startedAt,
+		StartedBy:    cloneAuditField(source.StartedBy),
+		AggregateIDs: make([]string, 0),
+	}
+	return applyHandoverCompTracking(draft, source, compRankAtSwap)
+}
+
+func applyHandoverCompTracking(
+	draft domain.Session,
+	source domain.Session,
+	compRankAtSwap *domain.CompRankSnapshot,
+) domain.Session {
+	if !source.TracksComp() {
+		draft.CompTracking = nil
+		return draft
+	}
+	start := compRankAtSwap
+	if len(source.AggregateIDs) == 0 {
+		start = cmp.Or(compRankAtSwap, source.CompTracking.Start)
+	}
+	return draft.WithCompTracking(start.Clone())
 }
 
 func canPrepareHandoverTarget(source *domain.SessionWithMeta, expectedCharacterID string) bool {
@@ -320,10 +384,11 @@ func buildTargetStagedHandover(
 	expectedCharacterID string,
 	targetDraft domain.Session,
 	initialSnapshot *domain.SessionCheckInResult,
+	swapRank *domain.CompRankSnapshot,
 ) domain.StagedHandover {
 	var staged domain.StagedHandover
 	if existing != nil {
-		staged = *existing
+		staged = *existing.Clone()
 	}
 	staged.CharacterID = cmp.Or(staged.CharacterID, expectedCharacterID, targetDraft.CharacterID)
 	if staged.DetectedAt.IsZero() {
@@ -333,6 +398,9 @@ func buildTargetStagedHandover(
 		staged.LastSnapshotID = initialSnapshot.SnapshotID
 		staged.LastSnapshotHash = initialSnapshot.SnapshotHash
 		staged.LastSnapshotRecordedAt = initialSnapshot.RecordedAt
+	}
+	if swapRank != nil {
+		staged.CompRankAtSwap = swapRank.Clone()
 	}
 	return staged
 }

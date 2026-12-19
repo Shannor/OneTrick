@@ -92,6 +92,11 @@ func cloneSession(s *domain.Session) domain.Session {
 	}
 	if s.CompTracking != nil {
 		ctCopy := *s.CompTracking
+		ctCopy.Start = s.CompTracking.Start.Clone()
+		ctCopy.End = s.CompTracking.End.Clone()
+		if s.CompTracking.PointDelta != nil {
+			ctCopy.PointDelta = new(*s.CompTracking.PointDelta)
+		}
 		cp.CompTracking = &ctCopy
 	}
 	if s.Summary != nil {
@@ -128,7 +133,7 @@ func (m *memorySessionStore) GetWithMeta(_ context.Context, sessionID string) (d
 	rec := m.lastSnapshots[sessionID]
 	var stagedPtr *domain.StagedHandover
 	if staged, hasStaged := m.stagedHandovers[sessionID]; hasStaged {
-		stagedPtr = new(staged)
+		stagedPtr = staged.Clone()
 	}
 	return domain.SessionWithMeta{
 		Revision:               m.revisionLocked(sessionID),
@@ -186,7 +191,7 @@ func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince
 		rec := m.lastSnapshots[id]
 		var stagedPtr *domain.StagedHandover
 		if staged, hasStaged := m.stagedHandovers[id]; hasStaged {
-			stagedPtr = new(staged)
+			stagedPtr = staged.Clone()
 		}
 		out = append(out, domain.SessionWithMeta{
 			Revision:               m.revisionLocked(id),
@@ -237,7 +242,7 @@ func (m *memorySessionStore) Complete(_ context.Context, sessionID string, compl
 func (m *memorySessionStore) EndSession(_ context.Context, sessionID string, completedBy domain.AuditField, completedAt time.Time, summary *domain.SessionSummary) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.endSessionLocked(sessionID, time.Time{}, completedBy, completedAt, summary)
+	return m.endSessionLocked(sessionID, time.Time{}, completedBy, completedAt, summary, nil, nil)
 }
 
 func (m *memorySessionStore) EndSessionIfUnchanged(
@@ -247,6 +252,8 @@ func (m *memorySessionStore) EndSessionIfUnchanged(
 	completedBy domain.AuditField,
 	completedAt time.Time,
 	summary *domain.SessionSummary,
+	compEnd *domain.CompRankSnapshot,
+	compPointDelta *int,
 ) error {
 	if m.beforeFinalizeWrite != nil {
 		m.beforeFinalizeWrite(sessionID)
@@ -259,7 +266,7 @@ func (m *memorySessionStore) EndSessionIfUnchanged(
 	if revision.IsZero() {
 		return domain.ErrSessionRevisionConflict
 	}
-	return m.endSessionLocked(sessionID, revision, completedBy, completedAt, summary)
+	return m.endSessionLocked(sessionID, revision, completedBy, completedAt, summary, compEnd, compPointDelta)
 }
 
 func (m *memorySessionStore) endSessionLocked(
@@ -268,6 +275,8 @@ func (m *memorySessionStore) endSessionLocked(
 	completedBy domain.AuditField,
 	completedAt time.Time,
 	summary *domain.SessionSummary,
+	compEnd *domain.CompRankSnapshot,
+	compPointDelta *int,
 ) error {
 	s, ok := m.docs[sessionID]
 	if !ok {
@@ -282,6 +291,15 @@ func (m *memorySessionStore) endSessionLocked(
 	s.CompletedAt = &completedAt
 	if summary != nil {
 		s.Summary = new(*summary)
+	}
+	if compEnd != nil {
+		if s.CompTracking == nil {
+			s.CompTracking = &domain.CompTracking{Enabled: true}
+		}
+		s.CompTracking.End = compEnd.Clone()
+		if compPointDelta != nil {
+			s.CompTracking.PointDelta = new(*compPointDelta)
+		}
 	}
 	m.updatedAt[sessionID] = completedAt
 	delete(m.stagedHandovers, sessionID)
@@ -398,7 +416,7 @@ func (m *memorySessionStore) setStagedHandoverLocked(sessionID string, staged *d
 		if m.stagedHandovers == nil {
 			m.stagedHandovers = make(map[string]domain.StagedHandover)
 		}
-		m.stagedHandovers[sessionID] = *staged
+		m.stagedHandovers[sessionID] = *staged.Clone()
 	}
 	m.bumpRevisionLocked(sessionID)
 	return nil
