@@ -11,6 +11,7 @@ import (
 )
 
 func (s Server) GetUser(ctx context.Context, request api.GetUserRequestObject) (api.GetUserResponseObject, error) {
+	ctx = httpadapter.RequestContext(ctx)
 	clog.WithGroupField(ctx, "request", "userId", request.UserID)
 	u, err := s.UserService.GetProfile(ctx, request.UserID)
 	if err != nil {
