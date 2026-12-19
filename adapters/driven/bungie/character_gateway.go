@@ -43,7 +43,7 @@ func (g *CharacterGateway) GetCharacters(
 	primaryMembershipID int64,
 	membershipType int64,
 ) ([]domain.Character, error) {
-	clog.WithGroupFields(ctx, "bungieCharacter.getCharacters", clog.Fields{
+	clog.Group(ctx, "bungieCharacter.getCharacters").Fields(clog.Fields{
 		"primaryMembershipId": primaryMembershipID,
 		"membershipType":      membershipType,
 	})
@@ -73,7 +73,7 @@ func (g *CharacterGateway) GetCharacters(
 		return nil, err
 	}
 	if resp.JSON200 == nil || resp.JSON200.Response == nil || resp.JSON200.Response.Characters == nil || resp.JSON200.Response.Characters.Data == nil {
-		clog.WithGroupField(ctx, "bungieCharacter.getCharacters", "statusCode", resp.StatusCode())
+		clog.Group(ctx, "bungieCharacter.getCharacters").Set("statusCode", resp.StatusCode())
 		return nil, fmt.Errorf("no response found")
 	}
 
@@ -82,7 +82,7 @@ func (g *CharacterGateway) GetCharacters(
 		return nil, err
 	}
 
-	clog.WithGroupField(ctx, "bungieCharacter.getCharacters", "characterCount", len(results))
+	clog.Group(ctx, "bungieCharacter.getCharacters").Set("characterCount", len(results))
 	return results, nil
 }
 

@@ -68,7 +68,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 		snap.Hash = hash
 	}
 
-	clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
+	clog.Group(ctx, "snapshotService.create").Fields(clog.Fields{
 		"userId": userID,
 		"hash":   snap.Hash,
 	})
@@ -87,7 +87,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 			existingSnapshot = candidate
 			break
 		}
-		clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
+		clog.Group(ctx, "snapshotService.create").Fields(clog.Fields{
 			"skippedLegacySnapshotId": candidate.ID,
 			"skippedLegacyReason":     "weapon_trait_mismatch",
 		})
@@ -99,7 +99,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 	}
 	if existingSnapshot != nil {
 		if existingSnapshot.Hash != snap.Hash {
-			clog.WithGroupField(ctx, "snapshotService.create", "matchedLegacyHash", true)
+			clog.Group(ctx, "snapshotService.create").Set("matchedLegacyHash", true)
 		}
 		if existingSnapshot.IsArchived() {
 			targetSnap, err := s.resolveAutoForwardTarget(ctx, "snapshotService.create", existingSnapshot)
@@ -107,7 +107,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 				return domain.CharacterSnapshot{}, err
 			}
 			if targetSnap != nil {
-				clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
+				clog.Group(ctx, "snapshotService.create").Fields(clog.Fields{
 					"snapshotId":        targetSnap.ID,
 					"autoForwardedFrom": existingSnapshot.ID,
 					"isExisting":        true,
@@ -118,17 +118,16 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 
 		if len(existingSnapshot.ArmorSetBonuses) == 0 && len(snap.ArmorSetBonuses) > 0 {
 			if err := s.store.UpdateArmorSetBonuses(ctx, existingSnapshot.ID, snap.ArmorSetBonuses, time.Now()); err != nil {
-				clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
-					"warning":         "failed to backfill armor set bonuses on existing snapshot",
-					"setBonusesError": err.Error(),
+				clog.Group(ctx, "snapshotService.create").Warning("armorSetBonusBackfillFailed", clog.Fields{
+					"err": err.Error(),
 				})
 			} else {
 				existingSnapshot.ArmorSetBonuses = slices.Clone(snap.ArmorSetBonuses)
-				clog.WithGroupField(ctx, "snapshotService.create", "backfilledArmorSetBonuses", true)
+				clog.Group(ctx, "snapshotService.create").Set("backfilledArmorSetBonuses", true)
 			}
 		}
 
-		clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
+		clog.Group(ctx, "snapshotService.create").Fields(clog.Fields{
 			"snapshotId": existingSnapshot.ID,
 			"isExisting": true,
 		})
@@ -146,7 +145,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 	if err != nil {
 		return domain.CharacterSnapshot{}, err
 	}
-	clog.WithGroupFields(ctx, "snapshotService.create", clog.Fields{
+	clog.Group(ctx, "snapshotService.create").Fields(clog.Fields{
 		"snapshotId": created.ID,
 		"isExisting": false,
 	})
@@ -161,10 +160,9 @@ func (s *service) resolveAutoForwardTarget(ctx context.Context, group string, ar
 	targetSnap, err := s.readMergeTarget(ctx, targetID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			clog.WithGroupFields(ctx, group, clog.Fields{
+			clog.Group(ctx, group).Warning("snapshotMergeTargetMissing", clog.Fields{
 				"archivedSnapshotId": archived.ID,
 				"missingTargetId":    targetID,
-				"warning":            "auto-forward target missing; restoring archived snapshot",
 			})
 			_ = s.store.ClearMergeArchiveFields(ctx, archived.ID, time.Now())
 			archived.MergedIntoID = ""
@@ -213,7 +211,7 @@ func (s *service) createHistoryEntry(ctx context.Context, og domain.CharacterSna
 		return domain.CharacterSnapshot{}, err
 	}
 	og.UpdatedAt = now
-	clog.WithGroupFields(ctx, "snapshotService.createHistoryEntry", clog.Fields{
+	clog.Group(ctx, "snapshotService.createHistoryEntry").Fields(clog.Fields{
 		"snapshotId": og.ID,
 		"historyId":  historyID,
 	})
@@ -221,7 +219,7 @@ func (s *service) createHistoryEntry(ctx context.Context, og domain.CharacterSna
 }
 
 func (s *service) GetAllByCharacter(ctx context.Context, userID, characterID string, count, offset int) ([]domain.CharacterSnapshot, error) {
-	clog.WithGroupFields(ctx, "snapshotService.getAllByCharacter", clog.Fields{
+	clog.Group(ctx, "snapshotService.getAllByCharacter").Fields(clog.Fields{
 		"userId":      userID,
 		"characterId": characterID,
 		"count":       count,
@@ -245,7 +243,7 @@ func (s *service) GetAllByCharacter(ctx context.Context, userID, characterID str
 
 	if offset > 0 {
 		if offset >= len(snapshots) {
-			clog.WithGroupField(ctx, "snapshotService.getAllByCharacter", "returnedCount", 0)
+			clog.Group(ctx, "snapshotService.getAllByCharacter").Set("returnedCount", 0)
 			return []domain.CharacterSnapshot{}, nil
 		}
 		snapshots = snapshots[offset:]
@@ -255,12 +253,12 @@ func (s *service) GetAllByCharacter(ctx context.Context, userID, characterID str
 		snapshots = snapshots[:count]
 	}
 
-	clog.WithGroupField(ctx, "snapshotService.getAllByCharacter", "returnedCount", len(snapshots))
+	clog.Group(ctx, "snapshotService.getAllByCharacter").Set("returnedCount", len(snapshots))
 	return snapshots, nil
 }
 
 func (s *service) Get(ctx context.Context, snapshotID string) (domain.CharacterSnapshot, error) {
-	clog.WithGroupField(ctx, "snapshotService.get", "snapshotId", snapshotID)
+	clog.Group(ctx, "snapshotService.get").Set("snapshotId", snapshotID)
 	return s.store.Get(ctx, snapshotID)
 }
 
@@ -269,26 +267,26 @@ func (s *service) GetAll(ctx context.Context) ([]domain.CharacterSnapshot, error
 	if err != nil {
 		return nil, err
 	}
-	clog.WithGroupField(ctx, "snapshotService.getAll", "returnedCount", len(results))
+	clog.Group(ctx, "snapshotService.getAll").Set("returnedCount", len(results))
 	return results, nil
 }
 
 func (s *service) ListRecent(ctx context.Context, limit int) ([]domain.CharacterSnapshot, error) {
-	clog.WithGroupField(ctx, "snapshotService.listRecent", "limit", limit)
+	clog.Group(ctx, "snapshotService.listRecent").Set("limit", limit)
 	results, err := s.store.ListRecent(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
-	clog.WithGroupField(ctx, "snapshotService.listRecent", "returnedCount", len(results))
+	clog.Group(ctx, "snapshotService.listRecent").Set("returnedCount", len(results))
 	return results, nil
 }
 
 func (s *service) GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error) {
-	clog.WithGroupField(ctx, "snapshotService.getByIds", "requestedCount", len(snapshotIDs))
+	clog.Group(ctx, "snapshotService.getByIds").Set("requestedCount", len(snapshotIDs))
 	uniqueIDs := utils.UniqueNonZero(snapshotIDs)
-	clog.WithGroupField(ctx, "snapshotService.getByIds", "uniqueCount", len(uniqueIDs))
+	clog.Group(ctx, "snapshotService.getByIds").Set("uniqueCount", len(uniqueIDs))
 	if len(uniqueIDs) == 0 {
-		clog.WithGroupField(ctx, "snapshotService.getByIds", "returnedCount", 0)
+		clog.Group(ctx, "snapshotService.getByIds").Set("returnedCount", 0)
 		return []domain.CharacterSnapshot{}, nil
 	}
 
@@ -296,12 +294,12 @@ func (s *service) GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.
 	if err != nil {
 		return nil, err
 	}
-	clog.WithGroupField(ctx, "snapshotService.getByIds", "returnedCount", len(allResults))
+	clog.Group(ctx, "snapshotService.getByIds").Set("returnedCount", len(allResults))
 	return allResults, nil
 }
 
 func (s *service) Update(ctx context.Context, userID, snapshotID string, input UpdateInput) (domain.CharacterSnapshot, error) {
-	clog.WithGroupFields(ctx, "snapshotService.update", clog.Fields{
+	clog.Group(ctx, "snapshotService.update").Fields(clog.Fields{
 		"userId":     userID,
 		"snapshotId": snapshotID,
 	})
@@ -340,7 +338,7 @@ const maxSnapshotCASAttempts = 8
 func (s *service) SetFocus(ctx context.Context, userID, snapshotID string, isFocused bool) (domain.CharacterSnapshot, error) {
 	userID = strings.TrimSpace(userID)
 	snapshotID = strings.TrimSpace(snapshotID)
-	clog.WithGroupFields(ctx, "snapshotService.setFocus", clog.Fields{
+	clog.Group(ctx, "snapshotService.setFocus").Fields(clog.Fields{
 		"userId":     userID,
 		"snapshotId": snapshotID,
 		"isFocused":  isFocused,
@@ -610,7 +608,7 @@ func (s *service) BackfillSnapshotInfo(ctx context.Context) (BackfillResult, err
 	failed := 0
 	now := time.Now()
 	_ = clog.LoopRollup(ctx, "snapshotService.backfillSnapshotItem", snapshots, func(iterCtx context.Context, _ int, snap domain.CharacterSnapshot) error {
-		clog.WithGroupField(iterCtx, "snapshot", "snapshotId", snap.ID)
+		clog.Group(iterCtx, "snapshot").Set("snapshotId", snap.ID)
 		if len(snap.Loadout) == 0 {
 			return nil
 		}
@@ -627,13 +625,13 @@ func (s *service) BackfillSnapshotInfo(ctx context.Context) (BackfillResult, err
 		return nil
 	})
 
-	clog.WithGroupFields(ctx, "snapshotService.backfillSnapshotInfo", clog.Fields{
+	clog.Group(ctx, "snapshotService.backfillSnapshotInfo").Fields(clog.Fields{
 		"totalSnapshots": len(snapshots),
 		"updated":        updated,
 		"failed":         failed,
 	})
 	if failed > 0 {
-		clog.WithGroupField(ctx, "snapshotService.backfillSnapshotInfo", "warning", "some snapshot items failed to backfill")
+		clog.Group(ctx, "snapshotService.backfillSnapshotInfo").Warning("snapshotBackfillIncomplete", nil)
 	}
 
 	return BackfillResult{
@@ -665,7 +663,7 @@ func (s *service) FindBestFit(
 			ConfidenceSource: domain.ConfidenceSourceSystem,
 			CreatedAt:        time.Now(),
 		}
-		clog.WithGroupFields(ctx, "snapshotService.findBestFit", clog.Fields{
+		clog.Group(ctx, "snapshotService.findBestFit").Fields(clog.Fields{
 			"characterId":        characterID,
 			"historiesEvaluated": len(histories),
 			"confidenceLevel":    string(level),
@@ -686,7 +684,7 @@ func (s *service) FindBestFit(
 			return nil, domain.SnapshotLink{}, err
 		}
 		if targetSnap != nil {
-			clog.WithGroupField(ctx, "snapshotService.findBestFit", "autoForwardedFromId", snap.ID)
+			clog.Group(ctx, "snapshotService.findBestFit").Set("autoForwardedFromId", snap.ID)
 			originalSnapshotID = bestFit.ParentID
 			snap = *targetSnap
 			resolvedID = targetSnap.ID
@@ -702,7 +700,7 @@ func (s *service) FindBestFit(
 		OriginalSnapshotID: originalSnapshotID,
 	}
 
-	clog.WithGroupFields(ctx, "snapshotService.findBestFit", clog.Fields{
+	clog.Group(ctx, "snapshotService.findBestFit").Fields(clog.Fields{
 		"characterId":        characterID,
 		"historiesEvaluated": len(histories),
 		"confidenceLevel":    string(level),
@@ -712,7 +710,7 @@ func (s *service) FindBestFit(
 }
 
 func (s *service) generateSnapshot(ctx context.Context, userID, membershipID, characterID string, membershipType int64, preloaded *domain.LiveProfile) (domain.CharacterSnapshot, error) {
-	clog.WithGroupFields(ctx, "snapshotService.generateSnapshot", clog.Fields{
+	clog.Group(ctx, "snapshotService.generateSnapshot").Fields(clog.Fields{
 		"userId":       userID,
 		"membershipId": membershipID,
 		"characterId":  characterID,
@@ -754,12 +752,12 @@ func (s *service) generateSnapshot(ctx context.Context, userID, membershipID, ch
 	}
 
 	snap := live.ToSnapshot(userID, characterID)
-	clog.WithGroupField(ctx, "snapshotService.generateSnapshot", "loadoutCount", len(snap.Loadout))
+	clog.Group(ctx, "snapshotService.generateSnapshot").Set("loadoutCount", len(snap.Loadout))
 	return snap, nil
 }
 
 func (s *service) Save(ctx context.Context, userID, membershipID, characterID string) (domain.CharacterSnapshot, error) {
-	clog.WithGroupFields(ctx, "snapshotService.save", clog.Fields{
+	clog.Group(ctx, "snapshotService.save").Fields(clog.Fields{
 		"userId":       userID,
 		"membershipId": membershipID,
 		"characterId":  characterID,
@@ -773,7 +771,7 @@ func (s *service) Save(ctx context.Context, userID, membershipID, characterID st
 		return domain.CharacterSnapshot{}, fmt.Errorf("failed to create snapshot: %w", err)
 	}
 	if saved.ID != "" {
-		clog.WithGroupField(ctx, "snapshotService.save", "snapshotId", saved.ID)
+		clog.Group(ctx, "snapshotService.save").Set("snapshotId", saved.ID)
 	}
 	return saved, nil
 }
@@ -790,7 +788,7 @@ func shouldThrottleCheckIn(opts SessionCheckInOptions, currentHash string, now t
 }
 
 func (s *service) SaveSessionCheckIn(ctx context.Context, userID, membershipID, characterID string, opts SessionCheckInOptions) (SessionCheckInResult, error) {
-	clog.WithGroupFields(ctx, "snapshotService.saveSessionCheckIn", clog.Fields{
+	clog.Group(ctx, "snapshotService.saveSessionCheckIn").Fields(clog.Fields{
 		"userId":       userID,
 		"membershipId": membershipID,
 		"characterId":  characterID,
@@ -812,7 +810,7 @@ func (s *service) SaveSessionCheckIn(ctx context.Context, userID, membershipID, 
 
 	now := time.Now()
 	if shouldThrottleCheckIn(opts, hash, now) {
-		clog.WithGroupFields(ctx, "snapshotService.saveSessionCheckIn", clog.Fields{
+		clog.Group(ctx, "snapshotService.saveSessionCheckIn").Fields(clog.Fields{
 			"snapshotId":             opts.LastSnapshotID,
 			"hash":                   hash,
 			"historyRecorded":        false,
@@ -830,7 +828,7 @@ func (s *service) SaveSessionCheckIn(ctx context.Context, userID, membershipID, 
 	if err != nil {
 		return SessionCheckInResult{}, fmt.Errorf("failed to create snapshot: %w", err)
 	}
-	clog.WithGroupFields(ctx, "snapshotService.saveSessionCheckIn", clog.Fields{
+	clog.Group(ctx, "snapshotService.saveSessionCheckIn").Fields(clog.Fields{
 		"snapshotId":      saved.ID,
 		"hash":            hash,
 		"historyRecorded": true,
@@ -858,7 +856,7 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 		return domain.CharacterSnapshot{}, fmt.Errorf("%w: cannot merge snapshot with itself", ErrInvalidMerge)
 	}
 
-	clog.WithGroupFields(ctx, "snapshotService.merge", clog.Fields{
+	clog.Group(ctx, "snapshotService.merge").Fields(clog.Fields{
 		"userId":            userID,
 		"targetSnapshotId":  targetSnapshotID,
 		"sourceSnapshotIds": uniqueSources,
@@ -880,10 +878,9 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 		for _, srcID := range uniqueSources {
 			updated, err := s.aggregates.RebindSnapshotLinks(ctx, mergedTarget.CharacterID, srcID, targetSnapshotID)
 			if err != nil {
-				clog.WithGroupFields(ctx, "snapshotService.merge", clog.Fields{
+				clog.Group(ctx, "snapshotService.merge").Warning("aggregateLinksRebindFailed", clog.Fields{
 					"targetSnapshotId": targetSnapshotID,
 					"sourceSnapshotId": srcID,
-					"warning":          "failed to rebind aggregate links after merge commit",
 				})
 				return domain.CharacterSnapshot{}, err
 			}
@@ -891,7 +888,7 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 		}
 	}
 
-	clog.WithGroupFields(ctx, "snapshotService.merge", clog.Fields{
+	clog.Group(ctx, "snapshotService.merge").Fields(clog.Fields{
 		"targetSnapshotId":  targetSnapshotID,
 		"mergedSources":     len(uniqueSources),
 		"updatedAggregates": totalUpdatedAggregates,
@@ -1034,7 +1031,7 @@ func (s *service) commitMergeWithRetry(
 }
 
 func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
-	clog.WithGroupFields(ctx, "snapshotService.delete", clog.Fields{
+	clog.Group(ctx, "snapshotService.delete").Fields(clog.Fields{
 		"snapshotId": snapshotID,
 		"userId":     userID,
 	})
@@ -1044,16 +1041,15 @@ func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
 	snap, err := s.store.Get(ctx, snapshotID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			clog.WithGroupField(ctx, "snapshotService.delete", "warning", "snapshot not found for deletion")
+			clog.Group(ctx, "snapshotService.delete").Warning("snapshotNotFound", nil)
 			return ErrNotFound
 		}
 		return fmt.Errorf("failed to get snapshot: %w", err)
 	}
 
 	if snap.UserID != userID {
-		clog.WithGroupFields(ctx, "snapshotService.delete", clog.Fields{
+		clog.Group(ctx, "snapshotService.delete").Warning("snapshotDeletionUnauthorized", clog.Fields{
 			"snapshotUserId": snap.UserID,
-			"warning":        "unauthorized attempt to delete snapshot",
 		})
 		return ErrUnauthorized
 	}
@@ -1080,6 +1076,6 @@ func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
 		return err
 	}
 
-	clog.WithGroupField(ctx, "snapshotService.delete", "deleted", true)
+	clog.Group(ctx, "snapshotService.delete").Set("deleted", true)
 	return nil
 }

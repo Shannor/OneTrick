@@ -110,7 +110,7 @@ func (s *Service) readCached(ctx context.Context, key Key, refresh bool) (Report
 	cached, err := s.store.Get(ctx, key)
 	switch {
 	case err == nil && (!refresh || s.now().Before(cached.RefreshAvailableAt)):
-		clog.WithGroupField(ctx, "baseline.get", "cacheHit", true)
+		clog.Group(ctx, "baseline.get").Set("cacheHit", true)
 		return cached, true, nil
 	case err != nil && !errors.Is(err, ErrNotFound):
 		return Report{}, false, fmt.Errorf("read baseline: %w", err)
@@ -129,6 +129,6 @@ func (s *Service) compute(ctx context.Context, key Key, target Character, now ti
 	if err != nil {
 		return Report{}, fmt.Errorf("save baseline: %w", err)
 	}
-	clog.WithGroupField(ctx, "baseline.get", "matchesPlayed", saved.Overall.MatchesPlayed)
+	clog.Group(ctx, "baseline.get").Set("matchesPlayed", saved.Overall.MatchesPlayed)
 	return saved, nil
 }

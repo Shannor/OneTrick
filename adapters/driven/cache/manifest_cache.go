@@ -54,7 +54,7 @@ func (c *collectionCache[T]) getOrLoad(
 	if c.items != nil {
 		cached := c.items
 		c.mu.RUnlock()
-		clog.WithGroupFields(ctx, group, clog.Fields{
+		clog.Group(ctx, group).Fields(clog.Fields{
 			"count":  len(cached),
 			"cached": true,
 		})
@@ -71,7 +71,7 @@ func (c *collectionCache[T]) getOrLoad(
 	c.items = loaded
 	c.mu.Unlock()
 
-	clog.WithGroupField(ctx, group, "cached", false)
+	clog.Group(ctx, group).Set("cached", false)
 	return loaded, nil
 }
 
@@ -105,7 +105,7 @@ func (c *hashCache[T]) getOrLoad(
 
 	if colCache != nil {
 		if val, ok := colCache.lookup(hash); ok {
-			clog.WithGroupFields(ctx, group, clog.Fields{
+			clog.Group(ctx, group).Fields(clog.Fields{
 				"hash":   hash,
 				"cached": true,
 			})
@@ -117,7 +117,7 @@ func (c *hashCache[T]) getOrLoad(
 	if c.items != nil {
 		if cached, ok := c.items[hash]; ok {
 			c.mu.RUnlock()
-			clog.WithGroupFields(ctx, group, clog.Fields{
+			clog.Group(ctx, group).Fields(clog.Fields{
 				"hash":   hash,
 				"cached": true,
 			})
@@ -131,7 +131,7 @@ func (c *hashCache[T]) getOrLoad(
 		return zero, false, err
 	}
 	if !found {
-		clog.WithGroupField(ctx, group, "cached", false)
+		clog.Group(ctx, group).Set("cached", false)
 		return zero, false, nil
 	}
 
@@ -142,7 +142,7 @@ func (c *hashCache[T]) getOrLoad(
 	c.items[hash] = loaded
 	c.mu.Unlock()
 
-	clog.WithGroupField(ctx, group, "cached", false)
+	clog.Group(ctx, group).Set("cached", false)
 	return loaded, true, nil
 }
 
@@ -192,7 +192,7 @@ func (c *hashCache[T]) getOrLoadMany(
 	}
 
 	if len(missing) == 0 {
-		clog.WithGroupFields(ctx, group, clog.Fields{
+		clog.Group(ctx, group).Fields(clog.Fields{
 			"requested": len(uniqueIDs),
 			"returned":  len(result),
 			"cached":    true,
@@ -215,7 +215,7 @@ func (c *hashCache[T]) getOrLoadMany(
 	}
 	c.mu.Unlock()
 
-	clog.WithGroupFields(ctx, group, clog.Fields{
+	clog.Group(ctx, group).Fields(clog.Fields{
 		"requested": len(uniqueIDs),
 		"returned":  len(result),
 		"cacheHits": len(uniqueIDs) - len(missing),

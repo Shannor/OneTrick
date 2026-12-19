@@ -13,7 +13,7 @@ import (
 )
 
 func (s Server) GetEquippedBuild(ctx context.Context, request api.GetEquippedBuildRequestObject) (api.GetEquippedBuildResponseObject, error) {
-	clog.WithGroupFields(ctx, "request", clog.Fields{"userId": request.UserID, "characterId": request.CharacterID})
+	clog.Group(ctx, "request").Fields(clog.Fields{"userId": request.UserID, "characterId": request.CharacterID})
 	access, ok := validator.FromContext(ctx)
 	if !ok {
 		return httpadapter.ToAPIEquippedBuildError(ctx, domain.ErrInvalidCredentials), nil
@@ -23,7 +23,7 @@ func (s Server) GetEquippedBuild(ctx context.Context, request api.GetEquippedBui
 		return httpadapter.ToAPIEquippedBuildError(ctx, err), nil
 	}
 
-	clog.WithGroupField(ctx, "actor", "userId", owner.ID)
+	clog.Group(ctx, "actor").Set("userId", owner.ID)
 	ctx = bungiedriven.WithAuthCredentials(ctx, bungiedriven.AuthCredentials{AccessToken: access.AccessToken})
 	build, err := s.SnapshotService.GetEquippedBuild(ctx, owner, request.UserID, request.CharacterID)
 	if err != nil {

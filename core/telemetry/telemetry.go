@@ -63,7 +63,7 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 	if !q.To.IsZero() {
 		logFields["to"] = q.To.Format(time.RFC3339)
 	}
-	clog.WithGroupFields(ctx, "telemetryService.getCharacterTelemetry", logFields)
+	clog.Group(ctx, "telemetryService.getCharacterTelemetry").Fields(logFields)
 
 	u, err := s.users.GetUser(ctx, q.UserID)
 	if err != nil {
@@ -182,7 +182,7 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 	if missingHashes := collectMissingManifestHashes(referencedSnaps, weaponHints); len(missingHashes) > 0 && s.manifests != nil {
 		itemDefs, err = s.manifests.GetItemsByIDs(ctx, missingHashes)
 		if err != nil {
-			clog.WithGroupField(ctx, "telemetryService.getCharacterTelemetry", "itemManifestLookupError", err.Error())
+			clog.Group(ctx, "telemetryService.getCharacterTelemetry").Set("itemManifestLookupError", err.Error())
 		} else {
 			attemptedHashes = set.FromSlice(missingHashes)
 		}
@@ -190,7 +190,7 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 	if missingFrameHashes := collectMissingIntrinsicFrameManifestHashes(referencedSnaps, weaponHints, itemDefs, attemptedHashes); len(missingFrameHashes) > 0 && s.manifests != nil {
 		frameDefs, frameErr := s.manifests.GetItemsByIDs(ctx, missingFrameHashes)
 		if frameErr != nil {
-			clog.WithGroupField(ctx, "telemetryService.getCharacterTelemetry", "intrinsicFrameManifestLookupError", frameErr.Error())
+			clog.Group(ctx, "telemetryService.getCharacterTelemetry").Set("intrinsicFrameManifestLookupError", frameErr.Error())
 		} else {
 			itemDefs = mergeItemManifests(itemDefs, frameDefs)
 		}
@@ -198,7 +198,7 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 	if missingPlugHashes := collectMissingIntrinsicPlugHashes(referencedSnaps, weaponHints, itemDefs); len(missingPlugHashes) > 0 && s.manifests != nil {
 		plugDefs, plugErr := s.manifests.GetItemsByIDs(ctx, missingPlugHashes)
 		if plugErr != nil {
-			clog.WithGroupField(ctx, "telemetryService.getCharacterTelemetry", "intrinsicPlugManifestLookupError", plugErr.Error())
+			clog.Group(ctx, "telemetryService.getCharacterTelemetry").Set("intrinsicPlugManifestLookupError", plugErr.Error())
 		} else {
 			itemDefs = mergeItemManifests(itemDefs, plugDefs)
 		}
@@ -208,7 +208,7 @@ func (s *service) GetCharacterTelemetry(ctx context.Context, query Query) (Resul
 	observedLegacyFrames := collectObservedLegacyIntrinsicFrames(referencedSnaps, weaponHints, itemDefs)
 	weaponsMap := buildWeaponSummaries(weaponHints, itemDefs, observedLegacyFrames)
 
-	clog.WithGroupFields(ctx, "telemetryService.getCharacterTelemetry", clog.Fields{
+	clog.Group(ctx, "telemetryService.getCharacterTelemetry").Fields(clog.Fields{
 		"resolvedUserId": u.ID,
 		"matchCount":     len(resolvedMatches),
 		"totalCount":     totalCount,
@@ -277,7 +277,7 @@ func (s *service) resolveSnapshots(
 				return nil, nil, fmt.Errorf("fetch referenced snapshots: %w", err)
 			}
 			// Keep telemetry available if an optional pre-merge snapshot fails to decode.
-			clog.WithGroupField(ctx, "telemetryService.getCharacterTelemetry", "originalSnapshotLookupError", err.Error())
+			clog.Group(ctx, "telemetryService.getCharacterTelemetry").Set("originalSnapshotLookupError", err.Error())
 			if missingPrimary.Size() > 0 {
 				snaps, err = s.snapshots.GetByIDs(ctx, missingPrimary.ToSlice())
 				if err != nil {

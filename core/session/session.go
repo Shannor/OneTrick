@@ -47,7 +47,7 @@ func NewService(
 }
 
 func (s *service) Get(ctx context.Context, sessionID string) (domain.Session, error) {
-	clog.WithGroupField(ctx, "sessionService.get", "sessionId", sessionID)
+	clog.Group(ctx, "sessionService.get").Set("sessionId", sessionID)
 	ses, err := s.store.Get(ctx, sessionID)
 	if err != nil {
 		return domain.Session{}, err
@@ -70,7 +70,7 @@ func (s *service) GetAll(ctx context.Context, filter ListFilter) ([]domain.Sessi
 	if filter.Status != "" {
 		fields["status"] = string(filter.Status)
 	}
-	clog.WithGroupFields(ctx, "sessionService.getAll", fields)
+	log := clog.Group(ctx, "sessionService.getAll").Fields(fields)
 
 	limit := defaultSessionListLimit
 	if filter.Limit > 0 {
@@ -78,7 +78,7 @@ func (s *service) GetAll(ctx context.Context, filter ListFilter) ([]domain.Sessi
 	}
 	offset := max(filter.Offset, 0)
 	if offset > maxSessionListOffset {
-		clog.WithGroupField(ctx, "sessionService.getAll", "returnedCount", 0)
+		log.Set("returnedCount", 0)
 		return []domain.Session{}, nil
 	}
 
@@ -98,14 +98,14 @@ func (s *service) GetAll(ctx context.Context, filter ListFilter) ([]domain.Sessi
 		result[i].AggregateIDs = result[i].NormalizedAggregateIDs()
 	}
 
-	clog.WithGroupField(ctx, "sessionService.getAll", "returnedCount", len(result))
+	log.Set("returnedCount", len(result))
 	return result, nil
 }
 
 func (s *service) Update(ctx context.Context, sessionID string, input UpdateInput) (domain.Session, error) {
-	clog.WithGroupField(ctx, "sessionService.update", "sessionId", sessionID)
+	log := clog.Group(ctx, "sessionService.update").Set("sessionId", sessionID)
 	if input.Name == "" && !input.HasDescription {
-		clog.WithGroupField(ctx, "sessionService.update", "warning", "no updates to session")
+		log.Warning("noSessionUpdates", nil)
 	} else {
 		if err := s.store.UpdateMetadata(ctx, sessionID, input); err != nil {
 			return domain.Session{}, fmt.Errorf("failed to update session: %w", err)
@@ -121,28 +121,27 @@ func (s *service) Update(ctx context.Context, sessionID string, input UpdateInpu
 }
 
 func (s *service) Delete(ctx context.Context, sessionID string, userID string) error {
-	clog.WithGroupFields(ctx, "sessionService.delete", clog.Fields{
+	log := clog.Group(ctx, "sessionService.delete").Fields(clog.Fields{
 		"sessionId": sessionID,
 		"userId":    userID,
 	})
 	if strings.TrimSpace(userID) == "" {
-		clog.WithGroupField(ctx, "sessionService.delete", "warning", "missing userId for session deletion")
+		log.Warning("missingUserId", nil)
 		return ErrUnauthorized
 	}
 
 	ses, err := s.store.Get(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			clog.WithGroupField(ctx, "sessionService.delete", "warning", "session not found for deletion")
+			log.Warning("sessionNotFound", nil)
 			return ErrNotFound
 		}
 		return fmt.Errorf("failed to get session: %w", err)
 	}
 
 	if ses.UserID != userID {
-		clog.WithGroupFields(ctx, "sessionService.delete", clog.Fields{
+		log.Warning("sessionDeletionUnauthorized", clog.Fields{
 			"sessionUserId": ses.UserID,
-			"warning":       "unauthorized attempt to delete session",
 		})
 		return ErrUnauthorized
 	}
@@ -162,7 +161,7 @@ func (s *service) Delete(ctx context.Context, sessionID string, userID string) e
 	refreshedSiblings := 0
 	if len(siblingSessionIDs) > 0 {
 		if rollupErr := clog.LoopRollup(ctx, "sessionService.refreshSiblingSummary", siblingSessionIDs, func(iterCtx context.Context, _ int, siblingID string) error {
-			clog.WithGroupField(iterCtx, "session", "sessionId", siblingID)
+			clog.Group(iterCtx, "session").Set("sessionId", siblingID)
 			if siblingID == "" || siblingID == sessionID {
 				return nil
 			}
@@ -175,14 +174,13 @@ func (s *service) Delete(ctx context.Context, sessionID string, userID string) e
 			}
 			return nil
 		}); rollupErr != nil {
-			clog.WithGroupFields(ctx, "sessionService.delete", clog.Fields{
-				"warning":             "failed to refresh one or more sibling session summaries",
-				"siblingRefreshError": rollupErr.Error(),
+			log.Warning("siblingSummaryRefreshFailed", clog.Fields{
+				"err": rollupErr.Error(),
 			})
 		}
 	}
 
-	clog.WithGroupFields(ctx, "sessionService.delete", clog.Fields{
+	log.Fields(clog.Fields{
 		"deleted":                  true,
 		"siblingSessionsFound":     len(siblingSessionIDs),
 		"siblingSessionsRefreshed": refreshedSiblings,

@@ -96,9 +96,9 @@ func (f *StatsStore) scanCharacterMatchStats(ctx context.Context, characterID, g
 		return 0, fmt.Errorf("stats store is not configured")
 	}
 
-	clog.WithGroupField(ctx, "statsStore.listCharacterMatchStats", "characterId", characterID)
+	clog.Group(ctx, "statsStore.listCharacterMatchStats").Set("characterId", characterID)
 	if gameMode != "" {
-		clog.WithGroupField(ctx, "statsStore.listCharacterMatchStats", "gameMode", gameMode)
+		clog.Group(ctx, "statsStore.listCharacterMatchStats").Set("gameMode", gameMode)
 	}
 
 	iter := f.buildCharacterMatchStatsQuery(characterID, gameMode, extraFields...).Documents(ctx)
@@ -131,7 +131,7 @@ func (f *StatsStore) scanCharacterMatchStats(ctx context.Context, characterID, g
 		}
 	}
 
-	clog.WithGroupFields(ctx, "statsStore.listCharacterMatchStats", clog.Fields{
+	clog.Group(ctx, "statsStore.listCharacterMatchStats").Fields(clog.Fields{
 		"scannedCount":            scanned,
 		"returnedCount":           returned,
 		"missingPerformanceCount": missingPerf,
@@ -237,12 +237,12 @@ func (f *StatsStore) ListSnapshotSessionMatches(ctx context.Context, characterID
 		return nil, fmt.Errorf("stats store is not configured")
 	}
 
-	clog.WithGroupFields(ctx, "statsStore.listSnapshotSessionMatches", clog.Fields{
+	clog.Group(ctx, "statsStore.listSnapshotSessionMatches").Fields(clog.Fields{
 		"characterId": characterID,
 		"snapshotId":  snapshotID,
 	})
 	if gameMode != "" {
-		clog.WithGroupField(ctx, "statsStore.listSnapshotSessionMatches", "gameMode", gameMode)
+		clog.Group(ctx, "statsStore.listSnapshotSessionMatches").Set("gameMode", gameMode)
 	}
 
 	query := f.db.Collection(aggregatesCollection).
@@ -284,7 +284,7 @@ func (f *StatsStore) ListSnapshotSessionMatches(ctx context.Context, characterID
 		matches = append(matches, match)
 	}
 
-	clog.WithGroupFields(ctx, "statsStore.listSnapshotSessionMatches", clog.Fields{
+	clog.Group(ctx, "statsStore.listSnapshotSessionMatches").Fields(clog.Fields{
 		"scannedCount":  scanned,
 		"returnedCount": len(matches),
 	})

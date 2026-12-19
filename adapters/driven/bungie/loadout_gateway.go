@@ -90,7 +90,7 @@ func (g *LiveLoadoutGateway) GetLiveProfile(
 
 	statDefs, err := g.manifest.GetStats(ctx)
 	if err != nil {
-		clog.WithGroupField(ctx, logGroup, "warning", "failed to get stat definitions")
+		clog.Group(ctx, logGroup).Warning("statDefinitionsUnavailable", nil)
 	}
 
 	equipmentByChar := make(map[string]domain.LiveCharacterEquipment)
@@ -137,7 +137,7 @@ func (g *LiveLoadoutGateway) GetLiveProfile(
 		if g.manifest != nil && len(charData) > 0 {
 			hydrated, hydrateErr := hydrateCharacters(ctx, charData, g.manifest)
 			if hydrateErr != nil {
-				clog.WithGroupField(ctx, logGroup, "characterHydrationWarning", hydrateErr.Error())
+				clog.Group(ctx, logGroup).Warning("characterHydrationFailed", clog.Fields{"err": hydrateErr.Error()})
 			} else {
 				characters = hydrated
 			}
@@ -153,7 +153,7 @@ func (g *LiveLoadoutGateway) GetLiveProfile(
 		}
 	}
 
-	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+	clog.Group(ctx, logGroup).Fields(clog.Fields{
 		"membershipId":       membershipID,
 		"membershipType":     membershipType,
 		"currentCharacterId": currentCharID,
@@ -177,7 +177,7 @@ func (g *LiveLoadoutGateway) HydrateLiveLoadout(
 	characterID string,
 	profile domain.LiveProfile,
 ) (domain.LiveLoadout, error) {
-	clog.WithGroupFields(ctx, "bungieLoadout.getLiveLoadout", clog.Fields{
+	clog.Group(ctx, "bungieLoadout.getLiveLoadout").Fields(clog.Fields{
 		"membershipId":   membershipID,
 		"membershipType": membershipType,
 		"characterId":    characterID,
@@ -185,7 +185,7 @@ func (g *LiveLoadoutGateway) HydrateLiveLoadout(
 
 	statDefs, err := g.manifest.GetStats(ctx)
 	if err != nil {
-		clog.WithGroupField(ctx, "bungieLoadout.getLiveLoadout", "warning", "failed to get stat definitions")
+		clog.Group(ctx, "bungieLoadout.getLiveLoadout").Warning("statDefinitionsUnavailable", nil)
 	}
 
 	equip := profile.EquipmentByCharacter[characterID]
@@ -197,7 +197,7 @@ func (g *LiveLoadoutGateway) HydrateLiveLoadout(
 		return domain.LiveLoadout{}, err
 	}
 
-	clog.WithGroupFields(ctx, "bungieLoadout.getLiveLoadout", clog.Fields{
+	clog.Group(ctx, "bungieLoadout.getLiveLoadout").Fields(clog.Fields{
 		"itemCount":          len(loadout),
 		"armorSetBonusCount": len(armorSetBonuses),
 	})
@@ -229,7 +229,7 @@ func (g *LiveLoadoutGateway) getItemDetails(
 	membershipType int64,
 	itemInstanceID string,
 ) (*bungie.DestinyItem, error) {
-	clog.WithGroupFields(ctx, "bungieLoadout.getItemDetails", clog.Fields{
+	clog.Group(ctx, "bungieLoadout.getItemDetails").Fields(clog.Fields{
 		"membershipId":     membershipID,
 		"membershipType":   membershipType,
 		"weaponInstanceId": itemInstanceID,
@@ -505,9 +505,8 @@ func (g *LiveLoadoutGateway) buildLoadout(
 func (g *LiveLoadoutGateway) getEquipableItemSetsBestEffort(ctx context.Context) map[int64]domain.EquipableItemSetManifest {
 	itemSets, err := g.manifest.GetEquipableItemSets(ctx)
 	if err != nil {
-		clog.WithGroupFields(ctx, "bungieLoadout.buildLoadout", clog.Fields{
-			"warning":       "failed to get equipable item sets",
-			"itemSetsError": err.Error(),
+		clog.Group(ctx, "bungieLoadout.buildLoadout").Warning("equipableItemSetsUnavailable", clog.Fields{
+			"err": err.Error(),
 		})
 		return nil
 	}
@@ -782,8 +781,7 @@ func generateArmorSetBonuses(
 			}
 			perkDef, ok := perks[setPerk.SandboxPerkHash]
 			if !ok {
-				clog.WithGroupFields(ctx, "bungieLoadout.generateArmorSetBonuses", clog.Fields{
-					"warning":  "missing set bonus perk in manifest",
+				clog.Group(ctx, "bungieLoadout.generateArmorSetBonuses").Warning("setBonusPerkMissing", clog.Fields{
 					"setHash":  setHash,
 					"perkHash": setPerk.SandboxPerkHash,
 				})

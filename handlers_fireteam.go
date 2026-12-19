@@ -49,7 +49,7 @@ func (s Server) GetFireteam(ctx context.Context, request api.GetFireteamRequestO
 		}
 		return httpadapter.ToAPIGetFireteamError(ctx, err), nil
 	}
-	clog.WithGroupField(ctx, "actor", "userId", principal.ID)
+	clog.Group(ctx, "actor").Set("userId", principal.ID)
 	members, err := s.FireteamService.GetFireteam(ctx, principal.ID)
 	if err != nil {
 		return httpadapter.ToAPIGetFireteamError(ctx, err), nil
@@ -74,9 +74,9 @@ func (s Server) StartFireteamSessions(ctx context.Context, request api.StartFire
 		}
 		return httpadapter.ToAPIStartFireteamSessionsError(err), nil
 	}
-	clog.WithGroupField(ctx, "actor", "userId", principal.ID)
+	clog.Group(ctx, "actor").Set("userId", principal.ID)
 	trackComp := request.Body.TrackComp != nil && *request.Body.TrackComp
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"memberCount": len(request.Body.Members),
 		"trackComp":   trackComp,
 	})
@@ -99,7 +99,7 @@ func (s Server) StartFireteamSessions(ctx context.Context, request api.StartFire
 }
 
 func (s Server) EnableSessionCompTracking(ctx context.Context, request api.EnableSessionCompTrackingRequestObject) (api.EnableSessionCompTrackingResponseObject, error) {
-	clog.WithGroupField(ctx, "request", "sessionId", request.SessionID)
+	clog.Group(ctx, "request").Set("sessionId", request.SessionID)
 	principal, err := s.verifyFireteamPrincipal(ctx, ptr.Deref(request.Params.XUserID), ptr.Deref(request.Params.XMembershipID))
 	if err != nil {
 		if errors.Is(err, errIdentityHeaderMismatch) {
@@ -110,7 +110,7 @@ func (s Server) EnableSessionCompTracking(ctx context.Context, request api.Enabl
 		}
 		return httpadapter.ToAPIEnableCompTrackingError(ctx, err), nil
 	}
-	clog.WithGroupField(ctx, "actor", "userId", principal.ID)
+	clog.Group(ctx, "actor").Set("userId", principal.ID)
 	session, err := s.FireteamService.EnableCompTracking(ctx, principal.ID, request.SessionID)
 	if err != nil {
 		return httpadapter.ToAPIEnableCompTrackingError(ctx, err), nil

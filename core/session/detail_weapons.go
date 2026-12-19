@@ -70,7 +70,7 @@ func (s *service) resolveSessionWeaponMetadata(ctx context.Context, aggregates [
 		var err error
 		items, err = s.manifests.GetItemsByIDs(ctx, missing)
 		if err != nil {
-			clog.WithGroupField(ctx, logGroup, "weaponMetadataLookupError", err.Error())
+			clog.Group(ctx, logGroup).Set("weaponMetadataLookupError", err.Error())
 		}
 	}
 	for hash, m := range metadata {

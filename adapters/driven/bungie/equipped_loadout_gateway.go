@@ -16,7 +16,7 @@ func (g *LiveLoadoutGateway) GetEquippedLoadout(
 	ctx context.Context, membershipID, membershipType, characterID int64,
 ) (domain.Loadout, bool, error) {
 	const logGroup = "bungieLoadout.getEquippedLoadout"
-	clog.WithGroupField(ctx, logGroup, "characterId", characterID)
+	clog.Group(ctx, logGroup).Set("characterId", characterID)
 
 	params := &bungie.Destiny2GetCharacterParams{
 		Components: new([]int32{componentCharacterEquipment, componentItemPerks, componentItemSockets}),
@@ -64,7 +64,7 @@ func (g *LiveLoadoutGateway) GetEquippedLoadout(
 	}
 
 	loadout := assembleLoadout(fetched, items, nil, perks, nil)
-	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+	clog.Group(ctx, logGroup).Fields(clog.Fields{
 		"itemCount": len(loadout), "matchReady": matchReady,
 	})
 	return loadout, matchReady, nil

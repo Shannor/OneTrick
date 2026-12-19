@@ -15,7 +15,7 @@ import (
 
 func (s Server) GetCharacterBaseline(ctx context.Context, request api.GetCharacterBaselineRequestObject) (api.GetCharacterBaselineResponseObject, error) {
 	refresh := ptr.Deref(request.Params.Refresh)
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"userId": request.UserID, "characterId": request.CharacterID, "refresh": refresh,
 	})
 	access, ok := validator.FromContext(ctx)
@@ -27,7 +27,7 @@ func (s Server) GetCharacterBaseline(ctx context.Context, request api.GetCharact
 		return httpadapter.ToAPIBaselineError(ctx, err), nil
 	}
 
-	clog.WithGroupField(ctx, "actor", "userId", owner.ID)
+	clog.Group(ctx, "actor").Set("userId", owner.ID)
 	ctx = httpadapter.RequestContext(ctx)
 	ctx = bungiedriven.WithAuthCredentials(ctx, bungiedriven.AuthCredentials{AccessToken: access.AccessToken})
 	report, err := s.BaselineService.Get(ctx, owner, request.UserID, request.CharacterID, refresh)

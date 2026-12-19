@@ -106,9 +106,8 @@ func resolveParticipantMetadata(
 	}
 	resolved, err := users.FindByCharacterIDs(ctx, missingCharIDs)
 	if err != nil {
-		clog.WithGroupFields(ctx, logGroup, clog.Fields{
-			"warning":              "failed to resolve legacy companion users",
-			"companionLookupError": err.Error(),
+		clog.Group(ctx, logGroup).Warning("legacyCompanionLookupFailed", clog.Fields{
+			"err": err.Error(),
 		})
 		return merged
 	}
@@ -136,7 +135,7 @@ func (s *service) ComputeSessionSummary(ctx context.Context, ses domain.Session)
 	if err != nil {
 		return domain.SessionSummary{}, err
 	}
-	clog.WithGroupFields(ctx, "sessionService.computeSummary", clog.Fields{
+	clog.Group(ctx, "sessionService.computeSummary").Fields(clog.Fields{
 		"sessionId":      ses.ID,
 		"totalMatches":   summary.TotalMatches,
 		"wins":           summary.Wins,
@@ -147,6 +146,6 @@ func (s *service) ComputeSessionSummary(ctx context.Context, ses domain.Session)
 }
 
 func (s *service) UpdateSessionSummary(ctx context.Context, sessionID string, summary *domain.SessionSummary) error {
-	clog.WithGroupField(ctx, "sessionService.updateSummary", "sessionId", sessionID)
+	clog.Group(ctx, "sessionService.updateSummary").Set("sessionId", sessionID)
 	return s.store.UpdateSummary(ctx, sessionID, summary, time.Now())
 }

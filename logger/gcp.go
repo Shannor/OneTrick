@@ -139,7 +139,7 @@ func SlogRecovery() gin.HandlerFunc {
 
 				if bag := clog.BagFromContext(ctx); bag != nil {
 					recordFailure(ctx, "http-request-panic", err)
-					clog.WithGroupField(ctx, "error", "stackTrace", stack)
+					clog.Group(ctx, "error").Set("stackTrace", stack)
 				} else {
 					_ = clog.Run(ctx, "http-request-panic", func(runCtx context.Context) error {
 						clog.WithFields(runCtx, clog.Fields{
@@ -147,7 +147,7 @@ func SlogRecovery() gin.HandlerFunc {
 							"method": c.Request.Method,
 							"ip":     c.ClientIP(),
 						})
-						clog.WithGroupField(runCtx, "error", "stackTrace", stack)
+						clog.Group(runCtx, "error").Set("stackTrace", stack)
 						return err
 					})
 				}

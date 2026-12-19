@@ -47,7 +47,7 @@ func (s *service) GetEquippedBuild(ctx context.Context, owner domain.User, userI
 	defer cancel()
 	matchID, err := s.findTrackedBuild(matchCtx, userID, characterID, loadout)
 	if err != nil {
-		clog.WithGroupField(ctx, "snapshotService.getEquippedBuild", "matchError", err.Error())
+		clog.Group(ctx, "snapshotService.getEquippedBuild").Set("matchError", err.Error())
 	}
 	build.MatchedSnapshotID = matchID
 	return build, nil

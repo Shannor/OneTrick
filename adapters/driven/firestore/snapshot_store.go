@@ -124,7 +124,7 @@ func getSnapshotByHashes(ctx context.Context, query firestore.Query, hashes []st
 	if len(hashes) == 0 {
 		return nil, nil
 	}
-	clog.WithGroupField(ctx, "snapshotStore.getByHash", "hash", hashes[0])
+	clog.Group(ctx, "snapshotStore.getByHash").Set("hash", hashes[0])
 
 	var (
 		docs []*firestore.DocumentSnapshot
@@ -139,7 +139,7 @@ func getSnapshotByHashes(ctx context.Context, query firestore.Query, hashes []st
 		return nil, err
 	}
 	if len(docs) == 0 {
-		clog.WithGroupField(ctx, "snapshotStore.getByHash", "found", false)
+		clog.Group(ctx, "snapshotStore.getByHash").Set("found", false)
 		return nil, nil
 	}
 
@@ -156,7 +156,7 @@ func getSnapshotByHashes(ctx context.Context, query firestore.Query, hashes []st
 
 	for _, h := range hashes {
 		if snap, ok := byHash[h]; ok {
-			clog.WithGroupFields(ctx, "snapshotStore.getByHash", clog.Fields{
+			clog.Group(ctx, "snapshotStore.getByHash").Fields(clog.Fields{
 				"found":      true,
 				"snapshotId": snap.ID,
 			})
@@ -164,7 +164,7 @@ func getSnapshotByHashes(ctx context.Context, query firestore.Query, hashes []st
 		}
 	}
 
-	clog.WithGroupField(ctx, "snapshotStore.getByHash", "found", false)
+	clog.Group(ctx, "snapshotStore.getByHash").Set("found", false)
 	return nil, nil
 }
 
@@ -652,9 +652,10 @@ func (s *SnapshotStore) RemoveMergedFromID(ctx context.Context, targetID, source
 
 func (s *SnapshotStore) DeleteSnapshotAndHistory(ctx context.Context, snapshotID string) error {
 	docRef := s.db.Collection(snapshotsCollection).Doc(snapshotID)
+	log := clog.Group(ctx, "snapshotStore.delete")
 	historyDocs, err := docRef.Collection(historiesCollection).Select().Documents(ctx).GetAll()
 	if err != nil {
-		clog.WithGroupField(ctx, "snapshotStore.delete", "warning", "failed to fetch snapshot history subcollection")
+		log.Warning("snapshotHistoryUnavailable", nil)
 	} else {
 		deletedHistoryCount := 0
 		failedHistoryCount := 0
@@ -678,7 +679,7 @@ func (s *SnapshotStore) DeleteSnapshotAndHistory(ctx context.Context, snapshotID
 				}
 			}
 		}
-		clog.WithGroupFields(ctx, "snapshotStore.delete", clog.Fields{
+		log.Fields(clog.Fields{
 			"historyCount":        len(historyDocs),
 			"deletedHistoryCount": deletedHistoryCount,
 			"failedHistoryCount":  failedHistoryCount,

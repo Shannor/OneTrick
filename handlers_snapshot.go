@@ -43,7 +43,7 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 	focusedOnly := ptr.Deref(request.Params.FocusedOnly)
 	focusedFirst := ptr.Deref(request.Params.FocusedFirst)
 
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"userId":       userID,
 		"characterId":  characterID,
 		"count":        count,
@@ -55,7 +55,7 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 		"focusedFirst": focusedFirst,
 	})
 	if request.Params.GameMode != nil {
-		clog.WithGroupField(ctx, "request", "gameMode", string(*request.Params.GameMode))
+		clog.Group(ctx, "request").Set("gameMode", string(*request.Params.GameMode))
 	}
 
 	items, statsMap, counts, similarCounts, err := s.StatsService.GetSnapshotsWithMetrics(
@@ -82,9 +82,9 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 
 func (s Server) GetSnapshotSessions(ctx context.Context, request api.GetSnapshotSessionsRequestObject) (api.GetSnapshotSessionsResponseObject, error) {
 	params := httpadapter.ToLoadoutSessionsParams(request)
-	clog.WithGroupField(ctx, "request", "snapshotId", params.SnapshotID)
+	clog.Group(ctx, "request").Set("snapshotId", params.SnapshotID)
 	if params.GameMode != "" {
-		clog.WithGroupField(ctx, "request", "gameMode", params.GameMode)
+		clog.Group(ctx, "request").Set("gameMode", params.GameMode)
 	}
 
 	result, err := s.StatsService.GetSnapshotSessions(ctx, params)
@@ -95,7 +95,7 @@ func (s Server) GetSnapshotSessions(ctx context.Context, request api.GetSnapshot
 }
 
 func (s Server) GetSnapshot(ctx context.Context, request api.GetSnapshotRequestObject) (api.GetSnapshotResponseObject, error) {
-	clog.WithGroupField(ctx, "request", "snapshotId", request.SnapshotID)
+	clog.Group(ctx, "request").Set("snapshotId", request.SnapshotID)
 	result, err := s.SnapshotService.Get(ctx, request.SnapshotID)
 	if err != nil {
 		return httpadapter.ToAPIGetSnapshotError(ctx, err), nil
@@ -112,11 +112,11 @@ func (s Server) CreateSnapshot(ctx context.Context, request api.CreateSnapshotRe
 	membershipID := request.Params.XMembershipID
 	characterID := request.Body.CharacterID
 
-	clog.WithGroupFields(ctx, "actor", clog.Fields{
+	clog.Group(ctx, "actor").Fields(clog.Fields{
 		"userId":       userID,
 		"membershipId": membershipID,
 	})
-	clog.WithGroupField(ctx, "request", "characterId", characterID)
+	clog.Group(ctx, "request").Set("characterId", characterID)
 
 	data, err := s.SnapshotService.Save(ctx, userID, membershipID, characterID)
 	if err != nil {
@@ -127,8 +127,8 @@ func (s Server) CreateSnapshot(ctx context.Context, request api.CreateSnapshotRe
 
 func (s Server) UpdateSnapshot(ctx context.Context, request api.UpdateSnapshotRequestObject) (api.UpdateSnapshotResponseObject, error) {
 	snapshotID := request.SnapshotID
-	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
-	clog.WithGroupField(ctx, "request", "snapshotId", snapshotID)
+	clog.Group(ctx, "actor").Set("userId", request.Params.XUserID)
+	clog.Group(ctx, "request").Set("snapshotId", snapshotID)
 	if request.Body == nil {
 		return api.UpdateSnapshot400JSONResponse{Message: "body cannot be empty", Status: api.ErrUnknownError}, nil
 	}
@@ -141,7 +141,7 @@ func (s Server) UpdateSnapshot(ctx context.Context, request api.UpdateSnapshotRe
 }
 
 func (s Server) SetSnapshotFocus(ctx context.Context, request api.SetSnapshotFocusRequestObject) (api.SetSnapshotFocusResponseObject, error) {
-	clog.WithGroupField(ctx, "request", "snapshotId", request.SnapshotID)
+	clog.Group(ctx, "request").Set("snapshotId", request.SnapshotID)
 	access, ok := validator.FromContext(ctx)
 	if !ok {
 		return httpadapter.ToAPISetSnapshotFocusError(ctx, domain.ErrInvalidCredentials), nil
@@ -153,12 +153,12 @@ func (s Server) SetSnapshotFocus(ctx context.Context, request api.SetSnapshotFoc
 	if err != nil {
 		return httpadapter.ToAPISetSnapshotFocusError(ctx, err), nil
 	}
-	clog.WithGroupField(ctx, "actor", "userId", owner.ID)
+	clog.Group(ctx, "actor").Set("userId", owner.ID)
 	if request.Body == nil || request.Body.IsFocused == nil {
 		return api.SetSnapshotFocus400JSONResponse{Message: "isFocused is required", Status: api.ErrUnknownError}, nil
 	}
 	isFocused := *request.Body.IsFocused
-	clog.WithGroupField(ctx, "request", "isFocused", isFocused)
+	clog.Group(ctx, "request").Set("isFocused", isFocused)
 
 	updated, err := s.SnapshotService.SetFocus(ctx, owner.ID, request.SnapshotID, isFocused)
 	if err != nil {
@@ -168,8 +168,8 @@ func (s Server) SetSnapshotFocus(ctx context.Context, request api.SetSnapshotFoc
 }
 
 func (s Server) DeleteSnapshot(ctx context.Context, request api.DeleteSnapshotRequestObject) (api.DeleteSnapshotResponseObject, error) {
-	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
-	clog.WithGroupField(ctx, "request", "snapshotId", request.SnapshotID)
+	clog.Group(ctx, "actor").Set("userId", request.Params.XUserID)
+	clog.Group(ctx, "request").Set("snapshotId", request.SnapshotID)
 
 	if err := s.SnapshotService.Delete(ctx, request.SnapshotID, request.Params.XUserID); err != nil {
 		return httpadapter.ToAPIDeleteSnapshotError(err), nil
@@ -178,8 +178,8 @@ func (s Server) DeleteSnapshot(ctx context.Context, request api.DeleteSnapshotRe
 }
 
 func (s Server) MergeSnapshots(ctx context.Context, request api.MergeSnapshotsRequestObject) (api.MergeSnapshotsResponseObject, error) {
-	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
-	clog.WithGroupField(ctx, "request", "snapshotId", request.SnapshotID)
+	clog.Group(ctx, "actor").Set("userId", request.Params.XUserID)
+	clog.Group(ctx, "request").Set("snapshotId", request.SnapshotID)
 	if request.Body == nil {
 		return api.MergeSnapshots400JSONResponse{Message: "body cannot be empty", Status: api.ErrUnknownError}, nil
 	}
@@ -194,7 +194,7 @@ func (s Server) MergeSnapshots(ctx context.Context, request api.MergeSnapshotsRe
 	if slices.Contains(sourceIDs, request.SnapshotID) {
 		return api.MergeSnapshots400JSONResponse{Message: "cannot merge snapshot with itself", Status: api.ErrUnknownError}, nil
 	}
-	clog.WithGroupField(ctx, "request", "sourceSnapshotIds", sourceIDs)
+	clog.Group(ctx, "request").Set("sourceSnapshotIds", sourceIDs)
 
 	if _, err := s.SnapshotService.Merge(ctx, request.Params.XUserID, request.SnapshotID, sourceIDs); err != nil {
 		return httpadapter.ToAPIMergeSnapshotsError(err), nil

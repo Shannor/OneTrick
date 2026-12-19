@@ -1,6 +1,7 @@
 package ticker
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -1236,20 +1237,13 @@ func weaponMetrics(refID int64, kills float64, fallbackName, fallbackIcon string
 	}
 }
 
-func assertAllWarningsAreStrings(t *testing.T, attrs []slog.Attr) {
+func assertWarningCode(t *testing.T, attrs []slog.Attr, code string) {
 	t.Helper()
-	var walk func(list []slog.Attr)
-	walk = func(list []slog.Attr) {
-		for _, a := range list {
-			if a.Key == "warning" && a.Value.Kind() != slog.KindString {
-				t.Errorf("expected warning attribute to be a plain string, got kind=%v val=%v", a.Value.Kind(), a.Value.Any())
-			}
-			if a.Value.Kind() == slog.KindGroup {
-				walk(a.Value.Group())
-			}
-		}
+	var output bytes.Buffer
+	slog.New(clog.NewJSONHandler(&output, nil)).LogAttrs(t.Context(), slog.LevelWarn, "tick", attrs...)
+	if !bytes.Contains(output.Bytes(), []byte(`"code":"`+code+`"`)) {
+		t.Errorf("expected warning code %q in tick log: %s", code, &output)
 	}
-	walk(attrs)
 }
 
 func findIntAttr(attrs []slog.Attr, key string) (int64, bool) {
@@ -1876,7 +1870,7 @@ func TestRunTick_MissingPerformanceWarningAndPartialFailureResilience(t *testing
 		if !bag.HasWarning() {
 			t.Fatal("expected canonical FieldBag warning to propagate from missing performance entry")
 		}
-		assertAllWarningsAreStrings(t, bag.Attrs())
+		assertWarningCode(t, bag.Attrs(), "missingPerformance")
 	})
 }
 
@@ -2095,9 +2089,9 @@ func TestRunTick_CompletedSessionRefreshesIncompletePGCR(t *testing.T) {
 			t.Fatalf("Tick 1 unexpected response: %+v", resp1)
 		}
 		if !clog.BagFromContext(ctx1).HasWarning() {
-			t.Fatal("Tick 1 expected incomplete_pgcr_extended warning")
+			t.Fatal("Tick 1 expected incompletePgcrExtendedStats warning")
 		}
-		assertAllWarningsAreStrings(t, clog.BagFromContext(ctx1).Attrs())
+		assertWarningCode(t, clog.BagFromContext(ctx1).Attrs(), "incompletePgcrExtendedStats")
 
 		aggAfterTick1 := aggSvc.byActivity["act-17289048887"]
 		if aggAfterTick1 == nil {
@@ -3470,10 +3464,10 @@ func TestRunTick_ConcurrentCandidateProcessing(t *testing.T) {
 				t.Fatal("expected clog FieldBag on context")
 			}
 			if !bag.HasWarning() {
-				t.Fatal("expected child missing_performance warning to roll up and mark parent bag HasWarning()=true")
+				t.Fatal("expected child missingPerformance warning to roll up and mark parent bag HasWarning()=true")
 			}
 			attrs := bag.Attrs()
-			assertAllWarningsAreStrings(t, attrs)
+			assertWarningCode(t, attrs, "missingPerformance")
 
 			if conc, ok := findIntAttr(attrs, "concurrency"); !ok || conc != defaultTickConcurrency {
 				t.Fatalf("expected sessionService.runTick.concurrency=%d, got %d (ok=%v)", defaultTickConcurrency, conc, ok)

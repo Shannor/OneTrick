@@ -16,49 +16,45 @@ import (
 func TestGCPHandler(t *testing.T) {
 	var buf bytes.Buffer
 	handler := NewGCPHandlerWithWriter(&buf, slog.LevelDebug)
-	slog.SetDefault(slog.New(handler))
+	ctx := clog.NewContextWithLogger(t.Context(), slog.New(handler))
 
-	_ = clog.Run(context.Background(), "session-warning-test", func(ctx context.Context) error {
-		clog.WithGroupFields(ctx, "request", clog.Fields{
+	_ = clog.Run(ctx, "session-warning-test", func(ctx context.Context) error {
+		clog.WithWarning(ctx, "sessionMetadataUnavailable", nil)
+		clog.Group(ctx, "request").Fields(clog.Fields{
 			"sessionId": "test-session-123",
 			"userId":    "user-456",
-			"warning":   "session warning test",
-		})
+		}).Warning("sessionSummaryUnavailable", clog.Fields{"err": "summary missing"}).
+			Warning("sessionRankUnavailable", nil)
 		return nil
 	})
 
-	var parsed map[string]any
-	err := json.Unmarshal(buf.Bytes(), &parsed)
-	if err != nil {
-		t.Fatalf("Failed to unmarshal log output: %v, raw: %s", err, buf.String())
+	var event struct {
+		Time, Severity, Message string
+		Labels                  map[string]string `json:"logging.googleapis.com/labels"`
+		Warnings                []struct{ Code string }
+		Request                 struct {
+			SessionID, UserID string
+			Warnings          []struct{ Code, Err string }
+		}
 	}
-
-	if parsed["severity"] != "WARNING" {
-		t.Errorf("Expected severity 'WARNING', got %v", parsed["severity"])
+	if err := json.Unmarshal(buf.Bytes(), &event); err != nil {
+		t.Fatalf("failed to decode the canonical event: %v", err)
 	}
-
-	if parsed["time"] == nil {
-		t.Errorf("Expected time field to be present, got nil")
+	if event.Time == "" || event.Severity != "WARNING" || event.Message != "session-warning-test-success" {
+		t.Errorf("unexpected event metadata: %+v", event)
 	}
-
-	if parsed["message"] != "session-warning-test-success" {
-		t.Errorf("Expected message 'session-warning-test-success', got %v", parsed["message"])
+	if event.Request.SessionID != "test-session-123" || event.Request.UserID != "user-456" {
+		t.Errorf("unexpected request fields: %+v", event.Request)
 	}
-
-	reqGroup, ok := parsed["request"].(map[string]any)
-	if !ok {
-		t.Fatalf("Expected request group in output, got %v", parsed["request"])
+	if got := event.Warnings; len(got) != 1 || got[0].Code != "sessionMetadataUnavailable" {
+		t.Errorf("unexpected event warnings: %+v", got)
 	}
-	if reqGroup["sessionId"] != "test-session-123" {
-		t.Errorf("Expected sessionId 'test-session-123', got %v", reqGroup["sessionId"])
+	if got := event.Request.Warnings; len(got) != 2 || got[0].Code != "sessionSummaryUnavailable" ||
+		got[0].Err != "summary missing" || got[1].Code != "sessionRankUnavailable" {
+		t.Errorf("unexpected request warnings: %+v", got)
 	}
-	if reqGroup["userId"] != "user-456" {
-		t.Errorf("Expected userId 'user-456', got %v", reqGroup["userId"])
-	}
-
-	labels, ok := parsed["logging.googleapis.com/labels"].(map[string]any)
-	if !ok || labels["logger"] != "onetrick-service" {
-		t.Errorf("Expected logging.googleapis.com/labels with logger 'onetrick-service', got %v", parsed["logging.googleapis.com/labels"])
+	if event.Labels["logger"] != "onetrick-service" {
+		t.Errorf("unexpected Cloud Logging labels: %+v", event.Labels)
 	}
 }
 
@@ -125,7 +121,7 @@ func TestSlogLogger(t *testing.T) {
 
 	r.GET("/ping", func(c *gin.Context) {
 		_ = clog.Run(c.Request.Context(), "get-ping", func(ctx context.Context) error {
-			clog.WithGroupField(ctx, "request", "ping", true)
+			clog.Group(ctx, "request").Set("ping", true)
 			c.String(http.StatusOK, "pong")
 			return nil
 		})
@@ -162,6 +158,36 @@ func TestSlogLogger(t *testing.T) {
 	}
 }
 
+func TestCanonicalLoggerWarnsOnSuccessfulResponse(t *testing.T) {
+	var buf bytes.Buffer
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(CanonicalLogger())
+	r.GET("/ping", func(c *gin.Context) {
+		clog.Group(c.Request.Context(), "ping").Warning("optionalDataUnavailable", nil)
+		c.Status(http.StatusOK)
+	})
+	req := httptest.NewRequest(http.MethodGet, "/ping", nil)
+	ctx := clog.NewContextWithLogger(req.Context(), slog.New(NewGCPHandlerWithWriter(&buf, slog.LevelInfo)))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req.WithContext(ctx))
+
+	var event struct {
+		Status   int
+		Severity string
+		Ping     struct{ Warnings []struct{ Code string } }
+	}
+	if err := json.Unmarshal(buf.Bytes(), &event); err != nil {
+		t.Fatalf("expected one canonical event: %v", err)
+	}
+	if w.Code != http.StatusOK || event.Status != http.StatusOK || event.Severity != "WARNING" {
+		t.Errorf("expected HTTP 200 with WARNING severity, got HTTP %d and %+v", w.Code, event)
+	}
+	if got := event.Ping.Warnings; len(got) != 1 || got[0].Code != "optionalDataUnavailable" {
+		t.Errorf("unexpected warnings: %+v", got)
+	}
+}
+
 type sample500JSONResponse struct {
 	Message string
 }
@@ -183,7 +209,7 @@ func TestGinStrictMiddleware(t *testing.T) {
 
 		type strictFunc func(*gin.Context, any) (any, error)
 		mw := GinStrictMiddleware[strictFunc](func(c *gin.Context, req any) (any, error) {
-			clog.WithGroupField(c, "request", "activityId", "act-123")
+			clog.Group(c, "request").Set("activityId", "act-123").Warning("activityMetadataUnavailable", nil)
 			return sample500JSONResponse{Message: "no activity data"}, nil
 		}, "GetActivity")
 
@@ -210,6 +236,10 @@ func TestGinStrictMiddleware(t *testing.T) {
 		if !ok || reqGroup["activityId"] != "act-123" {
 			t.Errorf("Expected request.activityId 'act-123', got %v", parsed["request"])
 		}
+		warnings, _ := reqGroup["warnings"].([]any)
+		if len(warnings) != 1 {
+			t.Errorf("expected the warning to stay on the error event, got %v", warnings)
+		}
 	})
 
 	t.Run("typed 404 response records handled success at WARNING level", func(t *testing.T) {
@@ -224,7 +254,7 @@ func TestGinStrictMiddleware(t *testing.T) {
 
 		type strictFunc func(*gin.Context, any) (any, error)
 		mw := GinStrictMiddleware[strictFunc](func(c *gin.Context, req any) (any, error) {
-			clog.WithGroupField(c, "request", "sessionId", "ses-404")
+			clog.Group(c, "request").Set("sessionId", "ses-404")
 			return sample404JSONResponse{Message: "not found"}, nil
 		}, "DeleteSession")
 
