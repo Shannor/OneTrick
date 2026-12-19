@@ -468,8 +468,9 @@ func TestFirestoreEmulatorSnapshotRevisionCASAndConcurrentMerges(t *testing.T) {
 	}
 	defer db.Close()
 
+	aggStore := NewAggregateStore(db)
 	snapStore := NewSnapshotStore(db)
-	snapSvc := coresnapshot.NewService(snapStore, nil, nil, nil, nil)
+	snapSvc := coresnapshot.NewService(snapStore, nil, nil, aggStore, nil)
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	userID := "user-merge-race-" + suffix
@@ -576,6 +577,29 @@ func TestFirestoreEmulatorSnapshotRevisionCASAndConcurrentMerges(t *testing.T) {
 		srcID := createSnap("snap-cm-src-"+suffix, 4200)
 		targetAID := createSnap("snap-cm-ta-"+suffix, 4201)
 		targetBID := createSnap("snap-cm-tb-"+suffix, 4202)
+		aggID := "emu-cm-agg-" + suffix
+
+		if _, err := aggStore.Create(ctx, domain.Aggregate{
+			ID:           aggID,
+			ActivityID:   "act-cm-" + suffix,
+			CreatedAt:    now,
+			SnapshotIDs:  []string{srcID},
+			CharacterIDs: []string{charID},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				charID: {
+					CharacterID:      charID,
+					ConfidenceLevel:  domain.ConfidenceHigh,
+					ConfidenceSource: domain.ConfidenceSourceSystem,
+					CreatedAt:        now,
+					SnapshotID:       srcID,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("seed aggregate failed: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = aggStore.Delete(ctx, aggID)
+		})
 
 		if _, err := snapSvc.SetFocus(ctx, userID, srcID, true); err != nil {
 			t.Fatalf("SetFocus(src) failed: %v", err)
@@ -586,6 +610,7 @@ func TestFirestoreEmulatorSnapshotRevisionCASAndConcurrentMerges(t *testing.T) {
 		var invalidMerges atomic.Int32
 		var mu sync.Mutex
 		var otherErrs []error
+		var winningTargetID string
 
 		var wg sync.WaitGroup
 		for _, targetID := range []string{targetAID, targetBID} {
@@ -595,6 +620,9 @@ func TestFirestoreEmulatorSnapshotRevisionCASAndConcurrentMerges(t *testing.T) {
 				switch {
 				case err == nil:
 					winners.Add(1)
+					mu.Lock()
+					winningTargetID = targetID
+					mu.Unlock()
 				case errors.Is(err, coresnapshot.ErrInvalidMerge):
 					invalidMerges.Add(1)
 				default:
@@ -612,6 +640,29 @@ func TestFirestoreEmulatorSnapshotRevisionCASAndConcurrentMerges(t *testing.T) {
 		}
 		if winners.Load() != 1 || invalidMerges.Load() != 1 {
 			t.Fatalf("expected exactly 1 winner and 1 ErrInvalidMerge, got winners=%d invalid=%d", winners.Load(), invalidMerges.Load())
+		}
+
+		losingTargetID := targetBID
+		if winningTargetID == targetBID {
+			losingTargetID = targetAID
+		}
+		aggsSrc, err := aggStore.ListBySnapshotID(ctx, srcID, "")
+		if err != nil {
+			t.Fatalf("ListBySnapshotID(src) failed: %v", err)
+		}
+		aggsWin, err := aggStore.ListBySnapshotID(ctx, winningTargetID, "")
+		if err != nil {
+			t.Fatalf("ListBySnapshotID(winner) failed: %v", err)
+		}
+		aggsLose, err := aggStore.ListBySnapshotID(ctx, losingTargetID, "")
+		if err != nil {
+			t.Fatalf("ListBySnapshotID(loser) failed: %v", err)
+		}
+		if len(aggsSrc) != 0 || len(aggsLose) != 0 || len(aggsWin) != 1 {
+			t.Fatalf("expected aggregate bound only to winner %s, got src=%d winner=%d loser=%d", winningTargetID, len(aggsSrc), len(aggsWin), len(aggsLose))
+		}
+		if link := aggsWin[0].SnapshotLinks[charID]; link.SnapshotID != winningTargetID || link.OriginalSnapshotID != srcID {
+			t.Fatalf("unexpected winning aggregate link: %+v", link)
 		}
 
 		ta, err := snapSvc.Get(ctx, targetAID)
