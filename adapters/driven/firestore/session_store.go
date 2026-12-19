@@ -6,6 +6,7 @@ import (
 	"oneTrick/core/domain"
 	corefireteam "oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
+	corestats "oneTrick/core/stats"
 	"oneTrick/ptr"
 	"oneTrick/set"
 	"oneTrick/utils"
@@ -31,6 +32,7 @@ var (
 	_ coresession.CompletionStore       = (*SessionStore)(nil)
 	_ coresession.CompFinalizationStore = (*SessionStore)(nil)
 	_ coresession.MaintenanceStore      = (*SessionStore)(nil)
+	_ corestats.SessionBatchReader      = (*SessionStore)(nil)
 )
 
 func NewSessionStore(db *firestore.Client) *SessionStore {
@@ -152,6 +154,39 @@ func (s *SessionStore) Get(ctx context.Context, sessionID string) (domain.Sessio
 		return domain.Session{}, mapSessionNotFound(err)
 	}
 	return decodeSessionSnapshot(doc)
+}
+
+func (s *SessionStore) GetByIDs(ctx context.Context, sessionIDs []string) ([]domain.Session, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("session store is not configured")
+	}
+	uniqueIDs := utils.UniqueTrimmedStrings(sessionIDs)
+	if len(uniqueIDs) == 0 {
+		return []domain.Session{}, nil
+	}
+	refs := make([]*firestore.DocumentRef, len(uniqueIDs))
+	for i, id := range uniqueIDs {
+		refs[i] = s.db.Collection(sessionsCollection).Doc(id)
+	}
+	docs, err := s.db.GetAll(ctx, refs)
+	if err != nil {
+		return nil, fmt.Errorf("batch get sessions: %w", err)
+	}
+	sessions := make([]domain.Session, 0, len(docs))
+	for _, doc := range docs {
+		if doc == nil || !doc.Exists() {
+			continue
+		}
+		var raw sessionDoc
+		if err := doc.DataTo(&raw); err != nil {
+			return nil, fmt.Errorf("decode session %s: %w", doc.Ref.ID, err)
+		}
+		if raw.ID == "" {
+			raw.ID = doc.Ref.ID
+		}
+		sessions = append(sessions, fromSessionDoc(raw))
+	}
+	return sessions, nil
 }
 
 func (s *SessionStore) GetSessionByID(ctx context.Context, sessionID string) (domain.Session, error) {

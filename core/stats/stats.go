@@ -50,6 +50,7 @@ type Queries interface {
 	GetSnapshotsWithMetrics(ctx context.Context, params SnapshotsWithMetricsParams) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error)
 	GetSimilarSnapshots(ctx context.Context, params SimilarSnapshotsParams) (domain.CharacterSnapshot, []SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error)
 	GetLoadoutComparison(ctx context.Context, owner domain.User, params LoadoutComparisonParams) (LoadoutComparison, error)
+	GetSnapshotSessions(ctx context.Context, params LoadoutSessionsParams) (LoadoutSessionsResult, error)
 }
 
 type ItemManifestReader interface {
@@ -72,11 +73,13 @@ type UserReader interface {
 }
 
 type Service struct {
-	store        Store
-	aggregates   AggregateReader
-	snapshots    SnapshotReader
-	users        UserReader
-	itemManifest ItemManifestReader
+	store          Store
+	aggregates     AggregateReader
+	snapshots      SnapshotReader
+	users          UserReader
+	itemManifest   ItemManifestReader
+	sessionMatches SnapshotSessionMatchReader
+	sessions       SessionBatchReader
 }
 
 func NewService(store Store, aggregates AggregateReader, snapshots SnapshotReader, users UserReader, itemManifest ItemManifestReader) *Service {

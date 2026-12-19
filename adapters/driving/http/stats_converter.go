@@ -198,6 +198,48 @@ func ToAPISimilarSnapshotsResponse(
 	}
 }
 
+func ToAPIGetSnapshotSessionsError(ctx context.Context, err error) api.GetSnapshotSessionsResponseObject {
+	switch {
+	case errors.Is(err, stats.ErrInvalidGameMode):
+		return api.GetSnapshotSessions400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	case errors.Is(err, domain.ErrSnapshotNotFound):
+		return api.GetSnapshotSessions404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
+	default:
+		return api.GetSnapshotSessions500JSONResponse(ToAPIInternalError(ctx, err))
+	}
+}
+
+func ToLoadoutSessionsParams(request api.GetSnapshotSessionsRequestObject) stats.LoadoutSessionsParams {
+	return stats.LoadoutSessionsParams{
+		SnapshotID: request.SnapshotID,
+		GameMode:   ToStatsGameMode(request.Params.GameMode),
+	}
+}
+
+func ToAPIGetSnapshotSessionsResponse(result stats.LoadoutSessionsResult) api.GetSnapshotSessions200JSONResponse {
+	loadoutStats := make(map[string]api.LoadoutSessionStats, len(result.LoadoutStats))
+	for sessionID, st := range result.LoadoutStats {
+		loadoutStats[sessionID] = api.LoadoutSessionStats{
+			MatchesPlayed: st.MatchesPlayed,
+			Wins:          st.Wins,
+			Losses:        st.Losses,
+			Kills:         st.Kills,
+			Deaths:        st.Deaths,
+			Assists:       st.Assists,
+			KdRatio:       st.KDRatio,
+			WinRate:       st.WinRate,
+		}
+	}
+	items := ToAPISessions(result.Items)
+	if items == nil {
+		items = []api.Session{}
+	}
+	return api.GetSnapshotSessions200JSONResponse{
+		Items:        items,
+		LoadoutStats: loadoutStats,
+	}
+}
+
 func ToAPIBestPerformingLoadoutsResponse(
 	items []domain.CharacterSnapshot,
 	statsMap map[string]domain.PlayerStats,

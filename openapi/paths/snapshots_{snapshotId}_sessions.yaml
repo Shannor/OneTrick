@@ -1,0 +1,55 @@
+get:
+  operationId: GetSnapshotSessions
+  description: Returns tracked sessions that used a snapshot along with per-session loadout stats
+  parameters:
+    - name: snapshotId
+      in: path
+      x-go-name: snapshotID
+      required: true
+      schema:
+        type: string
+      description: The unique identifier for the snapshot.
+    - name: gameMode
+      in: query
+      required: false
+      schema:
+        $ref: ../components/schemas/GameMode.yaml
+      description: Optional game mode filter for matching session aggregates
+  responses:
+    "200":
+      description: Sessions using this snapshot ordered with active sessions first, then startedAt descending
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - items
+              - loadoutStats
+            properties:
+              items:
+                type: array
+                items:
+                  $ref: ../components/schemas/Session.yaml
+              loadoutStats:
+                type: object
+                description: Map of session ID to this loadout's performance breakdown within that session
+                additionalProperties:
+                  $ref: ../components/schemas/LoadoutSessionStats.yaml
+    "400":
+      description: Invalid snapshot sessions query
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    "404":
+      description: Snapshot not found
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    "500":
+      description: Internal Server Error
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

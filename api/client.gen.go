@@ -208,6 +208,9 @@ type ClientInterface interface {
 
 	MergeSnapshots(ctx context.Context, snapshotID string, params *MergeSnapshotsParams, body MergeSnapshotsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetSnapshotSessions request
+	GetSnapshotSessions(ctx context.Context, snapshotID string, params *GetSnapshotSessionsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetSimilarSnapshots request
 	GetSimilarSnapshots(ctx context.Context, snapshotID string, params *GetSimilarSnapshotsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -769,6 +772,18 @@ func (c *Client) MergeSnapshotsWithBody(ctx context.Context, snapshotID string, 
 
 func (c *Client) MergeSnapshots(ctx context.Context, snapshotID string, params *MergeSnapshotsParams, body MergeSnapshotsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewMergeSnapshotsRequest(c.Server, snapshotID, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetSnapshotSessions(ctx context.Context, snapshotID string, params *GetSnapshotSessionsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetSnapshotSessionsRequest(c.Server, snapshotID, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2780,6 +2795,62 @@ func NewMergeSnapshotsRequestWithBody(server string, snapshotID string, params *
 	return req, nil
 }
 
+// NewGetSnapshotSessionsRequest generates requests for GetSnapshotSessions
+func NewGetSnapshotSessionsRequest(server string, snapshotID string, params *GetSnapshotSessionsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "snapshotId", runtime.ParamLocationPath, snapshotID)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/snapshots/%s/sessions", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.GameMode != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "gameMode", runtime.ParamLocationQuery, *params.GameMode); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetSimilarSnapshotsRequest generates requests for GetSimilarSnapshots
 func NewGetSimilarSnapshotsRequest(server string, snapshotID string, params *GetSimilarSnapshotsParams) (*http.Request, error) {
 	var err error
@@ -3767,6 +3838,9 @@ type ClientWithResponsesInterface interface {
 
 	MergeSnapshotsWithResponse(ctx context.Context, snapshotID string, params *MergeSnapshotsParams, body MergeSnapshotsJSONRequestBody, reqEditors ...RequestEditorFn) (*MergeSnapshotsClientResponse, error)
 
+	// GetSnapshotSessionsWithResponse request
+	GetSnapshotSessionsWithResponse(ctx context.Context, snapshotID string, params *GetSnapshotSessionsParams, reqEditors ...RequestEditorFn) (*GetSnapshotSessionsClientResponse, error)
+
 	// GetSimilarSnapshotsWithResponse request
 	GetSimilarSnapshotsWithResponse(ctx context.Context, snapshotID string, params *GetSimilarSnapshotsParams, reqEditors ...RequestEditorFn) (*GetSimilarSnapshotsClientResponse, error)
 
@@ -4644,6 +4718,36 @@ func (r MergeSnapshotsClientResponse) StatusCode() int {
 	return 0
 }
 
+type GetSnapshotSessionsClientResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *struct {
+		Items []Session `json:"items"`
+
+		// LoadoutStats Map of session ID to this loadout's performance breakdown within that session
+		LoadoutStats map[string]LoadoutSessionStats `json:"loadoutStats"`
+	}
+	JSON400 *OneTrickError
+	JSON404 *OneTrickError
+	JSON500 *OneTrickError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetSnapshotSessionsClientResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetSnapshotSessionsClientResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type GetSimilarSnapshotsClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -5354,6 +5458,15 @@ func (c *ClientWithResponses) MergeSnapshotsWithResponse(ctx context.Context, sn
 		return nil, err
 	}
 	return ParseMergeSnapshotsClientResponse(rsp)
+}
+
+// GetSnapshotSessionsWithResponse request returning *GetSnapshotSessionsClientResponse
+func (c *ClientWithResponses) GetSnapshotSessionsWithResponse(ctx context.Context, snapshotID string, params *GetSnapshotSessionsParams, reqEditors ...RequestEditorFn) (*GetSnapshotSessionsClientResponse, error) {
+	rsp, err := c.GetSnapshotSessions(ctx, snapshotID, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetSnapshotSessionsClientResponse(rsp)
 }
 
 // GetSimilarSnapshotsWithResponse request returning *GetSimilarSnapshotsClientResponse
@@ -7032,6 +7145,58 @@ func ParseMergeSnapshotsClientResponse(rsp *http.Response) (*MergeSnapshotsClien
 			return nil, err
 		}
 		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetSnapshotSessionsClientResponse parses an HTTP response from a GetSnapshotSessionsWithResponse call
+func ParseGetSnapshotSessionsClientResponse(rsp *http.Response) (*GetSnapshotSessionsClientResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetSnapshotSessionsClientResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Items []Session `json:"items"`
+
+			// LoadoutStats Map of session ID to this loadout's performance breakdown within that session
+			LoadoutStats map[string]LoadoutSessionStats `json:"loadoutStats"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest OneTrickError

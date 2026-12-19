@@ -1497,6 +1497,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
+  /snapshots/{snapshotId}/sessions:
+    get:
+      operationId: GetSnapshotSessions
+      description: Returns tracked sessions that used a snapshot along with per-session loadout stats
+      parameters:
+        - name: snapshotId
+          in: path
+          x-go-name: snapshotID
+          required: true
+          schema:
+            type: string
+          description: The unique identifier for the snapshot.
+        - name: gameMode
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/GameMode'
+          description: Optional game mode filter for matching session aggregates
+      responses:
+        '200':
+          description: Sessions using this snapshot ordered with active sessions first, then startedAt descending
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - items
+                  - loadoutStats
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Session'
+                  loadoutStats:
+                    type: object
+                    description: Map of session ID to this loadout's performance breakdown within that session
+                    additionalProperties:
+                      $ref: '#/components/schemas/LoadoutSessionStats'
+        '400':
+          description: Invalid snapshot sessions query
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: Snapshot not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /snapshots/{snapshotId}/similar:
     get:
       operationId: GetSimilarSnapshots
@@ -3844,6 +3900,36 @@ components:
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: Time in seconds the player was in the match
+    LoadoutSessionStats:
+      type: object
+      required:
+        - matchesPlayed
+        - wins
+        - losses
+        - kills
+        - deaths
+        - assists
+        - kdRatio
+        - winRate
+      properties:
+        matchesPlayed:
+          type: integer
+        wins:
+          type: integer
+        losses:
+          type: integer
+        kills:
+          type: integer
+        deaths:
+          type: integer
+        assists:
+          type: integer
+        kdRatio:
+          type: number
+          format: double
+        winRate:
+          type: number
+          format: double
     SimilarityTier:
       type: string
       description: Similarity tier relative to a target snapshot. 'high' requires matching Kinetic + Energy + Subclass + Exotic Armor; 'base' requires matching Kinetic + Energy + Subclass with differing Exotic Armor.

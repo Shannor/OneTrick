@@ -248,3 +248,67 @@ func TestAggregateMembershipIDsFromLinks(t *testing.T) {
 		t.Fatalf("unexpected membership IDs: sess=%v snaps=%v chars=%v", sess, snaps, chars)
 	}
 }
+
+func TestSnapshotLinkValidityAndSessionID(t *testing.T) {
+	cases := []struct {
+		name       string
+		link       SnapshotLink
+		snapshotID string
+		wantValid  bool
+		wantSes    string
+	}{
+		{
+			name:       "high confidence matching snapshot",
+			link:       SnapshotLink{SnapshotID: "snap-1", SessionID: " ses-1 ", ConfidenceLevel: ConfidenceHigh},
+			snapshotID: "snap-1",
+			wantValid:  true,
+			wantSes:    "ses-1",
+		},
+		{
+			name:       "legacy empty confidence matching snapshot",
+			link:       SnapshotLink{SnapshotID: "snap-1", SessionID: "ses-2"},
+			snapshotID: "snap-1",
+			wantValid:  true,
+			wantSes:    "ses-2",
+		},
+		{
+			name:       "noMatch confidence rejected",
+			link:       SnapshotLink{SnapshotID: "snap-1", SessionID: "ses-1", ConfidenceLevel: ConfidenceNoMatch},
+			snapshotID: "snap-1",
+			wantValid:  false,
+			wantSes:    "",
+		},
+		{
+			name:       "notFound confidence rejected",
+			link:       SnapshotLink{SnapshotID: "snap-1", SessionID: "ses-1", ConfidenceLevel: ConfidenceNotFound},
+			snapshotID: "snap-1",
+			wantValid:  false,
+			wantSes:    "",
+		},
+		{
+			name:       "mismatched snapshot rejected",
+			link:       SnapshotLink{SnapshotID: "snap-other", SessionID: "ses-1", ConfidenceLevel: ConfidenceHigh},
+			snapshotID: "snap-1",
+			wantValid:  true,
+			wantSes:    "",
+		},
+		{
+			name:       "empty snapshot rejected",
+			link:       SnapshotLink{SnapshotID: "", SessionID: "ses-1", ConfidenceLevel: ConfidenceHigh},
+			snapshotID: "snap-1",
+			wantValid:  false,
+			wantSes:    "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.link.IsValidSnapshotLink(); got != tc.wantValid {
+				t.Fatalf("IsValidSnapshotLink() = %v, want %v", got, tc.wantValid)
+			}
+			if got := tc.link.SessionIDForSnapshot(tc.snapshotID); got != tc.wantSes {
+				t.Fatalf("SessionIDForSnapshot(%q) = %q, want %q", tc.snapshotID, got, tc.wantSes)
+			}
+		})
+	}
+}

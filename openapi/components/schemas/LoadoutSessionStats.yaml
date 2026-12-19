@@ -1,0 +1,29 @@
+type: object
+required:
+  - matchesPlayed
+  - wins
+  - losses
+  - kills
+  - deaths
+  - assists
+  - kdRatio
+  - winRate
+properties:
+  matchesPlayed:
+    type: integer
+  wins:
+    type: integer
+  losses:
+    type: integer
+  kills:
+    type: integer
+  deaths:
+    type: integer
+  assists:
+    type: integer
+  kdRatio:
+    type: number
+    format: double
+  winRate:
+    type: number
+    format: double

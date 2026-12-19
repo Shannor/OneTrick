@@ -1,6 +1,7 @@
 package httpadapter
 
 import (
+	"errors"
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/stats"
@@ -86,4 +87,35 @@ func TestToAPISimilarSnapshotsResponse(t *testing.T) {
 			t.Fatalf("unexpected Count pointer: %+v", got.Count)
 		}
 	})
+}
+
+func TestToAPIGetSnapshotSessionsResponseAndErrors(t *testing.T) {
+	resp := ToAPIGetSnapshotSessionsResponse(stats.LoadoutSessionsResult{
+		Items: []domain.Session{{ID: "ses-1", Status: domain.SessionStatusPending}},
+		LoadoutStats: map[string]stats.LoadoutSessionStats{
+			"ses-1": {MatchesPlayed: 3, Wins: 2, Losses: 1, Kills: 20, Deaths: 10, Assists: 5, KDRatio: 2.0, WinRate: 0.67},
+		},
+	})
+	if len(resp.Items) != 1 || resp.Items[0].ID != "ses-1" {
+		t.Fatalf("unexpected items: %+v", resp.Items)
+	}
+	st := resp.LoadoutStats["ses-1"]
+	if st.MatchesPlayed != 3 || st.Wins != 2 || st.Losses != 1 || st.KdRatio != 2.0 || st.WinRate != 0.67 {
+		t.Fatalf("unexpected loadoutStats: %+v", st)
+	}
+
+	empty := ToAPIGetSnapshotSessionsResponse(stats.LoadoutSessionsResult{})
+	if empty.Items == nil || len(empty.Items) != 0 || empty.LoadoutStats == nil || len(empty.LoadoutStats) != 0 {
+		t.Fatalf("expected non-nil empty items and loadoutStats, got %+v", empty)
+	}
+
+	if _, ok := ToAPIGetSnapshotSessionsError(t.Context(), stats.ErrInvalidGameMode).(api.GetSnapshotSessions400JSONResponse); !ok {
+		t.Fatalf("expected 400 response for ErrInvalidGameMode")
+	}
+	if _, ok := ToAPIGetSnapshotSessionsError(t.Context(), domain.ErrSnapshotNotFound).(api.GetSnapshotSessions404JSONResponse); !ok {
+		t.Fatalf("expected 404 response for ErrSnapshotNotFound")
+	}
+	if _, ok := ToAPIGetSnapshotSessionsError(t.Context(), errors.New("boom")).(api.GetSnapshotSessions500JSONResponse); !ok {
+		t.Fatalf("expected 500 response for unexpected error")
+	}
 }
