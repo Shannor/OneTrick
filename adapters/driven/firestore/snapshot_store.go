@@ -502,14 +502,29 @@ func txVerifyCharacterSnapshotSet(
 		return nil, domain.ErrSnapshotRevisionConflict
 	}
 	observed := make(map[string]time.Time, len(docs))
+	matched := set.New[string]()
 	for _, doc := range docs {
 		if doc == nil || !doc.Exists() || doc.Ref == nil {
 			return nil, domain.ErrSnapshotRevisionConflict
 		}
-		expectedRev, ok := guard.ExpectedRevisions[doc.Ref.ID]
-		if !ok || !doc.UpdateTime.Equal(expectedRev) {
+		key := doc.Ref.ID
+		expectedRev, ok := guard.ExpectedRevisions[key]
+		if !ok {
+			rawID, err := doc.DataAt("id")
+			if err != nil {
+				return nil, domain.ErrSnapshotRevisionConflict
+			}
+			idStr, isStr := rawID.(string)
+			if !isStr || idStr == "" {
+				return nil, domain.ErrSnapshotRevisionConflict
+			}
+			key = idStr
+			expectedRev, ok = guard.ExpectedRevisions[key]
+		}
+		if !ok || !doc.UpdateTime.Equal(expectedRev) || matched.Contains(key) {
 			return nil, domain.ErrSnapshotRevisionConflict
 		}
+		matched.Add(key)
 		observed[doc.Ref.ID] = doc.UpdateTime
 	}
 	return observed, nil

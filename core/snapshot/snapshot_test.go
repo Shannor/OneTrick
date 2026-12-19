@@ -527,6 +527,7 @@ func (f *fakeLiveLoadoutReader) HydrateLiveLoadout(ctx context.Context, membersh
 type mockAggregateLinkUpdater struct {
 	aggs            map[string]domain.Aggregate
 	removedSnapshot string
+	rebindCalls     int
 }
 
 func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
@@ -536,6 +537,7 @@ func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
 }
 
 func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
+	m.rebindCalls++
 	updated := 0
 	for id, agg := range m.aggs {
 		if !slices.Contains(agg.SnapshotIDs, sourceSnapshotID) {
@@ -1454,7 +1456,7 @@ func TestSetFocusAndLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("SetFocus retries on concurrent unfocus and succeeds once slot frees", func(t *testing.T) {
+	t.Run("SetFocus retries on concurrent peer update and succeeds", func(t *testing.T) {
 		s1 := makeSnap("s1", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
 		s1.IsFocused = true
 		s1.FocusedAt = new(now)
@@ -1572,11 +1574,12 @@ func TestSetFocusAndLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("Merge retries when source is concurrently archived and rejects", func(t *testing.T) {
+	t.Run("Merge retries when source is concurrently archived and rejects without rebinding aggregates", func(t *testing.T) {
 		src := makeSnap("src", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
 		target := makeSnap("target", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p2"))
 
 		store := newMemSnapshotStore(src, target)
+		aggUpdater := newMockAggregateLinkUpdater()
 		store.beforeMergeWrite = func(attempt int) {
 			if attempt != 1 {
 				return
@@ -1589,11 +1592,14 @@ func TestSetFocusAndLifecycle(t *testing.T) {
 			store.docs["src"] = doc
 			store.bumpRevisionLocked("src")
 		}
-		svc := snapshot.NewService(store, nil, nil, nil, nil)
+		svc := snapshot.NewService(store, nil, nil, aggUpdater, nil)
 
 		_, err := svc.Merge(ctx, "u1", "target", []string{"src"})
 		if !errors.Is(err, snapshot.ErrInvalidMerge) {
 			t.Fatalf("expected ErrInvalidMerge after concurrent source archive, got %v", err)
+		}
+		if aggUpdater.rebindCalls != 0 {
+			t.Fatalf("expected losing merge not to rebind aggregate links, got %d calls", aggUpdater.rebindCalls)
 		}
 	})
 

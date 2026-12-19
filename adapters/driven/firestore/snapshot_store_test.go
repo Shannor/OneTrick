@@ -614,8 +614,14 @@ func TestFirestoreEmulatorSnapshotRevisionCASAndConcurrentMerges(t *testing.T) {
 			t.Fatalf("expected exactly 1 winner and 1 ErrInvalidMerge, got winners=%d invalid=%d", winners.Load(), invalidMerges.Load())
 		}
 
-		ta, _ := snapSvc.Get(ctx, targetAID)
-		tb, _ := snapSvc.Get(ctx, targetBID)
+		ta, err := snapSvc.Get(ctx, targetAID)
+		if err != nil {
+			t.Fatalf("Get(%s) failed: %v", targetAID, err)
+		}
+		tb, err := snapSvc.Get(ctx, targetBID)
+		if err != nil {
+			t.Fatalf("Get(%s) failed: %v", targetBID, err)
+		}
 		focusedTargets := 0
 		if ta.IsActiveFocus() {
 			focusedTargets++
@@ -699,6 +705,54 @@ func TestFirestoreEmulatorSnapshotRevisionCASAndConcurrentMerges(t *testing.T) {
 		}
 		if focusedCount != coresnapshot.MaxFocusedSnapshotsPerCharacter {
 			t.Fatalf("expected exactly %d active focused snapshots, got %d", coresnapshot.MaxFocusedSnapshotsPerCharacter, focusedCount)
+		}
+	})
+
+	t.Run("SetFocus succeeds when character has a legacy snapshot with doc ref ID differing from stored id", func(t *testing.T) {
+		legacyCharID := "char-legacy-id-" + suffix
+		docRefID := "doc-ref-legacy-" + suffix
+		storedID := "stored-id-legacy-" + suffix
+		_, err := db.Collection(snapshotsCollection).Doc(docRefID).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+			ID:          storedID,
+			Name:        "Legacy Doc",
+			UserID:      userID,
+			CharacterID: legacyCharID,
+			Hash:        "hash-legacy-" + suffix,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Loadout:     makeStoreTestLoadout("kl-"+suffix, 1001, "el-"+suffix, 2001, 3001, "pl-1", 4401),
+		}))
+		if err != nil {
+			t.Fatalf("seed legacy doc failed: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.Collection(snapshotsCollection).Doc(docRefID).Delete(ctx)
+		})
+
+		normalID := "snap-legacy-peer-" + suffix
+		_, err = snapStore.Create(ctx, domain.CharacterSnapshot{
+			ID:          normalID,
+			Name:        "Normal Peer",
+			UserID:      userID,
+			CharacterID: legacyCharID,
+			Hash:        "hash-peer-" + suffix,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Loadout:     makeStoreTestLoadout("kl-"+suffix, 1001, "el-"+suffix, 2001, 3001, "pl-2", 4402),
+		})
+		if err != nil {
+			t.Fatalf("create normal peer failed: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = snapSvc.Delete(ctx, normalID, userID)
+		})
+
+		focused, err := snapSvc.SetFocus(ctx, userID, normalID, true)
+		if err != nil {
+			t.Fatalf("expected SetFocus to succeed alongside legacy doc, got %v", err)
+		}
+		if !focused.IsFocused || focused.FocusedAt == nil {
+			t.Fatalf("expected normal peer focused, got %+v", focused)
 		}
 	})
 }

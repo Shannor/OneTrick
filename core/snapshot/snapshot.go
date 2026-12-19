@@ -423,8 +423,6 @@ type mergeCommitParams struct {
 
 type mergeCommitPlan struct {
 	target            domain.CharacterSnapshot
-	sourceIDs         []string
-	repointChildIDs   []string
 	mergedFromIDs     []string
 	transferFocus     bool
 	transferFocusedAt *time.Time
@@ -477,7 +475,6 @@ func resolveMergeCommit(
 
 	sourceIDs := make([]string, 0, len(sources))
 	mergedFromSeed := slices.Clone(target.MergedFromIDs)
-	var childSeed []string
 
 	for _, src := range sources {
 		if err := validateMergeSource(target, src, params.userID); err != nil {
@@ -490,15 +487,12 @@ func resolveMergeCommit(
 				continue
 			}
 			mergedFromSeed = append(mergedFromSeed, childID)
-			childSeed = append(childSeed, childID)
 		}
 	}
 
 	mergedFromIDs := utils.UniqueNonZero(mergedFromSeed)
 	plan := mergeCommitPlan{
-		sourceIDs:       sourceIDs,
-		repointChildIDs: utils.UniqueNonZero(childSeed),
-		mergedFromIDs:   mergedFromIDs,
+		mergedFromIDs: mergedFromIDs,
 	}
 
 	if transferAt, ok := resolveMergeFocusTransfer(target, sources, characterSnaps, sourceIDs, params.maxFocused, params.mergedAt); ok {
@@ -875,26 +869,31 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 		return domain.CharacterSnapshot{}, err
 	}
 
-	totalUpdatedAggregates := 0
-	if s.aggregates != nil {
-		for _, src := range sourceMetas {
-			updated, err := s.aggregates.RebindSnapshotLinks(ctx, targetMeta.Snapshot.CharacterID, src.Snapshot.ID, targetSnapshotID)
-			if err != nil {
-				return domain.CharacterSnapshot{}, err
-			}
-			totalUpdatedAggregates += updated
-		}
-	}
-
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	mergedTarget, focusTransferred, err := s.commitMergeWithRetry(ctx, userID, targetSnapshotID, uniqueSources, targetMeta, sourceMetas, now)
 	if err != nil {
 		return domain.CharacterSnapshot{}, err
 	}
 
+	totalUpdatedAggregates := 0
+	if s.aggregates != nil {
+		for _, srcID := range uniqueSources {
+			updated, err := s.aggregates.RebindSnapshotLinks(ctx, mergedTarget.CharacterID, srcID, targetSnapshotID)
+			if err != nil {
+				clog.WithGroupFields(ctx, "snapshotService.merge", clog.Fields{
+					"targetSnapshotId": targetSnapshotID,
+					"sourceSnapshotId": srcID,
+					"warning":          "failed to rebind aggregate links after merge commit",
+				})
+				return domain.CharacterSnapshot{}, err
+			}
+			totalUpdatedAggregates += updated
+		}
+	}
+
 	clog.WithGroupFields(ctx, "snapshotService.merge", clog.Fields{
 		"targetSnapshotId":  targetSnapshotID,
-		"mergedSources":     len(sourceMetas),
+		"mergedSources":     len(uniqueSources),
 		"updatedAggregates": totalUpdatedAggregates,
 		"focusTransferred":  focusTransferred,
 	})
@@ -915,11 +914,20 @@ func (s *service) loadAndValidateMergeInputs(
 		return domain.SnapshotWithMeta{}, nil, err
 	}
 
+	fetchedSources, err := s.store.GetByIDsWithMeta(ctx, sourceSnapshotIDs)
+	if err != nil {
+		return domain.SnapshotWithMeta{}, nil, err
+	}
+	sourcesByID := make(map[string]domain.SnapshotWithMeta, len(fetchedSources))
+	for _, srcMeta := range fetchedSources {
+		sourcesByID[srcMeta.Snapshot.ID] = srcMeta
+	}
+
 	sourceMetas := make([]domain.SnapshotWithMeta, 0, len(sourceSnapshotIDs))
 	for _, srcID := range sourceSnapshotIDs {
-		srcMeta, err := s.store.GetWithMeta(ctx, srcID)
-		if err != nil {
-			return domain.SnapshotWithMeta{}, nil, err
+		srcMeta, ok := sourcesByID[srcID]
+		if !ok {
+			return domain.SnapshotWithMeta{}, nil, ErrNotFound
 		}
 		if err := validateMergeSource(targetMeta.Snapshot, srcMeta.Snapshot, userID); err != nil {
 			return domain.SnapshotWithMeta{}, nil, err
