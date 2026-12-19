@@ -19,6 +19,7 @@ var (
 	ErrSnapshotUnauthorized     = errors.New("unauthorized")
 	ErrInvalidSnapshotMerge     = errors.New("invalid merge")
 	ErrInvalidSnapshotFocus     = errors.New("invalid focus")
+	ErrSnapshotRevisionConflict = errors.New("snapshot modified concurrently")
 	ErrSessionNotFound          = errors.New("session not found")
 	ErrSessionUnauthorized      = errors.New("unauthorized")
 	ErrSessionRevisionConflict  = errors.New("session modified concurrently")
