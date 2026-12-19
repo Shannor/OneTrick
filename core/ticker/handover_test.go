@@ -1716,6 +1716,7 @@ func TestTickWorkflow_PGCRSingleflightCoalescedUncoveredCharacterRefetches(t *te
 			nil,
 			nil,
 			nil,
+			nil,
 		)
 		runner := newTickRunner(wf, Options{})
 		runner.trackCharacterIDs(charX)

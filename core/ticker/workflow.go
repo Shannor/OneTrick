@@ -169,12 +169,8 @@ func NewTickWorkflow(
 	compFinalizer CompFinalizer,
 	cleaner EmptySessionCleaner,
 	goals GoalProgressRefresher,
-	liveProfiles ...LiveProfileReader,
+	liveProfiles LiveProfileReader,
 ) *TickWorkflow {
-	var profileReader LiveProfileReader
-	if len(liveProfiles) > 0 {
-		profileReader = liveProfiles[0]
-	}
 	return &TickWorkflow{
 		store:           store,
 		maintenance:     maintenance,
@@ -189,6 +185,6 @@ func NewTickWorkflow(
 		compFinalizer:   compFinalizer,
 		cleaner:         cleaner,
 		goals:           goals,
-		liveProfiles:    profileReader,
+		liveProfiles:    liveProfiles,
 	}
 }
