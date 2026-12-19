@@ -32,6 +32,13 @@ type CharacterSnapshot struct {
 
 type Snapshot = CharacterSnapshot
 
+// SnapshotWithMeta pairs a CharacterSnapshot with its persistence revision for
+// optimistic concurrency checks without exposing storage metadata on public DTOs.
+type SnapshotWithMeta struct {
+	Revision time.Time
+	Snapshot CharacterSnapshot
+}
+
 type HistoryMeta struct {
 	KineticID string
 	EnergyID  string

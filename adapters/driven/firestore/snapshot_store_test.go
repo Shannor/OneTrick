@@ -455,3 +455,355 @@ func TestFirestoreEmulatorConcurrentSetFocusEnforcesCap(t *testing.T) {
 		t.Fatalf("expected %d focused snapshots persisted in Firestore, got %d", coresnapshot.MaxFocusedSnapshotsPerCharacter, focusedInDB)
 	}
 }
+
+func TestFirestoreEmulatorSnapshotRevisionCASAndConcurrentMerges(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("set FIRESTORE_EMULATOR_HOST to run Firestore emulator integration tests")
+	}
+
+	ctx := t.Context()
+	db, err := firestore.NewClient(ctx, "demo-onetrick")
+	if err != nil {
+		t.Fatalf("failed to create Firestore emulator client: %v", err)
+	}
+	defer db.Close()
+
+	aggStore := NewAggregateStore(db)
+	snapStore := NewSnapshotStore(db)
+	snapSvc := coresnapshot.NewService(snapStore, nil, nil, aggStore, nil)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	userID := "user-merge-race-" + suffix
+	charID := "char-merge-race-" + suffix
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	createSnap := func(id string, powHash int64) string {
+		t.Helper()
+		created, err := snapStore.Create(ctx, domain.CharacterSnapshot{
+			ID:          id,
+			Name:        id,
+			UserID:      userID,
+			CharacterID: charID,
+			Hash:        "hash-" + id,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Loadout:     makeStoreTestLoadout("k-"+suffix, 1001, "e-"+suffix, 2001, 3001, "p-"+id, powHash),
+		})
+		if err != nil {
+			t.Fatalf("Create %s failed: %v", id, err)
+		}
+		t.Cleanup(func() {
+			_ = snapSvc.Delete(ctx, created.ID, userID)
+		})
+		return created.ID
+	}
+
+	t.Run("UpdateFocusIfUnchanged and ApplyMergeBatch enforce revision preconditions", func(t *testing.T) {
+		snapID := createSnap("snap-cas-"+suffix, 4100)
+		meta, err := snapStore.GetWithMeta(ctx, snapID)
+		if err != nil || meta.Revision.IsZero() {
+			t.Fatalf("expected non-zero revision on GetWithMeta, got meta=%+v err=%v", meta, err)
+		}
+
+		if err := snapStore.UpdateFocusIfUnchanged(ctx, coresnapshot.FocusWrite{
+			SnapshotID: snapID,
+			Revision:   time.Time{},
+			IsFocused:  true,
+			FocusedAt:  new(now),
+			UpdatedAt:  now,
+		}, nil); !errors.Is(err, domain.ErrSnapshotRevisionConflict) {
+			t.Fatalf("expected ErrSnapshotRevisionConflict for zero revision, got %v", err)
+		}
+
+		if err := snapStore.UpdateFocusIfUnchanged(ctx, coresnapshot.FocusWrite{
+			SnapshotID: snapID,
+			Revision:   meta.Revision,
+			IsFocused:  true,
+			FocusedAt:  new(now),
+			UpdatedAt:  now,
+		}, nil); err != nil {
+			t.Fatalf("expected valid UpdateFocusIfUnchanged to succeed, got %v", err)
+		}
+
+		if err := snapStore.UpdateFocusIfUnchanged(ctx, coresnapshot.FocusWrite{
+			SnapshotID: snapID,
+			Revision:   meta.Revision,
+			IsFocused:  false,
+			UpdatedAt:  now.Add(time.Second),
+		}, nil); !errors.Is(err, domain.ErrSnapshotRevisionConflict) {
+			t.Fatalf("expected ErrSnapshotRevisionConflict for stale revision, got %v", err)
+		}
+
+		staleGuard := &coresnapshot.CharacterSnapshotSetGuard{
+			UserID:            userID,
+			CharacterID:       charID,
+			ExpectedRevisions: map[string]time.Time{snapID: meta.Revision},
+		}
+		freshMeta, err := snapStore.GetWithMeta(ctx, snapID)
+		if err != nil {
+			t.Fatalf("GetWithMeta fresh failed: %v", err)
+		}
+		if err := snapStore.UpdateFocusIfUnchanged(ctx, coresnapshot.FocusWrite{
+			SnapshotID: snapID,
+			Revision:   freshMeta.Revision,
+			IsFocused:  false,
+			UpdatedAt:  now.Add(2 * time.Second),
+		}, staleGuard); !errors.Is(err, domain.ErrSnapshotRevisionConflict) {
+			t.Fatalf("expected ErrSnapshotRevisionConflict for stale guard, got %v", err)
+		}
+
+		targetID := createSnap("snap-cas-target-"+suffix, 4101)
+		targetMeta, err := snapStore.GetWithMeta(ctx, targetID)
+		if err != nil {
+			t.Fatalf("GetWithMeta target failed: %v", err)
+		}
+		if err := snapStore.ApplyMergeBatch(ctx, coresnapshot.MergeBatchWrite{
+			TargetID:            targetID,
+			TargetRevision:      targetMeta.Revision,
+			TargetMergedFromIDs: []string{snapID},
+			Sources:             []coresnapshot.SnapshotRevision{{ID: snapID, Revision: meta.Revision}},
+			MergedAt:            now.Add(3 * time.Second),
+		}, nil); !errors.Is(err, domain.ErrSnapshotRevisionConflict) {
+			t.Fatalf("expected ErrSnapshotRevisionConflict for stale source revision in ApplyMergeBatch, got %v", err)
+		}
+
+		// Clean up so subsequent subtests start with exact focus counts.
+		if _, err := snapSvc.SetFocus(ctx, userID, snapID, false); err != nil {
+			t.Fatalf("unfocus cleanup failed: %v", err)
+		}
+	})
+
+	t.Run("concurrent merges of same source allow exactly one winner", func(t *testing.T) {
+		srcID := createSnap("snap-cm-src-"+suffix, 4200)
+		targetAID := createSnap("snap-cm-ta-"+suffix, 4201)
+		targetBID := createSnap("snap-cm-tb-"+suffix, 4202)
+		aggID := "emu-cm-agg-" + suffix
+
+		if _, err := aggStore.Create(ctx, domain.Aggregate{
+			ID:           aggID,
+			ActivityID:   "act-cm-" + suffix,
+			CreatedAt:    now,
+			SnapshotIDs:  []string{srcID},
+			CharacterIDs: []string{charID},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				charID: {
+					CharacterID:      charID,
+					ConfidenceLevel:  domain.ConfidenceHigh,
+					ConfidenceSource: domain.ConfidenceSourceSystem,
+					CreatedAt:        now,
+					SnapshotID:       srcID,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("seed aggregate failed: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = aggStore.Delete(ctx, aggID)
+		})
+
+		if _, err := snapSvc.SetFocus(ctx, userID, srcID, true); err != nil {
+			t.Fatalf("SetFocus(src) failed: %v", err)
+		}
+
+		start := make(chan struct{})
+		var winners atomic.Int32
+		var invalidMerges atomic.Int32
+		var mu sync.Mutex
+		var otherErrs []error
+		var winningTargetID string
+
+		var wg sync.WaitGroup
+		for _, targetID := range []string{targetAID, targetBID} {
+			wg.Go(func() {
+				<-start
+				_, err := snapSvc.Merge(ctx, userID, targetID, []string{srcID})
+				switch {
+				case err == nil:
+					winners.Add(1)
+					mu.Lock()
+					winningTargetID = targetID
+					mu.Unlock()
+				case errors.Is(err, coresnapshot.ErrInvalidMerge):
+					invalidMerges.Add(1)
+				default:
+					mu.Lock()
+					otherErrs = append(otherErrs, err)
+					mu.Unlock()
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		if len(otherErrs) > 0 {
+			t.Fatalf("unexpected concurrent Merge errors: %v", otherErrs)
+		}
+		if winners.Load() != 1 || invalidMerges.Load() != 1 {
+			t.Fatalf("expected exactly 1 winner and 1 ErrInvalidMerge, got winners=%d invalid=%d", winners.Load(), invalidMerges.Load())
+		}
+
+		losingTargetID := targetBID
+		if winningTargetID == targetBID {
+			losingTargetID = targetAID
+		}
+		aggsSrc, err := aggStore.ListBySnapshotID(ctx, srcID, "")
+		if err != nil {
+			t.Fatalf("ListBySnapshotID(src) failed: %v", err)
+		}
+		aggsWin, err := aggStore.ListBySnapshotID(ctx, winningTargetID, "")
+		if err != nil {
+			t.Fatalf("ListBySnapshotID(winner) failed: %v", err)
+		}
+		aggsLose, err := aggStore.ListBySnapshotID(ctx, losingTargetID, "")
+		if err != nil {
+			t.Fatalf("ListBySnapshotID(loser) failed: %v", err)
+		}
+		if len(aggsSrc) != 0 || len(aggsLose) != 0 || len(aggsWin) != 1 {
+			t.Fatalf("expected aggregate bound only to winner %s, got src=%d winner=%d loser=%d", winningTargetID, len(aggsSrc), len(aggsWin), len(aggsLose))
+		}
+		if link := aggsWin[0].SnapshotLinks[charID]; link.SnapshotID != winningTargetID || link.OriginalSnapshotID != srcID {
+			t.Fatalf("unexpected winning aggregate link: %+v", link)
+		}
+
+		ta, err := snapSvc.Get(ctx, targetAID)
+		if err != nil {
+			t.Fatalf("Get(%s) failed: %v", targetAID, err)
+		}
+		tb, err := snapSvc.Get(ctx, targetBID)
+		if err != nil {
+			t.Fatalf("Get(%s) failed: %v", targetBID, err)
+		}
+		focusedTargets := 0
+		if ta.IsActiveFocus() {
+			focusedTargets++
+		}
+		if tb.IsActiveFocus() {
+			focusedTargets++
+		}
+		if focusedTargets != 1 {
+			t.Fatalf("expected focus transferred to exactly 1 winning target, got %d", focusedTargets)
+		}
+	})
+
+	t.Run("concurrent merge focus transfer and SetFocus respect per-character focus cap", func(t *testing.T) {
+		capCharID := "char-cap-merge-" + suffix
+		createCapSnap := func(id string, powHash int64) string {
+			t.Helper()
+			created, err := snapStore.Create(ctx, domain.CharacterSnapshot{
+				ID:          id,
+				Name:        id,
+				UserID:      userID,
+				CharacterID: capCharID,
+				Hash:        "hash-" + id,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+				Loadout:     makeStoreTestLoadout("kc-"+suffix, 1001, "ec-"+suffix, 2001, 3001, "pc-"+id, powHash),
+			})
+			if err != nil {
+				t.Fatalf("Create %s failed: %v", id, err)
+			}
+			t.Cleanup(func() {
+				_ = snapSvc.Delete(ctx, created.ID, userID)
+			})
+			return created.ID
+		}
+
+		p1 := createCapSnap("snap-cap-p1-"+suffix, 4301)
+		p2 := createCapSnap("snap-cap-p2-"+suffix, 4302)
+		src := createCapSnap("snap-cap-src-"+suffix, 4303)
+		target := createCapSnap("snap-cap-tgt-"+suffix, 4304)
+		contender := createCapSnap("snap-cap-cont-"+suffix, 4305)
+
+		for _, id := range []string{p1, p2, src} {
+			if _, err := snapSvc.SetFocus(ctx, userID, id, true); err != nil {
+				t.Fatalf("SetFocus(%s) failed: %v", id, err)
+			}
+		}
+
+		start := make(chan struct{})
+		var (
+			mergeErr error
+			focusErr error
+			wg       sync.WaitGroup
+		)
+		wg.Go(func() {
+			<-start
+			_, mergeErr = snapSvc.Merge(ctx, userID, target, []string{src})
+		})
+		wg.Go(func() {
+			<-start
+			_, focusErr = snapSvc.SetFocus(ctx, userID, contender, true)
+		})
+		close(start)
+		wg.Wait()
+
+		if mergeErr != nil {
+			t.Fatalf("concurrent Merge failed unexpectedly: %v", mergeErr)
+		}
+		if focusErr != nil && !errors.Is(focusErr, coresnapshot.ErrFocusLimitReached) {
+			t.Fatalf("concurrent SetFocus failed unexpectedly: %v", focusErr)
+		}
+
+		all, err := snapStore.ListByCharacter(ctx, userID, capCharID)
+		if err != nil {
+			t.Fatalf("ListByCharacter failed: %v", err)
+		}
+		focusedCount := 0
+		for _, s := range all {
+			if s.IsActiveFocus() {
+				focusedCount++
+			}
+		}
+		if focusedCount != coresnapshot.MaxFocusedSnapshotsPerCharacter {
+			t.Fatalf("expected exactly %d active focused snapshots, got %d", coresnapshot.MaxFocusedSnapshotsPerCharacter, focusedCount)
+		}
+	})
+
+	t.Run("SetFocus succeeds when character has a legacy snapshot with doc ref ID differing from stored id", func(t *testing.T) {
+		legacyCharID := "char-legacy-id-" + suffix
+		docRefID := "doc-ref-legacy-" + suffix
+		storedID := "stored-id-legacy-" + suffix
+		_, err := db.Collection(snapshotsCollection).Doc(docRefID).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+			ID:          storedID,
+			Name:        "Legacy Doc",
+			UserID:      userID,
+			CharacterID: legacyCharID,
+			Hash:        "hash-legacy-" + suffix,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Loadout:     makeStoreTestLoadout("kl-"+suffix, 1001, "el-"+suffix, 2001, 3001, "pl-1", 4401),
+		}))
+		if err != nil {
+			t.Fatalf("seed legacy doc failed: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.Collection(snapshotsCollection).Doc(docRefID).Delete(ctx)
+		})
+
+		normalID := "snap-legacy-peer-" + suffix
+		_, err = snapStore.Create(ctx, domain.CharacterSnapshot{
+			ID:          normalID,
+			Name:        "Normal Peer",
+			UserID:      userID,
+			CharacterID: legacyCharID,
+			Hash:        "hash-peer-" + suffix,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Loadout:     makeStoreTestLoadout("kl-"+suffix, 1001, "el-"+suffix, 2001, 3001, "pl-2", 4402),
+		})
+		if err != nil {
+			t.Fatalf("create normal peer failed: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = snapSvc.Delete(ctx, normalID, userID)
+		})
+
+		focused, err := snapSvc.SetFocus(ctx, userID, normalID, true)
+		if err != nil {
+			t.Fatalf("expected SetFocus to succeed alongside legacy doc, got %v", err)
+		}
+		if !focused.IsFocused || focused.FocusedAt == nil {
+			t.Fatalf("expected normal peer focused, got %+v", focused)
+		}
+	})
+}

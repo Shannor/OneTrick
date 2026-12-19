@@ -19,22 +19,46 @@ import (
 type memSnapshotStore struct {
 	mu                 sync.Mutex
 	docs               map[string]domain.CharacterSnapshot
+	revisions          map[string]time.Time
 	histories          map[string][]domain.HistoryEntry
 	nextSeq            int
+	revClock           time.Time
 	lookupDelay        time.Duration
 	characterLookupErr error
-	commitMergeErr     error
+	applyMergeErr      error
+	updateFocusErr     error
+	beforeFocusWrite   func(attempt int)
+	beforeMergeWrite   func(attempt int)
+	focusWriteAttempts int
+	mergeWriteAttempts int
 }
 
 func newMemSnapshotStore(initial ...domain.CharacterSnapshot) *memSnapshotStore {
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	m := &memSnapshotStore{
 		docs:      make(map[string]domain.CharacterSnapshot),
+		revisions: make(map[string]time.Time),
 		histories: make(map[string][]domain.HistoryEntry),
+		revClock:  base,
 	}
 	for _, s := range initial {
 		m.docs[s.ID] = cloneSnap(s)
+		m.bumpRevisionLocked(s.ID)
 	}
 	return m
+}
+
+func (m *memSnapshotStore) bumpRevisionLocked(id string) time.Time {
+	m.revClock = m.revClock.Add(time.Microsecond)
+	m.revisions[id] = m.revClock
+	return m.revClock
+}
+
+func (m *memSnapshotStore) metaLocked(id string) domain.SnapshotWithMeta {
+	return domain.SnapshotWithMeta{
+		Revision: m.revisions[id],
+		Snapshot: cloneSnap(m.docs[id]),
+	}
 }
 
 func cloneSnap(s domain.CharacterSnapshot) domain.CharacterSnapshot {
@@ -65,11 +89,14 @@ func cloneSnap(s domain.CharacterSnapshot) domain.CharacterSnapshot {
 }
 
 func (m *memSnapshotStore) Create(_ context.Context, snap domain.CharacterSnapshot) (domain.CharacterSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if snap.ID == "" {
 		m.nextSeq++
 		snap.ID = fmt.Sprintf("snap-gen-%d", m.nextSeq)
 	}
 	m.docs[snap.ID] = cloneSnap(snap)
+	m.bumpRevisionLocked(snap.ID)
 	return cloneSnap(snap), nil
 }
 
@@ -103,18 +130,41 @@ func (m *memSnapshotStore) GetByCharacterHashes(_ context.Context, userID, chara
 }
 
 func (m *memSnapshotStore) Get(_ context.Context, snapshotID string) (domain.CharacterSnapshot, error) {
-	doc, ok := m.docs[snapshotID]
-	if !ok {
-		return domain.CharacterSnapshot{}, snapshot.ErrNotFound
+	meta, err := m.GetWithMeta(context.Background(), snapshotID)
+	if err != nil {
+		return domain.CharacterSnapshot{}, err
 	}
-	return cloneSnap(doc), nil
+	return meta.Snapshot, nil
+}
+
+func (m *memSnapshotStore) GetWithMeta(_ context.Context, snapshotID string) (domain.SnapshotWithMeta, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.docs[snapshotID]; !ok {
+		return domain.SnapshotWithMeta{}, snapshot.ErrNotFound
+	}
+	return m.metaLocked(snapshotID), nil
 }
 
 func (m *memSnapshotStore) ListByCharacter(_ context.Context, userID, characterID string) ([]domain.CharacterSnapshot, error) {
-	var res []domain.CharacterSnapshot
-	for _, doc := range m.docs {
+	metas, err := m.ListByCharacterWithMeta(context.Background(), userID, characterID)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]domain.CharacterSnapshot, 0, len(metas))
+	for _, meta := range metas {
+		res = append(res, meta.Snapshot)
+	}
+	return res, nil
+}
+
+func (m *memSnapshotStore) ListByCharacterWithMeta(_ context.Context, userID, characterID string) ([]domain.SnapshotWithMeta, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var res []domain.SnapshotWithMeta
+	for id, doc := range m.docs {
 		if doc.UserID == userID && doc.CharacterID == characterID {
-			res = append(res, cloneSnap(doc))
+			res = append(res, m.metaLocked(id))
 		}
 	}
 	return res, nil
@@ -140,10 +190,24 @@ func (m *memSnapshotStore) ListRecent(_ context.Context, limit int) ([]domain.Ch
 }
 
 func (m *memSnapshotStore) GetByIDs(_ context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error) {
-	var res []domain.CharacterSnapshot
+	metas, err := m.GetByIDsWithMeta(context.Background(), snapshotIDs)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]domain.CharacterSnapshot, 0, len(metas))
+	for _, meta := range metas {
+		res = append(res, meta.Snapshot)
+	}
+	return res, nil
+}
+
+func (m *memSnapshotStore) GetByIDsWithMeta(_ context.Context, snapshotIDs []string) ([]domain.SnapshotWithMeta, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var res []domain.SnapshotWithMeta
 	for _, id := range snapshotIDs {
-		if doc, ok := m.docs[id]; ok {
-			res = append(res, cloneSnap(doc))
+		if _, ok := m.docs[id]; ok {
+			res = append(res, m.metaLocked(id))
 		}
 	}
 	return res, nil
@@ -180,6 +244,8 @@ func (m *memSnapshotStore) ListHistoriesInWindow(_ context.Context, userID, char
 }
 
 func (m *memSnapshotStore) UpdateMetadata(_ context.Context, snapshotID, name, description string, updatedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	doc, ok := m.docs[snapshotID]
 	if !ok {
 		return snapshot.ErrNotFound
@@ -188,39 +254,89 @@ func (m *memSnapshotStore) UpdateMetadata(_ context.Context, snapshotID, name, d
 	doc.Description = description
 	doc.UpdatedAt = updatedAt
 	m.docs[snapshotID] = doc
+	m.bumpRevisionLocked(snapshotID)
 	return nil
 }
 
-func (m *memSnapshotStore) SetFocus(
-	_ context.Context,
-	userID, snapshotID string,
-	isFocused bool,
-	maxFocused int,
-	now time.Time,
-) (domain.CharacterSnapshot, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	doc, ok := m.docs[snapshotID]
-	if !ok {
-		return domain.CharacterSnapshot{}, snapshot.ErrNotFound
+func (m *memSnapshotStore) verifyGuardLocked(guard *snapshot.CharacterSnapshotSetGuard) error {
+	if guard == nil {
+		return nil
 	}
-	peers := make([]domain.CharacterSnapshot, 0, len(m.docs))
-	for _, d := range m.docs {
-		if d.UserID == userID && d.CharacterID == doc.CharacterID {
-			peers = append(peers, cloneSnap(d))
+	count := 0
+	for id, doc := range m.docs {
+		if doc.UserID != guard.UserID || doc.CharacterID != guard.CharacterID {
+			continue
+		}
+		count++
+		expected, ok := guard.ExpectedRevisions[id]
+		if !ok || !m.revisions[id].Equal(expected) {
+			return snapshot.ErrRevisionConflict
 		}
 	}
-	updated, changed, err := snapshot.ResolveFocusUpdate(cloneSnap(doc), peers, userID, isFocused, maxFocused, now)
-	if err != nil {
-		return domain.CharacterSnapshot{}, err
+	if count != len(guard.ExpectedRevisions) {
+		return snapshot.ErrRevisionConflict
 	}
-	if changed {
-		m.docs[snapshotID] = cloneSnap(updated)
+	return nil
+}
+
+func (m *memSnapshotStore) verifyRevisionLocked(id string, expected time.Time, missingErr error) error {
+	if expected.IsZero() {
+		return snapshot.ErrRevisionConflict
 	}
-	return cloneSnap(updated), nil
+	if _, ok := m.docs[id]; !ok {
+		return missingErr
+	}
+	if !m.revisions[id].Equal(expected) {
+		return snapshot.ErrRevisionConflict
+	}
+	return nil
+}
+
+func (m *memSnapshotStore) UpdateFocusIfUnchanged(
+	_ context.Context,
+	write snapshot.FocusWrite,
+	guard *snapshot.CharacterSnapshotSetGuard,
+) error {
+	m.mu.Lock()
+	m.focusWriteAttempts++
+	attempt := m.focusWriteAttempts
+	hook := m.beforeFocusWrite
+	m.mu.Unlock()
+
+	if hook != nil {
+		hook(attempt)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.updateFocusErr != nil {
+		return m.updateFocusErr
+	}
+	if write.Revision.IsZero() {
+		return snapshot.ErrRevisionConflict
+	}
+	if err := m.verifyGuardLocked(guard); err != nil {
+		return err
+	}
+	if err := m.verifyRevisionLocked(write.SnapshotID, write.Revision, snapshot.ErrNotFound); err != nil {
+		return err
+	}
+	doc := m.docs[write.SnapshotID]
+	doc.IsFocused = write.IsFocused
+	if write.IsFocused && write.FocusedAt != nil {
+		doc.FocusedAt = new(*write.FocusedAt)
+	} else {
+		doc.FocusedAt = nil
+	}
+	doc.UpdatedAt = write.UpdatedAt
+	m.docs[write.SnapshotID] = doc
+	m.bumpRevisionLocked(write.SnapshotID)
+	return nil
 }
 
 func (m *memSnapshotStore) UpdateLoadout(_ context.Context, snapshotID string, loadout domain.Loadout, updatedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	doc, ok := m.docs[snapshotID]
 	if !ok {
 		return snapshot.ErrNotFound
@@ -228,10 +344,13 @@ func (m *memSnapshotStore) UpdateLoadout(_ context.Context, snapshotID string, l
 	doc.Loadout = maps.Clone(loadout)
 	doc.UpdatedAt = updatedAt
 	m.docs[snapshotID] = doc
+	m.bumpRevisionLocked(snapshotID)
 	return nil
 }
 
 func (m *memSnapshotStore) UpdateArmorSetBonuses(_ context.Context, snapshotID string, bonuses []domain.ArmorSetBonus, updatedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	doc, ok := m.docs[snapshotID]
 	if !ok {
 		return snapshot.ErrNotFound
@@ -239,61 +358,80 @@ func (m *memSnapshotStore) UpdateArmorSetBonuses(_ context.Context, snapshotID s
 	doc.ArmorSetBonuses = slices.Clone(bonuses)
 	doc.UpdatedAt = updatedAt
 	m.docs[snapshotID] = doc
+	m.bumpRevisionLocked(snapshotID)
 	return nil
 }
 
-func (m *memSnapshotStore) CommitMerge(_ context.Context, commit snapshot.MergeCommit) (domain.CharacterSnapshot, bool, error) {
+func (m *memSnapshotStore) ApplyMergeBatch(
+	_ context.Context,
+	batch snapshot.MergeBatchWrite,
+	guard *snapshot.CharacterSnapshotSetGuard,
+) error {
+	m.mu.Lock()
+	m.mergeWriteAttempts++
+	attempt := m.mergeWriteAttempts
+	hook := m.beforeMergeWrite
+	m.mu.Unlock()
+
+	if hook != nil {
+		hook(attempt)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.commitMergeErr != nil {
-		return domain.CharacterSnapshot{}, false, m.commitMergeErr
+	if m.applyMergeErr != nil {
+		return m.applyMergeErr
 	}
-	target, ok := m.docs[commit.TargetSnapshotID]
-	if !ok {
-		return domain.CharacterSnapshot{}, false, snapshot.ErrNotFound
+	if err := m.verifyGuardLocked(guard); err != nil {
+		return err
 	}
-	sources := make([]domain.CharacterSnapshot, 0, len(commit.SourceSnapshotIDs))
-	for _, srcID := range commit.SourceSnapshotIDs {
-		src, ok := m.docs[srcID]
-		if !ok {
-			return domain.CharacterSnapshot{}, false, snapshot.ErrNotFound
-		}
-		sources = append(sources, cloneSnap(src))
+	if err := m.verifyRevisionLocked(batch.TargetID, batch.TargetRevision, snapshot.ErrNotFound); err != nil {
+		return err
 	}
-	peers := make([]domain.CharacterSnapshot, 0, len(m.docs))
-	for _, d := range m.docs {
-		if d.UserID == commit.UserID && d.CharacterID == target.CharacterID {
-			peers = append(peers, cloneSnap(d))
+	for _, src := range batch.Sources {
+		if err := m.verifyRevisionLocked(src.ID, src.Revision, snapshot.ErrNotFound); err != nil {
+			return err
 		}
 	}
-	plan, err := snapshot.ResolveMergeCommit(cloneSnap(target), sources, peers, commit)
-	if err != nil {
-		return domain.CharacterSnapshot{}, false, err
+	for _, child := range batch.RepointChildren {
+		if err := m.verifyRevisionLocked(child.ID, child.Revision, snapshot.ErrRevisionConflict); err != nil {
+			return err
+		}
 	}
-	for _, srcID := range plan.SourceIDs {
-		src := m.docs[srcID]
-		src.MergedIntoID = commit.TargetSnapshotID
-		src.MergedAt = new(commit.MergedAt)
-		src.UpdatedAt = commit.MergedAt
+
+	for _, srcRev := range batch.Sources {
+		src := m.docs[srcRev.ID]
+		src.MergedIntoID = batch.TargetID
+		src.MergedAt = new(batch.MergedAt)
+		src.UpdatedAt = batch.MergedAt
 		src.MergedFromIDs = nil
 		src.IsFocused = false
 		src.FocusedAt = nil
-		m.docs[srcID] = src
+		m.docs[srcRev.ID] = src
+		m.bumpRevisionLocked(srcRev.ID)
 	}
-	for _, childID := range plan.RepointChildIDs {
-		child, exists := m.docs[childID]
-		if !exists {
-			continue
-		}
-		child.MergedIntoID = commit.TargetSnapshotID
-		child.UpdatedAt = commit.MergedAt
-		m.docs[childID] = child
+	for _, childRev := range batch.RepointChildren {
+		child := m.docs[childRev.ID]
+		child.MergedIntoID = batch.TargetID
+		child.UpdatedAt = batch.MergedAt
+		m.docs[childRev.ID] = child
+		m.bumpRevisionLocked(childRev.ID)
 	}
-	m.docs[commit.TargetSnapshotID] = cloneSnap(plan.Target)
-	return cloneSnap(plan.Target), plan.TransferFocus, nil
+	target := m.docs[batch.TargetID]
+	target.MergedFromIDs = slices.Clone(batch.TargetMergedFromIDs)
+	target.UpdatedAt = batch.MergedAt
+	if batch.TargetSetFocus && batch.TargetFocusedAt != nil {
+		target.IsFocused = true
+		target.FocusedAt = new(*batch.TargetFocusedAt)
+	}
+	m.docs[batch.TargetID] = target
+	m.bumpRevisionLocked(batch.TargetID)
+	return nil
 }
 
 func (m *memSnapshotStore) ClearMergeArchiveFields(_ context.Context, snapshotID string, updatedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	doc, ok := m.docs[snapshotID]
 	if !ok {
 		return nil
@@ -302,10 +440,13 @@ func (m *memSnapshotStore) ClearMergeArchiveFields(_ context.Context, snapshotID
 	doc.MergedAt = nil
 	doc.UpdatedAt = updatedAt
 	m.docs[snapshotID] = doc
+	m.bumpRevisionLocked(snapshotID)
 	return nil
 }
 
 func (m *memSnapshotStore) RemoveMergedFromID(_ context.Context, targetID, sourceID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	doc, ok := m.docs[targetID]
 	if !ok || len(doc.MergedFromIDs) == 0 {
 		return nil
@@ -314,11 +455,15 @@ func (m *memSnapshotStore) RemoveMergedFromID(_ context.Context, targetID, sourc
 		return id == sourceID
 	})
 	m.docs[targetID] = doc
+	m.bumpRevisionLocked(targetID)
 	return nil
 }
 
 func (m *memSnapshotStore) DeleteSnapshotAndHistory(_ context.Context, snapshotID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.docs, snapshotID)
+	delete(m.revisions, snapshotID)
 	delete(m.histories, snapshotID)
 	return nil
 }
@@ -382,6 +527,7 @@ func (f *fakeLiveLoadoutReader) HydrateLiveLoadout(ctx context.Context, membersh
 type mockAggregateLinkUpdater struct {
 	aggs            map[string]domain.Aggregate
 	removedSnapshot string
+	rebindCalls     int
 }
 
 func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
@@ -391,6 +537,7 @@ func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
 }
 
 func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
+	m.rebindCalls++
 	updated := 0
 	for id, agg := range m.aggs {
 		if !slices.Contains(agg.SnapshotIDs, sourceSnapshotID) {
@@ -1243,7 +1390,7 @@ func TestSetFocusAndLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("transient CommitMerge failure leaves source active and focused so retry preserves pin", func(t *testing.T) {
+	t.Run("transient ApplyMergeBatch failure leaves source active and focused so retry preserves pin", func(t *testing.T) {
 		pinnedAt := now.Add(-45 * time.Minute)
 		src := makeSnap("src", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
 		src.IsFocused = true
@@ -1251,7 +1398,7 @@ func TestSetFocusAndLifecycle(t *testing.T) {
 		target := makeSnap("target", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p2"))
 
 		store := newMemSnapshotStore(src, target)
-		store.commitMergeErr = errors.New("transient transaction conflict")
+		store.applyMergeErr = errors.New("transient transaction conflict")
 		svc := snapshot.NewService(store, nil, nil, nil, nil)
 
 		if _, err := svc.Merge(ctx, "u1", "target", []string{"src"}); err == nil {
@@ -1265,13 +1412,228 @@ func TestSetFocusAndLifecycle(t *testing.T) {
 			t.Fatalf("expected src unarchived and still focused after failed commit, got %+v", afterFail)
 		}
 
-		store.commitMergeErr = nil
+		store.applyMergeErr = nil
 		merged, err := svc.Merge(ctx, "u1", "target", []string{"src"})
 		if err != nil {
 			t.Fatalf("retry Merge failed: %v", err)
 		}
 		if !merged.IsFocused || merged.FocusedAt == nil || !merged.FocusedAt.Equal(pinnedAt) {
 			t.Fatalf("expected retry Merge to transfer preserved focusedAt %v, got %+v", pinnedAt, merged)
+		}
+	})
+
+	t.Run("SetFocus retries on concurrent peer focus and rejects once cap is reached", func(t *testing.T) {
+		s1 := makeSnap("s1", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
+		s1.IsFocused = true
+		s1.FocusedAt = new(now)
+		s2 := makeSnap("s2", "u1", "c1", makeFocusLoadout("k2", "e2", 100, "p1"))
+		s2.IsFocused = true
+		s2.FocusedAt = new(now)
+		s3 := makeSnap("s3", "u1", "c1", makeFocusLoadout("k3", "e3", 100, "p1"))
+		s4 := makeSnap("s4", "u1", "c1", makeFocusLoadout("k4", "e4", 100, "p1"))
+
+		store := newMemSnapshotStore(s1, s2, s3, s4)
+		store.beforeFocusWrite = func(attempt int) {
+			if attempt != 1 {
+				return
+			}
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			doc := store.docs["s3"]
+			doc.IsFocused = true
+			doc.FocusedAt = new(now)
+			store.docs["s3"] = doc
+			store.bumpRevisionLocked("s3")
+		}
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		_, err := svc.SetFocus(ctx, "u1", "s4", true)
+		if !errors.Is(err, snapshot.ErrInvalidFocus) || !errors.Is(err, snapshot.ErrFocusLimitReached) {
+			t.Fatalf("expected ErrInvalidFocus/ErrFocusLimitReached after retry, got %v", err)
+		}
+		if store.focusWriteAttempts != 1 {
+			t.Fatalf("expected 1 write attempt followed by fresh cap rejection, got %d", store.focusWriteAttempts)
+		}
+	})
+
+	t.Run("SetFocus retries on concurrent peer update and succeeds", func(t *testing.T) {
+		s1 := makeSnap("s1", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
+		s1.IsFocused = true
+		s1.FocusedAt = new(now)
+		s2 := makeSnap("s2", "u1", "c1", makeFocusLoadout("k2", "e2", 100, "p1"))
+		s2.IsFocused = true
+		s2.FocusedAt = new(now)
+		s3 := makeSnap("s3", "u1", "c1", makeFocusLoadout("k3", "e3", 100, "p1"))
+
+		store := newMemSnapshotStore(s1, s2, s3)
+		store.beforeFocusWrite = func(attempt int) {
+			if attempt != 1 {
+				return
+			}
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			doc := store.docs["s1"]
+			doc.Name = "Renamed concurrently"
+			store.docs["s1"] = doc
+			store.bumpRevisionLocked("s1")
+		}
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		focused, err := svc.SetFocus(ctx, "u1", "s3", true)
+		if err != nil {
+			t.Fatalf("expected SetFocus retry to succeed, got %v", err)
+		}
+		if !focused.IsFocused || focused.FocusedAt == nil {
+			t.Fatalf("expected s3 focused, got %+v", focused)
+		}
+		if store.focusWriteAttempts != 2 {
+			t.Fatalf("expected 2 write attempts after conflict, got %d", store.focusWriteAttempts)
+		}
+	})
+
+	t.Run("SetFocus retries on concurrent archive and returns ErrSnapshotArchived", func(t *testing.T) {
+		s1 := makeSnap("s1", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
+		store := newMemSnapshotStore(s1)
+		store.beforeFocusWrite = func(attempt int) {
+			if attempt != 1 {
+				return
+			}
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			doc := store.docs["s1"]
+			doc.MergedIntoID = "target-1"
+			doc.MergedAt = new(now)
+			store.docs["s1"] = doc
+			store.bumpRevisionLocked("s1")
+		}
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		_, err := svc.SetFocus(ctx, "u1", "s1", true)
+		if !errors.Is(err, snapshot.ErrInvalidFocus) || !errors.Is(err, snapshot.ErrSnapshotArchived) {
+			t.Fatalf("expected ErrInvalidFocus/ErrSnapshotArchived after concurrent archive, got %v", err)
+		}
+	})
+
+	t.Run("SetFocus returns ErrRevisionConflict when conflicts never resolve", func(t *testing.T) {
+		s1 := makeSnap("s1", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
+		store := newMemSnapshotStore(s1)
+		store.beforeFocusWrite = func(_ int) {
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			store.bumpRevisionLocked("s1")
+		}
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		_, err := svc.SetFocus(ctx, "u1", "s1", true)
+		if !errors.Is(err, snapshot.ErrRevisionConflict) {
+			t.Fatalf("expected ErrRevisionConflict after retry exhaustion, got %v", err)
+		}
+	})
+
+	t.Run("Merge retries when peer hits focus cap concurrently and skips focus transfer", func(t *testing.T) {
+		src := makeSnap("src", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
+		src.IsFocused = true
+		src.FocusedAt = new(now.Add(-time.Hour))
+		target := makeSnap("target", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p2"))
+		o1 := makeSnap("o1", "u1", "c1", makeFocusLoadout("k2", "e2", 100, "p1"))
+		o1.IsFocused = true
+		o1.FocusedAt = new(now)
+		o2 := makeSnap("o2", "u1", "c1", makeFocusLoadout("k3", "e3", 100, "p1"))
+		o2.IsFocused = true
+		o2.FocusedAt = new(now)
+		o3 := makeSnap("o3", "u1", "c1", makeFocusLoadout("k4", "e4", 100, "p1"))
+
+		store := newMemSnapshotStore(src, target, o1, o2, o3)
+		store.beforeMergeWrite = func(attempt int) {
+			if attempt != 1 {
+				return
+			}
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			doc := store.docs["o3"]
+			doc.IsFocused = true
+			doc.FocusedAt = new(now)
+			store.docs["o3"] = doc
+			store.bumpRevisionLocked("o3")
+		}
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		merged, err := svc.Merge(ctx, "u1", "target", []string{"src"})
+		if err != nil {
+			t.Fatalf("Merge failed on retry: %v", err)
+		}
+		if merged.IsFocused || merged.FocusedAt != nil {
+			t.Fatalf("expected target to stay unfocused after concurrent cap fill, got %+v", merged)
+		}
+		if store.mergeWriteAttempts != 2 {
+			t.Fatalf("expected 2 merge write attempts, got %d", store.mergeWriteAttempts)
+		}
+		archived, _ := svc.Get(ctx, "src")
+		if !archived.IsArchived() || archived.IsFocused || archived.FocusedAt != nil {
+			t.Fatalf("expected archived source unfocused, got %+v", archived)
+		}
+	})
+
+	t.Run("Merge retries when source is concurrently archived and rejects without rebinding aggregates", func(t *testing.T) {
+		src := makeSnap("src", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
+		target := makeSnap("target", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p2"))
+
+		store := newMemSnapshotStore(src, target)
+		aggUpdater := newMockAggregateLinkUpdater()
+		store.beforeMergeWrite = func(attempt int) {
+			if attempt != 1 {
+				return
+			}
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			doc := store.docs["src"]
+			doc.MergedIntoID = "other-target"
+			doc.MergedAt = new(now)
+			store.docs["src"] = doc
+			store.bumpRevisionLocked("src")
+		}
+		svc := snapshot.NewService(store, nil, nil, aggUpdater, nil)
+
+		_, err := svc.Merge(ctx, "u1", "target", []string{"src"})
+		if !errors.Is(err, snapshot.ErrInvalidMerge) {
+			t.Fatalf("expected ErrInvalidMerge after concurrent source archive, got %v", err)
+		}
+		if aggUpdater.rebindCalls != 0 {
+			t.Fatalf("expected losing merge not to rebind aggregate links, got %d calls", aggUpdater.rebindCalls)
+		}
+	})
+
+	t.Run("Merge retries when repoint child is concurrently deleted and repoints remaining child", func(t *testing.T) {
+		childKeep := makeSnap("child-keep", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p0"))
+		childKeep.MergedIntoID = "src"
+		childDrop := makeSnap("child-drop", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p1"))
+		childDrop.MergedIntoID = "src"
+		src := makeSnap("src", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p2"))
+		src.MergedFromIDs = []string{"child-keep", "child-drop"}
+		target := makeSnap("target", "u1", "c1", makeFocusLoadout("k1", "e1", 100, "p3"))
+
+		store := newMemSnapshotStore(childKeep, childDrop, src, target)
+		store.beforeMergeWrite = func(attempt int) {
+			if attempt != 1 {
+				return
+			}
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			delete(store.docs, "child-drop")
+			delete(store.revisions, "child-drop")
+		}
+		svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+		merged, err := svc.Merge(ctx, "u1", "target", []string{"src"})
+		if err != nil {
+			t.Fatalf("expected Merge to succeed after concurrent child delete, got %v", err)
+		}
+		if store.mergeWriteAttempts != 2 {
+			t.Fatalf("expected 2 merge write attempts, got %d", store.mergeWriteAttempts)
+		}
+		kept, err := svc.Get(ctx, "child-keep")
+		if err != nil || kept.MergedIntoID != merged.ID {
+			t.Fatalf("expected child-keep repointed to %s, got %+v err=%v", merged.ID, kept, err)
 		}
 	})
 }
