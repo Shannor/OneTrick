@@ -213,10 +213,9 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 
 	// 1. Critical Regression Test: minimumGames = 5
 	// Loadout B (1 game) and C (2 games) are filtered out by minimumGames=5, yet Loadout A MUST still report similarCounts[A] == 2!
-	bestRes, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
+	items, _, counts, simCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
 		UserID: userID, CharacterID: charID, MinimumGames: 5, SortBy: "matches_played", IncludeStats: true, Count: 10,
 	})
-	items, counts, simCounts := bestRes.Items, bestRes.Counts, bestRes.SimilarCounts
 	if err != nil {
 		t.Fatalf("GetSnapshotsWithMetrics(minGames=5) failed: %v", err)
 	}
@@ -236,10 +235,9 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	// 2. gameMode = trials filters out peers with 0 Trials matches (snapB, snapD, snapE, snapU)
 	//    while preserving pre-filter similarCounts == 2 for surviving snapA and snapC.
 	trialsMode := gamemode.Trials
-	trialsRes, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
+	trialsItems, _, trialsCountsMap, trialsSimilarCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
 		UserID: userID, CharacterID: charID, GameMode: trialsMode, SortBy: "created_at", IncludeStats: true, Count: 10,
 	})
-	trialsItems, trialsCountsMap, trialsSimilarCounts := trialsRes.Items, trialsRes.Counts, trialsRes.SimilarCounts
 	if err != nil {
 		t.Fatalf("GetSnapshotsWithMetrics(gameMode=trials) failed: %v", err)
 	}
@@ -258,10 +256,9 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	}
 
 	// 3. Fast-path (minimumGames=0, sortBy="created_at", includeStats=false) still computes similarCounts and excludes archived Z!
-	fastRes, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
+	fastItems, _, _, fastSimCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
 		UserID: userID, CharacterID: charID, SortBy: "created_at", Count: 10,
 	})
-	fastItems, fastSimCounts := fastRes.Items, fastRes.SimilarCounts
 	if err != nil {
 		t.Fatalf("fast-path GetSnapshotsWithMetrics failed: %v", err)
 	}

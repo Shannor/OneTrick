@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"oneTrick/core/stats"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -47,25 +48,25 @@ func planSnapshotMetricsWrites(ref *firestore.DocumentRef, shards *firestore.Col
 		return nil, err
 	}
 	if len(payload) <= maxSnapshotMetricsBytes {
-		return []snapshotMetricsWrite{{ref, snapshotMetricsDoc{Totals: payload, Leaf: prefix != "", SchemaVersion: snapshotMetricsSchemaVersion}}}, nil
+		return []snapshotMetricsWrite{{ref, snapshotMetricsDoc{Totals: payload, Leaf: prefix != ""}}}, nil
 	}
 	if len(prefix) >= sha256.Size*8 {
 		return nil, fmt.Errorf("snapshot metrics shard still exceeds the document size limit at maximum depth")
 	}
 
-	branch := snapshotMetricsDoc{SchemaVersion: snapshotMetricsSchemaVersion}
+	var branch snapshotMetricsDoc
 	if shards == nil {
 		branch.Generation = ref.Collection("generations").NewDoc().ID
 		shards = snapshotMetricsShards(ref, branch.Generation)
 	}
 	children := [2]snapshotTotalsByMode{make(snapshotTotalsByMode), make(snapshotTotalsByMode)}
 	for mode, bySnapshot := range totals {
-		for id, entry := range bySnapshot {
+		for id, total := range bySnapshot {
 			child := children[snapshotShardBit(sha256.Sum256([]byte(id)), len(prefix))-'0']
 			if child[mode] == nil {
-				child[mode] = make(map[string]snapshotMetricsEntry)
+				child[mode] = make(map[string]stats.SnapshotMatchTotals)
 			}
-			child[mode][id] = entry
+			child[mode][id] = total
 		}
 	}
 

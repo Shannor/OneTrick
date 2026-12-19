@@ -146,31 +146,3 @@ func TestGetSnapshotSessionsZeroSessionsReturnsEmptyNonNil(t *testing.T) {
 		t.Fatalf("expected non-nil empty loadoutStats map, got %#v", res.LoadoutStats)
 	}
 }
-
-func TestGetSnapshotsWithMetricsIncludesSessionCounts(t *testing.T) {
-	now := time.Now().UTC()
-	snaps := &fakeSnapshotService{
-		all: []domain.CharacterSnapshot{
-			{ID: "snap-1", CharacterID: "char-1", CreatedAt: now},
-			{ID: "snap-2", CharacterID: "char-1", CreatedAt: now.Add(-time.Minute)},
-		},
-	}
-	store := &fakeStatsStore{
-		matches: []CharacterMatchStat{
-			{SnapshotID: "snap-1", SessionID: "ses-1", Kills: 5, Deaths: 1, Won: true},
-			{SnapshotID: "snap-1", SessionID: "ses-1", Kills: 3, Deaths: 1, Won: true},
-			{SnapshotID: "snap-1", SessionID: "ses-2", Kills: 2, Deaths: 2, Won: false},
-			{SnapshotID: "snap-2", SessionID: "", Kills: 4, Deaths: 2, Won: true},
-		},
-	}
-	svc := NewService(store, nil, snaps, nil, nil)
-	res, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
-		UserID: "user-1", CharacterID: "char-1", IncludeStats: true, SortBy: SortCreatedAt, Count: 10,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if res.SessionCounts["snap-1"] != 2 || res.SessionCounts["snap-2"] != 0 {
-		t.Fatalf("expected sessionCounts {snap-1:2, snap-2:0}, got %+v", res.SessionCounts)
-	}
-}

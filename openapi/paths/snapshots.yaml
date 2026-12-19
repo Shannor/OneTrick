@@ -159,11 +159,6 @@ get:
                 description: Map of snapshot ID to total matches played
                 additionalProperties:
                   type: integer
-              sessionCounts:
-                type: object
-                description: Map of snapshot ID to unique tracked sessions played
-                additionalProperties:
-                  type: integer
               similarCounts:
                 type: object
                 description: Map of snapshot ID to count of active similar loadouts on this character

@@ -474,8 +474,6 @@ type mockStatsService struct {
 	similarErr              error
 	capturedSimilarParams   stats.SimilarSnapshotsParams
 	capturedSnapshotsParams stats.SnapshotsWithMetricsParams
-	bestSessionCounts       map[string]int
-	snapshotSessionCounts   map[string]int
 	loadoutSessionsRes      stats.LoadoutSessionsResult
 	loadoutSessionsErr      error
 	capturedSessionsParams  stats.LoadoutSessionsParams
@@ -499,38 +497,29 @@ func (m *mockStatsService) GetBestPerformingLoadouts(
 	gameMode string,
 	limit int,
 	minimumGames int,
-) (stats.BestPerformingLoadoutsResult, error) {
+) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error) {
 	m.capturedCharacterID = characterID
 	m.capturedGameMode = gameMode
 	m.capturedLimit = limit
 	m.capturedMinimumGames = minimumGames
 	if m.bestErr != nil {
-		return stats.BestPerformingLoadoutsResult{}, m.bestErr
+		return nil, nil, nil, m.bestErr
 	}
-	return stats.BestPerformingLoadoutsResult{
-		Items:         m.bestLoadouts,
-		Stats:         m.bestStats,
-		Counts:        m.bestCounts,
-		SessionCounts: m.bestSessionCounts,
-	}, nil
+	return m.bestLoadouts, m.bestStats, m.bestCounts, nil
 }
 
 func (m *mockStatsService) GetSnapshotsWithMetrics(
 	ctx context.Context,
 	params stats.SnapshotsWithMetricsParams,
-) (stats.SnapshotsWithMetricsResult, error) {
+) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error) {
 	m.capturedSnapshotsParams = params
 	m.capturedCount = params.Count
 	m.capturedOffset = params.Offset
 	m.capturedGameMode = params.GameMode
 	if m.snapshotsErr != nil {
-		return stats.SnapshotsWithMetricsResult{}, m.snapshotsErr
+		return nil, nil, nil, nil, m.snapshotsErr
 	}
-	return stats.SnapshotsWithMetricsResult{
-		Items:         []domain.CharacterSnapshot{},
-		SessionCounts: m.snapshotSessionCounts,
-		SimilarCounts: m.similarCountsResp,
-	}, nil
+	return []domain.CharacterSnapshot{}, nil, nil, m.similarCountsResp, nil
 }
 
 func (m *mockStatsService) GetSimilarSnapshots(
@@ -573,8 +562,7 @@ func TestGetBestPerformingLoadoutsHandler(t *testing.T) {
 		bestStats: map[string]domain.PlayerStats{
 			"snap-1": {KD: domain.StatValuePair{Value: 2.5, Present: true}},
 		},
-		bestCounts:        map[string]int{"snap-1": 12},
-		bestSessionCounts: map[string]int{"snap-1": 3},
+		bestCounts: map[string]int{"snap-1": 12},
 	}
 	server := Server{StatsService: statsMock}
 
@@ -601,9 +589,6 @@ func TestGetBestPerformingLoadoutsHandler(t *testing.T) {
 	}
 	if len(okResp.Items) != 1 || okResp.Items[0].ID != "snap-1" || okResp.Count["snap-1"] != 12 {
 		t.Fatalf("unexpected response body: %+v", okResp)
-	}
-	if okResp.SessionCounts == nil || (*okResp.SessionCounts)["snap-1"] != 3 {
-		t.Fatalf("expected sessionCounts[snap-1]=3, got %+v", okResp.SessionCounts)
 	}
 }
 

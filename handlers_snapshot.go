@@ -58,7 +58,7 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 		clog.WithGroupField(ctx, "request", "gameMode", string(*request.Params.GameMode))
 	}
 
-	result, err := s.StatsService.GetSnapshotsWithMetrics(
+	items, statsMap, counts, similarCounts, err := s.StatsService.GetSnapshotsWithMetrics(
 		ctx,
 		stats.SnapshotsWithMetricsParams{
 			UserID:       userID,
@@ -77,7 +77,7 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 		return httpadapter.ToAPIGetSnapshotsError(ctx, err), nil
 	}
 
-	return httpadapter.ToAPISnapshotsResponse(result), nil
+	return httpadapter.ToAPISnapshotsResponse(items, statsMap, counts, similarCounts), nil
 }
 
 func (s Server) GetSnapshotSessions(ctx context.Context, request api.GetSnapshotSessionsRequestObject) (api.GetSnapshotSessionsResponseObject, error) {

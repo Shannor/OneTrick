@@ -240,22 +240,28 @@ func ToAPIGetSnapshotSessionsResponse(result stats.LoadoutSessionsResult) api.Ge
 	}
 }
 
-func ToAPIBestPerformingLoadoutsResponse(result stats.BestPerformingLoadoutsResult) api.GetBestPerformingLoadouts200JSONResponse {
+func ToAPIBestPerformingLoadoutsResponse(
+	items []domain.CharacterSnapshot,
+	statsMap map[string]domain.PlayerStats,
+	counts map[string]int,
+) api.GetBestPerformingLoadouts200JSONResponse {
 	return api.GetBestPerformingLoadouts200JSONResponse{
-		Items:         ToAPICharacterSnapshots(result.Items),
-		Stats:         toAPIStatsMap(result.Stats),
-		Count:         result.Counts,
-		SessionCounts: optionalMap(result.SessionCounts),
+		Items: ToAPICharacterSnapshots(items),
+		Stats: toAPIStatsMap(statsMap),
+		Count: counts,
 	}
 }
 
-func ToAPISnapshotsResponse(result stats.SnapshotsWithMetricsResult) api.GetSnapshots200JSONResponse {
+func ToAPISnapshotsResponse(
+	items []domain.CharacterSnapshot,
+	statsMap map[string]domain.PlayerStats,
+	counts, similarCounts map[string]int,
+) api.GetSnapshots200JSONResponse {
 	return api.GetSnapshots200JSONResponse{
-		Items:         ToAPICharacterSnapshots(result.Items),
-		Stats:         optionalMap(toAPIStatsMap(result.Stats)),
-		Count:         optionalMap(result.Counts),
-		SessionCounts: optionalMap(result.SessionCounts),
-		SimilarCounts: optionalMap(result.SimilarCounts),
+		Items:         ToAPICharacterSnapshots(items),
+		Stats:         optionalMap(toAPIStatsMap(statsMap)),
+		Count:         optionalMap(counts),
+		SimilarCounts: optionalMap(similarCounts),
 	}
 }
 

@@ -119,23 +119,3 @@ func TestToAPIGetSnapshotSessionsResponseAndErrors(t *testing.T) {
 		t.Fatalf("expected 500 response for unexpected error")
 	}
 }
-
-func TestToAPISessionCountsMapped(t *testing.T) {
-	snapsResp := ToAPISnapshotsResponse(stats.SnapshotsWithMetricsResult{
-		Items:         []domain.CharacterSnapshot{},
-		SessionCounts: map[string]int{"snap-1": 2},
-	})
-	if snapsResp.SessionCounts == nil || (*snapsResp.SessionCounts)["snap-1"] != 2 {
-		t.Fatalf("expected sessionCounts on GetSnapshots response, got %+v", snapsResp.SessionCounts)
-	}
-
-	bestResp := ToAPIBestPerformingLoadoutsResponse(stats.BestPerformingLoadoutsResult{
-		Items:         []domain.CharacterSnapshot{},
-		Stats:         map[string]domain.PlayerStats{},
-		Counts:        map[string]int{"snap-1": 5},
-		SessionCounts: map[string]int{"snap-1": 2},
-	})
-	if bestResp.SessionCounts == nil || (*bestResp.SessionCounts)["snap-1"] != 2 {
-		t.Fatalf("expected sessionCounts on GetBestPerformingLoadouts response, got %+v", bestResp.SessionCounts)
-	}
-}

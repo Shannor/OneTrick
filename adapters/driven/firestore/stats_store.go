@@ -72,8 +72,6 @@ func (f *StatsStore) buildCharacterMatchStatsQuery(characterID, gameMode string,
 
 	fields := []firestore.FieldPath{
 		{"snapshotLinks", characterID, "snapshotId"},
-		{"snapshotLinks", characterID, "sessionId"},
-		{"snapshotLinks", characterID, "confidenceLevel"},
 		{"performance", characterID, "playerStats"},
 	}
 	return q.SelectPaths(append(fields, extraFields...)...)
@@ -173,15 +171,8 @@ func (p projectedStatsAggregateDoc) matchStat(characterID string) (stats.Charact
 	// Standing == 0 denotes a win in Destiny 2; missing/nil standing must not count as a win.
 	won := ps.Standing.Value != nil && *ps.Standing.Value == 0
 
-	sessionID := domain.SnapshotLink{
-		SnapshotID:      link.SnapshotID,
-		SessionID:       link.SessionID,
-		ConfidenceLevel: domain.ConfidenceLevel(link.ConfidenceLevel),
-	}.SessionIDForSnapshot(link.SnapshotID)
-
 	return stats.CharacterMatchStat{
 		SnapshotID: link.SnapshotID,
-		SessionID:  sessionID,
 		Kills:      int(ps.Kills.Value),
 		Deaths:     int(ps.Deaths.Value),
 		Assists:    int(ps.Assists.Value),

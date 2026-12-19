@@ -4,7 +4,6 @@ import "context"
 
 type CharacterMatchStat struct {
 	SnapshotID string
-	SessionID  string
 	Kills      int
 	Deaths     int
 	Assists    int
@@ -13,12 +12,11 @@ type CharacterMatchStat struct {
 
 // SnapshotMatchTotals contains the additive stats used to rank snapshots.
 type SnapshotMatchTotals struct {
-	Games    int
-	Kills    int
-	Deaths   int
-	Assists  int
-	Wins     int
-	Sessions int
+	Games   int
+	Kills   int
+	Deaths  int
+	Assists int
+	Wins    int
 }
 
 func (t SnapshotMatchTotals) WithMatch(match CharacterMatchStat) SnapshotMatchTotals {

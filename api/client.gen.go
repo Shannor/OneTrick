@@ -4195,12 +4195,9 @@ type GetBestPerformingLoadoutsClientResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *struct {
-		Count map[string]int      `json:"count"`
-		Items []CharacterSnapshot `json:"items"`
-
-		// SessionCounts Map of snapshot ID to unique tracked sessions played
-		SessionCounts *map[string]int        `json:"sessionCounts,omitempty"`
-		Stats         map[string]PlayerStats `json:"stats"`
+		Count map[string]int         `json:"count"`
+		Items []CharacterSnapshot    `json:"items"`
+		Stats map[string]PlayerStats `json:"stats"`
 	}
 	JSON400 *OneTrickError
 	JSON500 *OneTrickError
@@ -4539,9 +4536,6 @@ type GetSnapshotsClientResponse struct {
 		// Count Map of snapshot ID to total matches played
 		Count *map[string]int     `json:"count,omitempty"`
 		Items []CharacterSnapshot `json:"items"`
-
-		// SessionCounts Map of snapshot ID to unique tracked sessions played
-		SessionCounts *map[string]int `json:"sessionCounts,omitempty"`
 
 		// SimilarCounts Map of snapshot ID to count of active similar loadouts on this character
 		SimilarCounts *map[string]int `json:"similarCounts,omitempty"`
@@ -6196,12 +6190,9 @@ func ParseGetBestPerformingLoadoutsClientResponse(rsp *http.Response) (*GetBestP
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest struct {
-			Count map[string]int      `json:"count"`
-			Items []CharacterSnapshot `json:"items"`
-
-			// SessionCounts Map of snapshot ID to unique tracked sessions played
-			SessionCounts *map[string]int        `json:"sessionCounts,omitempty"`
-			Stats         map[string]PlayerStats `json:"stats"`
+			Count map[string]int         `json:"count"`
+			Items []CharacterSnapshot    `json:"items"`
+			Stats map[string]PlayerStats `json:"stats"`
 		}
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
@@ -6826,9 +6817,6 @@ func ParseGetSnapshotsClientResponse(rsp *http.Response) (*GetSnapshotsClientRes
 			// Count Map of snapshot ID to total matches played
 			Count *map[string]int     `json:"count,omitempty"`
 			Items []CharacterSnapshot `json:"items"`
-
-			// SessionCounts Map of snapshot ID to unique tracked sessions played
-			SessionCounts *map[string]int `json:"sessionCounts,omitempty"`
 
 			// SimilarCounts Map of snapshot ID to count of active similar loadouts on this character
 			SimilarCounts *map[string]int `json:"similarCounts,omitempty"`

@@ -11,7 +11,7 @@ import (
 	"cloud.google.com/go/firestore"
 )
 
-func TestFirestoreEmulatorLoadoutSessionsAndSessionCountRollups(t *testing.T) {
+func TestFirestoreEmulatorLoadoutSessions(t *testing.T) {
 	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
 		t.Skip("FIRESTORE_EMULATOR_HOST is required")
 	}
@@ -26,7 +26,6 @@ func TestFirestoreEmulatorLoadoutSessionsAndSessionCountRollups(t *testing.T) {
 	charOwner := prefix + "-char-owner"
 	charMate := prefix + "-char-mate"
 	snapOwner := prefix + "-snap-owner"
-	snapTarget := prefix + "-snap-target"
 	snapMate := prefix + "-snap-mate"
 	sesActive := prefix + "-ses-active"
 	sesDone := prefix + "-ses-done"
@@ -36,7 +35,6 @@ func TestFirestoreEmulatorLoadoutSessionsAndSessionCountRollups(t *testing.T) {
 	aggLegacyMode := prefix + "-agg-legacy"
 	aggSolo := prefix + "-agg-solo"
 
-	rootOwner := snapshotMetricsRef(db, charOwner)
 	t.Cleanup(func() {
 		for _, id := range []string{aggShared, aggNoMatch, aggLegacyMode, aggSolo} {
 			_, _ = db.Collection(aggregatesCollection).Doc(id).Delete(ctx)
@@ -44,7 +42,6 @@ func TestFirestoreEmulatorLoadoutSessionsAndSessionCountRollups(t *testing.T) {
 		for _, id := range []string{sesActive, sesDone, sesMate} {
 			_, _ = db.Collection(sessionsCollection).Doc(id).Delete(ctx)
 		}
-		_, _ = rootOwner.Delete(ctx)
 	})
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -86,7 +83,8 @@ func TestFirestoreEmulatorLoadoutSessionsAndSessionCountRollups(t *testing.T) {
 		}
 	}
 
-	aggStore, statsStore := NewSnapshotMetricsStores(db, SnapshotMetricsConfig{})
+	aggStore := NewAggregateStore(db)
+	statsStore := NewStatsStore(db)
 	sessionStore := NewSessionStore(db)
 
 	// Shared fireteam aggregate: teammate's sessionId must NEVER leak onto owner.
@@ -114,7 +112,7 @@ func TestFirestoreEmulatorLoadoutSessionsAndSessionCountRollups(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// noMatch confidence link must be excluded from session counts and session matches.
+	// noMatch confidence link must be excluded.
 	if _, err := aggStore.Create(ctx, domain.Aggregate{
 		ID:           aggNoMatch,
 		SessionIDs:   []string{sesActive},
@@ -161,7 +159,7 @@ func TestFirestoreEmulatorLoadoutSessionsAndSessionCountRollups(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Outside-session match contributes to Games but not Sessions.
+	// Outside-session match must not appear.
 	if _, err := aggStore.Create(ctx, domain.Aggregate{
 		ID:           aggSolo,
 		CharacterIDs: []string{charOwner},
@@ -183,27 +181,14 @@ func TestFirestoreEmulatorLoadoutSessionsAndSessionCountRollups(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Seed a stale v1 cache doc (no schemaVersion) and verify GetSnapshotMatchTotals rebuilds v2.
-	if _, err := rootOwner.Set(ctx, map[string]any{"totals": []byte(`{}`)}); err != nil {
-		t.Fatal(err)
-	}
-	totals, err := statsStore.GetSnapshotMatchTotals(ctx, charOwner, "")
+	allMatches, err := statsStore.ListSnapshotSessionMatches(ctx, charOwner, snapOwner, "")
 	if err != nil {
-		t.Fatalf("GetSnapshotMatchTotals failed: %v", err)
+		t.Fatalf("ListSnapshotSessionMatches(\"\") failed: %v", err)
 	}
-	if totals[snapOwner].Sessions != 2 {
-		t.Fatalf("expected 2 unique valid sessions (excluding noMatch and teammate session), got %+v", totals[snapOwner])
-	}
-	rootSnap, err := rootOwner.Get(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	storedRoot, err := readSnapshotMetricsDoc(rootSnap)
-	if err != nil || storedRoot.SchemaVersion != snapshotMetricsSchemaVersion {
-		t.Fatalf("expected root upgraded to schemaVersion=%d, got %+v err=%v", snapshotMetricsSchemaVersion, storedRoot, err)
+	if len(allMatches) != 2 {
+		t.Fatalf("expected 2 valid session matches (excluding teammate, noMatch, solo), got %+v", allMatches)
 	}
 
-	// Verify ListSnapshotSessionMatches excludes teammate and noMatch links, and resolves legacy mode.
 	qpMatches, err := statsStore.ListSnapshotSessionMatches(ctx, charOwner, snapOwner, gamemode.QuickPlay)
 	if err != nil {
 		t.Fatalf("ListSnapshotSessionMatches(quickplay) failed: %v", err)
@@ -212,7 +197,6 @@ func TestFirestoreEmulatorLoadoutSessionsAndSessionCountRollups(t *testing.T) {
 		t.Fatalf("unexpected quickplay matches: %+v", qpMatches)
 	}
 
-	// Verify SessionStore.GetByIDs decodes sessionSummary + companions, normalizes nil aggregateIds, and skips missing docs.
 	gotSessions, err := sessionStore.GetByIDs(ctx, []string{sesDone, sesActive, prefix + "-missing", sesDone})
 	if err != nil {
 		t.Fatalf("SessionStore.GetByIDs failed: %v", err)
@@ -227,60 +211,5 @@ func TestFirestoreEmulatorLoadoutSessionsAndSessionCountRollups(t *testing.T) {
 		if ses.ID == sesActive && ses.AggregateIDs == nil {
 			t.Fatalf("expected nil aggregateIds normalized to empty slice on %s", sesActive)
 		}
-	}
-
-	// Verify DetachSession clearing sessionId while keeping snapshotId decrements Sessions without dropping Games.
-	if err := aggStore.DetachSession(ctx, aggShared, sesDone, []string{charOwner}, nil); err != nil {
-		t.Fatalf("DetachSession failed: %v", err)
-	}
-	afterDetach, err := statsStore.GetSnapshotMatchTotals(ctx, charOwner, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if afterDetach[snapOwner].Sessions != 1 || afterDetach[snapOwner].Games != totals[snapOwner].Games {
-		t.Fatalf("expected Sessions decremented to 1 with Games unchanged (%d), got %+v", totals[snapOwner].Games, afterDetach[snapOwner])
-	}
-
-	// Verify RebindSnapshotLink moves session count from snapOwner to snapTarget.
-	changed, err := aggStore.RebindSnapshotLink(ctx, aggLegacyMode, charOwner, snapOwner, snapTarget)
-	if err != nil || !changed {
-		t.Fatalf("RebindSnapshotLink failed: changed=%v err=%v", changed, err)
-	}
-	afterRebind, err := statsStore.GetSnapshotMatchTotals(ctx, charOwner, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if afterRebind[snapOwner].Sessions != 0 || afterRebind[snapTarget].Sessions != 1 {
-		t.Fatalf("expected session moved to snapTarget, got owner=%+v target=%+v", afterRebind[snapOwner], afterRebind[snapTarget])
-	}
-
-	// Also confirm ListCharacterMatchStats populates SessionID accurately.
-	matchStats, err := statsStore.ListCharacterMatchStats(ctx, charOwner, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	foundRebound := false
-	for _, m := range matchStats {
-		if m.SnapshotID == snapTarget && m.SessionID == sesActive {
-			foundRebound = true
-		}
-		if m.SnapshotID == snapOwner && m.SessionID != "" {
-			t.Fatalf("expected no remaining session link on snapOwner (detached/nomatch/solo), got %+v", m)
-		}
-	}
-	if !foundRebound {
-		t.Fatalf("expected rebound match for snapTarget/sesActive in matchStats, got %+v", matchStats)
-	}
-
-	// Verify RemoveSessionLinks decrements Sessions on surviving snapshot links.
-	if _, err := aggStore.RemoveSessionLinks(ctx, sesActive); err != nil {
-		t.Fatalf("RemoveSessionLinks failed: %v", err)
-	}
-	afterRemoveSession, err := statsStore.GetSnapshotMatchTotals(ctx, charOwner, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if afterRemoveSession[snapTarget].Sessions != 0 || afterRemoveSession[snapTarget].Games != 1 {
-		t.Fatalf("expected snapTarget Sessions=0 with Games=1 after RemoveSessionLinks, got %+v", afterRemoveSession[snapTarget])
 	}
 }

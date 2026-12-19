@@ -6,7 +6,6 @@ import (
 	"errors"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
-	"oneTrick/set"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,26 +43,11 @@ type SnapshotsWithMetricsParams struct {
 	Offset       int
 }
 
-type SnapshotsWithMetricsResult struct {
-	Items         []domain.CharacterSnapshot
-	Stats         map[string]domain.PlayerStats
-	Counts        map[string]int
-	SessionCounts map[string]int
-	SimilarCounts map[string]int
-}
-
-type BestPerformingLoadoutsResult struct {
-	Items         []domain.CharacterSnapshot
-	Stats         map[string]domain.PlayerStats
-	Counts        map[string]int
-	SessionCounts map[string]int
-}
-
 // Queries is the driving port for snapshot and loadout statistics.
 type Queries interface {
-	GetBestPerformingLoadouts(ctx context.Context, characterID, gameMode string, limit, minimumGames int) (BestPerformingLoadoutsResult, error)
+	GetBestPerformingLoadouts(ctx context.Context, characterID, gameMode string, limit, minimumGames int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error)
 	GetFeaturedLoadouts(ctx context.Context, count int, gameMode string) ([]FeaturedLoadout, error)
-	GetSnapshotsWithMetrics(ctx context.Context, params SnapshotsWithMetricsParams) (SnapshotsWithMetricsResult, error)
+	GetSnapshotsWithMetrics(ctx context.Context, params SnapshotsWithMetricsParams) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error)
 	GetSimilarSnapshots(ctx context.Context, params SimilarSnapshotsParams) (domain.CharacterSnapshot, []SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error)
 	GetLoadoutComparison(ctx context.Context, owner domain.User, params LoadoutComparisonParams) (LoadoutComparison, error)
 	GetSnapshotSessions(ctx context.Context, params LoadoutSessionsParams) (LoadoutSessionsResult, error)
@@ -115,10 +99,9 @@ type aggStatSummary struct {
 	Wins    int
 }
 
-func summarizeCharacterMatchStats(matches []CharacterMatchStat) (map[string]aggStatSummary, map[string]int, map[string]int) {
+func summarizeCharacterMatchStats(matches []CharacterMatchStat) (map[string]aggStatSummary, map[string]int) {
 	stats := make(map[string]aggStatSummary)
 	counts := make(map[string]int)
-	sessionsBySnapshot := make(map[string]*set.Set[string])
 	for _, match := range matches {
 		if match.SnapshotID == "" {
 			continue
@@ -132,20 +115,8 @@ func summarizeCharacterMatchStats(matches []CharacterMatchStat) (map[string]aggS
 		}
 		stats[match.SnapshotID] = st
 		counts[match.SnapshotID]++
-		if sessionID := strings.TrimSpace(match.SessionID); sessionID != "" {
-			sessions, ok := sessionsBySnapshot[match.SnapshotID]
-			if !ok {
-				sessions = set.New[string]()
-				sessionsBySnapshot[match.SnapshotID] = sessions
-			}
-			sessions.Add(sessionID)
-		}
 	}
-	sessionCounts := make(map[string]int, len(sessionsBySnapshot))
-	for snapshotID, sessions := range sessionsBySnapshot {
-		sessionCounts[snapshotID] = sessions.Size()
-	}
-	return stats, counts, sessionCounts
+	return stats, counts
 }
 
 func buildPlayerStats(st aggStatSummary, count int) domain.PlayerStats {
@@ -258,9 +229,9 @@ func compareFocusOrder(a, b domain.CharacterSnapshot, focusedFirst bool) int {
 func (s *Service) GetSnapshotsWithMetrics(
 	ctx context.Context,
 	params SnapshotsWithMetricsParams,
-) (SnapshotsWithMetricsResult, error) {
+) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error) {
 	if params.CharacterID == "" {
-		return SnapshotsWithMetricsResult{}, ErrCharacterIDRequired
+		return nil, nil, nil, nil, ErrCharacterIDRequired
 	}
 
 	sortBy := cmp.Or(params.SortBy, SortCreatedAt)
@@ -289,7 +260,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 	if !needsAggs && sortBy == SortCreatedAt {
 		domainSnaps, err := s.snapshots.ListByCharacter(ctx, params.UserID, params.CharacterID)
 		if err != nil {
-			return SnapshotsWithMetricsResult{}, err
+			return nil, nil, nil, nil, err
 		}
 		activeDomain := filterActiveDomainSnapshots(domainSnaps)
 		allSimilarCounts := ComputeDomainSimilarCounts(activeDomain)
@@ -302,14 +273,11 @@ func (s *Service) GetSnapshotsWithMetrics(
 		})
 		paged := paginateSlice(filteredDomain, params.Count, params.Offset)
 		clog.WithGroupField(ctx, "statsService.getSnapshotsWithMetrics", "returnedCount", len(paged))
-		return SnapshotsWithMetricsResult{
-			Items:         paged,
-			SimilarCounts: buildPageSimilarCounts(paged, allSimilarCounts),
-		}, nil
+		return paged, nil, nil, buildPageSimilarCounts(paged, allSimilarCounts), nil
 	}
 
 	if s.store == nil {
-		return SnapshotsWithMetricsResult{}, errStatsStoreMissing
+		return nil, nil, nil, nil, errStatsStoreMissing
 	}
 
 	var (
@@ -338,7 +306,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 		return nil
 	})
 	if err := g.Wait(); err != nil {
-		return SnapshotsWithMetricsResult{}, err
+		return nil, nil, nil, nil, err
 	}
 
 	counts = make(map[string]int, len(totals))
@@ -403,40 +371,27 @@ func (s *Service) GetSnapshotsWithMetrics(
 
 	simMap := buildPageSimilarCounts(filteredSnapshots, allSimilarCounts)
 	if len(filteredSnapshots) == 0 && params.Offset > 0 {
-		return SnapshotsWithMetricsResult{
-			Items:         []domain.CharacterSnapshot{},
-			SimilarCounts: simMap,
-		}, nil
+		return []domain.CharacterSnapshot{}, nil, nil, simMap, nil
 	}
 
 	var finalPlayerStats map[string]domain.PlayerStats
 	var finalCounts map[string]int
-	var finalSessionCounts map[string]int
 
 	if withMetrics {
 		psMap := make(map[string]domain.PlayerStats, len(filteredSnapshots))
 		cMap := make(map[string]int, len(filteredSnapshots))
-		scMap := make(map[string]int, len(filteredSnapshots))
 		for _, snap := range filteredSnapshots {
 			total := totals[snap.ID]
 			cMap[snap.ID] = total.Games
-			scMap[snap.ID] = total.Sessions
 			psMap[snap.ID] = buildPlayerStats(aggStatSummary{
 				Kills: total.Kills, Deaths: total.Deaths, Assists: total.Assists, Wins: total.Wins,
 			}, total.Games)
 		}
 		finalPlayerStats = psMap
 		finalCounts = cMap
-		finalSessionCounts = scMap
 	}
 
-	return SnapshotsWithMetricsResult{
-		Items:         filteredSnapshots,
-		Stats:         finalPlayerStats,
-		Counts:        finalCounts,
-		SessionCounts: finalSessionCounts,
-		SimilarCounts: simMap,
-	}, nil
+	return filteredSnapshots, finalPlayerStats, finalCounts, simMap, nil
 }
 
 func (s *Service) GetSimilarSnapshots(
@@ -479,7 +434,7 @@ func (s *Service) GetSimilarSnapshots(
 		if err != nil {
 			return domain.CharacterSnapshot{}, nil, nil, nil, err
 		}
-		aggStats, aggCounts, _ := summarizeCharacterMatchStats(matchStats)
+		aggStats, aggCounts := summarizeCharacterMatchStats(matchStats)
 		cMap := map[string]int{target.ID: aggCounts[target.ID]}
 		psMap := map[string]domain.PlayerStats{target.ID: buildPlayerStats(aggStats[target.ID], aggCounts[target.ID])}
 		return target, []SimilarSnapshot{}, psMap, cMap, nil
@@ -498,7 +453,7 @@ func (s *Service) GetSimilarSnapshots(
 			if err != nil {
 				return err
 			}
-			aggStats, aggCounts, _ = summarizeCharacterMatchStats(matchStats)
+			aggStats, aggCounts = summarizeCharacterMatchStats(matchStats)
 			return nil
 		})
 		g.Go(func() error {
@@ -617,20 +572,20 @@ func (s *Service) batchResolveItemTiers(
 	return tiers
 }
 
-func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID string, gameMode string, limit int, minimumGames int) (BestPerformingLoadoutsResult, error) {
+func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID string, gameMode string, limit int, minimumGames int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error) {
 	if characterID == "" {
-		return BestPerformingLoadoutsResult{}, ErrCharacterIDRequired
+		return nil, nil, nil, ErrCharacterIDRequired
 	}
 	if s.store == nil {
-		return BestPerformingLoadoutsResult{}, errStatsStoreMissing
+		return nil, nil, nil, errStatsStoreMissing
 	}
 
 	matchStats, err := s.store.ListCharacterMatchStats(ctx, characterID, normalizeGameMode(gameMode))
 	if err != nil {
-		return BestPerformingLoadoutsResult{}, err
+		return nil, nil, nil, err
 	}
 
-	stats, counts, sessionCounts := summarizeCharacterMatchStats(matchStats)
+	stats, counts := summarizeCharacterMatchStats(matchStats)
 
 	type pair struct {
 		id     string
@@ -673,19 +628,13 @@ func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID str
 
 	if limit <= 0 || len(pairs) == 0 {
 		clog.WithGroupField(ctx, "statsService.getBestPerformingLoadouts", "returnedCount", 0)
-		return BestPerformingLoadoutsResult{
-			Items:         []domain.CharacterSnapshot{},
-			Stats:         map[string]domain.PlayerStats{},
-			Counts:        map[string]int{},
-			SessionCounts: map[string]int{},
-		}, nil
+		return []domain.CharacterSnapshot{}, map[string]domain.PlayerStats{}, map[string]int{}, nil
 	}
 
 	capHint := min(limit, len(pairs))
 	loadouts := make([]domain.CharacterSnapshot, 0, capHint)
 	finalPlayerStats := make(map[string]domain.PlayerStats, capHint)
 	finalCount := make(map[string]int, capHint)
-	finalSessionCount := make(map[string]int, capHint)
 
 	// Walk ranked candidates in batches so archived or deleted snapshots don't under-fill limit or orphan map keys.
 	batchSize := max(limit, minimumRankedBatchSize)
@@ -700,7 +649,7 @@ func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID str
 
 		fetched, err := s.snapshots.GetByIDs(ctx, batchIDs)
 		if err != nil {
-			return BestPerformingLoadoutsResult{}, err
+			return nil, nil, nil, err
 		}
 
 		activeByID := make(map[string]domain.CharacterSnapshot, len(fetched))
@@ -719,7 +668,6 @@ func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID str
 			loadouts = append(loadouts, snap)
 			finalPlayerStats[p.id] = buildPlayerStats(p.stats, p.counts)
 			finalCount[p.id] = p.counts
-			finalSessionCount[p.id] = sessionCounts[p.id]
 			if len(loadouts) == limit {
 				break
 			}
@@ -727,12 +675,7 @@ func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID str
 	}
 
 	clog.WithGroupField(ctx, "statsService.getBestPerformingLoadouts", "returnedCount", len(loadouts))
-	return BestPerformingLoadoutsResult{
-		Items:         loadouts,
-		Stats:         finalPlayerStats,
-		Counts:        finalCount,
-		SessionCounts: finalSessionCount,
-	}, nil
+	return loadouts, finalPlayerStats, finalCount, nil
 }
 
 func getKD(kills int, deaths int) float64 {
