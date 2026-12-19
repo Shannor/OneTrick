@@ -135,6 +135,20 @@ type CompRankSnapshot struct {
 	RecordedAt   *time.Time
 }
 
+func (s *CompRankSnapshot) Clone() *CompRankSnapshot {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if s.StepIndex != nil {
+		cp.StepIndex = new(*s.StepIndex)
+	}
+	if s.RecordedAt != nil {
+		cp.RecordedAt = new(*s.RecordedAt)
+	}
+	return &cp
+}
+
 type DamageInfo struct {
 	DamageType      string
 	DamageIcon      string

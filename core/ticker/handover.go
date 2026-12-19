@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"oneTrick/core/domain"
-	"oneTrick/generator"
 	"oneTrick/set"
 	"slices"
 	"strings"
@@ -252,7 +251,7 @@ func (r *tickRunner) prepareSessionAndLoadout(
 				return cand, membership, handoverPlan{}, sessionTickOutcome{}, nil
 			}
 			r.trackCharacterIDs(cand.StagedHandover.CharacterID)
-			staged := *cand.StagedHandover
+			staged := *cand.StagedHandover.Clone()
 			return cand, membership, handoverPlan{primary: &staged}, sessionTickOutcome{}, nil
 		}
 		return cand, membership, handoverPlan{}, sessionTickOutcome{}, nil
@@ -289,7 +288,7 @@ func (r *tickRunner) prepareSessionAndLoadout(
 	if cand.StagedHandover != nil {
 		prevCharID := strings.TrimSpace(cand.StagedHandover.CharacterID)
 		if prevCharID != "" && prevCharID != cand.Session.CharacterID {
-			copyStaged := *cand.StagedHandover
+			copyStaged := *cand.StagedHandover.Clone()
 			copyStaged.CharacterID = prevCharID
 			prevStaged = &copyStaged
 		}
@@ -361,7 +360,22 @@ func (r *tickRunner) stageAndCheckInCharacter(
 		}
 		stageChanged = true
 	} else {
-		staged = *existingStage
+		staged = *existingStage.Clone()
+	}
+
+	if cand.Session.TracksComp() && staged.CompRankAtSwap == nil && staged.TargetSessionID == "" && r.workflow.compRanks != nil {
+		snap, rankErr := r.fetchCompRank(iterCtx, targetCharID, membership)
+		if rankErr != nil {
+			clog.WithGroupFields(iterCtx, "sessionService.stageHandover", clog.Fields{
+				"warning":           "failed to capture competitive rank at swap",
+				"sessionId":         cand.Session.ID,
+				"targetCharacterId": targetCharID,
+				"compRankError":     rankErr.Error(),
+			})
+		} else if snap != nil {
+			staged.CompRankAtSwap = snap
+			stageChanged = true
+		}
 	}
 
 	r.trackCharacterIDs(targetCharID)
@@ -753,15 +767,7 @@ func (r *tickRunner) tryCommitHandover(
 		s2StartedAt = s1CompletedAt
 	}
 
-	s2Draft := domain.Session{
-		UserID:       sourceCand.Session.UserID,
-		CharacterID:  destCharID,
-		Name:         generator.SessionName(),
-		Status:       domain.SessionStatusPending,
-		StartedAt:    s2StartedAt,
-		StartedBy:    cloneAuditField(sourceCand.Session.StartedBy),
-		AggregateIDs: make([]string, 0),
-	}
+	s2Draft := buildHandoverTargetDraft(sourceCand.Session, destCharID, s2StartedAt, staged.CompRankAtSwap)
 	var initialSnap *domain.SessionCheckInResult
 	if staged.LastSnapshotID != "" {
 		initialSnap = &domain.SessionCheckInResult{
@@ -878,7 +884,7 @@ func (r *tickRunner) tryCommitHandover(
 		}
 	}
 
-	finRes, finErr := r.finalizeHandoverSource(iterCtx, sourceCand.Session.ID, s2.ID, destCharID, s1CompletedAt)
+	finRes, finErr := r.finalizeHandoverSource(iterCtx, sourceCand.Session.ID, s2.ID, destCharID, s1CompletedAt, staged.CompRankAtSwap)
 	if finErr != nil {
 		out.sessionsErrored++
 		out.errorsTotal++

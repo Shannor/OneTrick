@@ -119,12 +119,21 @@ func TestSessionStoreDocRoundTrip(t *testing.T) {
 	doc.LastSnapshotRecordedAt = &recordedAt
 	detectedAt := startedAt.Add(10 * time.Minute)
 	stagedSnapAt := detectedAt.Add(30 * time.Second)
+	compRecordedAt := detectedAt.Add(5 * time.Second)
+	compStep := 3
 	doc.StagedHandover = toStagedHandoverDoc(&domain.StagedHandover{
 		CharacterID:            "char-2",
 		DetectedAt:             detectedAt,
 		LastSnapshotID:         "snap-char-2",
 		LastSnapshotHash:       "hash-char-2",
 		LastSnapshotRecordedAt: stagedSnapAt,
+		CompRankAtSwap: &domain.CompRankSnapshot{
+			Points:       4120,
+			StepIndex:    &compStep,
+			DivisionName: "Gold III",
+			Icon:         "/icons/gold3.png",
+			RecordedAt:   &compRecordedAt,
+		},
 	})
 	meta := fromSessionWithMetaDoc(doc)
 	if meta.UpdatedAt == nil || !meta.UpdatedAt.Equal(updatedAt) {
@@ -138,7 +147,15 @@ func TestSessionStoreDocRoundTrip(t *testing.T) {
 		!meta.StagedHandover.DetectedAt.Equal(detectedAt) ||
 		meta.StagedHandover.LastSnapshotID != "snap-char-2" ||
 		meta.StagedHandover.LastSnapshotHash != "hash-char-2" ||
-		!meta.StagedHandover.LastSnapshotRecordedAt.Equal(stagedSnapAt) {
+		!meta.StagedHandover.LastSnapshotRecordedAt.Equal(stagedSnapAt) ||
+		meta.StagedHandover.CompRankAtSwap == nil ||
+		meta.StagedHandover.CompRankAtSwap.Points != 4120 ||
+		meta.StagedHandover.CompRankAtSwap.StepIndex == nil ||
+		*meta.StagedHandover.CompRankAtSwap.StepIndex != 3 ||
+		meta.StagedHandover.CompRankAtSwap.DivisionName != "Gold III" ||
+		meta.StagedHandover.CompRankAtSwap.Icon != "/icons/gold3.png" ||
+		meta.StagedHandover.CompRankAtSwap.RecordedAt == nil ||
+		!meta.StagedHandover.CompRankAtSwap.RecordedAt.Equal(compRecordedAt) {
 		t.Fatalf("stagedHandover metadata mismatch: %+v", meta.StagedHandover)
 	}
 }
@@ -826,6 +843,10 @@ func TestFirestoreEmulatorSessionStore_EnableCompTrackingForActiveSession(t *tes
 			StartedAt:    now,
 			StartedBy:    &domain.AuditField{ID: "leader-1", Username: "Leader"},
 			AggregateIDs: []string{"agg-a1"},
+			CompTracking: &domain.CompTracking{
+				Enabled: true,
+				Start:   &domain.CompRankSnapshot{Points: 3000, DivisionName: "Gold I"},
+			},
 		})
 
 		initialMeta, err := store.GetWithMeta(ctx, sourceRef.ID)
@@ -934,7 +955,9 @@ func TestFirestoreEmulatorSessionStore_EnableCompTrackingForActiveSession(t *tes
 			t.Fatalf("expected duplicate CreateHandoverSession skipped onto %s, got %+v created=%v err=%v", s2.ID, dup, dupCreated, err)
 		}
 
-		// EndSessionIfUnchanged rejects stale revision and succeeds on current revision, clearing StagedHandover.
+		// EndSessionIfUnchanged rejects stale revision and succeeds on current revision, clearing StagedHandover and stitching comp end.
+		swapEnd := &domain.CompRankSnapshot{Points: 3125, DivisionName: "Gold II"}
+		swapDelta := 125
 		if err := store.EndSessionIfUnchanged(
 			ctx,
 			sourceRef.ID,
@@ -942,6 +965,8 @@ func TestFirestoreEmulatorSessionStore_EnableCompTrackingForActiveSession(t *tes
 			domain.AuditField{ID: "system", Username: "system"},
 			stagedC.DetectedAt,
 			&domain.SessionSummary{TotalMatches: 1, Wins: 1},
+			swapEnd,
+			&swapDelta,
 		); !errors.Is(err, domain.ErrSessionRevisionConflict) {
 			t.Fatalf("expected ErrSessionRevisionConflict on stale EndSessionIfUnchanged, got %v", err)
 		}
@@ -952,12 +977,23 @@ func TestFirestoreEmulatorSessionStore_EnableCompTrackingForActiveSession(t *tes
 			domain.AuditField{ID: "system", Username: "system"},
 			stagedC.DetectedAt,
 			&domain.SessionSummary{TotalMatches: 1, Wins: 1},
+			swapEnd,
+			&swapDelta,
 		); err != nil {
 			t.Fatalf("EndSessionIfUnchanged(fresh) failed: %v", err)
 		}
 		endedMeta, err := store.GetWithMeta(ctx, sourceRef.ID)
-		if err != nil || !endedMeta.Session.IsCompleted() || endedMeta.StagedHandover != nil || endedMeta.Session.Summary == nil || endedMeta.Session.Summary.TotalMatches != 1 {
-			t.Fatalf("expected EndSessionIfUnchanged to complete S1 with summary and clear StagedHandover, got %+v err=%v", endedMeta, err)
+		if err != nil ||
+			!endedMeta.Session.IsCompleted() ||
+			endedMeta.StagedHandover != nil ||
+			endedMeta.Session.Summary == nil ||
+			endedMeta.Session.Summary.TotalMatches != 1 ||
+			endedMeta.Session.CompTracking == nil ||
+			endedMeta.Session.CompTracking.End == nil ||
+			endedMeta.Session.CompTracking.End.Points != 3125 ||
+			endedMeta.Session.CompTracking.PointDelta == nil ||
+			*endedMeta.Session.CompTracking.PointDelta != 125 {
+			t.Fatalf("expected EndSessionIfUnchanged to complete S1 with summary, comp end/delta, and clear StagedHandover, got %+v err=%v", endedMeta, err)
 		}
 
 		// DeleteIfUnchanged rejects stale revision and deletes on current revision.

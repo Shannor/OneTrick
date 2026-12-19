@@ -646,3 +646,246 @@ func TestE2E_SessionHandoverAndZeroMatchSelfHealFlow(t *testing.T) {
 		t.Fatalf("expected Titan match and pre-match loadout linked on Titan session, got matches=%+v loadouts=%d", titanDetail.Matches, len(titanDetail.Loadouts))
 	}
 }
+
+func TestE2E_SessionHandoverCompetitiveStitchingFlow(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	env.seedManifest()
+
+	const (
+		userID      = "user_e2e_comp_handover"
+		hunterChar  = "2305843009900002001"
+		warlockChar = "2305843009900002002"
+
+		hunterRoseInst      = "6917529000000003001"
+		warlockHawkmoonInst = "6917529000000003002"
+	)
+
+	hunterEquip := []fakeBungieEquippedItem{
+		{InstanceID: hunterRoseInst, ItemHash: e2eRoseItemHash, BucketHash: uint32(inventory.Kinetic)},
+	}
+	warlockEquip := []fakeBungieEquippedItem{
+		{InstanceID: warlockHawkmoonInst, ItemHash: e2eHawkmoonItemHash, BucketHash: uint32(inventory.Kinetic)},
+	}
+
+	env.seedUser(e2eSeedUser{
+		ID:                  userID,
+		MemberID:            env.bungie.bungieMemberID,
+		PrimaryMembershipID: env.bungie.destinyMemberID,
+		DisplayName:         env.bungie.displayName,
+		UniqueName:          env.bungie.uniqueName,
+		Characters: []domain.Character{
+			{ID: hunterChar, Class: "Hunter", Light: 2020},
+			{ID: warlockChar, Class: "Warlock", Light: 2018},
+		},
+	})
+
+	base := time.Now().UTC()
+	setActiveChar := func(activeID string, playedAt time.Time) {
+		hunterPlayed := base.Add(-30 * time.Minute)
+		warlockPlayed := base.Add(-25 * time.Minute)
+		switch activeID {
+		case hunterChar:
+			hunterPlayed = playedAt
+		case warlockChar:
+			warlockPlayed = playedAt
+		}
+		env.bungie.setCharacters([]fakeBungieCharacterState{
+			{CharacterID: hunterChar, ClassHash: e2eHunterClassHash, Light: 2020, DateLastPlayed: hunterPlayed, Equipped: hunterEquip},
+			{CharacterID: warlockChar, ClassHash: e2eWarlockClassHash, Light: 2018, DateLastPlayed: warlockPlayed, Equipped: warlockEquip},
+		})
+	}
+
+	runTick := func(label string) *api.SessionTickResponse {
+		t.Helper()
+		rawTick, tickErr := env.client.RunSessionTickWithResponse(env.ctx, nil, api.RunSessionTickJSONRequestBody{
+			DryRun:   new(false),
+			SkipSave: new(false),
+		}, withInternalKey(e2eInternalAPIKey))
+		tickResp := requireStatus(t, label, http.StatusOK, rawTick, tickErr)
+		return requirePayload(t, label, tickResp.Body, tickResp.JSON200)
+	}
+
+	// Start Comp-tracked session S1 on Hunter at 5800 points.
+	env.bungie.setCompRank(5800, 2)
+	setActiveChar(hunterChar, base)
+	rawStart, err := env.client.StartSessionWithResponse(env.ctx, &api.StartSessionParams{
+		XUserID:       userID,
+		XMembershipID: env.bungie.destinyMemberID,
+	}, api.StartSessionJSONRequestBody{
+		UserID:      userID,
+		CharacterID: hunterChar,
+		TrackComp:   new(true),
+	})
+	startResp := requireStatus(t, "StartSession(Hunter comp)", http.StatusCreated, rawStart, err)
+	hunterSession := requirePayload(t, "StartSession(Hunter comp)", startResp.Body, startResp.JSON201)
+	if hunterSession.CompTracking == nil || !hunterSession.CompTracking.Enabled || hunterSession.CompTracking.Start == nil || hunterSession.CompTracking.Start.Points != 5800 {
+		t.Fatalf("expected Hunter session comp tracking enabled at 5800, got %+v", hunterSession.CompTracking)
+	}
+
+	// Tick 1: Hunter finishes match 1; account comp score rises to 5920.
+	hunterMatchTime := base.Add(time.Minute)
+	env.bungie.setCompRank(5920, 2)
+	env.bungie.setActivities([]fakeBungieActivity{
+		{
+			ActivityID:     "9900012601",
+			ReferenceHash:  e2eJavelin4RefHash,
+			Mode:           10,
+			Period:         hunterMatchTime,
+			Standing:       0,
+			Kills:          18,
+			Deaths:         6,
+			Assists:        5,
+			TeamID:         16,
+			FireteamID:     1,
+			WeaponRefHash:  e2eRoseItemHash,
+			WeaponKills:    12,
+			CharacterID:    hunterChar,
+			CharacterClass: "Hunter",
+			MembershipID:   env.bungie.destinyMemberID,
+			MembershipType: env.bungie.membershipType,
+			DisplayName:    env.bungie.displayName,
+			DisplayCode:    4242,
+		},
+	})
+	tick1 := runTick("Tick 1 (Hunter match)")
+	if tick1.AggregatesAddedTotal != 1 || tick1.ErrorsTotal != 0 {
+		t.Fatalf("expected 1 Hunter aggregate added, got %+v", tick1)
+	}
+
+	// Tick 2: Switch to Warlock in Orbit -> captures CompRankAtSwap = 5920.
+	setActiveChar(warlockChar, hunterMatchTime.Add(2*time.Minute))
+	_ = runTick("Tick 2 (stage Warlock with CompRankAtSwap=5920)")
+
+	// Tick 3: Warlock finishes match 2; account comp score rises to 5980.
+	// Handover must finalize Hunter at 5920 (+120) without calling live finalization,
+	// and open Warlock session seeded at Start=5920.
+	warlockMatchTime := hunterMatchTime.Add(4 * time.Minute)
+	env.bungie.setCompRank(5980, 2)
+	env.bungie.setActivities([]fakeBungieActivity{
+		{
+			ActivityID:     "9900012601",
+			ReferenceHash:  e2eJavelin4RefHash,
+			Mode:           10,
+			Period:         hunterMatchTime,
+			Standing:       0,
+			Kills:          18,
+			Deaths:         6,
+			Assists:        5,
+			TeamID:         16,
+			FireteamID:     1,
+			WeaponRefHash:  e2eRoseItemHash,
+			WeaponKills:    12,
+			CharacterID:    hunterChar,
+			CharacterClass: "Hunter",
+			MembershipID:   env.bungie.destinyMemberID,
+			MembershipType: env.bungie.membershipType,
+			DisplayName:    env.bungie.displayName,
+			DisplayCode:    4242,
+		},
+		{
+			ActivityID:     "9900012602",
+			ReferenceHash:  e2eJavelin4RefHash,
+			Mode:           10,
+			Period:         warlockMatchTime,
+			Standing:       0,
+			Kills:          21,
+			Deaths:         5,
+			Assists:        3,
+			TeamID:         16,
+			FireteamID:     1,
+			WeaponRefHash:  e2eHawkmoonItemHash,
+			WeaponKills:    15,
+			CharacterID:    warlockChar,
+			CharacterClass: "Warlock",
+			MembershipID:   env.bungie.destinyMemberID,
+			MembershipType: env.bungie.membershipType,
+			DisplayName:    env.bungie.displayName,
+			DisplayCode:    4242,
+		},
+	})
+	tick3 := runTick("Tick 3 (commit Hunter -> Warlock comp handover)")
+	if tick3.AggregatesAddedTotal != 1 || tick3.ErrorsTotal != 0 || tick3.CompFinalizedCount != 0 {
+		t.Fatalf("expected handover with 1 Warlock aggregate, 0 errors, and 0 live comp finalizations, got %+v", tick3)
+	}
+
+	rawHunterDone, err := env.client.GetSessionWithResponse(env.ctx, hunterSession.ID)
+	hunterDoneResp := requireStatus(t, "GetSession(completed Hunter)", http.StatusOK, rawHunterDone, err)
+	completedHunter := requirePayload(t, "GetSession(completed Hunter)", hunterDoneResp.Body, hunterDoneResp.JSON200)
+	if completedHunter.CompTracking == nil ||
+		completedHunter.CompTracking.End == nil ||
+		completedHunter.CompTracking.End.Points != 5920 ||
+		completedHunter.CompTracking.PointDelta == nil ||
+		*completedHunter.CompTracking.PointDelta != 120 {
+		t.Fatalf("expected Hunter finalized at CompRankAtSwap=5920 PointDelta=+120, got %+v", completedHunter.CompTracking)
+	}
+
+	rawPending, err := env.client.GetSessionsWithResponse(env.ctx, &api.GetSessionsParams{
+		UserID: new(userID),
+		Status: new(api.GetSessionsParamsStatusSessionRequestPending),
+		Count:  10,
+		Page:   0,
+	})
+	pendingResp := requireStatus(t, "GetSessions(pending Warlock)", http.StatusOK, rawPending, err)
+	pending := requirePayload(t, "GetSessions(pending Warlock)", pendingResp.Body, pendingResp.JSON200)
+	if len(*pending) != 1 || (*pending)[0].CharacterID != warlockChar {
+		t.Fatalf("expected single active session on Warlock, got %+v", *pending)
+	}
+	warlockSession := (*pending)[0]
+	if warlockSession.CompTracking == nil ||
+		!warlockSession.CompTracking.Enabled ||
+		warlockSession.CompTracking.Start == nil ||
+		warlockSession.CompTracking.Start.Points != 5920 {
+		t.Fatalf("expected Warlock comp tracking seeded at Start=5920, got %+v", warlockSession.CompTracking)
+	}
+
+	// Complete Warlock session and wait for async comp finalization at live 5980 (+60),
+	// verifying total across S1+S2 = +180 == 5980-5800.
+	rawComplete, err := env.client.CompleteSessionWithResponse(env.ctx, warlockSession.ID, &api.CompleteSessionParams{
+		XUserID:       userID,
+		XMembershipID: env.bungie.destinyMemberID,
+	}, api.CompleteSessionJSONRequestBody{
+		CharacterID: warlockChar,
+		CompletedAt: new(time.Now().UTC().Format(time.RFC3339)),
+	})
+	completeResp := requireStatus(t, "CompleteSession(Warlock)", http.StatusOK, rawComplete, err)
+	completedWarlock := requirePayload(t, "CompleteSession(Warlock)", completeResp.Body, completeResp.JSON200)
+	if completedWarlock.Status == nil || *completedWarlock.Status != api.SessionComplete {
+		t.Fatalf("expected Warlock session completed, got %+v", completedWarlock)
+	}
+
+	finalizeDeadline := time.Now().Add(2 * time.Second)
+	for {
+		rawWarlockDone, getErr := env.client.GetSessionWithResponse(env.ctx, warlockSession.ID)
+		warlockDoneResp := requireStatus(t, "GetSession(completed Warlock)", http.StatusOK, rawWarlockDone, getErr)
+		completedWarlock = requirePayload(t, "GetSession(completed Warlock)", warlockDoneResp.Body, warlockDoneResp.JSON200)
+		if completedWarlock.CompTracking != nil && completedWarlock.CompTracking.End != nil {
+			break
+		}
+		if time.Now().After(finalizeDeadline) {
+			t.Fatalf("timed out waiting for async comp finalization on Warlock session %s: %+v", warlockSession.ID, completedWarlock.CompTracking)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if completedWarlock.CompTracking.End.Points != 5980 ||
+		completedWarlock.CompTracking.PointDelta == nil ||
+		*completedWarlock.CompTracking.PointDelta != 60 {
+		t.Fatalf("expected Warlock finalized at 5980 PointDelta=+60, got %+v", completedWarlock.CompTracking)
+	}
+
+	tick4 := runTick("Tick 4 (verify Hunter not overwritten)")
+	if tick4.ErrorsTotal != 0 || tick4.CompFinalizedCount != 0 {
+		t.Fatalf("expected 0 errors and 0 re-finalizations on tick 4, got %+v", tick4)
+	}
+
+	rawHunterCheck, err := env.client.GetSessionWithResponse(env.ctx, hunterSession.ID)
+	hunterCheckResp := requireStatus(t, "GetSession(re-check completed Hunter)", http.StatusOK, rawHunterCheck, err)
+	recheckedHunter := requirePayload(t, "GetSession(re-check completed Hunter)", hunterCheckResp.Body, hunterCheckResp.JSON200)
+	if recheckedHunter.CompTracking == nil ||
+		recheckedHunter.CompTracking.End == nil ||
+		recheckedHunter.CompTracking.End.Points != 5920 ||
+		recheckedHunter.CompTracking.PointDelta == nil ||
+		*recheckedHunter.CompTracking.PointDelta != 120 {
+		t.Fatalf("expected Hunter to remain finalized at 5920 PointDelta=+120, got %+v", recheckedHunter.CompTracking)
+	}
+}

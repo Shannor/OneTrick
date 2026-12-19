@@ -987,9 +987,13 @@ func (r *tickRunner) fetchAutoCompStart(ctx context.Context, ses domain.Session,
 	if r.workflow.compRanks == nil {
 		return nil, errors.New("competitive rank reader not configured")
 	}
+	return r.fetchCompRank(ctx, ses.CharacterID, membership)
+}
+
+func (r *tickRunner) fetchCompRank(ctx context.Context, characterID string, membership tickMembership) (*domain.CompRankSnapshot, error) {
 	rankCtx, cancel := context.WithTimeout(ctx, autoCompRankTimeout)
 	defer cancel()
-	snap, ok, err := r.workflow.compRanks.GetCompetitiveRank(rankCtx, membership.primaryID, membership.membershipType, ses.CharacterID)
+	snap, ok, err := r.workflow.compRanks.GetCompetitiveRank(rankCtx, membership.primaryID, membership.membershipType, characterID)
 	if err != nil || !ok {
 		return nil, err
 	}

@@ -111,12 +111,13 @@ type sessionSummaryDoc struct {
 }
 
 type stagedHandoverDoc struct {
-	CharacterID            string     `firestore:"characterId"`
-	DetectedAt             time.Time  `firestore:"detectedAt"`
-	TargetSessionID        string     `firestore:"targetSessionId,omitempty"`
-	LastSnapshotID         string     `firestore:"lastSnapshotId,omitempty"`
-	LastSnapshotHash       string     `firestore:"lastSnapshotHash,omitempty"`
-	LastSnapshotRecordedAt *time.Time `firestore:"lastSnapshotRecordedAt,omitempty"`
+	CharacterID            string               `firestore:"characterId"`
+	DetectedAt             time.Time            `firestore:"detectedAt"`
+	TargetSessionID        string               `firestore:"targetSessionId,omitempty"`
+	LastSnapshotID         string               `firestore:"lastSnapshotId,omitempty"`
+	LastSnapshotHash       string               `firestore:"lastSnapshotHash,omitempty"`
+	LastSnapshotRecordedAt *time.Time           `firestore:"lastSnapshotRecordedAt,omitempty"`
+	CompRankAtSwap         *compRankSnapshotDoc `firestore:"compRankAtSwap,omitempty"`
 }
 
 type sessionDoc struct {
@@ -687,7 +688,7 @@ func (s *SessionStore) Complete(ctx context.Context, sessionID string, completed
 }
 
 func (s *SessionStore) EndSession(ctx context.Context, sessionID string, completedBy domain.AuditField, completedAt time.Time, summary *domain.SessionSummary) error {
-	return s.endSession(ctx, sessionID, completedBy, completedAt, summary)
+	return s.endSession(ctx, sessionID, completedBy, completedAt, summary, nil, nil)
 }
 
 func (s *SessionStore) EndSessionIfUnchanged(
@@ -697,11 +698,13 @@ func (s *SessionStore) EndSessionIfUnchanged(
 	completedBy domain.AuditField,
 	completedAt time.Time,
 	summary *domain.SessionSummary,
+	compEnd *domain.CompRankSnapshot,
+	compPointDelta *int,
 ) error {
 	if revision.IsZero() {
 		return domain.ErrSessionRevisionConflict
 	}
-	return s.endSession(ctx, sessionID, completedBy, completedAt, summary, firestore.LastUpdateTime(revision))
+	return s.endSession(ctx, sessionID, completedBy, completedAt, summary, compEnd, compPointDelta, firestore.LastUpdateTime(revision))
 }
 
 func (s *SessionStore) endSession(
@@ -710,17 +713,25 @@ func (s *SessionStore) endSession(
 	completedBy domain.AuditField,
 	completedAt time.Time,
 	summary *domain.SessionSummary,
+	compEnd *domain.CompRankSnapshot,
+	compPointDelta *int,
 	preconditions ...firestore.Precondition,
 ) error {
 	if s.db == nil || sessionID == "" {
 		return domain.ErrSessionNotFound
 	}
-	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, sessionCompletionUpdates(completedBy, completedAt, summary), preconditions...)
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, sessionCompletionUpdates(completedBy, completedAt, summary, compEnd, compPointDelta), preconditions...)
 	return mapSessionWriteError(err)
 }
 
-func sessionCompletionUpdates(completedBy domain.AuditField, completedAt time.Time, summary *domain.SessionSummary) []firestore.Update {
-	updates := make([]firestore.Update, 0, 6)
+func sessionCompletionUpdates(
+	completedBy domain.AuditField,
+	completedAt time.Time,
+	summary *domain.SessionSummary,
+	compEnd *domain.CompRankSnapshot,
+	compPointDelta *int,
+) []firestore.Update {
+	updates := make([]firestore.Update, 0, 8)
 	updates = append(updates,
 		firestore.Update{Path: "completedBy", Value: toAuditFieldDoc(&completedBy)},
 		firestore.Update{Path: "status", Value: string(domain.SessionStatusComplete)},
@@ -733,6 +744,18 @@ func sessionCompletionUpdates(completedBy domain.AuditField, completedAt time.Ti
 			Path:  "sessionSummary",
 			Value: toSessionSummaryDoc(summary),
 		})
+	}
+	if compEnd != nil {
+		updates = append(updates, firestore.Update{
+			Path:  "compTracking.end",
+			Value: toCompRankSnapshotDoc(compEnd),
+		})
+		if compPointDelta != nil {
+			updates = append(updates, firestore.Update{
+				Path:  "compTracking.pointDelta",
+				Value: *compPointDelta,
+			})
+		}
 	}
 	return updates
 }
@@ -1037,6 +1060,7 @@ func toStagedHandoverDoc(staged *domain.StagedHandover) *stagedHandoverDoc {
 		TargetSessionID:  staged.TargetSessionID,
 		LastSnapshotID:   staged.LastSnapshotID,
 		LastSnapshotHash: staged.LastSnapshotHash,
+		CompRankAtSwap:   toCompRankSnapshotDoc(staged.CompRankAtSwap),
 	}
 	if !staged.LastSnapshotRecordedAt.IsZero() {
 		doc.LastSnapshotRecordedAt = new(staged.LastSnapshotRecordedAt)
@@ -1054,6 +1078,7 @@ func fromStagedHandoverDoc(doc *stagedHandoverDoc) *domain.StagedHandover {
 		TargetSessionID:  doc.TargetSessionID,
 		LastSnapshotID:   doc.LastSnapshotID,
 		LastSnapshotHash: doc.LastSnapshotHash,
+		CompRankAtSwap:   fromCompRankSnapshotDoc(doc.CompRankAtSwap),
 	}
 	if doc.LastSnapshotRecordedAt != nil {
 		staged.LastSnapshotRecordedAt = *doc.LastSnapshotRecordedAt

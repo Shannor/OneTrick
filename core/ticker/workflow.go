@@ -36,6 +36,8 @@ type SessionTickStore interface {
 		completedBy domain.AuditField,
 		completedAt time.Time,
 		summary *domain.SessionSummary,
+		compEnd *domain.CompRankSnapshot,
+		compPointDelta *int,
 	) error
 	DeleteIfUnchanged(ctx context.Context, sessionID string, revision time.Time) error
 	AddAggregateIDs(ctx context.Context, sessionID string, aggregateIDs []string) error
