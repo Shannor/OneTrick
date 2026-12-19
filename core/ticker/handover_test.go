@@ -2457,6 +2457,186 @@ func TestTickWorkflow_SessionHandoverCompetitiveStitching(t *testing.T) {
 		})
 	})
 
+	t.Run("normal tick observing B after B Competitive match completes skips CompRankAtSwap capture and falls back live", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			startedAt := time.Now().UTC()
+			store := newMemorySessionStore()
+			store.docs["ses-s1"] = &domain.Session{
+				ID:                 "ses-s1",
+				UserID:             userID,
+				CharacterID:        charA,
+				Status:             domain.SessionStatusPending,
+				StartedAt:          startedAt,
+				AggregateIDs:       []string{"agg-a1"},
+				LastSeenActivityID: "act-a1",
+				CompTracking: &domain.CompTracking{
+					Enabled: true,
+					Start:   &domain.CompRankSnapshot{Points: 3000, DivisionName: "Gold I"},
+				},
+			}
+			aggSvc := newFakeSessionAggregateService()
+			aggSvc.seed(seedAggA(startedAt))
+
+			time.Sleep(10 * time.Minute)
+			now := time.Now().UTC()
+			bPeriod := now.Add(-time.Minute)
+			liveReader := &fakeLiveProfileReader{}
+			liveReader.setProfile(membershipID, domain.LiveProfile{
+				CurrentCharacterID:         charB,
+				CurrentCharacterLastPlayed: bPeriod,
+				MintedAt:                   &now,
+				ObservedAt:                 now,
+			})
+			d2Svc := &fakeSessionD2Service{
+				getCompRankFn: func(_ context.Context, _ int64, _ int64, _ string) (*domain.CompRankSnapshot, error) {
+					return &domain.CompRankSnapshot{Points: 3140, DivisionName: "Gold II"}, nil
+				},
+				activitiesByChr: map[string][]domain.ActivityInfo{
+					charA: {{InstanceID: "act-a1", Period: startedAt.Add(3 * time.Minute), Mode: "Competitive", EstimatedGameMode: gamemode.Competitive}},
+					charB: {{InstanceID: "act-b1", Period: bPeriod, Mode: "Competitive", EstimatedGameMode: gamemode.Competitive}},
+				},
+				perfsByAct: map[string]map[string]domain.Performance{
+					"act-b1": {charB: handoverMatchPerf(22, 8, 4, 0, roseHash)},
+				},
+			}
+			svc := &service{
+				store:            store,
+				aggregateService: aggSvc,
+				userService:      &fakeSessionUserService{u: newUser()},
+				activityHistory:  d2Svc,
+				performances:     d2Svc,
+				snapshotService:  &fakeSessionSnapshotService{},
+				compRanks:        d2Svc,
+				liveProfiles:     liveReader,
+			}
+
+			res, err := svc.Run(clog.NewContext(t.Context()), Options{MaxConcurrency: 1})
+			if err != nil || res.ErrorsTotal != 0 {
+				t.Fatalf("tick failed: res=%+v err=%v", res, err)
+			}
+			if res.CompFinalizedCount != 1 {
+				t.Fatalf("expected S1 finalized via live fallback (count=1), got %d", res.CompFinalizedCount)
+			}
+			s1, _ := store.Get(t.Context(), "ses-s1")
+			if s1.CompTracking == nil || s1.CompTracking.End == nil || s1.CompTracking.End.Points != 3140 || s1.CompTracking.PointDelta == nil || *s1.CompTracking.PointDelta != 140 {
+				t.Fatalf("expected S1 live finalized End=3140 PointDelta=+140, got %+v", s1.CompTracking)
+			}
+			s2 := singleTargetSession(t, store, "ses-s1")
+			if !s2.TracksComp() || s2.CompTracking.Start != nil {
+				t.Fatalf("expected S2 enabled with Start=nil when B match was already visible on first rank read, got %+v", s2.CompTracking)
+			}
+		})
+	})
+
+	t.Run("prepareHandoverTarget commits candidate swap rank onto both S1 and S2 atomically and resume uses committed baseline", func(t *testing.T) {
+		startedAt := time.Now().UTC()
+		store := newMemorySessionStore()
+		store.docs["ses-s1"] = &domain.Session{
+			ID:           "ses-s1",
+			UserID:       userID,
+			CharacterID:  charA,
+			Status:       domain.SessionStatusPending,
+			StartedAt:    startedAt,
+			AggregateIDs: []string{"agg-a1"},
+			CompTracking: &domain.CompTracking{
+				Enabled: true,
+				Start:   &domain.CompRankSnapshot{Points: 3000, DivisionName: "Gold I"},
+			},
+		}
+		_ = store.SetStagedHandover(t.Context(), "ses-s1", &domain.StagedHandover{
+			CharacterID: charB,
+			DetectedAt:  startedAt.Add(5 * time.Minute),
+			// Persisted CompRankAtSwap intentionally nil to simulate failed staging write before target creation.
+		})
+
+		runner := newTickRunner(NewTickWorkflow(store, store, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil), Options{})
+		swapSnap := &domain.CompRankSnapshot{Points: 3100, DivisionName: "Gold II"}
+		draft := domain.Session{
+			UserID:       userID,
+			CharacterID:  charB,
+			Name:         "Target",
+			Status:       domain.SessionStatusPending,
+			StartedAt:    startedAt.Add(6 * time.Minute),
+			AggregateIDs: make([]string, 0),
+		}
+		prep, err := runner.prepareHandoverTarget(t.Context(), "ses-s1", charB, draft, nil, swapSnap)
+		if err != nil || prep.status != handoverTargetCreated {
+			t.Fatalf("prepareHandoverTarget failed: prep=%+v err=%v", prep, err)
+		}
+		if prep.target.CompTracking == nil || prep.target.CompTracking.Start == nil || prep.target.CompTracking.Start.Points != 3100 {
+			t.Fatalf("expected S2 seeded with 3100, got %+v", prep.target.CompTracking)
+		}
+		s1Meta, _ := store.GetWithMeta(t.Context(), "ses-s1")
+		if s1Meta.StagedHandover == nil || s1Meta.StagedHandover.CompRankAtSwap == nil || s1Meta.StagedHandover.CompRankAtSwap.Points != 3100 {
+			t.Fatalf("expected S1.StagedHandover.CompRankAtSwap=3100 persisted atomically, got %+v", s1Meta.StagedHandover)
+		}
+
+		// Simulate resume + finalize on a later tick with no in-memory swap rank.
+		resumed, err := runner.prepareHandoverTarget(t.Context(), "ses-s1", charB, draft, nil, nil)
+		if err != nil || resumed.status != handoverTargetResumed || resumed.target.ID != prep.target.ID {
+			t.Fatalf("expected resume of %s, got %+v err=%v", prep.target.ID, resumed, err)
+		}
+		fin, err := runner.finalizeHandoverSource(t.Context(), "ses-s1", prep.target.ID, charB, startedAt.Add(6*time.Minute))
+		if err != nil || fin.outcome != handoverSourceCompleted {
+			t.Fatalf("finalizeHandoverSource failed: fin=%+v err=%v", fin, err)
+		}
+		if fin.session.CompTracking == nil || fin.session.CompTracking.End == nil || fin.session.CompTracking.End.Points != 3100 || fin.session.CompTracking.PointDelta == nil || *fin.session.CompTracking.PointDelta != 100 {
+			t.Fatalf("expected S1 finalized from committed 3100 (+100), got %+v", fin.session.CompTracking)
+		}
+	})
+
+	t.Run("prepareHandoverTarget derives S2 CompTracking from live reloaded S1 after concurrent enable", func(t *testing.T) {
+		startedAt := time.Now().UTC()
+		store := newMemorySessionStore()
+		store.docs["ses-s1"] = &domain.Session{
+			ID:           "ses-s1",
+			UserID:       userID,
+			CharacterID:  charA,
+			Status:       domain.SessionStatusPending,
+			StartedAt:    startedAt,
+			AggregateIDs: []string{"agg-a1"},
+		}
+		_ = store.SetStagedHandover(t.Context(), "ses-s1", &domain.StagedHandover{
+			CharacterID: charB,
+			DetectedAt:  startedAt.Add(5 * time.Minute),
+		})
+
+		var enabledOnce atomic.Bool
+		store.beforeCreateHandover = func(sourceSessionID string) {
+			if enabledOnce.CompareAndSwap(false, true) {
+				store.mu.Lock()
+				s := store.docs[sourceSessionID]
+				s.CompTracking = &domain.CompTracking{
+					Enabled: true,
+					Start:   &domain.CompRankSnapshot{Points: 3000},
+				}
+				st := store.stagedHandovers[sourceSessionID]
+				st.CompRankAtSwap = &domain.CompRankSnapshot{Points: 3080}
+				store.stagedHandovers[sourceSessionID] = st
+				store.bumpRevisionLocked(sourceSessionID)
+				store.mu.Unlock()
+			}
+		}
+
+		runner := newTickRunner(NewTickWorkflow(store, store, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil), Options{})
+		// Stale draft has CompTracking=nil (S1 was non-comp when tick started).
+		staleDraft := domain.Session{
+			UserID:       userID,
+			CharacterID:  charB,
+			Name:         "Target",
+			Status:       domain.SessionStatusPending,
+			StartedAt:    startedAt.Add(6 * time.Minute),
+			AggregateIDs: make([]string, 0),
+		}
+		prep, err := runner.prepareHandoverTarget(t.Context(), "ses-s1", charB, staleDraft, nil, nil)
+		if err != nil || prep.status != handoverTargetCreated {
+			t.Fatalf("prepareHandoverTarget failed: prep=%+v err=%v", prep, err)
+		}
+		if !prep.target.TracksComp() || prep.target.CompTracking.Start == nil || prep.target.CompTracking.Start.Points != 3080 {
+			t.Fatalf("expected S2 to inherit live CompTracking(Start=3080) after concurrent enable on S1, got %+v", prep.target.CompTracking)
+		}
+	})
+
 	t.Run("resolveStagedHandover and buildTargetStagedHandover preserve CompRankAtSwap", func(t *testing.T) {
 		existing := &domain.StagedHandover{
 			CharacterID:     charB,
@@ -2472,7 +2652,7 @@ func TestTickWorkflow_SessionHandoverCompetitiveStitching(t *testing.T) {
 			t.Fatalf("expected resolveStagedHandover to preserve TargetSessionID and CompRankAtSwap, got %+v changed=%v", resolved, changed)
 		}
 
-		built := buildTargetStagedHandover(existing, charB, domain.Session{CharacterID: charB, StartedAt: time.Now().UTC()}, nil)
+		built := buildTargetStagedHandover(existing, charB, domain.Session{CharacterID: charB, StartedAt: time.Now().UTC()}, nil, nil)
 		if built.CompRankAtSwap == nil || built.CompRankAtSwap.Points != 3500 {
 			t.Fatalf("expected buildTargetStagedHandover to preserve CompRankAtSwap, got %+v", built)
 		}

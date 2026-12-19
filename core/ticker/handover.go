@@ -363,21 +363,6 @@ func (r *tickRunner) stageAndCheckInCharacter(
 		staged = *existingStage.Clone()
 	}
 
-	if cand.Session.TracksComp() && staged.CompRankAtSwap == nil && staged.TargetSessionID == "" && r.workflow.compRanks != nil {
-		snap, rankErr := r.fetchCompRank(iterCtx, targetCharID, membership)
-		if rankErr != nil {
-			clog.WithGroupFields(iterCtx, "sessionService.stageHandover", clog.Fields{
-				"warning":           "failed to capture competitive rank at swap",
-				"sessionId":         cand.Session.ID,
-				"targetCharacterId": targetCharID,
-				"compRankError":     rankErr.Error(),
-			})
-		} else if snap != nil {
-			staged.CompRankAtSwap = snap
-			stageChanged = true
-		}
-	}
-
 	r.trackCharacterIDs(targetCharID)
 
 	res, checkInErr := r.workflow.snapshots.SaveSessionCheckIn(
@@ -584,6 +569,7 @@ func (r *tickRunner) executeHandoverPlan(
 		return false, out, nil
 	}
 
+	allowCapturePrimary := !plan.clearIfNoHandover && strings.TrimSpace(plan.nextCharacterID) == ""
 	status, primaryOut, primaryErr := r.tryCommitHandover(
 		tickCtx,
 		iterCtx,
@@ -592,6 +578,7 @@ func (r *tickRunner) executeHandoverPlan(
 		membership,
 		lastSourceMatchPeriod,
 		sourceProcessed,
+		allowCapturePrimary,
 	)
 	out = primaryOut
 	switch status {
@@ -647,6 +634,7 @@ func (r *tickRunner) executeHandoverPlan(
 		membership,
 		lastSourceMatchPeriod,
 		sourceProcessed,
+		true,
 	)
 	out.queueCompSessionID = cmp.Or(nextOut.queueCompSessionID, out.queueCompSessionID)
 	if nextOut.compAutoTriggered {
@@ -678,6 +666,7 @@ func (r *tickRunner) tryCommitHandover(
 	membership tickMembership,
 	lastSourceMatchPeriod time.Time,
 	sourceProcessed bool,
+	allowCaptureCompRank bool,
 ) (status handoverAttemptStatus, out sessionTickOutcome, err error) {
 	destCharID := strings.TrimSpace(staged.CharacterID)
 	if destCharID == "" || destCharID == sourceCand.Session.CharacterID {
@@ -724,6 +713,12 @@ func (r *tickRunner) tryCommitHandover(
 		if resumedTarget != nil && resumedTarget.IsPending() {
 			return handoverPendingRetry, out, nil
 		}
+		if allowCaptureCompRank && !r.opts.SkipSave {
+			if snap := r.captureSwapCompRank(iterCtx, sourceCand, destCharID, staged, membership); snap != nil {
+				staged.CompRankAtSwap = snap
+				r.persistStagedHandover(iterCtx, sourceCand, &staged)
+			}
+		}
 		return handoverNoMatch, out, nil
 	}
 	out.activitiesFound += len(bHistories)
@@ -742,6 +737,12 @@ func (r *tickRunner) tryCommitHandover(
 		}
 		if !hasReadyPerf && !targetAlreadyHasMatches {
 			return handoverPendingRetry, out, nil
+		}
+	}
+
+	if allowCaptureCompRank && !r.opts.SkipSave && !hasCompetitiveActivity(bHistories) {
+		if snap := r.captureSwapCompRank(iterCtx, sourceCand, destCharID, staged, membership); snap != nil {
+			staged.CompRankAtSwap = snap
 		}
 	}
 
@@ -785,7 +786,7 @@ func (r *tickRunner) tryCommitHandover(
 		r.clearStagedHandover(iterCtx, sourceCand.Session.ID)
 		return handoverClearedExternal, out, nil
 	}
-	prepRes, prepErr := r.prepareHandoverTarget(iterCtx, sourceCand.Session.ID, destCharID, s2Draft, initialSnap)
+	prepRes, prepErr := r.prepareHandoverTarget(iterCtx, sourceCand.Session.ID, destCharID, s2Draft, initialSnap, staged.CompRankAtSwap)
 	if prepErr != nil {
 		handoverMu.Unlock()
 		out.sessionsErrored++
@@ -884,7 +885,7 @@ func (r *tickRunner) tryCommitHandover(
 		}
 	}
 
-	finRes, finErr := r.finalizeHandoverSource(iterCtx, sourceCand.Session.ID, s2.ID, destCharID, s1CompletedAt, staged.CompRankAtSwap)
+	finRes, finErr := r.finalizeHandoverSource(iterCtx, sourceCand.Session.ID, s2.ID, destCharID, s1CompletedAt)
 	if finErr != nil {
 		out.sessionsErrored++
 		out.errorsTotal++
@@ -969,6 +970,38 @@ func minNonZeroTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+func (r *tickRunner) captureSwapCompRank(
+	iterCtx context.Context,
+	sourceCand domain.SessionWithMeta,
+	destCharID string,
+	staged domain.StagedHandover,
+	membership tickMembership,
+) *domain.CompRankSnapshot {
+	if !sourceCand.Session.TracksComp() || staged.CompRankAtSwap != nil || staged.TargetSessionID != "" || r.workflow.compRanks == nil {
+		return nil
+	}
+	snap, rankErr := r.fetchCompRank(iterCtx, destCharID, membership)
+	if rankErr != nil {
+		clog.WithGroupFields(iterCtx, "sessionService.stageHandover", clog.Fields{
+			"warning":           "failed to capture competitive rank at swap",
+			"sessionId":         sourceCand.Session.ID,
+			"targetCharacterId": destCharID,
+			"compRankError":     rankErr.Error(),
+		})
+		return nil
+	}
+	return snap
+}
+
+func hasCompetitiveActivity(activities []domain.ActivityInfo) bool {
+	for _, act := range activities {
+		if act.IsCompetitive() {
+			return true
+		}
+	}
+	return false
 }
 
 func mergePGCRMaps(base, incoming map[string]domain.Performance) map[string]domain.Performance {
