@@ -49,6 +49,8 @@ paths:
     $ref: paths/snapshots_{snapshotId}_focus.yaml
   /snapshots/{snapshotId}/merge:
     $ref: paths/snapshots_{snapshotId}_merge.yaml
+  /snapshots/{snapshotId}/sessions:
+    $ref: paths/snapshots_{snapshotId}_sessions.yaml
   /snapshots/{snapshotId}/similar:
     $ref: paths/snapshots_{snapshotId}_similar.yaml
   /activities:

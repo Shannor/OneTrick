@@ -53,6 +53,11 @@ get:
                 type: object
                 additionalProperties:
                   type: integer
+              sessionCounts:
+                type: object
+                description: Map of snapshot ID to unique tracked sessions played
+                additionalProperties:
+                  type: integer
     '400':
       description: Invalid loadout query
       content:

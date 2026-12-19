@@ -453,31 +453,44 @@ func TestGetSessionsZeroIndexedPageOffset(t *testing.T) {
 
 type mockStatsService struct {
 	stats.Queries
-	capturedCount         int
-	capturedOffset        int
-	capturedGameMode      string
-	capturedCharacterID   string
-	capturedMinimumGames  int
-	capturedLimit         int
-	bestLoadouts          []domain.CharacterSnapshot
-	bestStats             map[string]domain.PlayerStats
-	bestCounts            map[string]int
-	bestErr               error
-	snapshotsErr          error
-	featuredErr           error
-	emptySimilarTargetID  string
-	similarCountsResp     map[string]int
-	similarTarget         domain.CharacterSnapshot
-	similarItems          []stats.SimilarSnapshot
-	similarStats          map[string]domain.PlayerStats
-	similarCountsMap      map[string]int
+	capturedCount           int
+	capturedOffset          int
+	capturedGameMode        string
+	capturedCharacterID     string
+	capturedMinimumGames    int
+	capturedLimit           int
+	bestLoadouts            []domain.CharacterSnapshot
+	bestStats               map[string]domain.PlayerStats
+	bestCounts              map[string]int
+	bestErr                 error
+	snapshotsErr            error
+	featuredErr             error
+	emptySimilarTargetID    string
+	similarCountsResp       map[string]int
+	similarTarget           domain.CharacterSnapshot
+	similarItems            []stats.SimilarSnapshot
+	similarStats            map[string]domain.PlayerStats
+	similarCountsMap        map[string]int
 	similarErr              error
 	capturedSimilarParams   stats.SimilarSnapshotsParams
 	capturedSnapshotsParams stats.SnapshotsWithMetricsParams
+	bestSessionCounts       map[string]int
+	snapshotSessionCounts   map[string]int
+	loadoutSessionsRes      stats.LoadoutSessionsResult
+	loadoutSessionsErr      error
+	capturedSessionsParams  stats.LoadoutSessionsParams
 }
 
 func (m *mockStatsService) GetLoadoutComparison(context.Context, domain.User, stats.LoadoutComparisonParams) (stats.LoadoutComparison, error) {
 	return stats.LoadoutComparison{}, nil
+}
+
+func (m *mockStatsService) GetSnapshotSessions(ctx context.Context, params stats.LoadoutSessionsParams) (stats.LoadoutSessionsResult, error) {
+	m.capturedSessionsParams = params
+	if m.loadoutSessionsErr != nil {
+		return stats.LoadoutSessionsResult{}, m.loadoutSessionsErr
+	}
+	return m.loadoutSessionsRes, nil
 }
 
 func (m *mockStatsService) GetBestPerformingLoadouts(
@@ -486,29 +499,38 @@ func (m *mockStatsService) GetBestPerformingLoadouts(
 	gameMode string,
 	limit int,
 	minimumGames int,
-) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error) {
+) (stats.BestPerformingLoadoutsResult, error) {
 	m.capturedCharacterID = characterID
 	m.capturedGameMode = gameMode
 	m.capturedLimit = limit
 	m.capturedMinimumGames = minimumGames
 	if m.bestErr != nil {
-		return nil, nil, nil, m.bestErr
+		return stats.BestPerformingLoadoutsResult{}, m.bestErr
 	}
-	return m.bestLoadouts, m.bestStats, m.bestCounts, nil
+	return stats.BestPerformingLoadoutsResult{
+		Items:         m.bestLoadouts,
+		Stats:         m.bestStats,
+		Counts:        m.bestCounts,
+		SessionCounts: m.bestSessionCounts,
+	}, nil
 }
 
 func (m *mockStatsService) GetSnapshotsWithMetrics(
 	ctx context.Context,
 	params stats.SnapshotsWithMetricsParams,
-) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error) {
+) (stats.SnapshotsWithMetricsResult, error) {
 	m.capturedSnapshotsParams = params
 	m.capturedCount = params.Count
 	m.capturedOffset = params.Offset
 	m.capturedGameMode = params.GameMode
 	if m.snapshotsErr != nil {
-		return nil, nil, nil, nil, m.snapshotsErr
+		return stats.SnapshotsWithMetricsResult{}, m.snapshotsErr
 	}
-	return []domain.CharacterSnapshot{}, nil, nil, m.similarCountsResp, nil
+	return stats.SnapshotsWithMetricsResult{
+		Items:         []domain.CharacterSnapshot{},
+		SessionCounts: m.snapshotSessionCounts,
+		SimilarCounts: m.similarCountsResp,
+	}, nil
 }
 
 func (m *mockStatsService) GetSimilarSnapshots(
@@ -551,7 +573,8 @@ func TestGetBestPerformingLoadoutsHandler(t *testing.T) {
 		bestStats: map[string]domain.PlayerStats{
 			"snap-1": {KD: domain.StatValuePair{Value: 2.5, Present: true}},
 		},
-		bestCounts: map[string]int{"snap-1": 12},
+		bestCounts:        map[string]int{"snap-1": 12},
+		bestSessionCounts: map[string]int{"snap-1": 3},
 	}
 	server := Server{StatsService: statsMock}
 
@@ -578,6 +601,49 @@ func TestGetBestPerformingLoadoutsHandler(t *testing.T) {
 	}
 	if len(okResp.Items) != 1 || okResp.Items[0].ID != "snap-1" || okResp.Count["snap-1"] != 12 {
 		t.Fatalf("unexpected response body: %+v", okResp)
+	}
+	if okResp.SessionCounts == nil || (*okResp.SessionCounts)["snap-1"] != 3 {
+		t.Fatalf("expected sessionCounts[snap-1]=3, got %+v", okResp.SessionCounts)
+	}
+}
+
+func TestGetSnapshotSessionsHandler(t *testing.T) {
+	mode := api.GameModeTrials
+	statsMock := &mockStatsService{
+		loadoutSessionsRes: stats.LoadoutSessionsResult{
+			Items: []domain.Session{{ID: "ses-1", Status: domain.SessionStatusComplete}},
+			LoadoutStats: map[string]stats.LoadoutSessionStats{
+				"ses-1": {MatchesPlayed: 4, Wins: 3, Losses: 1, Kills: 28, Deaths: 14, Assists: 8, KDRatio: 2.0, WinRate: 0.75},
+			},
+		},
+	}
+	server := Server{StatsService: statsMock}
+
+	resp, err := server.GetSnapshotSessions(t.Context(), api.GetSnapshotSessionsRequestObject{
+		SnapshotID: "snap-1",
+		Params:     api.GetSnapshotSessionsParams{GameMode: &mode},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	okResp, ok := resp.(api.GetSnapshotSessions200JSONResponse)
+	if !ok {
+		t.Fatalf("expected GetSnapshotSessions200JSONResponse, got %T", resp)
+	}
+	if statsMock.capturedSessionsParams.SnapshotID != "snap-1" || statsMock.capturedSessionsParams.GameMode != string(api.GameModeTrials) {
+		t.Fatalf("unexpected captured params: %+v", statsMock.capturedSessionsParams)
+	}
+	if len(okResp.Items) != 1 || okResp.Items[0].ID != "ses-1" || okResp.LoadoutStats["ses-1"].MatchesPlayed != 4 {
+		t.Fatalf("unexpected response: %+v", okResp)
+	}
+
+	notFoundServer := Server{StatsService: &mockStatsService{loadoutSessionsErr: domain.ErrSnapshotNotFound}}
+	notFoundResp, err := notFoundServer.GetSnapshotSessions(t.Context(), api.GetSnapshotSessionsRequestObject{SnapshotID: "missing"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, ok := notFoundResp.(api.GetSnapshotSessions404JSONResponse); !ok {
+		t.Fatalf("expected 404 response, got %T", notFoundResp)
 	}
 }
 
@@ -773,23 +839,35 @@ func TestSetSnapshotFocusHandler(t *testing.T) {
 			label string
 		}{
 			{
-				err:   fmt.Errorf("%w: %w", snapshot.ErrInvalidFocus, snapshot.ErrFocusLimitReached),
-				check: func(r api.SetSnapshotFocusResponseObject) bool { _, ok := r.(api.SetSnapshotFocus400JSONResponse); return ok },
+				err: fmt.Errorf("%w: %w", snapshot.ErrInvalidFocus, snapshot.ErrFocusLimitReached),
+				check: func(r api.SetSnapshotFocusResponseObject) bool {
+					_, ok := r.(api.SetSnapshotFocus400JSONResponse)
+					return ok
+				},
 				label: "400",
 			},
 			{
-				err:   snapshot.ErrUnauthorized,
-				check: func(r api.SetSnapshotFocusResponseObject) bool { _, ok := r.(api.SetSnapshotFocus403JSONResponse); return ok },
+				err: snapshot.ErrUnauthorized,
+				check: func(r api.SetSnapshotFocusResponseObject) bool {
+					_, ok := r.(api.SetSnapshotFocus403JSONResponse)
+					return ok
+				},
 				label: "403",
 			},
 			{
-				err:   snapshot.ErrNotFound,
-				check: func(r api.SetSnapshotFocusResponseObject) bool { _, ok := r.(api.SetSnapshotFocus404JSONResponse); return ok },
+				err: snapshot.ErrNotFound,
+				check: func(r api.SetSnapshotFocusResponseObject) bool {
+					_, ok := r.(api.SetSnapshotFocus404JSONResponse)
+					return ok
+				},
 				label: "404",
 			},
 			{
-				err:   errors.New("firestore unavailable"),
-				check: func(r api.SetSnapshotFocusResponseObject) bool { _, ok := r.(api.SetSnapshotFocus500JSONResponse); return ok },
+				err: errors.New("firestore unavailable"),
+				check: func(r api.SetSnapshotFocusResponseObject) bool {
+					_, ok := r.(api.SetSnapshotFocus500JSONResponse)
+					return ok
+				},
 				label: "500",
 			},
 		}

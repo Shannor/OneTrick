@@ -46,6 +46,19 @@ type SnapshotLink struct {
 	EmblemURL          string
 }
 
+func (l SnapshotLink) IsValidSnapshotLink() bool {
+	return strings.TrimSpace(l.SnapshotID) != "" &&
+		l.ConfidenceLevel != ConfidenceNotFound &&
+		l.ConfidenceLevel != ConfidenceNoMatch
+}
+
+func (l SnapshotLink) SessionIDForSnapshot(snapshotID string) string {
+	if snapshotID == "" || l.SnapshotID != snapshotID || !l.IsValidSnapshotLink() {
+		return ""
+	}
+	return strings.TrimSpace(l.SessionID)
+}
+
 func (l SnapshotLink) ActiveConfidenceLevel(snapshotID string) ConfidenceLevel {
 	if strings.TrimSpace(l.SessionID) == "" && strings.TrimSpace(snapshotID) == "" {
 		return ""

@@ -181,7 +181,7 @@ func BenchmarkSummarize600Matches(b *testing.B) {
 	b.Run("projected_CharacterMatchStat", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			st, cnt := summarizeCharacterMatchStats(matches)
+			st, cnt, _ := summarizeCharacterMatchStats(matches)
 			if len(st) == 0 || len(cnt) == 0 {
 				b.Fatal("empty result")
 			}

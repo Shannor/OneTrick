@@ -58,11 +58,11 @@ func (s Server) GetBestPerformingLoadouts(ctx context.Context, request api.GetBe
 	if request.Params.GameMode != nil {
 		clog.WithGroupField(ctx, "request", "gameMode", string(*request.Params.GameMode))
 	}
-	result, performanceStats, counts, err := s.StatsService.GetBestPerformingLoadouts(ctx, characterID, httpadapter.ToStatsGameMode(request.Params.GameMode), count, minimumGames)
+	result, err := s.StatsService.GetBestPerformingLoadouts(ctx, characterID, httpadapter.ToStatsGameMode(request.Params.GameMode), count, minimumGames)
 	if err != nil {
 		return httpadapter.ToAPIBestPerformingLoadoutsError(ctx, err), nil
 	}
-	return httpadapter.ToAPIBestPerformingLoadoutsResponse(result, performanceStats, counts), nil
+	return httpadapter.ToAPIBestPerformingLoadoutsResponse(result), nil
 }
 
 func (s Server) GetFeaturedLoadouts(ctx context.Context, request api.GetFeaturedLoadoutsRequestObject) (api.GetFeaturedLoadoutsResponseObject, error) {

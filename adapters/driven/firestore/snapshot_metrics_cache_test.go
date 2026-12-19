@@ -154,8 +154,9 @@ func TestFirestoreEmulatorSnapshotMetricsShards(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	stat := stats.SnapshotMatchTotals{Games: 1}
+	statEntry := snapshotMetricsEntry{Totals: stat}
 	idPrefix := strings.Repeat("s", 512)
-	sample, err := encodeSnapshotMetrics(snapshotTotalsByMode{"": {idPrefix + "000000": stat}})
+	sample, err := encodeSnapshotMetrics(snapshotTotalsByMode{"": {idPrefix + "000000": statEntry}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,12 +174,12 @@ func TestFirestoreEmulatorSnapshotMetricsShards(t *testing.T) {
 	reader, writer := NewStatsStore(db), NewAggregateStore(db)
 	for _, scenario := range []string{"initial setup", "inline growth", "shard growth"} {
 		t.Run(scenario, func(t *testing.T) {
-			base := snapshotTotalsByMode{"": make(map[string]stats.SnapshotMatchTotals, entryCount)}
+			base := snapshotTotalsByMode{"": make(map[string]snapshotMetricsEntry, entryCount)}
 			sourceBit := snapshotShardBit(sha256.Sum256([]byte(sourceID)), 0)
 			for i := 0; len(base[""]) < entryCount; i++ {
 				id := fmt.Sprintf("%s%06d", idPrefix, i)
 				if scenario != "shard growth" || snapshotShardBit(sha256.Sum256([]byte(id)), 0) == sourceBit {
-					base[""][id] = stat
+					base[""][id] = statEntry
 				}
 			}
 			payload, err := encodeSnapshotMetrics(base)
@@ -250,7 +251,7 @@ func TestFirestoreEmulatorSnapshotMetricsShards(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "inline growth":
-				if _, err := root.Set(ctx, snapshotMetricsDoc{Totals: payload}); err != nil {
+				if _, err := root.Set(ctx, snapshotMetricsDoc{Totals: payload, SchemaVersion: snapshotMetricsSchemaVersion}); err != nil {
 					t.Fatal(err)
 				}
 				other := agg
@@ -266,7 +267,7 @@ func TestFirestoreEmulatorSnapshotMetricsShards(t *testing.T) {
 				generation := root.Collection("generations").NewDoc().ID
 				shards := snapshotMetricsShards(root, generation)
 				for _, bit := range []byte{'0', '1'} {
-					leaf := snapshotMetricsDoc{Totals: []byte("{}"), Leaf: true}
+					leaf := snapshotMetricsDoc{Totals: []byte("{}"), Leaf: true, SchemaVersion: snapshotMetricsSchemaVersion}
 					if bit == sourceBit {
 						leaf.Totals = payload
 					}
@@ -274,7 +275,7 @@ func TestFirestoreEmulatorSnapshotMetricsShards(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if _, err := root.Set(ctx, snapshotMetricsDoc{Generation: generation}); err != nil {
+				if _, err := root.Set(ctx, snapshotMetricsDoc{Generation: generation, SchemaVersion: snapshotMetricsSchemaVersion}); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := writer.Create(ctx, agg); err != nil {
@@ -322,14 +323,14 @@ func TestFirestoreEmulatorSnapshotMetricsShards(t *testing.T) {
 				t.Fatalf("cross-shard rebind: changed=%t, error=%v", changed, err)
 			}
 			assertTotals(mode, map[string]stats.SnapshotMatchTotals{targetID: want})
-			all := maps.Clone(base[""])
+			all := base.snapshotTotals("")
 			all[targetID] = want
 			assertTotals("", all)
 			if err := writer.Delete(ctx, matchRef.ID); err != nil {
 				t.Fatal(err)
 			}
 			assertTotals(mode, nil)
-			assertTotals("", base[""])
+			assertTotals("", base.snapshotTotals(""))
 		})
 	}
 }

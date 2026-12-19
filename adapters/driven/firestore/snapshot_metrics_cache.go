@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"oneTrick/adapters/driven/firestore/snapshotmetrics"
 	"oneTrick/core/stats"
 
@@ -24,6 +23,9 @@ const (
 	// Reserve the remaining 2 MiB of Firestore's request limit for the
 	// aggregate document and its commit overhead.
 	snapshotMetricsWriteBudget = 8 * 1024 * 1024
+	// Increment whenever the encoded rollup payload changes so older docs
+	// rebuild cleanly without requiring a manual epoch bump.
+	snapshotMetricsSchemaVersion = 2
 )
 
 type SnapshotMetricsConfig struct {
@@ -37,13 +39,41 @@ func NewSnapshotMetricsStores(db *firestore.Client, cfg SnapshotMetricsConfig) (
 }
 
 type snapshotMetricsDoc struct {
-	Totals     []byte `firestore:"totals,omitempty"`
-	Generation string `firestore:"generation,omitempty"`
-	Leaf       bool   `firestore:"leaf,omitempty"`
+	Totals        []byte `firestore:"totals,omitempty"`
+	Generation    string `firestore:"generation,omitempty"`
+	Leaf          bool   `firestore:"leaf,omitempty"`
+	SchemaVersion int    `firestore:"schemaVersion,omitempty"`
+}
+
+func (d snapshotMetricsDoc) isColdOrStale() bool {
+	return (d.Generation == "" && len(d.Totals) == 0) || d.SchemaVersion < snapshotMetricsSchemaVersion
+}
+
+type snapshotMetricsEntry struct {
+	Totals         stats.SnapshotMatchTotals `json:"t"`
+	SessionMatches map[string]int            `json:"s,omitempty"`
+}
+
+func (e snapshotMetricsEntry) toMatchTotals() stats.SnapshotMatchTotals {
+	total := e.Totals
+	total.Sessions = len(e.SessionMatches)
+	return total
 }
 
 // The empty mode includes all matches, including those with no recorded mode.
-type snapshotTotalsByMode map[string]map[string]stats.SnapshotMatchTotals
+type snapshotTotalsByMode map[string]map[string]snapshotMetricsEntry
+
+func (t snapshotTotalsByMode) snapshotTotals(gameMode string) map[string]stats.SnapshotMatchTotals {
+	bySnapshot := t[gameMode]
+	if len(bySnapshot) == 0 {
+		return nil
+	}
+	out := make(map[string]stats.SnapshotMatchTotals, len(bySnapshot))
+	for snapshotID, entry := range bySnapshot {
+		out[snapshotID] = entry.toMatchTotals()
+	}
+	return out
+}
 
 func snapshotMetricsRef(db *firestore.Client, characterID string) *firestore.DocumentRef {
 	return snapshotMetricsRefForEpoch(db, characterID, "")
@@ -114,7 +144,7 @@ func (f *StatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, ga
 		_, err := f.scanCharacterMatchStats(ctx, characterID, gameMode, func(match stats.CharacterMatchStat, _ string) {
 			totals.applyMatchInMode(match, gameMode, true)
 		})
-		return totals[gameMode], err
+		return totals.snapshotTotals(gameMode), err
 	}
 
 	ref := snapshotMetricsRefForEpoch(f.db, characterID, snapshotMetricsEpoch(f.snapshotMetrics.Epoch, syncEpoch))
@@ -126,17 +156,17 @@ func (f *StatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, ga
 	if err != nil {
 		return nil, err
 	}
-	if stored.Generation != "" {
+	if !stored.isColdOrStale() && stored.Generation != "" {
 		clog.WithGroupField(ctx, "statsStore.getSnapshotMatchTotals", "cacheHit", true)
 		return readShardedSnapshotMetrics(ctx, snapshotMetricsShards(ref, stored.Generation), gameMode)
 	}
-	if len(stored.Totals) != 0 {
+	if !stored.isColdOrStale() && len(stored.Totals) != 0 {
 		totals, err := stored.decodeTotals()
 		if err != nil {
 			return nil, err
 		}
 		clog.WithGroupField(ctx, "statsStore.getSnapshotMatchTotals", "cacheHit", true)
-		return totals[gameMode], nil
+		return totals.snapshotTotals(gameMode), nil
 	}
 
 	clog.WithGroupField(ctx, "statsStore.getSnapshotMatchTotals", "cacheHit", false)
@@ -149,13 +179,13 @@ func (f *StatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, ga
 	}
 	// A query for an unknown character should not create a cache document.
 	if scanned == 0 && (doc == nil || !doc.Exists()) {
-		return totals[gameMode], nil
+		return totals.snapshotTotals(gameMode), nil
 	}
 
 	if err := f.initializeSnapshotMetrics(ctx, ref, doc, totals); err != nil {
 		clog.WithGroupField(ctx, "statsStore.getSnapshotMatchTotals", "initializationError", err.Error())
 	}
-	return totals[gameMode], nil
+	return totals.snapshotTotals(gameMode), nil
 }
 
 func readShardedSnapshotMetrics(ctx context.Context, shards *firestore.CollectionRef, gameMode string) (map[string]stats.SnapshotMatchTotals, error) {
@@ -175,7 +205,9 @@ func readShardedSnapshotMetrics(ctx context.Context, shards *firestore.Collectio
 		if err != nil {
 			return nil, err
 		}
-		maps.Copy(result, totals[gameMode])
+		for snapshotID, entry := range totals[gameMode] {
+			result[snapshotID] = entry.toMatchTotals()
+		}
 	}
 	return result, nil
 }
@@ -202,6 +234,7 @@ func (f *StatsStore) initializeSnapshotMetrics(ctx context.Context, ref *firesto
 		_, err = ref.Update(ctx, []firestore.Update{
 			{Path: "totals", Value: root.Totals},
 			{Path: "generation", Value: root.Generation},
+			{Path: "schemaVersion", Value: root.SchemaVersion},
 		}, firestore.LastUpdateTime(doc.UpdateTime))
 	} else {
 		_, err = ref.Create(ctx, root)

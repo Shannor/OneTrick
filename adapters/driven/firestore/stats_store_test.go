@@ -336,8 +336,12 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected character snapshotLink map, got %T", linksMap[charID])
 		}
-		if _, hasConf := charLink["confidenceLevel"]; hasConf {
-			t.Fatalf("expected non-snapshotId link fields omitted by projection, got %+v", charLink)
+		for key := range charLink {
+			switch key {
+			case "snapshotId", "sessionId", "confidenceLevel":
+			default:
+				t.Fatalf("expected only snapshotId/sessionId/confidenceLevel link fields projected, got %+v", charLink)
+			}
 		}
 	}
 	if !foundRich {
@@ -365,10 +369,11 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	// Verify end-to-end GetBestPerformingLoadouts handles nil PlayerStats without panicking and does NOT count nil Standing as a win.
 	statsSvc := stats.NewService(store, aggStore, snapStore, nil, nil)
 
-	loadouts, perfStats, counts, err := statsSvc.GetBestPerformingLoadouts(ctx, charID, string(api.GameModeAll), 5, 1)
+	bestRes, err := statsSvc.GetBestPerformingLoadouts(ctx, charID, string(api.GameModeAll), 5, 1)
 	if err != nil {
 		t.Fatalf("GetBestPerformingLoadouts failed: %v", err)
 	}
+	loadouts, perfStats, counts := bestRes.Items, bestRes.Stats, bestRes.Counts
 	if len(loadouts) != 2 || loadouts[0].ID != snapGood || loadouts[1].ID != snapPartial {
 		t.Fatalf("expected [snapGood (3.0 KD), snapPartial (2.0 KD)], got %+v", loadouts)
 	}

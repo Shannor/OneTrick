@@ -442,7 +442,11 @@ func (s *AggregateStore) MergeSessionActivity(
 			if p.SnapshotLinks == nil {
 				p.SnapshotLinks = make(map[string]projectedStatsLinkDoc)
 			}
-			p.SnapshotLinks[characterID] = projectedStatsLinkDoc{SnapshotID: ptr.Deref(linkDoc.SnapshotID)}
+			p.SnapshotLinks[characterID] = projectedStatsLinkDoc{
+				SnapshotID:      ptr.Deref(linkDoc.SnapshotID),
+				SessionID:       ptr.Deref(linkDoc.SessionID),
+				ConfidenceLevel: linkDoc.ConfidenceLevel,
+			}
 			if p.Performance == nil {
 				p.Performance = make(map[string]projectedStatsPerfDoc)
 			}
@@ -501,7 +505,11 @@ func (s *AggregateStore) RebindSnapshotLink(
 			},
 		}
 		if err := s.changeSnapshotMetrics(tx, doc, func(p *projectedStatsAggregateDoc) {
-			p.SnapshotLinks[characterID] = projectedStatsLinkDoc{SnapshotID: plan.UpdatedLink.SnapshotID}
+			p.SnapshotLinks[characterID] = projectedStatsLinkDoc{
+				SnapshotID:      plan.UpdatedLink.SnapshotID,
+				SessionID:       plan.UpdatedLink.SessionID,
+				ConfidenceLevel: string(plan.UpdatedLink.ConfidenceLevel),
+			}
 		}); err != nil {
 			return err
 		}
@@ -616,7 +624,7 @@ func (s *AggregateStore) DetachSession(
 		return nil
 	}
 	updates := buildDetachSessionUpdates(sessionID, clearSessionCharIDs, removeCharIDs)
-	if err := s.updateAggregateWithMetrics(ctx, aggregateID, updates, clearSnapshotMetricsLinks(removeCharIDs)); err != nil {
+	if err := s.updateAggregateWithMetrics(ctx, aggregateID, updates, updateSessionDetachMetricsLinks(clearSessionCharIDs, removeCharIDs)); err != nil {
 		if status.Code(err) == codes.NotFound {
 			return domain.ErrAggregateNotFound
 		}
@@ -898,7 +906,7 @@ func (s *AggregateStore) RemoveSessionLinks(ctx context.Context, sessionID strin
 				return nil
 			}
 			updates := buildDetachSessionUpdates(sessionID, plan.ClearSessionCharIDs, plan.RemoveCharIDs)
-			if change := clearSnapshotMetricsLinks(plan.RemoveCharIDs); change != nil {
+			if change := updateSessionDetachMetricsLinks(plan.ClearSessionCharIDs, plan.RemoveCharIDs); change != nil {
 				if err := s.changeSnapshotMetrics(tx, doc, change); err != nil {
 					return err
 				}

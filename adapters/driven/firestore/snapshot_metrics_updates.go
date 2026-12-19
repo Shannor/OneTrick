@@ -32,6 +32,25 @@ func clearSnapshotMetricsLinks(ids []string) func(*projectedStatsAggregateDoc) {
 	}
 }
 
+func updateSessionDetachMetricsLinks(clearSessionCharIDs, removeCharIDs []string) func(*projectedStatsAggregateDoc) {
+	if len(clearSessionCharIDs) == 0 && len(removeCharIDs) == 0 {
+		return nil
+	}
+	return func(p *projectedStatsAggregateDoc) {
+		for _, id := range clearSessionCharIDs {
+			link, ok := p.SnapshotLinks[id]
+			if !ok {
+				continue
+			}
+			link.SessionID = ""
+			p.SnapshotLinks[id] = link
+		}
+		for _, id := range removeCharIDs {
+			delete(p.SnapshotLinks, id)
+		}
+	}
+}
+
 func (p projectedStatsAggregateDoc) contributions() map[string]snapshotMatchContribution {
 	matches := make(map[string]snapshotMatchContribution, len(p.CharacterIDs))
 	for _, characterID := range p.CharacterIDs {
@@ -53,7 +72,11 @@ func projectAggregateMetrics(raw aggregateDoc) projectedStatsAggregateDoc {
 		Performance:   make(map[string]projectedStatsPerfDoc, len(raw.Performance)),
 	}
 	for id, link := range raw.SnapshotLinks {
-		p.SnapshotLinks[id] = projectedStatsLinkDoc{SnapshotID: ptr.Deref(link.SnapshotID)}
+		p.SnapshotLinks[id] = projectedStatsLinkDoc{
+			SnapshotID:      ptr.Deref(link.SnapshotID),
+			SessionID:       ptr.Deref(link.SessionID),
+			ConfidenceLevel: link.ConfidenceLevel,
+		}
 	}
 	for id, perf := range raw.Performance {
 		p.Performance[id] = projectMetricsPerformance(perf.PlayerStats)
@@ -121,7 +144,7 @@ func (s *AggregateStore) writeSnapshotMetricDeltas(tx *firestore.Transaction, be
 		if err != nil {
 			return err
 		}
-		if stored.Generation == "" && len(stored.Totals) == 0 {
+		if stored.isColdOrStale() {
 			cold = append(cold, doc.Ref)
 			continue
 		}
@@ -210,15 +233,34 @@ func (t snapshotTotalsByMode) applyMatchInMode(match stats.CharacterMatchStat, m
 	snapshots := t[mode]
 	if add {
 		if snapshots == nil {
-			snapshots = make(map[string]stats.SnapshotMatchTotals)
+			snapshots = make(map[string]snapshotMetricsEntry)
 			t[mode] = snapshots
 		}
-		snapshots[match.SnapshotID] = snapshots[match.SnapshotID].WithMatch(match)
+		entry := snapshots[match.SnapshotID]
+		entry.Totals = entry.Totals.WithMatch(match)
+		if match.SessionID != "" {
+			if entry.SessionMatches == nil {
+				entry.SessionMatches = make(map[string]int)
+			}
+			entry.SessionMatches[match.SessionID]++
+		}
+		snapshots[match.SnapshotID] = entry
 		return
 	}
-	total := snapshots[match.SnapshotID].WithoutMatch(match)
-	if total.Games > 0 {
-		snapshots[match.SnapshotID] = total
+	entry := snapshots[match.SnapshotID]
+	entry.Totals = entry.Totals.WithoutMatch(match)
+	if match.SessionID != "" && len(entry.SessionMatches) > 0 {
+		if count := entry.SessionMatches[match.SessionID] - 1; count > 0 {
+			entry.SessionMatches[match.SessionID] = count
+		} else {
+			delete(entry.SessionMatches, match.SessionID)
+		}
+		if len(entry.SessionMatches) == 0 {
+			entry.SessionMatches = nil
+		}
+	}
+	if entry.Totals.Games > 0 {
+		snapshots[match.SnapshotID] = entry
 	} else {
 		delete(snapshots, match.SnapshotID)
 		if len(snapshots) == 0 {

@@ -7,6 +7,7 @@ import (
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
 	"oneTrick/core/inventory"
+	"oneTrick/set"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -654,10 +655,25 @@ func (f *fakeStatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID
 		return nil, err
 	}
 	totals := make(map[string]SnapshotMatchTotals)
+	sessionsBySnap := make(map[string]*set.Set[string])
 	for _, match := range matches {
-		if match.SnapshotID != "" {
-			totals[match.SnapshotID] = totals[match.SnapshotID].WithMatch(match)
+		if match.SnapshotID == "" {
+			continue
 		}
+		totals[match.SnapshotID] = totals[match.SnapshotID].WithMatch(match)
+		if match.SessionID != "" {
+			ss, ok := sessionsBySnap[match.SnapshotID]
+			if !ok {
+				ss = set.New[string]()
+				sessionsBySnap[match.SnapshotID] = ss
+			}
+			ss.Add(match.SessionID)
+		}
+	}
+	for id, ss := range sessionsBySnap {
+		t := totals[id]
+		t.Sessions = ss.Size()
+		totals[id] = t
 	}
 	return totals, nil
 }
@@ -732,12 +748,12 @@ func (f *fakeSnapshotService) ListRecent(_ context.Context, limit int) ([]domain
 
 func TestGetBestPerformingLoadoutsEmpty(t *testing.T) {
 	s := NewService(&fakeStatsStore{}, nil, nil, nil, nil)
-	loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", "", 3, 10)
+	bestRes, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", "", 3, 10)
 	if err != nil {
 		t.Fatalf("expected nil error when no loadouts found, got %v", err)
 	}
-	if len(loadouts) != 0 || len(perfStats) != 0 || len(counts) != 0 {
-		t.Fatalf("expected empty loadouts/stats/counts, got loadouts=%v stats=%v counts=%v", loadouts, perfStats, counts)
+	if len(bestRes.Items) != 0 || len(bestRes.Stats) != 0 || len(bestRes.Counts) != 0 || len(bestRes.SessionCounts) != 0 {
+		t.Fatalf("expected empty loadouts/stats/counts/sessionCounts, got %+v", bestRes)
 	}
 }
 
@@ -752,12 +768,12 @@ func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 				// snap-deleted: 2 games, 20 KD -> ranked #2, missing from snapshot store (omitted by GetByIDs)
 				{SnapshotID: "snap-deleted", Kills: 20, Deaths: 1, Assists: 0, Won: true},
 				{SnapshotID: "snap-deleted", Kills: 20, Deaths: 1, Assists: 0, Won: true},
-				// snap-top: 2 games, 30 kills, 10 deaths (3.0 KD), 1 win -> ranked #3 (1st active)
-				{SnapshotID: "snap-top", Kills: 20, Deaths: 5, Assists: 4, Won: true},
-				{SnapshotID: "snap-top", Kills: 10, Deaths: 5, Assists: 2, Won: false},
-				// snap-zero-partial: 2 games, 4 kills, 2 deaths (2.0 KD) -> ranked #4 (2nd active, outside initial limit=2 slice)
-				{SnapshotID: "snap-zero-partial", Kills: 0, Deaths: 0, Assists: 0, Won: false},
-				{SnapshotID: "snap-zero-partial", Kills: 4, Deaths: 2, Assists: 0, Won: false},
+				// snap-top: 2 games, 30 kills, 10 deaths (3.0 KD), 1 win -> ranked #3 (1st active), 1 unique session
+				{SnapshotID: "snap-top", SessionID: "ses-1", Kills: 20, Deaths: 5, Assists: 4, Won: true},
+				{SnapshotID: "snap-top", SessionID: "ses-1", Kills: 10, Deaths: 5, Assists: 2, Won: false},
+				// snap-zero-partial: 2 games, 4 kills, 2 deaths (2.0 KD) -> ranked #4 (2nd active), 2 unique sessions
+				{SnapshotID: "snap-zero-partial", SessionID: "ses-1", Kills: 0, Deaths: 0, Assists: 0, Won: false},
+				{SnapshotID: "snap-zero-partial", SessionID: "ses-2", Kills: 4, Deaths: 2, Assists: 0, Won: false},
 				// snap-third-active: 2 games, 2 kills, 2 deaths (1.0 KD) -> ranked #5 (should not be returned when limit=2)
 				{SnapshotID: "snap-third-active", Kills: 1, Deaths: 1, Assists: 0, Won: false},
 				{SnapshotID: "snap-third-active", Kills: 1, Deaths: 1, Assists: 0, Won: false},
@@ -778,10 +794,11 @@ func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 		}
 		s := NewService(store, nil, snaps, nil, nil)
 
-		loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", mode, 2, 2)
+		bestRes, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", mode, 2, 2)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
+		loadouts, perfStats, counts, sessionCounts := bestRes.Items, bestRes.Stats, bestRes.Counts, bestRes.SessionCounts
 		if store.capturedCharID != "char-1" || store.capturedGameMode != string(gamemode.Trials) {
 			t.Fatalf("expected store called with char-1 and trials mode, got char=%q mode=%q", store.capturedCharID, store.capturedGameMode)
 		}
@@ -804,6 +821,9 @@ func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 		}
 		if counts["snap-zero-partial"] != 2 || perfStats["snap-zero-partial"].KD.Value != 2.0 || perfStats["snap-zero-partial"].Standing.Value != 0.0 {
 			t.Fatalf("unexpected snap-zero-partial stats: count=%d stats=%+v", counts["snap-zero-partial"], perfStats["snap-zero-partial"])
+		}
+		if sessionCounts["snap-top"] != 1 || sessionCounts["snap-zero-partial"] != 2 {
+			t.Fatalf("expected deduplicated sessionCounts {snap-top:1, snap-zero-partial:2}, got %+v", sessionCounts)
 		}
 	})
 
@@ -844,10 +864,11 @@ func TestGetBestPerformingLoadoutsWithFakeStore(t *testing.T) {
 		store := &fakeStatsStore{matches: matches}
 		s := NewService(store, nil, snaps, nil, nil)
 
-		loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", gamemode.All, 2, 1)
+		bestRes, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", gamemode.All, 2, 1)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
+		loadouts, perfStats, counts := bestRes.Items, bestRes.Stats, bestRes.Counts
 		if store.capturedGameMode != "" {
 			t.Fatalf("expected allGameModes normalized to empty string, got %q", store.capturedGameMode)
 		}
@@ -901,12 +922,13 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 		}
 
 		svc := NewService(store, nil, snaps, nil, nil)
-		items, statsMap, countsMap, _, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		res, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
 			UserID: "user-1", CharacterID: "char-1", SortBy: "kd_ratio", IncludeStats: true, Count: 10,
 		})
 		if err != nil {
 			t.Fatalf("GetSnapshotsWithMetrics failed: %v", err)
 		}
+		items, statsMap, countsMap := res.Items, res.Stats, res.Counts
 		if len(items) != 2 || items[0].ID != "snap-1" || items[1].ID != "snap-2" {
 			t.Fatalf("expected [snap-1, snap-2] sorted by kd_ratio, got %+v", items)
 		}
@@ -927,12 +949,13 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 		snaps := &fakeSnapshotService{all: withArchived}
 		svc := NewService(store, nil, snaps, nil, nil)
 
-		items, statsMap, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		res, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
 			UserID: "user-1", CharacterID: "char-1", SortBy: "created_at", Count: 10,
 		})
 		if err != nil {
 			t.Fatalf("fast-path GetSnapshotsWithMetrics failed: %v", err)
 		}
+		items, statsMap, countsMap, simCounts := res.Items, res.Stats, res.Counts, res.SimilarCounts
 		if store.calls.Load() != 0 {
 			t.Fatalf("expected statsStore not to be called on fast path, got %d calls", store.calls.Load())
 		}
@@ -955,7 +978,7 @@ func TestGetSnapshotsWithMetricsConcurrentFetchAndFastPath(t *testing.T) {
 		store := &fakeStatsStore{err: wantErr}
 		svc := NewService(store, nil, snaps, nil, nil)
 
-		_, _, _, _, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		_, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
 			UserID: "user-1", CharacterID: "char-1", SortBy: "kd_ratio", IncludeStats: true, Count: 10,
 		})
 		if !errors.Is(err, wantErr) {
@@ -1025,7 +1048,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 
 		svc := NewService(&fakeStatsStore{matches: matches}, nil, &fakeSnapshotService{byID: snapsByID, all: allSnaps}, nil, nil)
 
-		items, _, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(
+		res, err := svc.GetSnapshotsWithMetrics(
 			t.Context(), SnapshotsWithMetricsParams{
 				UserID: "user-1", CharacterID: "char-1", MinimumGames: 5, SortBy: "created_at", IncludeStats: true, Count: 10,
 			},
@@ -1033,6 +1056,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetSnapshotsWithMetrics failed: %v", err)
 		}
+		items, countsMap, simCounts := res.Items, res.Counts, res.SimilarCounts
 		if len(items) != 2 || items[0].ID != mainSnap.ID || items[1].ID != uniqueHigh.ID {
 			t.Fatalf("expected [%s, %s], got %+v", mainSnap.ID, uniqueHigh.ID, items)
 		}
@@ -1069,7 +1093,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		svc := NewService(store, nil, &fakeSnapshotService{byID: snapsByID, all: allSnaps}, nil, nil)
 
 		mode := gamemode.Trials
-		items, _, countsMap, simCounts, err := svc.GetSnapshotsWithMetrics(
+		res, err := svc.GetSnapshotsWithMetrics(
 			t.Context(), SnapshotsWithMetricsParams{
 				UserID: "user-1", CharacterID: "char-1", GameMode: mode, SortBy: "created_at", IncludeStats: true, Count: 10,
 			},
@@ -1077,6 +1101,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetSnapshotsWithMetrics(gameMode=trials) failed: %v", err)
 		}
+		items, countsMap, simCounts := res.Items, res.Counts, res.SimilarCounts
 		if store.capturedGameMode != string(gamemode.Trials) {
 			t.Fatalf("expected store gameMode=%q, got %q", gamemode.Trials, store.capturedGameMode)
 		}
@@ -1101,7 +1126,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		svc := NewService(&fakeStatsStore{matches: matches}, nil, &fakeSnapshotService{all: snapsWithFocus}, nil, nil)
 
 		// Fast path: focusedOnly returns only focusedMain while preserving its pre-filter similarCounts=3.
-		fastOnly, _, _, fastSimCounts, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		fastOnlyRes, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
 			UserID:      "user-1",
 			CharacterID: "char-1",
 			SortBy:      SortCreatedAt,
@@ -1111,6 +1136,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fast-path focusedOnly failed: %v", err)
 		}
+		fastOnly, fastSimCounts := fastOnlyRes.Items, fastOnlyRes.SimilarCounts
 		if len(fastOnly) != 1 || fastOnly[0].ID != focusedMain.ID {
 			t.Fatalf("expected only focusedMain on fast path, got %+v", fastOnly)
 		}
@@ -1119,7 +1145,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		}
 
 		// Fast path: focusedFirst places focusedMain ahead of newer zeroOffshoot.
-		fastOrdered, _, _, _, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		fastOrderedRes, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
 			UserID:       "user-1",
 			CharacterID:  "char-1",
 			SortBy:       SortCreatedAt,
@@ -1129,12 +1155,13 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("fast-path focusedFirst failed: %v", err)
 		}
+		fastOrdered := fastOrderedRes.Items
 		if len(fastOrdered) != 5 || fastOrdered[0].ID != focusedMain.ID || fastOrdered[1].ID != zeroOffshoot.ID {
 			t.Fatalf("expected focusedMain first then zeroOffshoot, got %+v", fastOrdered)
 		}
 
 		// Metrics path: focusedFirst places focusedMain (4 games) ahead of uniqueHigh (12 games) under matches_played.
-		metricsOrdered, _, countsMap, _, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		metricsOrderedRes, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
 			UserID:       "user-1",
 			CharacterID:  "char-1",
 			SortBy:       sortMatchesPlayed,
@@ -1145,6 +1172,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("metrics-path focusedFirst failed: %v", err)
 		}
+		metricsOrdered, countsMap := metricsOrderedRes.Items, metricsOrderedRes.Counts
 		if len(metricsOrdered) != 5 || metricsOrdered[0].ID != focusedMain.ID || metricsOrdered[1].ID != uniqueHigh.ID {
 			t.Fatalf("expected focusedMain first then uniqueHigh, got %+v", metricsOrdered)
 		}
@@ -1153,7 +1181,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		}
 
 		// Metrics path: focusedOnly returns only focusedMain with its metrics.
-		metricsOnly, _, onlyCounts, onlySim, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		metricsOnlyRes, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
 			UserID:       "user-1",
 			CharacterID:  "char-1",
 			SortBy:       sortMatchesPlayed,
@@ -1164,6 +1192,7 @@ func TestGetSnapshotsWithMetricsPreservesPreFilterSimilarCounts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("metrics-path focusedOnly failed: %v", err)
 		}
+		metricsOnly, onlyCounts, onlySim := metricsOnlyRes.Items, metricsOnlyRes.Counts, metricsOnlyRes.SimilarCounts
 		if len(metricsOnly) != 1 || metricsOnly[0].ID != focusedMain.ID || onlyCounts[focusedMain.ID] != 4 || onlySim[focusedMain.ID] != 3 {
 			t.Fatalf("unexpected metrics focusedOnly result: items=%+v counts=%+v sim=%+v", metricsOnly, onlyCounts, onlySim)
 		}

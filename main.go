@@ -162,7 +162,8 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		sessionStore,
 		compRankGateway,
 	)
-	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userStore, manifestCache)
+	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userStore, manifestCache).
+		WithSnapshotSessions(statsStore, sessionStore)
 	telemetryService := telemetry.NewService(
 		userStore,
 		snapshotStore,

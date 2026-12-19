@@ -355,11 +355,11 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 		}
 		b.ReportAllocs()
 		for b.Loop() {
-			items, _, _, _, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
+			res, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
 				UserID: userID, CharacterID: charID, MinimumGames: 5, SortBy: "kd_ratio", IncludeStats: true, Count: 10,
 			})
-			if err != nil || len(items) == 0 {
-				b.Fatalf("expected non-empty items, got %d err=%v", len(items), err)
+			if err != nil || len(res.Items) == 0 {
+				b.Fatalf("expected non-empty items, got %d err=%v", len(res.Items), err)
 			}
 		}
 	})
@@ -386,9 +386,9 @@ func BenchmarkFirestoreEmulator600AggregatesAnd200Snapshots(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			items, _, _, err := statsSvc.GetBestPerformingLoadouts(ctx, charID, "", 3, 10)
-			if err != nil || len(items) != 3 {
-				b.Fatalf("expected 3 best loadouts, got %d err=%v", len(items), err)
+			res, err := statsSvc.GetBestPerformingLoadouts(ctx, charID, "", 3, 10)
+			if err != nil || len(res.Items) != 3 {
+				b.Fatalf("expected 3 best loadouts, got %d err=%v", len(res.Items), err)
 			}
 		}
 	})

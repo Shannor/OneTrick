@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
 	"oneTrick/core/stats"
 	"oneTrick/set"
 	"time"
@@ -19,7 +20,10 @@ type StatsStore struct {
 	snapshotMetrics SnapshotMetricsConfig
 }
 
-var _ stats.Store = (*StatsStore)(nil)
+var (
+	_ stats.Store                      = (*StatsStore)(nil)
+	_ stats.SnapshotSessionMatchReader = (*StatsStore)(nil)
+)
 
 func NewStatsStore(db *firestore.Client) *StatsStore {
 	return &StatsStore{db: db}
@@ -36,10 +40,14 @@ type projectedStatsActivityDoc struct {
 	Period            time.Time `firestore:"period"`
 	Location          string    `firestore:"location"`
 	EstimatedGameMode string    `firestore:"estimatedGameMode"`
+	Mode              string    `firestore:"mode"`
+	Activity          string    `firestore:"activity"`
 }
 
 type projectedStatsLinkDoc struct {
-	SnapshotID string `firestore:"snapshotId"`
+	SnapshotID      string `firestore:"snapshotId"`
+	SessionID       string `firestore:"sessionId"`
+	ConfidenceLevel string `firestore:"confidenceLevel"`
 }
 
 type projectedStatsPerfDoc struct {
@@ -64,6 +72,8 @@ func (f *StatsStore) buildCharacterMatchStatsQuery(characterID, gameMode string,
 
 	fields := []firestore.FieldPath{
 		{"snapshotLinks", characterID, "snapshotId"},
+		{"snapshotLinks", characterID, "sessionId"},
+		{"snapshotLinks", characterID, "confidenceLevel"},
 		{"performance", characterID, "playerStats"},
 	}
 	return q.SelectPaths(append(fields, extraFields...)...)
@@ -163,8 +173,15 @@ func (p projectedStatsAggregateDoc) matchStat(characterID string) (stats.Charact
 	// Standing == 0 denotes a win in Destiny 2; missing/nil standing must not count as a win.
 	won := ps.Standing.Value != nil && *ps.Standing.Value == 0
 
+	sessionID := domain.SnapshotLink{
+		SnapshotID:      link.SnapshotID,
+		SessionID:       link.SessionID,
+		ConfidenceLevel: domain.ConfidenceLevel(link.ConfidenceLevel),
+	}.SessionIDForSnapshot(link.SnapshotID)
+
 	return stats.CharacterMatchStat{
 		SnapshotID: link.SnapshotID,
+		SessionID:  sessionID,
 		Kills:      int(ps.Kills.Value),
 		Deaths:     int(ps.Deaths.Value),
 		Assists:    int(ps.Assists.Value),
@@ -219,4 +236,102 @@ func (f *StatsStore) StreamComparisonMatches(ctx context.Context, characterID, g
 			FireteamContext:    aggregate.Performance[characterID].FireteamContext,
 		})
 	}
+}
+
+func (f *StatsStore) ListSnapshotSessionMatches(ctx context.Context, characterID, snapshotID, gameMode string) ([]stats.SnapshotSessionMatch, error) {
+	if characterID == "" || snapshotID == "" {
+		return nil, nil
+	}
+	if f == nil || f.db == nil {
+		return nil, fmt.Errorf("stats store is not configured")
+	}
+
+	clog.WithGroupFields(ctx, "statsStore.listSnapshotSessionMatches", clog.Fields{
+		"characterId": characterID,
+		"snapshotId":  snapshotID,
+	})
+	if gameMode != "" {
+		clog.WithGroupField(ctx, "statsStore.listSnapshotSessionMatches", "gameMode", gameMode)
+	}
+
+	query := f.db.Collection(aggregatesCollection).
+		Where("snapshotIds", "array-contains", snapshotID).
+		SelectPaths(
+			firestore.FieldPath{"snapshotLinks", characterID, "snapshotId"},
+			firestore.FieldPath{"snapshotLinks", characterID, "sessionId"},
+			firestore.FieldPath{"snapshotLinks", characterID, "confidenceLevel"},
+			firestore.FieldPath{"activityHistory", "estimatedGameMode"},
+			firestore.FieldPath{"activityHistory", "mode"},
+			firestore.FieldPath{"activityHistory", "activity"},
+			firestore.FieldPath{"performance", characterID, "playerStats"},
+		)
+
+	iter := query.Documents(ctx)
+	defer iter.Stop()
+
+	scanned := 0
+	matches := make([]stats.SnapshotSessionMatch, 0, 16)
+	for {
+		doc, err := iter.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("iterate snapshot session matches: %w", err)
+		}
+		scanned++
+
+		var aggregate projectedStatsAggregateDoc
+		if err := doc.DataTo(&aggregate); err != nil {
+			return nil, fmt.Errorf("decode snapshot session aggregate %s: %w", doc.Ref.ID, err)
+		}
+
+		match, ok := aggregate.snapshotSessionMatch(characterID, snapshotID, gameMode)
+		if !ok {
+			continue
+		}
+		matches = append(matches, match)
+	}
+
+	clog.WithGroupFields(ctx, "statsStore.listSnapshotSessionMatches", clog.Fields{
+		"scannedCount":  scanned,
+		"returnedCount": len(matches),
+	})
+	return matches, nil
+}
+
+func (p projectedStatsAggregateDoc) snapshotSessionMatch(characterID, snapshotID, gameMode string) (stats.SnapshotSessionMatch, bool) {
+	link, hasLink := p.SnapshotLinks[characterID]
+	if !hasLink {
+		return stats.SnapshotSessionMatch{}, false
+	}
+	sessionID := domain.SnapshotLink{
+		SnapshotID:      link.SnapshotID,
+		SessionID:       link.SessionID,
+		ConfidenceLevel: domain.ConfidenceLevel(link.ConfidenceLevel),
+	}.SessionIDForSnapshot(snapshotID)
+	if sessionID == "" {
+		return stats.SnapshotSessionMatch{}, false
+	}
+
+	resolvedMode := gamemode.ResolveName(p.Activity.EstimatedGameMode, p.Activity.Mode, p.Activity.Activity)
+	if gameMode != "" && resolvedMode != gameMode {
+		return stats.SnapshotSessionMatch{}, false
+	}
+
+	match := stats.SnapshotSessionMatch{
+		SessionID: sessionID,
+		GameMode:  resolvedMode,
+	}
+	if perf, hasPerf := p.Performance[characterID]; hasPerf && perf.PlayerStats != nil {
+		ps := perf.PlayerStats
+		match.Kills = int(ps.Kills.Value)
+		match.Deaths = int(ps.Deaths.Value)
+		match.Assists = int(ps.Assists.Value)
+		if ps.Standing.Value != nil {
+			match.Won = *ps.Standing.Value == 0
+			match.Lost = *ps.Standing.Value != 0
+		}
+	}
+	return match, true
 }

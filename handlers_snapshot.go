@@ -58,7 +58,7 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 		clog.WithGroupField(ctx, "request", "gameMode", string(*request.Params.GameMode))
 	}
 
-	items, statsMap, counts, similarCounts, err := s.StatsService.GetSnapshotsWithMetrics(
+	result, err := s.StatsService.GetSnapshotsWithMetrics(
 		ctx,
 		stats.SnapshotsWithMetricsParams{
 			UserID:       userID,
@@ -77,7 +77,21 @@ func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsReques
 		return httpadapter.ToAPIGetSnapshotsError(ctx, err), nil
 	}
 
-	return httpadapter.ToAPISnapshotsResponse(items, statsMap, counts, similarCounts), nil
+	return httpadapter.ToAPISnapshotsResponse(result), nil
+}
+
+func (s Server) GetSnapshotSessions(ctx context.Context, request api.GetSnapshotSessionsRequestObject) (api.GetSnapshotSessionsResponseObject, error) {
+	params := httpadapter.ToLoadoutSessionsParams(request)
+	clog.WithGroupField(ctx, "request", "snapshotId", params.SnapshotID)
+	if params.GameMode != "" {
+		clog.WithGroupField(ctx, "request", "gameMode", params.GameMode)
+	}
+
+	result, err := s.StatsService.GetSnapshotSessions(ctx, params)
+	if err != nil {
+		return httpadapter.ToAPIGetSnapshotSessionsError(ctx, err), nil
+	}
+	return httpadapter.ToAPIGetSnapshotSessionsResponse(result), nil
 }
 
 func (s Server) GetSnapshot(ctx context.Context, request api.GetSnapshotRequestObject) (api.GetSnapshotResponseObject, error) {

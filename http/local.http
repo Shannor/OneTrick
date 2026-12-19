@@ -70,6 +70,12 @@ GET {{baseUrl}}/snapshots?userId={{userId}}&characterId={{characterId}}&includeS
 ### Get Snapshot Aggregates
 GET {{baseUrl}}/snapshots/{{snapshotId}}/aggregates
 
+### Get Snapshot Sessions
+GET {{baseUrl}}/snapshots/{{snapshotId}}/sessions
+
+### Get Snapshot Sessions (filtered by gameMode)
+GET {{baseUrl}}/snapshots/{{snapshotId}}/sessions?gameMode=trials
+
 ### Get Similar Snapshots
 GET {{baseUrl}}/snapshots/{{snapshotId}}/similar?includeStats=true&tier=all
 
