@@ -11,7 +11,7 @@ import (
 
 func (s Server) GetActivities(ctx context.Context, request api.GetActivitiesRequestObject) (api.GetActivitiesResponseObject, error) {
 	params := request.Params
-	clog.WithGroupFields(ctx, "actor", clog.Fields{
+	clog.Group(ctx, "actor").Fields(clog.Fields{
 		"userId":       params.XUserID,
 		"membershipId": params.XMembershipID,
 	})
@@ -23,7 +23,7 @@ func (s Server) GetActivities(ctx context.Context, request api.GetActivitiesRequ
 	if params.Mode != nil {
 		reqFields["mode"] = string(*params.Mode)
 	}
-	clog.WithGroupFields(ctx, "request", reqFields)
+	clog.Group(ctx, "request").Fields(reqFields)
 
 	activities, err := s.ActivityService.GetActivities(ctx, httpadapter.ToActivityHistoryQuery(request))
 	if err != nil {
@@ -37,7 +37,7 @@ func (s Server) GetActivity(ctx context.Context, request api.GetActivityRequestO
 	if request.Params.CharacterID != nil && *request.Params.CharacterID != "" {
 		reqFields["characterId"] = *request.Params.CharacterID
 	}
-	clog.WithGroupFields(ctx, "request", reqFields)
+	clog.Group(ctx, "request").Fields(reqFields)
 
 	report, err := s.ActivityService.GetActivity(ctx, request.ActivityID)
 	if err != nil {

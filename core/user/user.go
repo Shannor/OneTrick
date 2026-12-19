@@ -68,7 +68,7 @@ func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User,
 			u.CharacterIDs = domain.CharacterIDsFrom(chars)
 			u.LastUpdatedCharacters = time.Now()
 			if updateErr := s.updateCharacters(ctx, u.ID, chars); updateErr != nil {
-				clog.WithGroupField(ctx, "userService.getProfile", "warning", fmt.Sprintf("failed to persist refreshed characters: %v", updateErr))
+				clog.Group(ctx, "userService.getProfile").Warning("refreshedCharactersPersistFailed", clog.Fields{"err": updateErr.Error()})
 			}
 		}
 		return u, nil
@@ -81,7 +81,7 @@ func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User,
 				defer s.inFlightCharacterUpdates.Delete(userSnapshot.ID)
 				refreshCtx, cancel := context.WithTimeout(bgCtx, defaultBackgroundRefreshTimeout)
 				defer cancel()
-				clog.WithGroupFields(refreshCtx, "userService.refreshCharacters", clog.Fields{
+				clog.Group(refreshCtx, "userService.refreshCharacters").Fields(clog.Fields{
 					"userId":              userSnapshot.ID,
 					"primaryMembershipId": userSnapshot.PrimaryMembershipID,
 				})
@@ -94,7 +94,7 @@ func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User,
 					return err
 				}
 				if len(chars) == 0 {
-					clog.WithGroupField(refreshCtx, "userService.refreshCharacters", "warning", "no characters found for user")
+					clog.Group(refreshCtx, "userService.refreshCharacters").Warning("noCharactersFound", nil)
 					return nil
 				}
 				return s.updateCharacters(refreshCtx, userSnapshot.ID, chars)
@@ -106,7 +106,7 @@ func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User,
 }
 
 func (s *service) GetUser(ctx context.Context, lookupID string) (domain.User, error) {
-	clog.WithGroupField(ctx, "userService.getUser", "lookupId", lookupID)
+	clog.Group(ctx, "userService.getUser").Set("lookupId", lookupID)
 	if s.store == nil {
 		return domain.User{}, ErrNotFound
 	}
@@ -114,22 +114,22 @@ func (s *service) GetUser(ctx context.Context, lookupID string) (domain.User, er
 	if err != nil {
 		return domain.User{}, err
 	}
-	clog.WithGroupField(ctx, "userService.getUser", "userId", u.ID)
+	clog.Group(ctx, "userService.getUser").Set("userId", u.ID)
 	return u, nil
 }
 
 func (s *service) FindByCharacterIDs(ctx context.Context, characterIDs []string) ([]domain.User, error) {
 	uniqueIDs := utils.UniqueTrimmedStrings(characterIDs)
-	clog.WithGroupField(ctx, "userService.findByCharacterIds", "requestedCount", len(uniqueIDs))
+	clog.Group(ctx, "userService.findByCharacterIds").Set("requestedCount", len(uniqueIDs))
 	if s.store == nil || len(uniqueIDs) == 0 {
-		clog.WithGroupField(ctx, "userService.findByCharacterIds", "returnedCount", 0)
+		clog.Group(ctx, "userService.findByCharacterIds").Set("returnedCount", 0)
 		return []domain.User{}, nil
 	}
 	users, err := s.store.FindByCharacterIDs(ctx, uniqueIDs)
 	if err != nil {
 		return nil, err
 	}
-	clog.WithGroupField(ctx, "userService.findByCharacterIds", "returnedCount", len(users))
+	clog.Group(ctx, "userService.findByCharacterIds").Set("returnedCount", len(users))
 	return users, nil
 }
 
@@ -147,7 +147,7 @@ func (s *service) CreateUser(ctx context.Context, u domain.User) (domain.User, e
 		return domain.User{}, err
 	}
 
-	clog.WithGroupFields(ctx, "userService.createUser", clog.Fields{
+	clog.Group(ctx, "userService.createUser").Fields(clog.Fields{
 		"userId":              created.ID,
 		"memberId":            created.MemberID,
 		"primaryMembershipId": created.PrimaryMembershipID,
@@ -156,7 +156,7 @@ func (s *service) CreateUser(ctx context.Context, u domain.User) (domain.User, e
 }
 
 func (s *service) GetMembershipType(ctx context.Context, userID string, membershipID string) (int64, error) {
-	clog.WithGroupFields(ctx, "userService.getMembershipType", clog.Fields{
+	clog.Group(ctx, "userService.getMembershipType").Fields(clog.Fields{
 		"userId":       userID,
 		"membershipId": membershipID,
 	})
@@ -165,12 +165,12 @@ func (s *service) GetMembershipType(ctx context.Context, userID string, membersh
 		return 0, fmt.Errorf("failed to fetch user: %w", err)
 	}
 	membershipType, _ := u.MembershipTypeFor(membershipID)
-	clog.WithGroupField(ctx, "userService.getMembershipType", "membershipType", membershipType)
+	clog.Group(ctx, "userService.getMembershipType").Set("membershipType", membershipType)
 	return membershipType, nil
 }
 
 func (s *service) GetPrimaryMembership(ctx context.Context, userID string) (int64, int64, error) {
-	clog.WithGroupField(ctx, "userService.getPrimaryMembership", "userId", userID)
+	clog.Group(ctx, "userService.getPrimaryMembership").Set("userId", userID)
 	u, err := s.GetUser(ctx, userID)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to fetch user: %w", err)
@@ -179,7 +179,7 @@ func (s *service) GetPrimaryMembership(ctx context.Context, userID string) (int6
 	if err != nil {
 		return 0, 0, err
 	}
-	clog.WithGroupFields(ctx, "userService.getPrimaryMembership", clog.Fields{
+	clog.Group(ctx, "userService.getPrimaryMembership").Fields(clog.Fields{
 		"membershipId":   pmID,
 		"membershipType": membershipType,
 	})
@@ -196,7 +196,7 @@ func (s *service) BackfillAllUsersCharacters(ctx context.Context) (BackfillResul
 	}
 	var res BackfillResult
 	_ = clog.LoopRollup(ctx, "userService.backfillCharacters", users, func(iterCtx context.Context, _ int, u domain.User) error {
-		clog.WithGroupField(iterCtx, "user", "userId", u.ID)
+		clog.Group(iterCtx, "user").Set("userId", u.ID)
 		if err := s.backfillUserCharacters(iterCtx, u); err != nil {
 			res.Failed++
 			return err
@@ -226,12 +226,12 @@ func (s *service) backfillUserCharacters(ctx context.Context, u domain.User) err
 	if err := s.store.UpdateCharacters(ctx, u.ID, chars, charIDs, time.Now()); err != nil {
 		return fmt.Errorf("failed to update user character ids: %w", err)
 	}
-	clog.WithGroupField(ctx, "userService.backfillCharacters", "characterCount", len(charIDs))
+	clog.Group(ctx, "userService.backfillCharacters").Set("characterCount", len(charIDs))
 	return nil
 }
 
 func (s *service) updateCharacters(ctx context.Context, userID string, characters []domain.Character) error {
-	clog.WithGroupFields(ctx, "userService.updateCharacters", clog.Fields{
+	clog.Group(ctx, "userService.updateCharacters").Fields(clog.Fields{
 		"userId":         userID,
 		"characterCount": len(characters),
 	})
@@ -252,7 +252,7 @@ func (s *service) UpdateSearchFields(ctx context.Context, userID string, display
 	if s.store == nil {
 		return errors.New("user store not configured")
 	}
-	clog.WithGroupField(ctx, "userService.updateSearchFields", "userId", userID)
+	clog.Group(ctx, "userService.updateSearchFields").Set("userId", userID)
 	displayLower := strings.ToLower(strings.TrimSpace(displayName))
 	uniqueLower := strings.ToLower(strings.TrimSpace(uniqueName))
 	if err := s.store.UpdateSearchFields(ctx, userID, displayLower, uniqueLower); err != nil {

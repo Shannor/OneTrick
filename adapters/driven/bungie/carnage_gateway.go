@@ -44,7 +44,7 @@ func (g *CarnageGateway) GetPostGameCarnageReport(ctx context.Context, activityI
 		return activity.CarnageReport{}, fmt.Errorf("%w: %w", domain.ErrInvalidActivityID, err)
 	}
 
-	clog.WithGroupField(ctx, "bungieCarnage.getPostGameCarnageReport", "activityId", activityID)
+	clog.Group(ctx, "bungieCarnage.getPostGameCarnageReport").Set("activityId", activityID)
 
 	resp, err := g.client.Destiny2GetPostGameCarnageReportWithResponse(ctx, id)
 	if err != nil {
@@ -102,7 +102,7 @@ func (g *CarnageGateway) GetPostGameCarnageReport(ctx context.Context, activityI
 		report.RawEntries = make([]map[string]any, 0)
 	}
 
-	clog.WithGroupField(ctx, "bungieCarnage.getPostGameCarnageReport", "teamCount", len(report.Teams))
+	clog.Group(ctx, "bungieCarnage.getPostGameCarnageReport").Set("teamCount", len(report.Teams))
 	return report, nil
 }
 
@@ -143,7 +143,7 @@ func (g *CarnageGateway) GetPerformances(
 		return nil, fmt.Errorf("invalid activity ID: %w", err)
 	}
 
-	clog.WithGroupFields(ctx, "bungieCarnage.getPerformances", clog.Fields{
+	clog.Group(ctx, "bungieCarnage.getPerformances").Fields(clog.Fields{
 		"activityId":     activityID,
 		"characterCount": len(characterIDs),
 	})
@@ -173,7 +173,7 @@ func (g *CarnageGateway) GetPerformances(
 	}
 
 	performances := g.extractPerformances(ctx, resp.JSON200.PostGameCarnageReportData, characterIDs)
-	clog.WithGroupField(ctx, "bungieCarnage.getPerformances", "returnedCount", len(performances))
+	clog.Group(ctx, "bungieCarnage.getPerformances").Set("returnedCount", len(performances))
 	return performances, nil
 }
 
@@ -252,9 +252,8 @@ func (g *CarnageGateway) loadWeaponItems(
 	}
 	items, err := g.manifest.GetItemsByIDs(ctx, itemIDs)
 	if err != nil {
-		clog.WithGroupFields(ctx, "bungieCarnage.loadWeaponItems", clog.Fields{
-			"warning":    "failed to fetch weapon item definitions",
-			"fetchError": err.Error(),
+		clog.Group(ctx, "bungieCarnage.loadWeaponItems").Warning("weaponItemDefinitionsUnavailable", clog.Fields{
+			"err": err.Error(),
 		})
 		return nil
 	}

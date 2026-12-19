@@ -23,7 +23,7 @@ func (s Server) RunSessionTick(ctx context.Context, request api.RunSessionTickRe
 
 	opts := httpadapter.ToSessionTickOptions(request.Body)
 
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"dryRun":   opts.DryRun,
 		"skipSave": opts.SkipSave,
 	})
@@ -56,7 +56,7 @@ func (s Server) BackfillSessionSummaries(ctx context.Context, request api.Backfi
 	}
 
 	dryRun := request.Params.DryRun != nil && *request.Params.DryRun
-	clog.WithGroupField(ctx, "request", "dryRun", dryRun)
+	clog.Group(ctx, "request").Set("dryRun", dryRun)
 
 	res, err := s.SessionMaintenanceWorkflow.BackfillSessionSummaries(ctx, dryRun)
 	if err != nil {

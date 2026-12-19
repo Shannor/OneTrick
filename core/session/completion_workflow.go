@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"oneTrick/core/domain"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -137,7 +136,7 @@ func buildCompleteFinalizeTask(sessionID string, cand domain.SessionWithMeta, ru
 }
 
 func (w *completionWorkflow) Complete(ctx context.Context, sessionID string) (domain.Session, error) {
-	clog.WithGroupField(ctx, "sessionService.complete", "sessionId", sessionID)
+	log := clog.Group(ctx, "sessionService.complete").Set("sessionId", sessionID)
 	cand, err := w.store.GetWithMeta(ctx, sessionID)
 	if err != nil {
 		return domain.Session{}, fmt.Errorf("failed to get session: %w", err)
@@ -149,20 +148,15 @@ func (w *completionWorkflow) Complete(ctx context.Context, sessionID string) (do
 			return domain.Session{}, fmt.Errorf("failed to complete session: %w", err)
 		}
 	} else {
-		clog.WithGroupFields(ctx, "sessionService.complete", clog.Fields{
-			"alreadyCompleted": true,
-			"warning":          "session already completed",
-		})
+		log.Set("alreadyCompleted", true).Warning("sessionAlreadyCompleted", nil)
 	}
 
 	needsLoadout := justCompleted && w.loadoutCheckIn != nil && w.users != nil
 	wantsCompFinalize := completed.WantsCompFinalization()
 	needsCompFinalize := wantsCompFinalize && w.users != nil && w.compRanks != nil
 	if wantsCompFinalize && !needsCompFinalize {
-		clog.WithGroupFields(ctx, "sessionService.complete", clog.Fields{
-			"warning":            "competitive rank services not configured",
-			"compFinalizeStatus": "fallback_run_tick",
-		})
+		log.Set("compFinalizeStatus", "fallback_run_tick").
+			Warning("competitiveRankServicesNotConfigured", nil)
 	}
 
 	if needsLoadout || needsCompFinalize {
@@ -171,12 +165,12 @@ func (w *completionWorkflow) Complete(ctx context.Context, sessionID string) (do
 		task := buildCompleteFinalizeTask(sessionID, cand, needsLoadout, needsCompFinalize)
 		release, acquired := w.tryAcquireFinalize(task.sessionID)
 		if !acquired {
-			clog.WithGroupFields(ctx, "sessionService.complete", clog.Fields{
+			log.Fields(clog.Fields{
 				"finalizationAsync":        false,
 				"finalizationDeduplicated": true,
 			})
 		} else {
-			clog.WithGroupFields(ctx, "sessionService.complete", clog.Fields{
+			log.Fields(clog.Fields{
 				"finalizationAsync":     true,
 				"finalLoadoutScheduled": needsLoadout,
 				"compFinalizeScheduled": needsCompFinalize,
@@ -193,13 +187,14 @@ func (w *completionWorkflow) Complete(ctx context.Context, sessionID string) (do
 			})
 		}
 	} else {
-		clog.WithGroupField(ctx, "sessionService.complete", "finalizationAsync", false)
+		log.Set("finalizationAsync", false)
 	}
 
 	return completed, nil
 }
 
 func (w *completionWorkflow) runCompleteFinalization(ctx context.Context, task completeFinalizeTask) error {
+	log := clog.Group(ctx, "sessionService.completeFinalize")
 	fields := clog.Fields{
 		"sessionId":   task.sessionID,
 		"userId":      task.userID,
@@ -210,16 +205,13 @@ func (w *completionWorkflow) runCompleteFinalization(ctx context.Context, task c
 	pmID, membershipType, err := resolvePrimaryMembership(memberCtx, w.users, task.userID)
 	memberCancel()
 	if err != nil {
-		fields["warning"] = "failed to resolve primary membership for session finalization"
 		if task.runLoadoutCheckIn {
 			fields["finalLoadoutStatus"] = "failed"
-			fields["loadoutError"] = err.Error()
 		}
 		if task.runCompFinalize {
 			fields["compFinalizeStatus"] = "fallback_run_tick"
-			fields["compRankError"] = err.Error()
 		}
-		clog.WithGroupFields(ctx, "sessionService.completeFinalize", fields)
+		log.Fields(fields).Warning("primaryMembershipUnavailable", clog.Fields{"err": err.Error()})
 		return nil
 	}
 
@@ -242,7 +234,6 @@ func (w *completionWorkflow) runCompleteFinalization(ctx context.Context, task c
 		compOutcome = w.finalizeCompForTask(ctx, task, pmID, membershipType)
 	}
 
-	var warnings []string
 	if task.runLoadoutCheckIn {
 		fields["finalLoadoutStatus"] = loadoutOutcome.status
 		switch loadoutOutcome.status {
@@ -250,14 +241,12 @@ func (w *completionWorkflow) runCompleteFinalization(ctx context.Context, task c
 			fields["finalLoadoutSaved"] = true
 			fields["snapshotId"] = loadoutOutcome.snapshotID
 			if loadoutOutcome.metaErr != nil {
-				fields["lastSnapshotError"] = loadoutOutcome.metaErr.Error()
-				warnings = append(warnings, "failed to persist final snapshot metadata on session")
+				log.Warning("lastSnapshotMetadataPersistFailed", clog.Fields{"err": loadoutOutcome.metaErr.Error()})
 			}
 		case "throttled":
 			fields["finalLoadoutThrottled"] = true
 		case "failed":
-			fields["loadoutError"] = loadoutOutcome.err.Error()
-			warnings = append(warnings, "failed to save final loadout check-in")
+			log.Warning("finalLoadoutCheckInFailed", clog.Fields{"err": loadoutOutcome.err.Error()})
 		}
 	}
 
@@ -270,15 +259,11 @@ func (w *completionWorkflow) runCompleteFinalization(ctx context.Context, task c
 				fields["compPointDelta"] = *compOutcome.pointDelta
 			}
 		case "fallback_run_tick":
-			fields["compRankError"] = compOutcome.err.Error()
-			warnings = append(warnings, "failed to finalize competitive rank; will fall back to runTick")
+			log.Warning("competitiveRankFinalizationFailed", clog.Fields{"err": compOutcome.err.Error()})
 		}
 	}
 
-	if len(warnings) > 0 {
-		fields["warning"] = strings.Join(warnings, "; ")
-	}
-	clog.WithGroupFields(ctx, "sessionService.completeFinalize", fields)
+	log.Fields(fields)
 	return nil
 }
 

@@ -239,7 +239,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 	withMetrics := params.IncludeStats || sortBy == sortWinRate || sortBy == sortKDRatio || sortBy == sortMatchesPlayed
 	needsAggs := withMetrics || gameModeActive || params.MinimumGames > 0
 
-	clog.WithGroupFields(ctx, "statsService.getSnapshotsWithMetrics", clog.Fields{
+	clog.Group(ctx, "statsService.getSnapshotsWithMetrics").Fields(clog.Fields{
 		"userId":       params.UserID,
 		"characterId":  params.CharacterID,
 		"minimumGames": params.MinimumGames,
@@ -252,7 +252,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 		"fastPath":     !needsAggs && sortBy == SortCreatedAt,
 	})
 	if params.GameMode != "" {
-		clog.WithGroupField(ctx, "statsService.getSnapshotsWithMetrics", "gameMode", params.GameMode)
+		clog.Group(ctx, "statsService.getSnapshotsWithMetrics").Set("gameMode", params.GameMode)
 	}
 
 	// Always load all active character snapshots upfront so similarCounts is computed across
@@ -272,7 +272,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 			return b.CreatedAt.Compare(a.CreatedAt)
 		})
 		paged := paginateSlice(filteredDomain, params.Count, params.Offset)
-		clog.WithGroupField(ctx, "statsService.getSnapshotsWithMetrics", "returnedCount", len(paged))
+		clog.Group(ctx, "statsService.getSnapshotsWithMetrics").Set("returnedCount", len(paged))
 		return paged, nil, nil, buildPageSimilarCounts(paged, allSimilarCounts), nil
 	}
 
@@ -361,7 +361,7 @@ func (s *Service) GetSnapshotsWithMetrics(
 
 	filteredSnapshots := paginateSlice(filteredDomain, params.Count, params.Offset)
 
-	clog.WithGroupFields(ctx, "statsService.getSnapshotsWithMetrics", clog.Fields{
+	clog.Group(ctx, "statsService.getSnapshotsWithMetrics").Fields(clog.Fields{
 		"numAggregates":                 matchCount,
 		"totalSnapshotsInDb":            len(activeDomain),
 		"uniqueSnapshotsWithAggMatches": len(counts),
@@ -408,13 +408,13 @@ func (s *Service) GetSimilarSnapshots(
 	gameMode := normalizeGameMode(params.GameMode)
 	tier := cmp.Or(params.Tier, SimilarTierAll)
 
-	clog.WithGroupFields(ctx, "statsService.getSimilarSnapshots", clog.Fields{
+	clog.Group(ctx, "statsService.getSimilarSnapshots").Fields(clog.Fields{
 		"snapshotId":   params.SnapshotID,
 		"includeStats": params.IncludeStats,
 		"tier":         string(tier),
 	})
 	if gameMode != "" {
-		clog.WithGroupField(ctx, "statsService.getSimilarSnapshots", "gameMode", gameMode)
+		clog.Group(ctx, "statsService.getSimilarSnapshots").Set("gameMode", gameMode)
 	}
 
 	target, err := s.snapshots.Get(ctx, params.SnapshotID)
@@ -423,7 +423,7 @@ func (s *Service) GetSimilarSnapshots(
 	}
 
 	if target.IsArchived() {
-		clog.WithGroupFields(ctx, "statsService.getSimilarSnapshots", clog.Fields{
+		clog.Group(ctx, "statsService.getSimilarSnapshots").Fields(clog.Fields{
 			"characterId":    target.CharacterID,
 			"candidateCount": 0,
 		})
@@ -523,7 +523,7 @@ func (s *Service) GetSimilarSnapshots(
 		return strings.Compare(a.Snapshot.ID, b.Snapshot.ID)
 	})
 
-	clog.WithGroupFields(ctx, "statsService.getSimilarSnapshots", clog.Fields{
+	clog.Group(ctx, "statsService.getSimilarSnapshots").Fields(clog.Fields{
 		"characterId":    target.CharacterID,
 		"candidateCount": len(items),
 	})
@@ -562,7 +562,7 @@ func (s *Service) batchResolveItemTiers(
 	}
 	defs, err := s.itemManifest.GetItemsByIDs(ctx, missingHashes)
 	if err != nil {
-		clog.WithGroupField(ctx, "statsService.getSimilarSnapshots", "manifestLookupError", err.Error())
+		clog.Group(ctx, "statsService.getSimilarSnapshots").Set("manifestLookupError", err.Error())
 		return nil
 	}
 	tiers := make(map[int64]int32, len(defs))
@@ -601,14 +601,14 @@ func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID str
 		}
 		pairs = append(pairs, pair{id: id, stats: obj, counts: counts[id]})
 	}
-	clog.WithGroupFields(ctx, "statsService.getBestPerformingLoadouts", clog.Fields{
+	clog.Group(ctx, "statsService.getBestPerformingLoadouts").Fields(clog.Fields{
 		"characterId":    characterID,
 		"minimumGames":   minimumGames,
 		"skippedCount":   skipped,
 		"matchStatCount": len(matchStats),
 	})
 	if gameMode != "" {
-		clog.WithGroupField(ctx, "statsService.getBestPerformingLoadouts", "gameMode", gameMode)
+		clog.Group(ctx, "statsService.getBestPerformingLoadouts").Set("gameMode", gameMode)
 	}
 
 	slices.SortFunc(pairs, func(a, b pair) int {
@@ -627,7 +627,7 @@ func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID str
 	})
 
 	if limit <= 0 || len(pairs) == 0 {
-		clog.WithGroupField(ctx, "statsService.getBestPerformingLoadouts", "returnedCount", 0)
+		clog.Group(ctx, "statsService.getBestPerformingLoadouts").Set("returnedCount", 0)
 		return []domain.CharacterSnapshot{}, map[string]domain.PlayerStats{}, map[string]int{}, nil
 	}
 
@@ -674,7 +674,7 @@ func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID str
 		}
 	}
 
-	clog.WithGroupField(ctx, "statsService.getBestPerformingLoadouts", "returnedCount", len(loadouts))
+	clog.Group(ctx, "statsService.getBestPerformingLoadouts").Set("returnedCount", len(loadouts))
 	return loadouts, finalPlayerStats, finalCount, nil
 }
 

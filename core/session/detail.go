@@ -18,7 +18,7 @@ func (s *service) GetSessionDetail(ctx context.Context, sessionID string) (Sessi
 	const logGroup = "sessionService.getSessionDetail"
 	hydrated, err := s.loadSessionHydration(ctx, sessionID, logGroup)
 	if err != nil {
-		clog.WithGroupField(ctx, logGroup, "readError", err.Error())
+		clog.Group(ctx, logGroup).Set("readError", err.Error())
 		return SessionDetailResult{}, err
 	}
 

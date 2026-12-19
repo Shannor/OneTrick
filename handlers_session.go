@@ -22,7 +22,7 @@ func (s Server) GetSessions(ctx context.Context, request api.GetSessionsRequestO
 	if request.Params.Page > 0 {
 		offset = int(request.Params.Page) * int(request.Params.Count)
 	}
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"count":  request.Params.Count,
 		"page":   request.Params.Page,
 		"offset": offset,
@@ -54,7 +54,7 @@ func (s Server) GetUserSessions(ctx context.Context, request api.GetUserSessions
 	if request.Params.Page > 0 {
 		offset = int(request.Params.Page) * int(request.Params.Count)
 	}
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"userId":      request.UserID,
 		"characterId": request.Params.CharacterID,
 		"count":       request.Params.Count,
@@ -79,7 +79,7 @@ func (s Server) GetUserSessions(ctx context.Context, request api.GetUserSessions
 
 func (s Server) GetSession(ctx context.Context, request api.GetSessionRequestObject) (api.GetSessionResponseObject, error) {
 	sessionID := request.SessionId
-	clog.WithGroupField(ctx, "request", "sessionId", sessionID)
+	clog.Group(ctx, "request").Set("sessionId", sessionID)
 	ses, err := s.SessionService.Get(ctx, sessionID)
 	if err != nil {
 		return httpadapter.ToAPIGetSessionError(err), nil
@@ -88,12 +88,12 @@ func (s Server) GetSession(ctx context.Context, request api.GetSessionRequestObj
 }
 
 func (s Server) StartSession(ctx context.Context, request api.StartSessionRequestObject) (api.StartSessionResponseObject, error) {
-	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
+	clog.Group(ctx, "actor").Set("userId", request.Params.XUserID)
 	if request.Body == nil {
 		return api.StartSession400JSONResponse{Message: "body cannot be empty"}, nil
 	}
 	trackComp := request.Body.TrackComp != nil && *request.Body.TrackComp
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"userId":      request.Body.UserID,
 		"characterId": request.Body.CharacterID,
 		"trackComp":   trackComp,
@@ -116,7 +116,7 @@ func (s Server) StartSession(ctx context.Context, request api.StartSessionReques
 }
 
 func (s Server) StartUserSession(ctx context.Context, request api.StartUserSessionRequestObject) (api.StartUserSessionResponseObject, error) {
-	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
+	clog.Group(ctx, "actor").Set("userId", request.Params.XUserID)
 	if request.Body == nil {
 		return api.StartUserSession400JSONResponse{Message: "body cannot be empty"}, nil
 	}
@@ -126,7 +126,7 @@ func (s Server) StartUserSession(ctx context.Context, request api.StartUserSessi
 		return api.StartUserSession400JSONResponse{Message: "body userId must match path userId"}, nil
 	}
 	trackComp := request.Body.TrackComp != nil && *request.Body.TrackComp
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"userId":      targetUserID,
 		"characterId": request.Body.CharacterID,
 		"trackComp":   trackComp,
@@ -172,9 +172,9 @@ func (s Server) sessionStartOwner(ctx context.Context, actorID, targetID string)
 func (s Server) CompleteSession(ctx context.Context, request api.CompleteSessionRequestObject) (api.CompleteSessionResponseObject, error) {
 	ctx = httpadapter.RequestContext(ctx)
 	if request.Params.XUserID != "" {
-		clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
+		clog.Group(ctx, "actor").Set("userId", request.Params.XUserID)
 	}
-	clog.WithGroupField(ctx, "request", "sessionId", request.SessionId)
+	clog.Group(ctx, "request").Set("sessionId", request.SessionId)
 	var ses domain.Session
 	var err error
 	if request.Body != nil && request.Body.CompletedAt != nil {
@@ -189,7 +189,7 @@ func (s Server) CompleteSession(ctx context.Context, request api.CompleteSession
 }
 
 func (s Server) UpdateSession(ctx context.Context, request api.UpdateSessionRequestObject) (api.UpdateSessionResponseObject, error) {
-	clog.WithGroupField(ctx, "request", "sessionId", request.SessionID)
+	clog.Group(ctx, "request").Set("sessionId", request.SessionID)
 	if request.Body == nil {
 		return api.UpdateSession400JSONResponse{Message: "body cannot be empty", Status: api.ErrUnknownError}, nil
 	}
@@ -202,8 +202,8 @@ func (s Server) UpdateSession(ctx context.Context, request api.UpdateSessionRequ
 }
 
 func (s Server) DeleteSession(ctx context.Context, request api.DeleteSessionRequestObject) (api.DeleteSessionResponseObject, error) {
-	clog.WithGroupField(ctx, "actor", "userId", request.Params.XUserID)
-	clog.WithGroupField(ctx, "request", "sessionId", request.SessionID)
+	clog.Group(ctx, "actor").Set("userId", request.Params.XUserID)
+	clog.Group(ctx, "request").Set("sessionId", request.SessionID)
 
 	if err := s.SessionService.Delete(ctx, request.SessionID, request.Params.XUserID); err != nil {
 		return httpadapter.ToAPIDeleteSessionError(err), nil
@@ -212,7 +212,7 @@ func (s Server) DeleteSession(ctx context.Context, request api.DeleteSessionRequ
 }
 
 func (s Server) GetSessionDetail(ctx context.Context, request api.GetSessionDetailRequestObject) (api.GetSessionDetailResponseObject, error) {
-	clog.WithGroupField(ctx, "request", "sessionId", request.SessionID)
+	clog.Group(ctx, "request").Set("sessionId", request.SessionID)
 	result, err := s.SessionService.GetSessionDetail(ctx, request.SessionID)
 	if err != nil {
 		return httpadapter.ToAPISessionDetailError(err), nil

@@ -18,7 +18,7 @@ type sessionHydration struct {
 }
 
 func (s *service) loadSessionHydration(ctx context.Context, sessionID, logGroup string) (sessionHydration, error) {
-	clog.WithGroupField(ctx, logGroup, "sessionId", sessionID)
+	clog.Group(ctx, logGroup).Set("sessionId", sessionID)
 
 	ses, err := s.store.Get(ctx, sessionID)
 	if err != nil {
@@ -28,7 +28,7 @@ func (s *service) loadSessionHydration(ctx context.Context, sessionID, logGroup 
 		ses.ID = sessionID
 	}
 	if len(ses.AggregateIDs) == 0 {
-		clog.WithGroupFields(ctx, logGroup, clog.Fields{
+		clog.Group(ctx, logGroup).Fields(clog.Fields{
 			"aggregateCount":   0,
 			"snapshotCount":    0,
 			"participantCount": 0,
@@ -119,7 +119,7 @@ func (s *service) loadSessionHydration(ctx context.Context, sessionID, logGroup 
 		}
 	}
 
-	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+	clog.Group(ctx, logGroup).Fields(clog.Fields{
 		"aggregateCount":   len(aggregates),
 		"snapshotCount":    len(snapshotByID),
 		"participantCount": len(participants),

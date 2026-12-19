@@ -62,7 +62,7 @@ func (s *service) StartSession(
 		return Session{}, errors.New("session store not configured")
 	}
 
-	clog.WithGroupFields(ctx, "fireteamService.startSession", clog.Fields{
+	clog.Group(ctx, "fireteamService.startSession").Fields(clog.Fields{
 		"actorUserId": actorID,
 		"userId":      target.UserID,
 		"characterId": target.CharacterID,
@@ -88,12 +88,12 @@ func (s *service) StartSession(
 		var startSnap *CompRankSnapshot
 		if member, ok := party.members[target.UserID]; ok {
 			if snap, hasSnap, fetchErr := s.fetchStartingCompRank(ctx, member, target.CharacterID); fetchErr != nil {
-				clog.WithGroupField(ctx, "fireteamService.startSession", "warning", fmt.Sprintf("failed to fetch starting competitive rank: %v", fetchErr))
+				clog.Group(ctx, "fireteamService.startSession").Warning("startingCompetitiveRankUnavailable", clog.Fields{"err": fetchErr.Error()})
 			} else if hasSnap {
 				startSnap = &snap
 			}
 		} else {
-			clog.WithGroupField(ctx, "fireteamService.startSession", "warning", "failed to resolve member for competitive rank")
+			clog.Group(ctx, "fireteamService.startSession").Warning("competitiveRankMemberUnavailable", nil)
 		}
 		ses = ses.WithCompTracking(startSnap)
 	}
@@ -109,7 +109,7 @@ func (s *service) StartSession(
 		return Session{}, ErrAlreadyActive
 	}
 
-	clog.WithGroupField(ctx, "fireteamService.startSession", "sessionId", writeResults[0].Session.ID)
+	clog.Group(ctx, "fireteamService.startSession").Set("sessionId", writeResults[0].Session.ID)
 	return writeResults[0].Session, nil
 }
 
@@ -151,7 +151,7 @@ func (s *service) EnableCompTracking(ctx context.Context, actorUserID, sessionID
 	tracking := CompTracking{Enabled: true}
 	snap, ok, err := s.fetchStartingCompRank(ctx, party.members[ses.UserID], ses.CharacterID)
 	if err != nil {
-		clog.WithGroupField(ctx, "fireteamService.enableCompTracking", "warning", err.Error())
+		clog.Group(ctx, "fireteamService.enableCompTracking").Warning("startingCompetitiveRankUnavailable", clog.Fields{"err": err.Error()})
 	} else if ok {
 		tracking.Start = new(snap)
 	}
@@ -186,7 +186,7 @@ func (s *service) StartSessions(
 		return nil, err
 	}
 
-	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+	clog.Group(ctx, logGroup).Fields(clog.Fields{
 		"actorUserId":      actorID,
 		"requestedCount":   len(targets),
 		"uniquePairCount":  len(normalized),
@@ -311,7 +311,7 @@ func (s *service) StartSessions(
 		results[i].Session = updated
 	}
 
-	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+	clog.Group(ctx, logGroup).Fields(clog.Fields{
 		"startedCount":        startedCount,
 		"skippedCount":        skippedCount,
 		"compRankFailedCount": compRankFailedCount,
@@ -588,7 +588,7 @@ func (s *service) fetchBulkStartingCompRanks(
 	party authorizedParty,
 ) (map[SessionKey]compRankLookup, int) {
 	if s.compRanks == nil {
-		clog.WithGroupField(ctx, "fireteamService.startSessions", "warning", "competitive rank reader not configured")
+		clog.Group(ctx, "fireteamService.startSessions").Warning("competitiveRankReaderNotConfigured", nil)
 		return nil, 0
 	}
 
@@ -622,8 +622,7 @@ func (s *service) fetchBulkStartingCompRanks(
 		}
 	}
 	if failedCount > 0 {
-		clog.WithGroupFields(ctx, "fireteamService.startSessions", clog.Fields{
-			"warning":             "failed to fetch starting competitive rank for one or more members",
+		clog.Group(ctx, "fireteamService.startSessions").Warning("startingCompetitiveRankUnavailable", clog.Fields{
 			"compRankFailedCount": failedCount,
 		})
 	}
@@ -715,7 +714,7 @@ func (s *service) authorizeMembersWithTimeout(
 	requireOnlineParty bool,
 ) (authorizedParty, error) {
 	actorID := strings.TrimSpace(actorUserID)
-	clog.WithGroupFields(ctx, "fireteamService.authorizeMembers", clog.Fields{
+	clog.Group(ctx, "fireteamService.authorizeMembers").Fields(clog.Fields{
 		"actorUserId": actorID,
 		"targetCount": len(targetUserIDs),
 	})
@@ -736,7 +735,7 @@ func (s *service) authorizeMembersWithTimeout(
 	}
 
 	if len(nonSelfTargets) == 0 && !requireOnlineParty {
-		clog.WithGroupFields(ctx, "fireteamService.authorizeMembers", clog.Fields{
+		clog.Group(ctx, "fireteamService.authorizeMembers").Fields(clog.Fields{
 			"nonSelfCount":      0,
 			"partyCheckSkipped": true,
 		})
@@ -755,7 +754,7 @@ func (s *service) authorizeMembersWithTimeout(
 
 	partyIDSet, lookupIDs := parsePartyMembershipIDs(partySnap.MembershipIDs, caller)
 	if partyIDSet.Size() == 0 || (requireOnlineParty && !caller.MatchesAnyMembership(partyIDSet)) {
-		clog.WithGroupFields(ctx, "fireteamService.authorizeMembers", clog.Fields{
+		clog.Group(ctx, "fireteamService.authorizeMembers").Fields(clog.Fields{
 			"nonSelfCount":      len(nonSelfTargets),
 			"partySize":         partyIDSet.Size(),
 			"partyCheckSkipped": false,
@@ -777,7 +776,7 @@ func (s *service) authorizeMembersWithTimeout(
 
 	for _, targetID := range nonSelfTargets {
 		if _, ok := members[targetID]; !ok {
-			clog.WithGroupFields(ctx, "fireteamService.authorizeMembers", clog.Fields{
+			clog.Group(ctx, "fireteamService.authorizeMembers").Fields(clog.Fields{
 				"nonSelfCount":             len(nonSelfTargets),
 				"partySize":                partyIDSet.Size(),
 				"partyCheckSkipped":        false,
@@ -787,7 +786,7 @@ func (s *service) authorizeMembersWithTimeout(
 		}
 	}
 
-	clog.WithGroupFields(ctx, "fireteamService.authorizeMembers", clog.Fields{
+	clog.Group(ctx, "fireteamService.authorizeMembers").Fields(clog.Fields{
 		"nonSelfCount":      len(nonSelfTargets),
 		"partySize":         partyIDSet.Size(),
 		"partyCheckSkipped": false,

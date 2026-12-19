@@ -78,11 +78,11 @@ func (s *Service) GetSnapshotSessions(ctx context.Context, params LoadoutSession
 		return LoadoutSessionsResult{}, ErrInvalidGameMode
 	}
 
-	clog.WithGroupFields(ctx, "statsService.getSnapshotSessions", clog.Fields{
+	clog.Group(ctx, "statsService.getSnapshotSessions").Fields(clog.Fields{
 		"snapshotId": snapshotID,
 	})
 	if gameMode != "" {
-		clog.WithGroupField(ctx, "statsService.getSnapshotSessions", "gameMode", gameMode)
+		clog.Group(ctx, "statsService.getSnapshotSessions").Set("gameMode", gameMode)
 	}
 
 	snap, err := s.snapshots.Get(ctx, snapshotID)
@@ -96,7 +96,7 @@ func (s *Service) GetSnapshotSessions(ctx context.Context, params LoadoutSession
 			return LoadoutSessionsResult{}, fmt.Errorf("fetch merged target snapshot %s: %w", snap.MergedIntoID, err)
 		}
 		effectiveSnap = target
-		clog.WithGroupField(ctx, "statsService.getSnapshotSessions", "effectiveSnapshotId", effectiveSnap.ID)
+		clog.Group(ctx, "statsService.getSnapshotSessions").Set("effectiveSnapshotId", effectiveSnap.ID)
 	}
 
 	matches, err := s.sessionMatches.ListSnapshotSessionMatches(ctx, effectiveSnap.CharacterID, effectiveSnap.ID, gameMode)
@@ -106,7 +106,7 @@ func (s *Service) GetSnapshotSessions(ctx context.Context, params LoadoutSession
 
 	statsBySession, sessionIDs := aggregateLoadoutSessionStats(matches, gameMode)
 	if len(sessionIDs) == 0 {
-		clog.WithGroupFields(ctx, "statsService.getSnapshotSessions", clog.Fields{
+		clog.Group(ctx, "statsService.getSnapshotSessions").Fields(clog.Fields{
 			"characterId":   effectiveSnap.CharacterID,
 			"matchCount":    len(matches),
 			"sessionCount":  0,
@@ -139,7 +139,7 @@ func (s *Service) GetSnapshotSessions(ctx context.Context, params LoadoutSession
 
 	slices.SortFunc(items, compareLoadoutSessions)
 
-	clog.WithGroupFields(ctx, "statsService.getSnapshotSessions", clog.Fields{
+	clog.Group(ctx, "statsService.getSnapshotSessions").Fields(clog.Fields{
 		"characterId":   effectiveSnap.CharacterID,
 		"matchCount":    len(matches),
 		"sessionCount":  len(sessionIDs),

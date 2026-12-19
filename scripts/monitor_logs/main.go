@@ -130,7 +130,7 @@ type sourceIndex struct {
 var (
 	funcServerRegex = regexp.MustCompile(`^func\s+\([a-zA-Z0-9_]+\s+\*?Server\)\s+([A-Za-z0-9_]+)\s*\(`)
 	clogGoRegex     = regexp.MustCompile(`clog\.Go\([^,]+,\s*"([^"]+)"`)
-	clogGroupRegex  = regexp.MustCompile(`clog\.WithGroup(?:Field|Fields)\([^,]+,\s*"([^"]+)"`)
+	clogGroupRegex  = regexp.MustCompile(`clog\.Group\([^,]+,\s*"([^"]+)"`)
 	numericIDRegex  = regexp.MustCompile(`^[0-9]{4,}$`)
 	uuidRegex       = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	alnumIDRegex    = regexp.MustCompile(`^[A-Za-z0-9]{15,}$`)
@@ -309,7 +309,56 @@ var reservedPayloadKeys = map[string]bool{
 	"actor":                         true,
 	"error":                         true,
 	"parent":                        true,
+	"warning":                       true,
+	"warnings":                      true,
 	"logging.googleapis.com/labels": true,
+}
+
+func appendWarnings(warnings []string, fields map[string]any, scope string) []string {
+	prefix := ""
+	if scope != "" {
+		prefix = scope + ": "
+	}
+	if warning, ok := fields["warning"].(string); ok && warning != "" {
+		warnings = append(warnings, prefix+warning)
+	}
+	if entries, ok := fields["warnings"].([]any); ok {
+		for _, value := range entries {
+			entry, _ := value.(map[string]any)
+			code, _ := entry["code"].(string)
+			if code == "" {
+				continue
+			}
+			if detail, ok := entry["err"].(string); ok && detail != "" {
+				code += ": " + detail
+			}
+			warnings = append(warnings, prefix+code)
+		}
+	}
+
+	for key, value := range fields {
+		// Parent warnings were emitted with the original event.
+		if key == "parent" {
+			continue
+		}
+		childScope := key
+		if scope != "" {
+			childScope = scope + "." + key
+		}
+		switch value := value.(type) {
+		case map[string]any:
+			warnings = appendWarnings(warnings, value, childScope)
+		case []any:
+			if key == "warningSamples" || key == "failures" {
+				for _, sample := range value {
+					if fields, ok := sample.(map[string]any); ok {
+						warnings = appendWarnings(warnings, fields, childScope)
+					}
+				}
+			}
+		}
+	}
+	return warnings
 }
 
 func analyzeEntries(
@@ -397,9 +446,6 @@ func analyzeEntries(
 			}
 			if reqGroup, ok := p["request"].(map[string]any); ok {
 				requestFields = reqGroup
-				if w, ok := reqGroup["warning"].(string); ok && w != "" {
-					warnings = append(warnings, "request: "+w)
-				}
 			}
 			if actGroup, ok := p["actor"].(map[string]any); ok {
 				actorFields = actGroup
@@ -413,16 +459,9 @@ func analyzeEntries(
 					continue
 				}
 				serviceGroups[k] = v
-				if m, ok := v.(map[string]any); ok {
-					for subK, subV := range m {
-						if subM, ok := subV.(map[string]any); ok {
-							if w, ok := subM["warning"].(string); ok && w != "" {
-								warnings = append(warnings, fmt.Sprintf("%s.%s: %s", k, subK, w))
-							}
-						}
-					}
-				}
 			}
+			warnings = appendWarnings(warnings, p, "")
+			slices.Sort(warnings)
 		} else if e.HTTPRequest != nil {
 			// Cloud Run proxy log fallback (only if not already covered by canonical logger)
 			method = e.HTTPRequest.RequestMethod

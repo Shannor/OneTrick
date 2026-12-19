@@ -25,13 +25,13 @@ func (s *service) Search(ctx context.Context, query string, page int) ([]SearchR
 	trimmed := strings.TrimSpace(query)
 	qLower := strings.ToLower(trimmed)
 
-	clog.WithGroupFields(ctx, "userService.search", clog.Fields{
+	clog.Group(ctx, "userService.search").Fields(clog.Fields{
 		"page":     page,
 		"queryLen": len(trimmed),
 	})
 
 	if trimmed == "" || page < 0 {
-		clog.WithGroupFields(ctx, "userService.search", clog.Fields{
+		clog.Group(ctx, "userService.search").Fields(clog.Fields{
 			"firestoreMatches": 0,
 			"bungieMatches":    0,
 			"recordedCount":    0,
@@ -76,10 +76,8 @@ func (s *service) Search(ctx context.Context, query string, page int) ([]SearchR
 		return nil, false, firestoreErr
 	}
 	if bungieErr != nil {
-		clog.WithGroupFields(ctx, "userService.search", clog.Fields{
-			"bungieDegraded": true,
-			"warning":        bungieErr.Error(),
-		})
+		clog.Group(ctx, "userService.search").Set("bungieDegraded", true).
+			Warning("bungieSearchUnavailable", clog.Fields{"err": bungieErr.Error()})
 		bungieResults = nil
 		hasMore = false
 	}
@@ -112,7 +110,7 @@ func (s *service) Search(ctx context.Context, query string, page int) ([]SearchR
 		withRecordedUsers(firestoreUsers),
 	).ranked()
 
-	clog.WithGroupFields(ctx, "userService.search", clog.Fields{
+	clog.Group(ctx, "userService.search").Fields(clog.Fields{
 		"firestoreMatches": len(firestoreUsers),
 		"bungieMatches":    len(bungieResults),
 		"recordedCount":    recordedCount,

@@ -33,7 +33,7 @@ func (s Server) GetCharacterTelemetry(ctx context.Context, request api.GetCharac
 	if request.Params.To != nil {
 		reqFields["to"] = request.Params.To.Format(time.RFC3339)
 	}
-	clog.WithGroupFields(ctx, "request", reqFields)
+	clog.Group(ctx, "request").Fields(reqFields)
 
 	if request.Params.Limit != nil && (*request.Params.Limit < 1 || *request.Params.Limit > telemetry.MaxLimit) {
 		return api.GetCharacterTelemetry400JSONResponse{

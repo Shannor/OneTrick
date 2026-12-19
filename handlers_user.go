@@ -12,7 +12,7 @@ import (
 
 func (s Server) GetUser(ctx context.Context, request api.GetUserRequestObject) (api.GetUserResponseObject, error) {
 	ctx = httpadapter.RequestContext(ctx)
-	clog.WithGroupField(ctx, "request", "userId", request.UserID)
+	clog.Group(ctx, "request").Set("userId", request.UserID)
 	u, err := s.UserService.GetProfile(ctx, request.UserID)
 	if err != nil {
 		return httpadapter.ToAPIGetUserError(err), nil
@@ -25,7 +25,7 @@ func (s Server) Search(ctx context.Context, request api.SearchRequestObject) (ap
 		return api.Search400JSONResponse{Message: "prefix must be non-empty and page must be >= 0"}, nil
 	}
 	prefix := strings.TrimSpace(request.Body.Prefix)
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"queryLen": len(prefix),
 		"page":     request.Body.Page,
 	})

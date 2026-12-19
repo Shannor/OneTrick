@@ -54,7 +54,7 @@ func (g *ActivityHistoryGateway) GetActivityHistory(
 	}
 
 	bungieMode := toBungieActivityQueryMode(mode)
-	clog.WithGroupFields(ctx, "bungieActivityHistory.getActivityHistory", clog.Fields{
+	clog.Group(ctx, "bungieActivityHistory.getActivityHistory").Fields(clog.Fields{
 		"membershipId":   membershipID,
 		"membershipType": membershipType,
 		"characterId":    characterID,
@@ -68,7 +68,7 @@ func (g *ActivityHistoryGateway) GetActivityHistory(
 		return nil, err
 	}
 	if len(periods) == 0 {
-		clog.WithGroupField(ctx, "bungieActivityHistory.getActivityHistory", "returnedCount", 0)
+		clog.Group(ctx, "bungieActivityHistory.getActivityHistory").Set("returnedCount", 0)
 		return []domain.ActivityInfo{}, nil
 	}
 
@@ -123,7 +123,7 @@ func (g *ActivityHistoryGateway) GetActivityHistory(
 	}
 
 	history := transformPeriodGroups(periods, activities, modes)
-	clog.WithGroupField(ctx, "bungieActivityHistory.getActivityHistory", "returnedCount", len(history))
+	clog.Group(ctx, "bungieActivityHistory.getActivityHistory").Set("returnedCount", len(history))
 	return history, nil
 }
 

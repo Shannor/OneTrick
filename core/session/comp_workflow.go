@@ -46,7 +46,7 @@ func (w *compFinalizationWorkflow) FinalizeSessions(ctx context.Context, session
 }
 
 func (w *compFinalizationWorkflow) FinalizeSession(ctx context.Context, sessionID string) error {
-	clog.WithGroupField(ctx, "sessionService.finalizeCompTracking", "sessionId", sessionID)
+	clog.Group(ctx, "sessionService.finalizeCompTracking").Set("sessionId", sessionID)
 	ses, err := w.store.Get(ctx, sessionID)
 	if err != nil {
 		return fmt.Errorf("failed to get session: %w", err)
@@ -55,13 +55,13 @@ func (w *compFinalizationWorkflow) FinalizeSession(ctx context.Context, sessionI
 }
 
 func (w *compFinalizationWorkflow) finalizeForSession(ctx context.Context, ses domain.Session) error {
-	clog.WithGroupFields(ctx, "sessionService.finalizeCompTracking", clog.Fields{
+	clog.Group(ctx, "sessionService.finalizeCompTracking").Fields(clog.Fields{
 		"sessionId": ses.ID,
 		"userId":    ses.UserID,
 	})
 
 	if !ses.WantsCompFinalization() {
-		clog.WithGroupField(ctx, "sessionService.finalizeCompTracking", "skipped", true)
+		clog.Group(ctx, "sessionService.finalizeCompTracking").Set("skipped", true)
 		return nil
 	}
 
@@ -108,7 +108,7 @@ func (w *compFinalizationWorkflow) finalizeForSession(ctx context.Context, ses d
 	if pointDelta != nil {
 		fields["pointDelta"] = *pointDelta
 	}
-	clog.WithGroupFields(ctx, "sessionService.finalizeCompTracking", fields)
+	clog.Group(ctx, "sessionService.finalizeCompTracking").Fields(fields)
 	return nil
 }
 

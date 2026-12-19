@@ -60,7 +60,7 @@ func (w *loginWorkflow) VerifyPrincipal(ctx context.Context, accessToken string)
 
 func (w *loginWorkflow) Login(ctx context.Context, code string) (Result, error) {
 	code = strings.TrimSpace(code)
-	clog.WithGroupField(ctx, "authWorkflow.login", "codeLen", len(code))
+	clog.Group(ctx, "authWorkflow.login").Set("codeLen", len(code))
 
 	if code == "" {
 		return Result{}, fmt.Errorf("%w: authorization code is required", ErrInvalidCredentials)
@@ -82,7 +82,7 @@ func (w *loginWorkflow) Login(ctx context.Context, code string) (Result, error) 
 		return Result{}, err
 	}
 	if err == nil {
-		clog.WithGroupFields(ctx, "authWorkflow.login", clog.Fields{
+		clog.Group(ctx, "authWorkflow.login").Fields(clog.Fields{
 			"userId":       existingUser.ID,
 			"membershipId": token.MembershipID,
 			"isNewUser":    false,
@@ -108,7 +108,7 @@ func (w *loginWorkflow) Login(ctx context.Context, code string) (Result, error) 
 	}
 
 	u, membershipType := account.ResolveUser(token.MembershipID)
-	clog.WithGroupFields(ctx, "authWorkflow.login", clog.Fields{
+	clog.Group(ctx, "authWorkflow.login").Fields(clog.Fields{
 		"membershipId":        token.MembershipID,
 		"primaryMembershipId": u.PrimaryMembershipID,
 		"membershipType":      membershipType,
@@ -142,7 +142,7 @@ func (w *loginWorkflow) Login(ctx context.Context, code string) (Result, error) 
 		return Result{}, err
 	}
 
-	clog.WithGroupField(ctx, "authWorkflow.login", "userId", created.ID)
+	clog.Group(ctx, "authWorkflow.login").Set("userId", created.ID)
 	return Result{
 		Token:               token,
 		UserID:              created.ID,
@@ -154,7 +154,7 @@ func (w *loginWorkflow) Login(ctx context.Context, code string) (Result, error) 
 
 func (w *loginWorkflow) RefreshToken(ctx context.Context, refreshToken string) (Result, error) {
 	refreshToken = strings.TrimSpace(refreshToken)
-	clog.WithGroupField(ctx, "authWorkflow.refreshToken", "refreshTokenLen", len(refreshToken))
+	clog.Group(ctx, "authWorkflow.refreshToken").Set("refreshTokenLen", len(refreshToken))
 
 	if refreshToken == "" {
 		return Result{}, fmt.Errorf("%w: refresh token is required", ErrInvalidCredentials)
@@ -176,7 +176,7 @@ func (w *loginWorkflow) RefreshToken(ctx context.Context, refreshToken string) (
 		return Result{}, err
 	}
 
-	clog.WithGroupFields(ctx, "authWorkflow.refreshToken", clog.Fields{
+	clog.Group(ctx, "authWorkflow.refreshToken").Fields(clog.Fields{
 		"userId":       existingUser.ID,
 		"membershipId": token.MembershipID,
 	})
@@ -196,7 +196,7 @@ func (w *loginWorkflow) backfillSearchFieldsAsync(ctx context.Context, u domain.
 	clog.Go(ctx, "backfill-user-search-fields-bg", func(bgCtx context.Context) error {
 		backfillCtx, cancel := context.WithTimeout(bgCtx, defaultSearchBackfillTimeout)
 		defer cancel()
-		clog.WithGroupField(backfillCtx, "authWorkflow.backfillSearchFields", "userId", uID)
+		clog.Group(backfillCtx, "authWorkflow.backfillSearchFields").Set("userId", uID)
 		return w.users.UpdateSearchFields(backfillCtx, uID, dName, uName)
 	})
 }

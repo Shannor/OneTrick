@@ -44,7 +44,7 @@ func (g *CompRankGateway) GetCompetitiveRank(
 	membershipType int64,
 	characterID string,
 ) (domain.CompRankSnapshot, bool, error) {
-	clog.WithGroupFields(ctx, "bungieComp.getCompetitiveRank", clog.Fields{
+	clog.Group(ctx, "bungieComp.getCompetitiveRank").Fields(clog.Fields{
 		"membershipId":   primaryMembershipID,
 		"membershipType": membershipType,
 		"characterId":    characterID,
@@ -82,7 +82,7 @@ func (g *CompRankGateway) GetCompetitiveRank(
 	if g.manifest != nil {
 		def, found, manifestErr := g.manifest.GetProgression(ctx, compProgressionHashInt64)
 		if manifestErr != nil {
-			clog.WithGroupField(ctx, "bungieComp.getCompetitiveRank", "manifestWarning", manifestErr.Error())
+			clog.Group(ctx, "bungieComp.getCompetitiveRank").Warning("progressionManifestUnavailable", clog.Fields{"err": manifestErr.Error()})
 		} else if found {
 			progDef = &def
 		}
@@ -92,7 +92,7 @@ func (g *CompRankGateway) GetCompetitiveRank(
 	if !ok {
 		return domain.CompRankSnapshot{}, false, nil
 	}
-	clog.WithGroupField(ctx, "bungieComp.getCompetitiveRank", "points", snapshot.Points)
+	clog.Group(ctx, "bungieComp.getCompetitiveRank").Set("points", snapshot.Points)
 	return snapshot, true, nil
 }
 
@@ -156,7 +156,7 @@ func extractCompetitiveRank(
 				}
 			}
 
-			clog.WithGroupField(ctx, "bungieComp.getCompetitiveRank", "source", "characterProgressions")
+			clog.Group(ctx, "bungieComp.getCompetitiveRank").Set("source", "characterProgressions")
 			return domain.CompRankSnapshot{
 				Points:       points,
 				StepIndex:    stepIndexPtr,
@@ -178,7 +178,7 @@ func extractCompetitiveRank(
 						icon = step.Icon
 					}
 				}
-				clog.WithGroupField(ctx, "bungieComp.getCompetitiveRank", "source", "metrics")
+				clog.Group(ctx, "bungieComp.getCompetitiveRank").Set("source", "metrics")
 				return domain.CompRankSnapshot{
 					Points:       points,
 					DivisionName: divisionName,

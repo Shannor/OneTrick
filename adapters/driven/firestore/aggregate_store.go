@@ -767,7 +767,7 @@ func (s *AggregateStore) RebindSnapshotLinks(ctx context.Context, characterID, s
 			updated++
 		}
 	}
-	clog.WithGroupFields(ctx, "aggregateStore.rebindSnapshotLinks", clog.Fields{
+	clog.Group(ctx, "aggregateStore.rebindSnapshotLinks").Fields(clog.Fields{
 		"characterId":       characterID,
 		"sourceSnapshotId":  sourceSnapshotID,
 		"targetSnapshotId":  targetSnapshotID,
@@ -841,7 +841,7 @@ func (s *AggregateStore) RemoveSnapshotLinks(ctx context.Context, snapshotID str
 			updatedCount++
 		}
 	}
-	clog.WithGroupFields(ctx, "aggregateStore.removeSnapshotLinks", clog.Fields{
+	clog.Group(ctx, "aggregateStore.removeSnapshotLinks").Fields(clog.Fields{
 		"snapshotId":         snapshotID,
 		"affectedAggregates": len(aggs),
 		"deletedOrphans":     deletedOrphans,
@@ -924,7 +924,7 @@ func (s *AggregateStore) RemoveSessionLinks(ctx context.Context, sessionID strin
 	}
 
 	siblings := survivingSiblings.ToSlice()
-	clog.WithGroupFields(ctx, "aggregateStore.removeSessionLinks", clog.Fields{
+	clog.Group(ctx, "aggregateStore.removeSessionLinks").Fields(clog.Fields{
 		"sessionId":                sessionID,
 		"affectedAggregates":       len(aggs),
 		"deletedOrphans":           deletedOrphans,

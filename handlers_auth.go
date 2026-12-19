@@ -16,7 +16,7 @@ func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.
 		return api.Login400JSONResponse{Message: "body cannot be empty", Status: api.ErrUnknownError}, nil
 	}
 	code := request.Body.Code
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"codeLen":     len(code),
 		"codeSnippet": utils.MaskOAuthCode(code),
 	})
@@ -26,7 +26,7 @@ func (s Server) Login(ctx context.Context, request api.LoginRequestObject) (api.
 		return httpadapter.ToAPILoginError(err), nil
 	}
 
-	clog.WithGroupFields(ctx, "actor", clog.Fields{
+	clog.Group(ctx, "actor").Fields(clog.Fields{
 		"userId":              result.UserID,
 		"membershipId":        result.Token.MembershipID,
 		"primaryMembershipId": result.PrimaryMembershipID,
@@ -39,14 +39,14 @@ func (s Server) RefreshToken(ctx context.Context, request api.RefreshTokenReques
 	if request.Body == nil {
 		return api.RefreshToken400JSONResponse{Message: "body cannot be empty", Status: api.ErrUnknownError}, nil
 	}
-	clog.WithGroupField(ctx, "request", "refreshTokenLen", len(request.Body.Code))
+	clog.Group(ctx, "request").Set("refreshTokenLen", len(request.Body.Code))
 
 	result, err := s.AuthWorkflow.RefreshToken(ctx, request.Body.Code)
 	if err != nil {
 		return httpadapter.ToAPIRefreshTokenError(err), nil
 	}
 
-	clog.WithGroupFields(ctx, "actor", clog.Fields{
+	clog.Group(ctx, "actor").Fields(clog.Fields{
 		"userId":       result.UserID,
 		"membershipId": result.Token.MembershipID,
 	})

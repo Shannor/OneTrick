@@ -61,13 +61,13 @@ func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode s
 	if count <= 0 {
 		count = DefaultFeaturedCount
 	}
-	clog.WithGroupField(ctx, "statsService.getFeaturedLoadouts", "requestedCount", count)
+	log := clog.Group(ctx, "statsService.getFeaturedLoadouts").Set("requestedCount", count)
 
 	statsMap := make(map[string]snapStats)
 	if s.aggregates != nil {
 		aggs, err := s.aggregates.ListByGameMode(ctx, normalizeGameMode(gameMode), featuredAggregateLimit)
 		if err != nil {
-			clog.WithGroupField(ctx, "statsService.getFeaturedLoadouts", "warning", "failed fetching aggregates for featured loadouts")
+			log.Warning("featuredAggregatesUnavailable", nil)
 		} else {
 			for _, agg := range aggs {
 				for charID, link := range agg.SnapshotLinks {
@@ -116,7 +116,7 @@ func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode s
 		}
 		users, err := s.users.FindByLookupIDs(ctx, ids)
 		if err != nil {
-			clog.WithGroupField(ctx, "statsService.getFeaturedLoadouts", "userLookupError", err.Error())
+			log.Set("userLookupError", err.Error())
 		}
 		maps.Copy(usersByID, users)
 	}
@@ -318,7 +318,7 @@ func (s *Service) GetFeaturedLoadouts(ctx context.Context, count int, gameMode s
 		featured[i].FeaturedReason = reason
 	}
 
-	clog.WithGroupFields(ctx, "statsService.getFeaturedLoadouts", clog.Fields{
+	log.Fields(clog.Fields{
 		"candidateCount": len(candidates),
 		"returnedCount":  len(featured),
 	})

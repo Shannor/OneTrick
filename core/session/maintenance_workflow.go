@@ -43,7 +43,7 @@ func NewMaintenanceWorkflow(
 
 func (w *maintenanceWorkflow) BackfillSessionSummaries(ctx context.Context, dryRun bool) (BackfillSessionSummariesResult, error) {
 	res := BackfillSessionSummariesResult{DryRun: dryRun}
-	clog.WithGroupField(ctx, "sessionService.backfillSessionSummaries", "dryRun", dryRun)
+	clog.Group(ctx, "sessionService.backfillSessionSummaries").Set("dryRun", dryRun)
 
 	if w.aggregates == nil {
 		return res, fmt.Errorf("aggregate store is not configured")
@@ -105,7 +105,7 @@ func (w *maintenanceWorkflow) BackfillSessionSummaries(ctx context.Context, dryR
 
 	if len(multiCharAggIDs) > 0 {
 		_ = clog.LoopRollup(ctx, "sessionService.backfillAggregateParticipants", multiCharAggIDs, func(iterCtx context.Context, _ int, aggID string) error {
-			clog.WithGroupField(iterCtx, "aggregate", "aggregateId", aggID)
+			clog.Group(iterCtx, "aggregate").Set("aggregateId", aggID)
 			agg := aggsByID[aggID]
 			patches := domain.BuildAggregateParticipantPatches(agg, metaByChar)
 			if len(patches) == 0 {
@@ -125,7 +125,7 @@ func (w *maintenanceWorkflow) BackfillSessionSummaries(ctx context.Context, dryR
 
 	if len(sessionIDs) > 0 {
 		_ = clog.LoopRollup(ctx, "sessionService.backfillSessionSummary", sessionIDs, func(iterCtx context.Context, _ int, sessionID string) error {
-			clog.WithGroupField(iterCtx, "session", "sessionId", sessionID)
+			clog.Group(iterCtx, "session").Set("sessionId", sessionID)
 			snapshot, err := w.store.GetWithMeta(iterCtx, sessionID)
 			if err != nil {
 				if errors.Is(err, ErrNotFound) {
@@ -176,7 +176,7 @@ func (w *maintenanceWorkflow) BackfillSessionSummaries(ctx context.Context, dryR
 		})
 	}
 
-	clog.WithGroupFields(ctx, "sessionService.backfillSessionSummaries", clog.Fields{
+	clog.Group(ctx, "sessionService.backfillSessionSummaries").Fields(clog.Fields{
 		"aggregatesScanned": res.AggregatesScanned,
 		"aggregatesUpdated": res.AggregatesUpdated,
 		"aggregatesFailed":  res.AggregatesFailed,
@@ -198,7 +198,7 @@ func (w *maintenanceWorkflow) CleanupEmptyCompleted(ctx context.Context, dryRun 
 
 	deletedCount := 0
 	rollupErr := clog.LoopRollup(ctx, "sessionService.cleanupEmptyItem", sessions, func(iterCtx context.Context, _ int, ses domain.Session) error {
-		clog.WithGroupField(iterCtx, "session", "sessionId", ses.ID)
+		clog.Group(iterCtx, "session").Set("sessionId", ses.ID)
 		if len(ses.AggregateIDs) == 0 {
 			if ses.CompletedAt == nil || ses.CompletedAt.Before(windowStart) || ses.CompletedAt.After(windowEnd) {
 				return nil
@@ -213,7 +213,7 @@ func (w *maintenanceWorkflow) CleanupEmptyCompleted(ctx context.Context, dryRun 
 		return nil
 	})
 
-	clog.WithGroupFields(ctx, "sessionService.cleanupEmpty", clog.Fields{
+	clog.Group(ctx, "sessionService.cleanupEmpty").Fields(clog.Fields{
 		"rowsChecked":  len(sessions),
 		"deletedCount": deletedCount,
 		"dryRun":       dryRun,
