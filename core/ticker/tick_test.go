@@ -1,6 +1,7 @@
 package ticker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,10 +29,18 @@ type lastSnapshotRecord struct {
 
 type memorySessionStore struct {
 	autoCompErr                  error
+	createHandoverErr            error
+	finalizeWriteErr             error
+	beforeCreateHandover         func(sourceSessionID string)
+	beforeFinalizeWrite          func(sourceSessionID string)
 	mu                           sync.Mutex
 	docs                         map[string]*domain.Session
+	revisions                    map[string]time.Time
+	revSeq                       int64
 	updatedAt                    map[string]time.Time
 	lastSnapshots                map[string]lastSnapshotRecord
+	stagedHandovers              map[string]domain.StagedHandover
+	nextHandoverSeq              int
 	candidateOrder               []string
 	getDocCalls                  atomic.Int32
 	writes                       atomic.Int32
@@ -48,10 +57,32 @@ var (
 
 func newMemorySessionStore() *memorySessionStore {
 	return &memorySessionStore{
-		docs:          make(map[string]*domain.Session),
-		updatedAt:     make(map[string]time.Time),
-		lastSnapshots: make(map[string]lastSnapshotRecord),
+		docs:            make(map[string]*domain.Session),
+		revisions:       make(map[string]time.Time),
+		updatedAt:       make(map[string]time.Time),
+		lastSnapshots:   make(map[string]lastSnapshotRecord),
+		stagedHandovers: make(map[string]domain.StagedHandover),
 	}
+}
+
+func (m *memorySessionStore) revisionLocked(sessionID string) time.Time {
+	if m.revisions == nil {
+		m.revisions = make(map[string]time.Time)
+	}
+	if rev, ok := m.revisions[sessionID]; ok && !rev.IsZero() {
+		return rev
+	}
+	return m.bumpRevisionLocked(sessionID)
+}
+
+func (m *memorySessionStore) bumpRevisionLocked(sessionID string) time.Time {
+	if m.revisions == nil {
+		m.revisions = make(map[string]time.Time)
+	}
+	m.revSeq++
+	rev := time.Unix(1_700_000_000, m.revSeq).UTC()
+	m.revisions[sessionID] = rev
+	return rev
 }
 
 func cloneSession(s *domain.Session) domain.Session {
@@ -95,12 +126,18 @@ func (m *memorySessionStore) GetWithMeta(_ context.Context, sessionID string) (d
 		upd = &t
 	}
 	rec := m.lastSnapshots[sessionID]
+	var stagedPtr *domain.StagedHandover
+	if staged, hasStaged := m.stagedHandovers[sessionID]; hasStaged {
+		stagedPtr = new(staged)
+	}
 	return domain.SessionWithMeta{
+		Revision:               m.revisionLocked(sessionID),
 		Session:                cloneSession(s),
 		UpdatedAt:              upd,
 		LastSnapshotID:         rec.snapshotID,
 		LastSnapshotHash:       rec.hash,
 		LastSnapshotRecordedAt: rec.recordedAt,
+		StagedHandover:         stagedPtr,
 	}, nil
 }
 
@@ -147,12 +184,18 @@ func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince
 			upd = &t
 		}
 		rec := m.lastSnapshots[id]
+		var stagedPtr *domain.StagedHandover
+		if staged, hasStaged := m.stagedHandovers[id]; hasStaged {
+			stagedPtr = new(staged)
+		}
 		out = append(out, domain.SessionWithMeta{
+			Revision:               m.revisionLocked(id),
 			Session:                cloneSession(s),
 			UpdatedAt:              upd,
 			LastSnapshotID:         rec.snapshotID,
 			LastSnapshotHash:       rec.hash,
 			LastSnapshotRecordedAt: rec.recordedAt,
+			StagedHandover:         stagedPtr,
 		})
 	}
 	return out, nil
@@ -172,6 +215,7 @@ func (m *memorySessionStore) UpdateMetadata(_ context.Context, sessionID string,
 	if input.HasDescription {
 		s.Description = input.Description
 	}
+	m.bumpRevisionLocked(sessionID)
 	return nil
 }
 
@@ -185,24 +229,63 @@ func (m *memorySessionStore) Complete(_ context.Context, sessionID string, compl
 	}
 	s.CompletedAt = &completedAt
 	s.Status = domain.SessionStatusComplete
+	delete(m.stagedHandovers, sessionID)
+	m.bumpRevisionLocked(sessionID)
 	return nil
 }
 
 func (m *memorySessionStore) EndSession(_ context.Context, sessionID string, completedBy domain.AuditField, completedAt time.Time, summary *domain.SessionSummary) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.writes.Add(1)
+	return m.endSessionLocked(sessionID, time.Time{}, completedBy, completedAt, summary)
+}
+
+func (m *memorySessionStore) EndSessionIfUnchanged(
+	_ context.Context,
+	sessionID string,
+	revision time.Time,
+	completedBy domain.AuditField,
+	completedAt time.Time,
+	summary *domain.SessionSummary,
+) error {
+	if m.beforeFinalizeWrite != nil {
+		m.beforeFinalizeWrite(sessionID)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.finalizeWriteErr != nil {
+		return m.finalizeWriteErr
+	}
+	if revision.IsZero() {
+		return domain.ErrSessionRevisionConflict
+	}
+	return m.endSessionLocked(sessionID, revision, completedBy, completedAt, summary)
+}
+
+func (m *memorySessionStore) endSessionLocked(
+	sessionID string,
+	expectedRevision time.Time,
+	completedBy domain.AuditField,
+	completedAt time.Time,
+	summary *domain.SessionSummary,
+) error {
 	s, ok := m.docs[sessionID]
 	if !ok {
 		return domain.ErrSessionNotFound
 	}
+	if !expectedRevision.IsZero() && !m.revisionLocked(sessionID).Equal(expectedRevision) {
+		return domain.ErrSessionRevisionConflict
+	}
+	m.writes.Add(1)
 	s.CompletedBy = &completedBy
 	s.Status = domain.SessionStatusComplete
 	s.CompletedAt = &completedAt
 	if summary != nil {
-		s.Summary = summary
+		s.Summary = new(*summary)
 	}
 	m.updatedAt[sessionID] = completedAt
+	delete(m.stagedHandovers, sessionID)
+	m.bumpRevisionLocked(sessionID)
 	return nil
 }
 
@@ -216,6 +299,7 @@ func (m *memorySessionStore) UpdateSummary(_ context.Context, sessionID string, 
 	}
 	s.Summary = summary
 	m.updatedAt[sessionID] = updatedAt
+	m.bumpRevisionLocked(sessionID)
 	return nil
 }
 
@@ -234,6 +318,7 @@ func (m *memorySessionStore) UpdateCompTrackingEnd(ctx context.Context, sessionI
 	}
 	s.CompTracking.End = &end
 	s.CompTracking.PointDelta = pointDelta
+	m.bumpRevisionLocked(sessionID)
 	return nil
 }
 
@@ -248,6 +333,7 @@ func (m *memorySessionStore) SetLastActivity(_ context.Context, sessionID, activ
 	s.LastSeenActivityID = activityID
 	s.LastSeenTimestamp = &seenAt
 	m.updatedAt[sessionID] = seenAt
+	m.bumpRevisionLocked(sessionID)
 	return nil
 }
 
@@ -261,6 +347,7 @@ func (m *memorySessionStore) TouchLastSeen(_ context.Context, sessionID string, 
 	}
 	s.LastSeenTimestamp = &seenAt
 	m.updatedAt[sessionID] = seenAt
+	m.bumpRevisionLocked(sessionID)
 	return nil
 }
 
@@ -278,17 +365,146 @@ func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID, sna
 		hash:       snapshotHash,
 		recordedAt: recordedAt,
 	}
+	m.bumpRevisionLocked(sessionID)
 	return nil
+}
+
+func (m *memorySessionStore) SetStagedHandover(_ context.Context, sessionID string, staged *domain.StagedHandover) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.setStagedHandoverLocked(sessionID, staged, time.Time{})
+}
+
+func (m *memorySessionStore) SetStagedHandoverIfUnchanged(_ context.Context, sessionID string, staged *domain.StagedHandover, revision time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if revision.IsZero() {
+		return domain.ErrSessionRevisionConflict
+	}
+	return m.setStagedHandoverLocked(sessionID, staged, revision)
+}
+
+func (m *memorySessionStore) setStagedHandoverLocked(sessionID string, staged *domain.StagedHandover, expectedRevision time.Time) error {
+	if _, ok := m.docs[sessionID]; !ok {
+		return domain.ErrSessionNotFound
+	}
+	if !expectedRevision.IsZero() && !m.revisionLocked(sessionID).Equal(expectedRevision) {
+		return domain.ErrSessionRevisionConflict
+	}
+	m.writes.Add(1)
+	if staged == nil {
+		delete(m.stagedHandovers, sessionID)
+	} else {
+		if m.stagedHandovers == nil {
+			m.stagedHandovers = make(map[string]domain.StagedHandover)
+		}
+		m.stagedHandovers[sessionID] = *staged
+	}
+	m.bumpRevisionLocked(sessionID)
+	return nil
+}
+
+func (m *memorySessionStore) CreateHandoverSession(
+	_ context.Context,
+	sourceSessionID string,
+	sourceRevision time.Time,
+	target domain.Session,
+	initialSnapshot *domain.SessionCheckInResult,
+	sourceStaged domain.StagedHandover,
+) (domain.Session, bool, error) {
+	if m.beforeCreateHandover != nil {
+		m.beforeCreateHandover(sourceSessionID)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.createHandoverErr != nil {
+		return domain.Session{}, false, m.createHandoverErr
+	}
+	if sourceRevision.IsZero() {
+		return domain.Session{}, false, domain.ErrSessionRevisionConflict
+	}
+	if _, ok := m.docs[sourceSessionID]; !ok {
+		return domain.Session{}, false, domain.ErrSessionNotFound
+	}
+	if !m.revisionLocked(sourceSessionID).Equal(sourceRevision) {
+		return domain.Session{}, false, domain.ErrSessionRevisionConflict
+	}
+
+	var existing domain.Session
+	for _, cur := range m.docs {
+		if cur.ID == sourceSessionID || cur.Key() != target.Key() || !cur.IsPending() {
+			continue
+		}
+		if existing.ID == "" || cur.IsNewerThan(existing) {
+			existing = cloneSession(cur)
+		}
+	}
+	if existing.ID != "" {
+		return existing, false, nil
+	}
+
+	m.writes.Add(1)
+	m.nextHandoverSeq++
+	created := cloneSession(&target)
+	created.ID = cmp.Or(created.ID, fmt.Sprintf("ses-handover-%d", m.nextHandoverSeq))
+	created.AggregateIDs = created.NormalizedAggregateIDs()
+	m.docs[created.ID] = &created
+	m.bumpRevisionLocked(created.ID)
+	if initialSnapshot != nil && initialSnapshot.SnapshotID != "" {
+		m.lastSnapshots[created.ID] = lastSnapshotRecord{
+			snapshotID: initialSnapshot.SnapshotID,
+			hash:       initialSnapshot.SnapshotHash,
+			recordedAt: initialSnapshot.RecordedAt,
+		}
+	}
+
+	if m.stagedHandovers == nil {
+		m.stagedHandovers = make(map[string]domain.StagedHandover)
+	}
+	staged := sourceStaged
+	staged.TargetSessionID = created.ID
+	m.stagedHandovers[sourceSessionID] = staged
+	m.bumpRevisionLocked(sourceSessionID)
+	return cloneSession(&created), true, nil
 }
 
 func (m *memorySessionStore) Delete(_ context.Context, sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writes.Add(1)
+	m.deleteLocked(sessionID)
+	return nil
+}
+
+func (m *memorySessionStore) DeleteIfUnchanged(_ context.Context, sessionID string, revision time.Time) error {
+	if m.beforeFinalizeWrite != nil {
+		m.beforeFinalizeWrite(sessionID)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.finalizeWriteErr != nil {
+		return m.finalizeWriteErr
+	}
+	if revision.IsZero() {
+		return domain.ErrSessionRevisionConflict
+	}
+	if _, ok := m.docs[sessionID]; !ok {
+		return domain.ErrSessionNotFound
+	}
+	if !m.revisionLocked(sessionID).Equal(revision) {
+		return domain.ErrSessionRevisionConflict
+	}
+	m.writes.Add(1)
+	m.deleteLocked(sessionID)
+	return nil
+}
+
+func (m *memorySessionStore) deleteLocked(sessionID string) {
 	delete(m.docs, sessionID)
+	delete(m.revisions, sessionID)
 	delete(m.updatedAt, sessionID)
 	delete(m.lastSnapshots, sessionID)
-	return nil
+	delete(m.stagedHandovers, sessionID)
 }
 
 func (m *memorySessionStore) AddAggregateIDs(_ context.Context, sessionID string, aggregateIDs []string) error {
@@ -309,6 +525,7 @@ func (m *memorySessionStore) AddAggregateIDs(_ context.Context, sessionID string
 			existing[id] = struct{}{}
 		}
 	}
+	m.bumpRevisionLocked(sessionID)
 	return nil
 }
 
@@ -328,6 +545,7 @@ func (m *memorySessionStore) EnableCompTrackingAuto(_ context.Context, sessionID
 	}
 	s.AggregateIDs = utils.UnionNonZero(s.AggregateIDs, aggregateIDs)
 	if s.TracksComp() {
+		m.bumpRevisionLocked(sessionID)
 		return cloneSession(s), false, nil
 	}
 	s.CompTracking = &domain.CompTracking{Enabled: true, AutoTriggered: true, Start: start}
@@ -335,6 +553,7 @@ func (m *memorySessionStore) EnableCompTrackingAuto(_ context.Context, sessionID
 		s.CompTracking.End = start
 		s.CompTracking.PointDelta = new(0)
 	}
+	m.bumpRevisionLocked(sessionID)
 	return cloneSession(s), true, nil
 }
 
@@ -358,15 +577,18 @@ func (m *memorySessionStore) ListCompletedInWindow(_ context.Context, since, unt
 }
 
 type fakeSessionUserService struct {
+	mu                      sync.Mutex
 	u                       *domain.User
 	users                   map[string]*domain.User
 	getUserErr              error
 	findByCharErr           error
+	updateCharsErr          error
 	getPrimaryMembershipErr error
 	getPrimaryMembershipFn  func(ctx context.Context, userID string) (int64, int64, error)
 	membershipCalls         atomic.Int32
 	userCalls               atomic.Int32
 	findByCharCalls         atomic.Int32
+	updateCharsCalls        atomic.Int32
 }
 
 func (f *fakeSessionUserService) FindByCharacterIDs(_ context.Context, characterIDs []string) ([]domain.User, error) {
@@ -374,6 +596,8 @@ func (f *fakeSessionUserService) FindByCharacterIDs(_ context.Context, character
 	if f.findByCharErr != nil {
 		return nil, f.findByCharErr
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	wanted := make(map[string]struct{}, len(characterIDs))
 	for _, cid := range characterIDs {
 		if cid != "" {
@@ -433,16 +657,58 @@ func (f *fakeSessionUserService) GetUser(_ context.Context, userID string) (doma
 	if f.getPrimaryMembershipErr != nil {
 		return domain.User{}, f.getPrimaryMembershipErr
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.users != nil {
 		if u, ok := f.users[userID]; ok && u != nil {
-			return *u, nil
+			cp := *u
+			cp.Characters = slices.Clone(u.Characters)
+			cp.CharacterIDs = slices.Clone(u.CharacterIDs)
+			return cp, nil
 		}
 		return domain.User{}, domain.ErrUserNotFound
 	}
 	if f.u == nil {
 		return domain.User{}, domain.ErrUserNotFound
 	}
-	return *f.u, nil
+	cp := *f.u
+	cp.Characters = slices.Clone(f.u.Characters)
+	cp.CharacterIDs = slices.Clone(f.u.CharacterIDs)
+	return cp, nil
+}
+
+func (f *fakeSessionUserService) UpdateCharactersIfUnchanged(
+	_ context.Context,
+	userID string,
+	expectedUpdatedAt time.Time,
+	characters []domain.Character,
+	characterIDs []string,
+	observedAt time.Time,
+) (bool, error) {
+	f.updateCharsCalls.Add(1)
+	if f.updateCharsErr != nil {
+		return false, f.updateCharsErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var target *domain.User
+	if f.users != nil {
+		target = f.users[userID]
+	} else if f.u != nil && (f.u.ID == userID || f.u.ID == "") {
+		target = f.u
+	}
+	if target == nil {
+		return false, domain.ErrUserNotFound
+	}
+	storedAt := target.LastUpdatedCharacters.UTC().Truncate(time.Microsecond)
+	expectedAt := expectedUpdatedAt.UTC().Truncate(time.Microsecond)
+	if !storedAt.Equal(expectedAt) || (!observedAt.IsZero() && observedAt.UTC().Before(storedAt)) {
+		return false, nil
+	}
+	target.Characters = slices.Clone(characters)
+	target.CharacterIDs = slices.Clone(characterIDs)
+	target.LastUpdatedCharacters = observedAt.UTC()
+	return true, nil
 }
 
 func (f *fakeSessionUserService) GetPrimaryMembership(ctx context.Context, userID string) (int64, int64, error) {
@@ -885,6 +1151,7 @@ type service struct {
 	performances     CarnageReportGateway
 	snapshotService  *fakeSessionSnapshotService
 	manifestService  coresession.ManifestReader
+	liveProfiles     LiveProfileReader
 }
 
 func (s *service) Run(ctx context.Context, opts Options) (Result, error) {
@@ -932,7 +1199,7 @@ func (s *service) Run(ctx context.Context, opts Options) (Result, error) {
 	if compStore != nil && compUser != nil && s.compRanks != nil {
 		compFinalizer = coresession.NewCompFinalizationWorkflow(compStore, compUser, s.compRanks)
 	}
-	t := NewTickWorkflow(tickStore, maintenance, aggReader, aggSvc, tickUser, s.activityHistory, s.performances, snapSvc, summaries, s.compRanks, compFinalizer, cleaner, nil)
+	t := NewTickWorkflow(tickStore, maintenance, aggReader, aggSvc, tickUser, s.activityHistory, s.performances, snapSvc, summaries, s.compRanks, compFinalizer, cleaner, nil, s.liveProfiles)
 	return t.Run(ctx, opts)
 }
 

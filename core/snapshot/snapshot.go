@@ -641,7 +641,7 @@ func (s *service) FindBestFit(
 	return &snap, link, nil
 }
 
-func (s *service) generateSnapshot(ctx context.Context, userID, membershipID, characterID string, membershipType int64) (domain.CharacterSnapshot, error) {
+func (s *service) generateSnapshot(ctx context.Context, userID, membershipID, characterID string, membershipType int64, preloaded *domain.LiveProfile) (domain.CharacterSnapshot, error) {
 	clog.WithGroupFields(ctx, "snapshotService.generateSnapshot", clog.Fields{
 		"userId":       userID,
 		"membershipId": membershipID,
@@ -667,7 +667,15 @@ func (s *service) generateSnapshot(ctx context.Context, userID, membershipID, ch
 	if s.liveLoadout == nil {
 		return domain.CharacterSnapshot{}, errors.New("live loadout reader not configured")
 	}
-	live, err := s.liveLoadout.GetLiveLoadout(ctx, memID, membershipType, characterID)
+	var live domain.LiveLoadout
+	if preloaded != nil {
+		if preloaded.MintedAt == nil {
+			return domain.CharacterSnapshot{}, errors.New("failed to fetch timestamp for profile data")
+		}
+		live, err = s.liveLoadout.HydrateLiveLoadout(ctx, memID, membershipType, characterID, *preloaded)
+	} else {
+		live, err = s.liveLoadout.GetLiveLoadout(ctx, memID, membershipType, characterID)
+	}
 	if err != nil {
 		return domain.CharacterSnapshot{}, fmt.Errorf("failed to fetch profile data: %w", err)
 	}
@@ -686,7 +694,7 @@ func (s *service) Save(ctx context.Context, userID, membershipID, characterID st
 		"membershipId": membershipID,
 		"characterId":  characterID,
 	})
-	data, err := s.generateSnapshot(ctx, userID, membershipID, characterID, 0)
+	data, err := s.generateSnapshot(ctx, userID, membershipID, characterID, 0, nil)
 	if err != nil {
 		return domain.CharacterSnapshot{}, fmt.Errorf("failed to build data: %w", err)
 	}
@@ -717,7 +725,7 @@ func (s *service) SaveSessionCheckIn(ctx context.Context, userID, membershipID, 
 		"membershipId": membershipID,
 		"characterId":  characterID,
 	})
-	data, err := s.generateSnapshot(ctx, userID, membershipID, characterID, opts.MembershipType)
+	data, err := s.generateSnapshot(ctx, userID, membershipID, characterID, opts.MembershipType, opts.LiveProfile)
 	if err != nil {
 		return SessionCheckInResult{}, fmt.Errorf("failed to build data: %w", err)
 	}

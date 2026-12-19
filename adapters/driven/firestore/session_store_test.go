@@ -7,6 +7,7 @@ import (
 	"oneTrick/core/domain"
 	corefireteam "oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
+	coreticker "oneTrick/core/ticker"
 	"os"
 	"slices"
 	"sync"
@@ -116,12 +117,29 @@ func TestSessionStoreDocRoundTrip(t *testing.T) {
 	doc.LastSnapshotID = "snap-7"
 	doc.LastSnapshotHash = "hash-7"
 	doc.LastSnapshotRecordedAt = &recordedAt
+	detectedAt := startedAt.Add(10 * time.Minute)
+	stagedSnapAt := detectedAt.Add(30 * time.Second)
+	doc.StagedHandover = toStagedHandoverDoc(&domain.StagedHandover{
+		CharacterID:            "char-2",
+		DetectedAt:             detectedAt,
+		LastSnapshotID:         "snap-char-2",
+		LastSnapshotHash:       "hash-char-2",
+		LastSnapshotRecordedAt: stagedSnapAt,
+	})
 	meta := fromSessionWithMetaDoc(doc)
 	if meta.UpdatedAt == nil || !meta.UpdatedAt.Equal(updatedAt) {
 		t.Fatalf("updatedAt mismatch: %v", meta.UpdatedAt)
 	}
 	if meta.LastSnapshotID != "snap-7" || meta.LastSnapshotHash != "hash-7" || !meta.LastSnapshotRecordedAt.Equal(recordedAt) {
 		t.Fatalf("snapshot metadata mismatch: %+v", meta)
+	}
+	if meta.StagedHandover == nil ||
+		meta.StagedHandover.CharacterID != "char-2" ||
+		!meta.StagedHandover.DetectedAt.Equal(detectedAt) ||
+		meta.StagedHandover.LastSnapshotID != "snap-char-2" ||
+		meta.StagedHandover.LastSnapshotHash != "hash-char-2" ||
+		!meta.StagedHandover.LastSnapshotRecordedAt.Equal(stagedSnapAt) {
+		t.Fatalf("stagedHandover metadata mismatch: %+v", meta.StagedHandover)
 	}
 }
 
@@ -791,6 +809,184 @@ func TestFirestoreEmulatorSessionStore_EnableCompTrackingForActiveSession(t *tes
 			a.session.CompTracking.Start == nil || b.session.CompTracking.Start == nil ||
 			a.session.CompTracking.Start.Points != b.session.CompTracking.Start.Points {
 			t.Fatalf("concurrent exact upgrades = %+v and %+v", a, b)
+		}
+	})
+
+	t.Run("Revision CAS primitives SetStagedHandoverIfUnchanged, CreateHandoverSession, EndSessionIfUnchanged, and DeleteIfUnchanged", func(t *testing.T) {
+		var (
+			_ coreticker.SessionTickStore        = (*SessionStore)(nil)
+			_ coreticker.SessionMaintenanceStore = (*SessionStore)(nil)
+		)
+
+		owner := fmt.Sprintf("handover-owner-%d", time.Now().UnixNano())
+		sourceRef := seed(t, domain.Session{
+			UserID:       owner,
+			CharacterID:  "char-a",
+			Status:       domain.SessionStatusPending,
+			StartedAt:    now,
+			StartedBy:    &domain.AuditField{ID: "leader-1", Username: "Leader"},
+			AggregateIDs: []string{"agg-a1"},
+		})
+
+		initialMeta, err := store.GetWithMeta(ctx, sourceRef.ID)
+		if err != nil || initialMeta.Revision.IsZero() {
+			t.Fatalf("expected non-zero initial Revision on GetWithMeta, got meta=%+v err=%v", initialMeta, err)
+		}
+
+		detectedAt := now.Add(2 * time.Minute)
+		recordedAt := detectedAt.Add(15 * time.Second)
+		staged := &domain.StagedHandover{
+			CharacterID:            "char-b",
+			DetectedAt:             detectedAt,
+			LastSnapshotID:         "snap-b-1",
+			LastSnapshotHash:       "hash-b-1",
+			LastSnapshotRecordedAt: recordedAt,
+		}
+		if err := store.SetStagedHandoverIfUnchanged(ctx, sourceRef.ID, staged, initialMeta.Revision); err != nil {
+			t.Fatalf("SetStagedHandoverIfUnchanged(fresh) failed: %v", err)
+		}
+		if err := store.SetStagedHandoverIfUnchanged(ctx, sourceRef.ID, staged, initialMeta.Revision); !errors.Is(err, domain.ErrSessionRevisionConflict) {
+			t.Fatalf("expected ErrSessionRevisionConflict on stale SetStagedHandoverIfUnchanged, got %v", err)
+		}
+
+		meta, err := store.GetWithMeta(ctx, sourceRef.ID)
+		if err != nil || meta.StagedHandover == nil || meta.StagedHandover.CharacterID != "char-b" || meta.StagedHandover.LastSnapshotID != "snap-b-1" {
+			t.Fatalf("expected persisted StagedHandover on GetWithMeta, got meta=%+v err=%v", meta, err)
+		}
+
+		// Clearing with nil removes the field.
+		if err := store.SetStagedHandover(ctx, sourceRef.ID, nil); err != nil {
+			t.Fatalf("SetStagedHandover(clear) failed: %v", err)
+		}
+		clearedMeta, err := store.GetWithMeta(ctx, sourceRef.ID)
+		if err != nil || clearedMeta.StagedHandover != nil {
+			t.Fatalf("expected nil StagedHandover after clear, got meta=%+v err=%v", clearedMeta, err)
+		}
+
+		// Stale sourceRevision on CreateHandoverSession rejects without creating S2.
+		stagedC := domain.StagedHandover{
+			CharacterID:            "char-c",
+			DetectedAt:             detectedAt.Add(time.Minute),
+			LastSnapshotID:         "snap-c-1",
+			LastSnapshotHash:       "hash-c-1",
+			LastSnapshotRecordedAt: recordedAt.Add(time.Minute),
+		}
+		if _, created, err := store.CreateHandoverSession(ctx, sourceRef.ID, initialMeta.Revision, domain.Session{
+			UserID:      owner,
+			CharacterID: "char-c",
+			Status:      domain.SessionStatusPending,
+			StartedAt:   stagedC.DetectedAt,
+		}, nil, stagedC); !errors.Is(err, domain.ErrSessionRevisionConflict) || created {
+			t.Fatalf("expected ErrSessionRevisionConflict on stale CreateHandoverSession, got created=%v err=%v", created, err)
+		}
+		activeBeforeCreate, err := store.GetActiveByUserIDs(ctx, []string{owner})
+		if err != nil || len(activeBeforeCreate) != 1 {
+			t.Fatalf("expected no target session created on stale revision, got %+v err=%v", activeBeforeCreate, err)
+		}
+
+		// Current sourceRevision creates S2 and stamps TargetSessionID onto S1.
+		s2, created, err := store.CreateHandoverSession(ctx, sourceRef.ID, clearedMeta.Revision, domain.Session{
+			UserID:      owner,
+			CharacterID: "char-c",
+			Name:        "Fresh Handover Session",
+			Status:      domain.SessionStatusPending,
+			StartedAt:   stagedC.DetectedAt,
+			StartedBy:   &domain.AuditField{ID: "leader-1", Username: "Leader"},
+		}, &domain.SessionCheckInResult{
+			SnapshotID:   stagedC.LastSnapshotID,
+			SnapshotHash: stagedC.LastSnapshotHash,
+			RecordedAt:   stagedC.LastSnapshotRecordedAt,
+		}, stagedC)
+		if err != nil || !created || s2.ID == "" {
+			t.Fatalf("CreateHandoverSession(fresh) = %+v created=%v err=%v", s2, created, err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.Collection(sessionsCollection).Doc(s2.ID).Delete(context.Background())
+		})
+
+		afterCreateMeta, err := store.GetWithMeta(ctx, sourceRef.ID)
+		if err != nil || afterCreateMeta.StagedHandover == nil || afterCreateMeta.StagedHandover.TargetSessionID != s2.ID {
+			t.Fatalf("expected source StagedHandover.TargetSessionID=%s, got %+v err=%v", s2.ID, afterCreateMeta.StagedHandover, err)
+		}
+		s2Meta, err := store.GetWithMeta(ctx, s2.ID)
+		if err != nil || s2Meta.LastSnapshotID != "snap-c-1" || s2Meta.LastSnapshotHash != "hash-c-1" {
+			t.Fatalf("expected handover session seeded with staged snapshot metadata, got %+v err=%v", s2Meta, err)
+		}
+
+		// Duplicate CreateHandoverSession onto already-active (owner, char-c) returns (existing, false, nil).
+		otherSourceRef := seed(t, domain.Session{
+			UserID:      owner,
+			CharacterID: "char-d",
+			Status:      domain.SessionStatusPending,
+			StartedAt:   now,
+		})
+		otherMeta, err := store.GetWithMeta(ctx, otherSourceRef.ID)
+		if err != nil {
+			t.Fatalf("GetWithMeta(otherSource) failed: %v", err)
+		}
+		dup, dupCreated, err := store.CreateHandoverSession(ctx, otherSourceRef.ID, otherMeta.Revision, domain.Session{
+			UserID:      owner,
+			CharacterID: "char-c",
+			Status:      domain.SessionStatusPending,
+			StartedAt:   detectedAt,
+		}, nil, stagedC)
+		if err != nil || dupCreated || dup.ID != s2.ID {
+			t.Fatalf("expected duplicate CreateHandoverSession skipped onto %s, got %+v created=%v err=%v", s2.ID, dup, dupCreated, err)
+		}
+
+		// EndSessionIfUnchanged rejects stale revision and succeeds on current revision, clearing StagedHandover.
+		if err := store.EndSessionIfUnchanged(
+			ctx,
+			sourceRef.ID,
+			clearedMeta.Revision,
+			domain.AuditField{ID: "system", Username: "system"},
+			stagedC.DetectedAt,
+			&domain.SessionSummary{TotalMatches: 1, Wins: 1},
+		); !errors.Is(err, domain.ErrSessionRevisionConflict) {
+			t.Fatalf("expected ErrSessionRevisionConflict on stale EndSessionIfUnchanged, got %v", err)
+		}
+		if err := store.EndSessionIfUnchanged(
+			ctx,
+			sourceRef.ID,
+			afterCreateMeta.Revision,
+			domain.AuditField{ID: "system", Username: "system"},
+			stagedC.DetectedAt,
+			&domain.SessionSummary{TotalMatches: 1, Wins: 1},
+		); err != nil {
+			t.Fatalf("EndSessionIfUnchanged(fresh) failed: %v", err)
+		}
+		endedMeta, err := store.GetWithMeta(ctx, sourceRef.ID)
+		if err != nil || !endedMeta.Session.IsCompleted() || endedMeta.StagedHandover != nil || endedMeta.Session.Summary == nil || endedMeta.Session.Summary.TotalMatches != 1 {
+			t.Fatalf("expected EndSessionIfUnchanged to complete S1 with summary and clear StagedHandover, got %+v err=%v", endedMeta, err)
+		}
+
+		// DeleteIfUnchanged rejects stale revision and deletes on current revision.
+		zeroSourceRef := seed(t, domain.Session{
+			UserID:       owner,
+			CharacterID:  "char-zero-a",
+			Status:       domain.SessionStatusPending,
+			StartedAt:    now,
+			AggregateIDs: []string{},
+		})
+		zeroMeta1, err := store.GetWithMeta(ctx, zeroSourceRef.ID)
+		if err != nil {
+			t.Fatalf("GetWithMeta(zeroSource) failed: %v", err)
+		}
+		if err := store.TouchLastSeen(ctx, zeroSourceRef.ID, now.Add(time.Minute)); err != nil {
+			t.Fatalf("TouchLastSeen(zeroSource) failed: %v", err)
+		}
+		if err := store.DeleteIfUnchanged(ctx, zeroSourceRef.ID, zeroMeta1.Revision); !errors.Is(err, domain.ErrSessionRevisionConflict) {
+			t.Fatalf("expected ErrSessionRevisionConflict on stale DeleteIfUnchanged, got %v", err)
+		}
+		zeroMeta2, err := store.GetWithMeta(ctx, zeroSourceRef.ID)
+		if err != nil {
+			t.Fatalf("GetWithMeta(zeroSource fresh) failed: %v", err)
+		}
+		if err := store.DeleteIfUnchanged(ctx, zeroSourceRef.ID, zeroMeta2.Revision); err != nil {
+			t.Fatalf("DeleteIfUnchanged(fresh) failed: %v", err)
+		}
+		if _, err := store.Get(ctx, zeroSourceRef.ID); !errors.Is(err, domain.ErrSessionNotFound) {
+			t.Fatalf("expected deleted source session NotFound, got err=%v", err)
 		}
 	})
 }

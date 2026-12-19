@@ -153,6 +153,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		compFinalizationWorkflow,
 		sessionMaintenanceWorkflow,
 		goals,
+		liveLoadoutGateway,
 	)
 	fireteamService := fireteam.NewService(
 		userStore,

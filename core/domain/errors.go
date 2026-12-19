@@ -21,6 +21,7 @@ var (
 	ErrInvalidSnapshotFocus     = errors.New("invalid focus")
 	ErrSessionNotFound          = errors.New("session not found")
 	ErrSessionUnauthorized      = errors.New("unauthorized")
+	ErrSessionRevisionConflict  = errors.New("session modified concurrently")
 )
 
 type RetryAfterError struct {

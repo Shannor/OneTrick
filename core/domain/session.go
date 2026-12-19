@@ -137,6 +137,15 @@ type Session struct {
 	Summary            *SessionSummary
 }
 
+type StagedHandover struct {
+	CharacterID            string
+	DetectedAt             time.Time
+	LastSnapshotID         string
+	LastSnapshotHash       string
+	LastSnapshotRecordedAt time.Time
+	TargetSessionID        string
+}
+
 // SessionWithMeta pairs a Session with internal persistence/tick metadata that
 // is stored on the session document but not exposed on the public Session DTO.
 type SessionWithMeta struct {
@@ -146,6 +155,14 @@ type SessionWithMeta struct {
 	LastSnapshotID         string
 	LastSnapshotHash       string
 	LastSnapshotRecordedAt time.Time
+	StagedHandover         *StagedHandover
+}
+
+func (m SessionWithMeta) StagedTargetSessionID() string {
+	if m.StagedHandover == nil {
+		return ""
+	}
+	return m.StagedHandover.TargetSessionID
 }
 
 type SessionCheckInOptions struct {
@@ -155,6 +172,7 @@ type SessionCheckInOptions struct {
 	LastSnapshotHash       string
 	LastSnapshotRecordedAt time.Time
 	HeartbeatInterval      time.Duration
+	LiveProfile            *LiveProfile
 }
 
 type SessionCheckInResult struct {

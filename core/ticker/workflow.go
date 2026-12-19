@@ -14,10 +14,30 @@ type Runner interface {
 
 type SessionTickStore interface {
 	Get(ctx context.Context, sessionID string) (domain.Session, error)
+	GetWithMeta(ctx context.Context, sessionID string) (domain.SessionWithMeta, error)
 	GetTickCandidates(ctx context.Context, completedSince time.Time) ([]domain.SessionWithMeta, error)
 	SetLastActivity(ctx context.Context, sessionID, activityID string, seenAt time.Time) error
 	TouchLastSeen(ctx context.Context, sessionID string, seenAt time.Time) error
 	SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error
+	SetStagedHandover(ctx context.Context, sessionID string, staged *domain.StagedHandover) error
+	SetStagedHandoverIfUnchanged(ctx context.Context, sessionID string, staged *domain.StagedHandover, revision time.Time) error
+	CreateHandoverSession(
+		ctx context.Context,
+		sourceSessionID string,
+		sourceRevision time.Time,
+		target domain.Session,
+		initialSnapshot *domain.SessionCheckInResult,
+		sourceStaged domain.StagedHandover,
+	) (domain.Session, bool, error)
+	EndSessionIfUnchanged(
+		ctx context.Context,
+		sessionID string,
+		revision time.Time,
+		completedBy domain.AuditField,
+		completedAt time.Time,
+		summary *domain.SessionSummary,
+	) error
+	DeleteIfUnchanged(ctx context.Context, sessionID string, revision time.Time) error
 	AddAggregateIDs(ctx context.Context, sessionID string, aggregateIDs []string) error
 	EnableCompTrackingAuto(ctx context.Context, sessionID string, start *domain.CompRankSnapshot, matchPeriod, completedSince time.Time, aggregateIDs []string) (domain.Session, bool, error)
 }
@@ -50,6 +70,18 @@ type EmptySessionCleaner interface {
 
 type UserReader interface {
 	GetUser(ctx context.Context, lookupID string) (domain.User, error)
+	UpdateCharactersIfUnchanged(
+		ctx context.Context,
+		userID string,
+		expectedUpdatedAt time.Time,
+		characters []domain.Character,
+		characterIDs []string,
+		observedAt time.Time,
+	) (bool, error)
+}
+
+type LiveProfileReader interface {
+	GetLiveProfile(ctx context.Context, membershipID, membershipType int64) (domain.LiveProfile, error)
 }
 
 type AggregateTickStore interface {
@@ -120,6 +152,7 @@ type TickWorkflow struct {
 	compFinalizer   CompFinalizer
 	cleaner         EmptySessionCleaner
 	goals           GoalProgressRefresher
+	liveProfiles    LiveProfileReader
 }
 
 func NewTickWorkflow(
@@ -136,6 +169,7 @@ func NewTickWorkflow(
 	compFinalizer CompFinalizer,
 	cleaner EmptySessionCleaner,
 	goals GoalProgressRefresher,
+	liveProfiles LiveProfileReader,
 ) *TickWorkflow {
 	return &TickWorkflow{
 		store:           store,
@@ -151,5 +185,6 @@ func NewTickWorkflow(
 		compFinalizer:   compFinalizer,
 		cleaner:         cleaner,
 		goals:           goals,
+		liveProfiles:    liveProfiles,
 	}
 }

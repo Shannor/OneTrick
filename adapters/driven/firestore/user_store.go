@@ -10,6 +10,7 @@ import (
 	corefireteam "oneTrick/core/fireteam"
 	coresnapshot "oneTrick/core/snapshot"
 	coretelemetry "oneTrick/core/telemetry"
+	coreticker "oneTrick/core/ticker"
 	coreuser "oneTrick/core/user"
 	"oneTrick/set"
 	"oneTrick/utils"
@@ -52,6 +53,7 @@ var (
 	_ corefireteam.UserStore   = (*UserStore)(nil)
 	_ coresnapshot.UserReader  = (*UserStore)(nil)
 	_ coretelemetry.UserReader = (*UserStore)(nil)
+	_ coreticker.UserReader    = (*UserStore)(nil)
 )
 
 func NewUserStore(db *firestore.Client) *UserStore {
