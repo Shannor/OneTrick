@@ -153,7 +153,9 @@ func (g *PartyGateway) fetchProfile(
 	params := &bungie.Destiny2GetProfileParams{
 		Components: &components,
 	}
+	start := time.Now()
 	resp, err := g.client.Destiny2GetProfileWithResponse(ctx, int32(membershipType), primaryMembershipID, params)
+	clog.Group(ctx, logGroup).Set("profileRequestMs", time.Since(start).Milliseconds())
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, err
