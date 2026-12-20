@@ -166,6 +166,44 @@ func TestLoadoutComparisonRechecksSnapshotsAfterReadingMatches(t *testing.T) {
 	}
 }
 
+func TestLoadoutComparisonIgnoresUnrequestedLegacySnapshotID(t *testing.T) {
+	owner := domain.User{ID: "player", CharacterIDs: []string{"100"}}
+	active := domain.CharacterSnapshot{ID: "active", UserID: owner.ID, CharacterID: "100"}
+	deleted := domain.CharacterSnapshot{ID: "deleted", UserID: owner.ID, CharacterID: "100"}
+	legacy := domain.CharacterSnapshot{ID: "legacy", UserID: owner.ID, CharacterID: "100"}
+	totalsRead := false
+	snapshots := &fakeSnapshotService{
+		getByIDsFn: func(context.Context, []string) ([]domain.CharacterSnapshot, error) {
+			// The direct lookup by the "active" document key returns its stored
+			// legacy ID, and the fallback lookup returns the actual "active" build.
+			if totalsRead {
+				return []domain.CharacterSnapshot{legacy, active}, nil
+			}
+			return []domain.CharacterSnapshot{legacy, deleted, active}, nil
+		},
+	}
+	store := &fakeStatsStore{
+		fn: func(context.Context, string, string) ([]CharacterMatchStat, error) {
+			totalsRead = true
+			return nil, nil
+		},
+	}
+
+	service := NewService(store, nil, snapshots, nil, nil)
+	got, err := service.GetLoadoutComparison(t.Context(), owner, LoadoutComparisonParams{
+		UserID: owner.ID, CharacterID: "100", SnapshotIDs: []string{deleted.ID, active.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.UnavailableSnapshotIDs, []string{deleted.ID}) {
+		t.Fatalf("unavailable IDs = %v, want [%s]", got.UnavailableSnapshotIDs, deleted.ID)
+	}
+	if len(got.Items) != 1 || got.Items[0].Snapshot.ID != active.ID {
+		t.Fatalf("expected only the selected active build: %+v", got.Items)
+	}
+}
+
 func TestLoadoutComparisonRejectsInvalidRequestsBeforeReading(t *testing.T) {
 	owner := domain.User{ID: "player", CharacterIDs: []string{"100"}}
 	service := NewService(nil, nil, nil, nil, nil)

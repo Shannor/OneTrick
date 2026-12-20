@@ -115,7 +115,8 @@ func (s *Service) readActiveComparisonSnapshots(ctx context.Context, userID, cha
 	}
 	active := make(map[string]domain.CharacterSnapshot, len(snapshots))
 	for _, snapshot := range snapshots {
-		if snapshot.UserID == userID && snapshot.IsActiveFor(userID, characterID) {
+		// A legacy document can have a stored ID different from its requested key.
+		if slices.Contains(ids, snapshot.ID) && snapshot.UserID == userID && snapshot.IsActiveFor(userID, characterID) {
 			active[snapshot.ID] = snapshot
 		}
 	}
