@@ -15,12 +15,13 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 	const (
 		userID      = "library-user"
 		characterID = "library-character"
-		lightweight = 3661387068
+		lightweight = 1458010786
 		precision   = 1322370662
+		aggressive  = 1831499663
 	)
 	weapon := func(hash int64, name, weaponType string, frame int) domain.ItemSnapshot {
 		item := domain.ItemSnapshot{ItemHash: hash, Details: domain.ItemProperties{
-			BaseInfo:   domain.BaseItemInfo{Name: name, ItemTypeDisplayName: weaponType},
+			BaseInfo:   domain.BaseItemInfo{Name: name, ItemTypeDisplayName: weaponType, TierType: domain.LegendaryTierType},
 			HasSockets: true,
 			Sockets: []domain.Socket{{
 				PlugHash: 123, Name: "Opening Shot", ItemTypeDisplayName: "Trait",
@@ -28,10 +29,11 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 			}},
 		}}
 		if frame != 0 {
-			name := "Lightweight Frame"
-			if frame == precision {
-				name = "Precision Frame"
-			}
+			name := map[int]string{
+				lightweight: "Lightweight Frame",
+				precision:   "Precision Frame",
+				aggressive:  "Aggressive Frame",
+			}[frame]
 			item.Details.Sockets = append(item.Details.Sockets, domain.Socket{
 				PlugHash: frame, Name: name, ItemTypeDisplayName: "Intrinsic",
 				IsVisible: new(true), IsEnabled: new(true),
@@ -44,13 +46,14 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 		id           string
 		kineticFrame int
 		energyFrame  int
+		powerFrame   int
 		mergedIntoID string
 	}{
-		{"oldest", lightweight, lightweight, ""},
-		{"newer", lightweight, 0, ""},
-		{"wrong-slot", precision, lightweight, ""},
-		{"no-frame", 0, 0, ""},
-		{"archived", lightweight, lightweight, "oldest"},
+		{"oldest", lightweight, lightweight, aggressive, ""},
+		{"newer", lightweight, 0, precision, ""},
+		{"wrong-slot", precision, lightweight, aggressive, ""},
+		{"no-frame", 0, 0, 0, ""},
+		{"archived", lightweight, lightweight, aggressive, "oldest"},
 	} {
 		_, err := env.snapshots.Create(env.ctx, domain.CharacterSnapshot{
 			ID: entry.id, UserID: userID, CharacterID: characterID, CreatedAt: now.Add(time.Duration(i) * time.Minute),
@@ -58,6 +61,7 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 			Loadout: domain.Loadout{
 				inventory.KineticKey: weapon(100, "Rose", "Hand Cannon", entry.kineticFrame),
 				inventory.EnergyKey:  weapon(200, "Matador", "Shotgun", entry.energyFrame),
+				inventory.PowerKey:   weapon(300, "Hammerhead", "Machine Gun", entry.powerFrame),
 				inventory.HelmetArmorKey: {
 					ItemHash: 500, Name: "Wormhusk Crown",
 					Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.ExoticTierType}},
@@ -74,7 +78,7 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 		UserID: userID, CharacterID: characterID, MinimumGames: new(0), Count: new(1),
 		Search: new("  ARENA competitive Rose gunslinger wormhusk  "), SortDir: new(api.GetSnapshotsParamsSortDir("asc")),
 		KineticType: new("Hand Cannon"), Exotic: new("500"), Perk: new("opening shot"),
-		IntrinsicFrame: new("3661387068"),
+		IntrinsicFrame: new("1458010786"),
 	}
 	get := func() *api.GetSnapshots200JSONResponse {
 		resp, err := env.client.GetSnapshotsWithResponse(env.ctx, &params)
@@ -91,7 +95,7 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 			t.Fatalf("unexpected counts or facets on page %d: %+v", page, got)
 		}
 		frames := got.Facets.IntrinsicFrame
-		if frames[0].Value != "3661387068" || frames[0].Count != wantFrameCount {
+		if frames[0].Value != "1458010786" || frames[0].Count != wantFrameCount {
 			t.Fatalf("expected lightweight frame count %d on page %d, got %+v", wantFrameCount, page, frames)
 		}
 		if params.KineticType != nil && (len(frames) != 2 || frames[1].Value != "1322370662" || frames[1].Count != 1) {
@@ -126,6 +130,46 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 
 	params.IntrinsicFrame = nil
 	check(0, "no-frame", 4, 3)
+
+	params.IntrinsicFrame = new("999")
+	params.KineticType = new("Hand Cannon")
+	params.KineticFrame = new("1458010786")
+	params.EnergyFrame = new("1458010786")
+	params.PowerFrame = new("1831499663")
+	slotFrames := get()
+	if slotFrames.TotalCount == nil || *slotFrames.TotalCount != 1 || len(slotFrames.Items) != 1 || slotFrames.Items[0].ID != "oldest" {
+		t.Fatalf("expected one build matching all three slot frames, got %+v", slotFrames)
+	}
+	checkSlotFacets := func(options *[]api.SnapshotFacetOption, want ...string) {
+		t.Helper()
+		if options == nil || len(*options) != len(want) {
+			t.Fatalf("expected slot options %v, got %+v", want, options)
+		}
+		for index, option := range *options {
+			if option.Count != 1 || option.Value != want[index] {
+				t.Fatalf("expected slot options %v with counts of one, got %+v", want, *options)
+			}
+		}
+	}
+	checkSlotFacets(slotFrames.Facets.KineticFrame, "1458010786", "1322370662")
+	checkSlotFacets(slotFrames.Facets.EnergyFrame, "1458010786")
+	checkSlotFacets(slotFrames.Facets.PowerFrame, "1831499663")
+	params.Page = new(1)
+	if beyond := get(); beyond.TotalCount == nil || *beyond.TotalCount != 1 || len(beyond.Items) != 0 {
+		t.Fatalf("expected filtering before pagination, got %+v", beyond)
+	}
+	params.Page = new(0)
+	params.EnergyFrame = new("1322370662")
+	if wrongSlot := get(); wrongSlot.TotalCount == nil || *wrongSlot.TotalCount != 0 {
+		t.Fatalf("expected an energy frame to require matching the energy weapon, got %+v", wrongSlot)
+	}
+	params.EnergyFrame = new("1458010786")
+	params.KineticType = new("Shotgun")
+	if wrongType := get(); wrongType.TotalCount == nil || *wrongType.TotalCount != 0 {
+		t.Fatalf("expected the kinetic weapon to match both type and frame, got %+v", wrongType)
+	}
+	params.IntrinsicFrame, params.KineticType = nil, nil
+	params.KineticFrame, params.EnergyFrame, params.PowerFrame = nil, nil, nil
 
 	params.Exotic = new("999")
 	noExotic := get()

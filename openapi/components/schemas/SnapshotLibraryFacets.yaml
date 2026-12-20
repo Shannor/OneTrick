@@ -18,5 +18,11 @@ properties:
     $ref: ./SnapshotFacetOptions.yaml
   perk:
     $ref: ./SnapshotFacetOptions.yaml
+  kineticFrame:
+    $ref: ./SnapshotFacetOptions.yaml
+  energyFrame:
+    $ref: ./SnapshotFacetOptions.yaml
+  powerFrame:
+    $ref: ./SnapshotFacetOptions.yaml
   intrinsicFrame:
     $ref: ./SnapshotFacetOptions.yaml

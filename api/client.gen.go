@@ -2602,6 +2602,54 @@ func NewGetSnapshotsRequest(server string, params *GetSnapshotsParams) (*http.Re
 
 		}
 
+		if params.KineticFrame != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "kineticFrame", runtime.ParamLocationQuery, *params.KineticFrame); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.EnergyFrame != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "energyFrame", runtime.ParamLocationQuery, *params.EnergyFrame); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.PowerFrame != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "powerFrame", runtime.ParamLocationQuery, *params.PowerFrame); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		if params.IntrinsicFrame != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "intrinsicFrame", runtime.ParamLocationQuery, *params.IntrinsicFrame); err != nil {

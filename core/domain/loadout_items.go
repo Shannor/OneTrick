@@ -27,10 +27,10 @@ const (
 	traitSocketType     = "trait"
 	intrinsicSocketType = "intrinsic"
 	emptySocketKeyword  = "empty"
-	emptySocketPrefix  = "empty "
-	exoticTierName     = "exotic"
-	legendaryTierName  = "legendary"
-	exoticTierType     = ExoticTierType
+	emptySocketPrefix   = "empty "
+	exoticTierName      = "exotic"
+	legendaryTierName   = "legendary"
+	exoticTierType      = ExoticTierType
 
 	emptyEnhancementSocketHash     = 253922071
 	emptyGearTierUpgradeSocketHash = 780815822
@@ -148,6 +148,33 @@ func (f WeaponIntrinsicFrame) IsValid() bool {
 	return f.Hash != 0 && strings.TrimSpace(f.Name) != ""
 }
 
+// WeaponTierHasFrame identifies weapons whose intrinsic slot represents a frame.
+// Exotic weapons use the same slot for weapon-specific perks. Unknown tiers
+// need manifest metadata before the slot can be classified.
+func WeaponTierHasFrame(tierType int32) bool {
+	return tierType > 0 && tierType < ExoticTierType
+}
+
+func (f WeaponIntrinsicFrame) ForWeaponTier(tierType int32) WeaponIntrinsicFrame {
+	if WeaponTierHasFrame(tierType) && f.IsValid() {
+		return f
+	}
+	return WeaponIntrinsicFrame{}
+}
+
+// ResolveWeaponIntrinsic prefers the equipped intrinsic, including legacy sockets
+// identified by the manifest, before falling back to the weapon's default plug.
+func (i ItemSnapshot) ResolveWeaponIntrinsic(defs map[int64]ItemManifest) WeaponIntrinsicFrame {
+	if intrinsic, ok := i.WeaponIntrinsicFrame(); ok {
+		return intrinsic
+	}
+	if intrinsic, ok := i.ResolveWeaponIntrinsicFrameFromManifest(defs); ok {
+		return intrinsic
+	}
+	intrinsic, _ := defs[i.EffectiveItemHash()].ResolveIntrinsicFrame(defs)
+	return intrinsic
+}
+
 func normalizePlugHash(raw int) int64 {
 	hash := int64(raw)
 	if hash < 0 {
@@ -200,8 +227,8 @@ func (i ItemSnapshot) WeaponTraitPerks() []WeaponTraitPerk {
 	return out
 }
 
-// WeaponIntrinsicFrame extracts the active intrinsic frame / archetype plug for an equipped weapon
-// from visible, enabled intrinsic sockets.
+// WeaponIntrinsicFrame extracts the active intrinsic plug from visible, enabled
+// sockets. An Exotic weapon's intrinsic can be a weapon-specific perk.
 func (i ItemSnapshot) WeaponIntrinsicFrame() (WeaponIntrinsicFrame, bool) {
 	if len(i.Details.Sockets) == 0 {
 		return WeaponIntrinsicFrame{}, false
