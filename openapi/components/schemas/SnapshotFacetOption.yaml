@@ -1,0 +1,15 @@
+type: object
+required: [value, label, count]
+properties:
+  value:
+    type: string
+    description: Value to send as the corresponding query parameter.
+  label:
+    type: string
+  icon:
+    type: string
+  tierType:
+    type: integer
+  count:
+    type: integer
+    minimum: 1

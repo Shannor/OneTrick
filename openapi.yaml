@@ -1123,7 +1123,7 @@ paths:
                 $ref: '#/components/schemas/OneTrickError'
     get:
       operationId: GetSnapshots
-      description: Returns a paginated list of snapshots in the system for a user and character, with optional metrics, sorting, and gameMode filtering
+      description: Returns a paginated list of active snapshots and library facets for a user and character. Filters apply before pagination.
       parameters:
         - name: userId
           in: query
@@ -1162,9 +1162,10 @@ paths:
         - name: minimumGames
           in: query
           required: false
+          description: Minimum number of matches. An explicit zero includes loadouts with no matches in the selected game mode. Omitting this parameter with a specific game mode requires at least one match in that mode.
           schema:
             type: integer
-            minimum: 1
+            minimum: 0
             maximum: 1000
         - name: includeStats
           in: query
@@ -1188,6 +1189,65 @@ paths:
               - SortByKDRatio
               - SortByMatchesPlayed
             default: created_at
+        - name: sortDir
+          in: query
+          description: Direction of the selected sort. Focused loadouts still appear first when focusedFirst is true.
+          schema:
+            type: string
+            enum:
+              - desc
+              - asc
+            default: desc
+        - name: search
+          in: query
+          description: Case-insensitive keyword search across the build name, description, and equipped weapon, exotic armor, and subclass names.
+          schema:
+            type: string
+        - name: kinetic
+          in: query
+          description: Decimal manifest hash of the equipped kinetic-slot weapon.
+          schema:
+            $ref: '#/components/schemas/SnapshotGearHash'
+        - name: kineticType
+          in: query
+          description: Kinetic-slot weapon type display name. An explicit kinetic hash takes precedence.
+          schema:
+            type: string
+        - name: energy
+          in: query
+          description: Decimal manifest hash of the equipped energy-slot weapon.
+          schema:
+            $ref: '#/components/schemas/SnapshotGearHash'
+        - name: energyType
+          in: query
+          description: Energy-slot weapon type display name. An explicit energy hash takes precedence.
+          schema:
+            type: string
+        - name: power
+          in: query
+          description: Decimal manifest hash of the equipped power-slot weapon.
+          schema:
+            $ref: '#/components/schemas/SnapshotGearHash'
+        - name: powerType
+          in: query
+          description: Power-slot weapon type display name. An explicit power hash takes precedence.
+          schema:
+            type: string
+        - name: exotic
+          in: query
+          description: Decimal manifest hash of the equipped exotic armor.
+          schema:
+            $ref: '#/components/schemas/SnapshotGearHash'
+        - name: perk
+          in: query
+          description: Active weapon trait perk name. Weapon filters restrict which equipped weapons can match.
+          schema:
+            type: string
+        - name: intrinsicFrame
+          in: query
+          description: Decimal manifest hash of an equipped weapon's intrinsic frame. The frame must be on a weapon matching an active weapon-type filter, or an active weapon hash filter if no weapon-type filter applies.
+          schema:
+            $ref: '#/components/schemas/SnapshotGearHash'
         - name: focusedOnly
           in: query
           required: false
@@ -1231,6 +1291,14 @@ paths:
                     description: Map of snapshot ID to count of active similar loadouts on this character
                     additionalProperties:
                       type: integer
+                  totalCount:
+                    type: integer
+                    description: Number of active snapshots matching all filters before pagination.
+                  unfilteredTotalCount:
+                    type: integer
+                    description: Number of active snapshots in the character's library before applying any filters.
+                  facets:
+                    $ref: '#/components/schemas/SnapshotLibraryFacets'
         '400':
           description: Invalid snapshot query
           content:
@@ -1239,6 +1307,12 @@ paths:
                 $ref: '#/components/schemas/OneTrickError'
         '500':
           description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '503':
+          description: Gear metadata required by the filters is temporarily unavailable. Retry the request.
           content:
             application/json:
               schema:
@@ -3540,6 +3614,9 @@ components:
           type: string
           enum:
             - abandoned
+    SnapshotGearHash:
+      type: string
+      pattern: ^[1-9][0-9]{0,9}$
     BaseItemInfo:
       type: object
       required:
@@ -3900,6 +3977,61 @@ components:
           allOf:
             - $ref: '#/components/schemas/StatsValuePair'
           description: Time in seconds the player was in the match
+    SnapshotFacetOption:
+      type: object
+      required:
+        - value
+        - label
+        - count
+      properties:
+        value:
+          type: string
+          description: Value to send as the corresponding query parameter.
+        label:
+          type: string
+        icon:
+          type: string
+        tierType:
+          type: integer
+        count:
+          type: integer
+          minimum: 1
+    SnapshotFacetOptions:
+      type: array
+      items:
+        $ref: '#/components/schemas/SnapshotFacetOption'
+    SnapshotLibraryFacets:
+      type: object
+      description: Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied.
+      required:
+        - kinetic
+        - kineticType
+        - energy
+        - energyType
+        - power
+        - powerType
+        - exotic
+        - perk
+        - intrinsicFrame
+      properties:
+        kinetic:
+          $ref: '#/components/schemas/SnapshotFacetOptions'
+        kineticType:
+          $ref: '#/components/schemas/SnapshotFacetOptions'
+        energy:
+          $ref: '#/components/schemas/SnapshotFacetOptions'
+        energyType:
+          $ref: '#/components/schemas/SnapshotFacetOptions'
+        power:
+          $ref: '#/components/schemas/SnapshotFacetOptions'
+        powerType:
+          $ref: '#/components/schemas/SnapshotFacetOptions'
+        exotic:
+          $ref: '#/components/schemas/SnapshotFacetOptions'
+        perk:
+          $ref: '#/components/schemas/SnapshotFacetOptions'
+        intrinsicFrame:
+          $ref: '#/components/schemas/SnapshotFacetOptions'
     LoadoutSessionStats:
       type: object
       required:

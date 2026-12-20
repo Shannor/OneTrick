@@ -1,0 +1,22 @@
+type: object
+description: Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied.
+required: [kinetic, kineticType, energy, energyType, power, powerType, exotic, perk, intrinsicFrame]
+properties:
+  kinetic:
+    $ref: ./SnapshotFacetOptions.yaml
+  kineticType:
+    $ref: ./SnapshotFacetOptions.yaml
+  energy:
+    $ref: ./SnapshotFacetOptions.yaml
+  energyType:
+    $ref: ./SnapshotFacetOptions.yaml
+  power:
+    $ref: ./SnapshotFacetOptions.yaml
+  powerType:
+    $ref: ./SnapshotFacetOptions.yaml
+  exotic:
+    $ref: ./SnapshotFacetOptions.yaml
+  perk:
+    $ref: ./SnapshotFacetOptions.yaml
+  intrinsicFrame:
+    $ref: ./SnapshotFacetOptions.yaml

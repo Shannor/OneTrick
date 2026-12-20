@@ -1,8 +1,11 @@
 package httpadapter
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"math"
+	"strings"
 
 	"oneTrick/api"
 	"oneTrick/core/domain"
@@ -13,6 +16,11 @@ import (
 func ToAPIGetSnapshotsError(ctx context.Context, err error) api.GetSnapshotsResponseObject {
 	if errors.Is(err, stats.ErrCharacterIDRequired) {
 		return api.GetSnapshots400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	}
+	if errors.Is(err, stats.ErrLibraryManifestUnavailable) {
+		response := ToAPIInternalError(ctx, err)
+		response.Message = "Loadout gear metadata is temporarily unavailable. Retry the request."
+		return api.GetSnapshots503JSONResponse(response)
 	}
 	return api.GetSnapshots500JSONResponse(ToAPIInternalError(ctx, err))
 }
@@ -252,17 +260,74 @@ func ToAPIBestPerformingLoadoutsResponse(
 	}
 }
 
-func ToAPISnapshotsResponse(
-	items []domain.CharacterSnapshot,
-	statsMap map[string]domain.PlayerStats,
-	counts, similarCounts map[string]int,
-) api.GetSnapshots200JSONResponse {
-	return api.GetSnapshots200JSONResponse{
-		Items:         ToAPICharacterSnapshots(items),
-		Stats:         optionalMap(toAPIStatsMap(statsMap)),
-		Count:         optionalMap(counts),
-		SimilarCounts: optionalMap(similarCounts),
+func ToSnapshotsWithMetricsParams(query api.GetSnapshotsParams) stats.SnapshotsWithMetricsParams {
+	count := ptr.Deref(query.Count)
+	if count <= 0 {
+		count = stats.DefaultSnapshotPageSize
 	}
+	page := max(ptr.Deref(query.Page), 0)
+	return stats.SnapshotsWithMetricsParams{
+		UserID:                   query.UserID,
+		CharacterID:              query.CharacterID,
+		GameMode:                 ToStatsGameMode(query.GameMode),
+		Count:                    count,
+		Offset:                   min(page, math.MaxInt/count) * count,
+		MinimumGames:             ptr.Deref(query.MinimumGames),
+		IncludeZeroMatchLoadouts: query.MinimumGames != nil && *query.MinimumGames == 0,
+		IncludeStats:             ptr.Deref(query.IncludeStats),
+		SortBy:                   cmp.Or(string(ptr.Deref(query.SortBy)), stats.SortCreatedAt),
+		SortDir:                  cmp.Or(string(ptr.Deref(query.SortDir)), stats.SortDescending),
+		FocusedOnly:              ptr.Deref(query.FocusedOnly),
+		FocusedFirst:             ptr.Deref(query.FocusedFirst),
+		Search:                   strings.TrimSpace(ptr.Deref(query.Search)),
+		Gear: stats.SnapshotGearFilters{
+			Kinetic:        stats.SnapshotWeaponFilter{Hash: ptr.Deref(query.Kinetic), Type: strings.TrimSpace(ptr.Deref(query.KineticType))},
+			Energy:         stats.SnapshotWeaponFilter{Hash: ptr.Deref(query.Energy), Type: strings.TrimSpace(ptr.Deref(query.EnergyType))},
+			Power:          stats.SnapshotWeaponFilter{Hash: ptr.Deref(query.Power), Type: strings.TrimSpace(ptr.Deref(query.PowerType))},
+			Exotic:         ptr.Deref(query.Exotic),
+			Perk:           strings.TrimSpace(ptr.Deref(query.Perk)),
+			IntrinsicFrame: ptr.Deref(query.IntrinsicFrame),
+		},
+	}
+}
+
+func ToAPISnapshotsResponse(result stats.SnapshotsWithMetricsResult) api.GetSnapshots200JSONResponse {
+	facets := result.Facets
+	return api.GetSnapshots200JSONResponse{
+		Items:                ToAPICharacterSnapshots(result.Items),
+		Stats:                optionalMap(toAPIStatsMap(result.Stats)),
+		Count:                optionalMap(result.Counts),
+		SimilarCounts:        optionalMap(result.SimilarCounts),
+		TotalCount:           new(result.TotalCount),
+		UnfilteredTotalCount: new(result.UnfilteredTotalCount),
+		Facets: &api.SnapshotLibraryFacets{
+			Kinetic:        toAPIFacetOptions(facets.Kinetic),
+			KineticType:    toAPIFacetOptions(facets.KineticType),
+			Energy:         toAPIFacetOptions(facets.Energy),
+			EnergyType:     toAPIFacetOptions(facets.EnergyType),
+			Power:          toAPIFacetOptions(facets.Power),
+			PowerType:      toAPIFacetOptions(facets.PowerType),
+			Exotic:         toAPIFacetOptions(facets.Exotic),
+			Perk:           toAPIFacetOptions(facets.Perk),
+			IntrinsicFrame: toAPIFacetOptions(facets.IntrinsicFrame),
+		},
+	}
+}
+
+func toAPIFacetOptions(options []stats.SnapshotFacetOption) []api.SnapshotFacetOption {
+	out := make([]api.SnapshotFacetOption, len(options))
+	for i, option := range options {
+		out[i] = api.SnapshotFacetOption{
+			Value: option.Value,
+			Label: option.Label,
+			Icon:  ptr.NonEmpty(option.Icon),
+			Count: option.Count,
+		}
+		if option.TierType != 0 {
+			out[i].TierType = new(int(option.TierType))
+		}
+	}
+	return out
 }
 
 func ToAPIFeaturedLoadoutsResponse(items []stats.FeaturedLoadout) api.GetFeaturedLoadouts200JSONResponse {

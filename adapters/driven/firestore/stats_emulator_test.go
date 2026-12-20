@@ -213,9 +213,12 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 
 	// 1. Critical Regression Test: minimumGames = 5
 	// Loadout B (1 game) and C (2 games) are filtered out by minimumGames=5, yet Loadout A MUST still report similarCounts[A] == 2!
-	items, _, counts, simCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
+	itemsResult, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
 		UserID: userID, CharacterID: charID, MinimumGames: 5, SortBy: "matches_played", IncludeStats: true, Count: 10,
 	})
+	items := itemsResult.Items
+	counts := itemsResult.Counts
+	simCounts := itemsResult.SimilarCounts
 	if err != nil {
 		t.Fatalf("GetSnapshotsWithMetrics(minGames=5) failed: %v", err)
 	}
@@ -235,9 +238,12 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	// 2. gameMode = trials filters out peers with 0 Trials matches (snapB, snapD, snapE, snapU)
 	//    while preserving pre-filter similarCounts == 2 for surviving snapA and snapC.
 	trialsMode := gamemode.Trials
-	trialsItems, _, trialsCountsMap, trialsSimilarCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
+	trialsItemsResult, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
 		UserID: userID, CharacterID: charID, GameMode: trialsMode, SortBy: "created_at", IncludeStats: true, Count: 10,
 	})
+	trialsItems := trialsItemsResult.Items
+	trialsCountsMap := trialsItemsResult.Counts
+	trialsSimilarCounts := trialsItemsResult.SimilarCounts
 	if err != nil {
 		t.Fatalf("GetSnapshotsWithMetrics(gameMode=trials) failed: %v", err)
 	}
@@ -256,9 +262,11 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	}
 
 	// 3. Fast-path (minimumGames=0, sortBy="created_at", includeStats=false) still computes similarCounts and excludes archived Z!
-	fastItems, _, _, fastSimCounts, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
+	fastItemsResult, err := statsSvc.GetSnapshotsWithMetrics(ctx, stats.SnapshotsWithMetricsParams{
 		UserID: userID, CharacterID: charID, SortBy: "created_at", Count: 10,
 	})
+	fastItems := fastItemsResult.Items
+	fastSimCounts := fastItemsResult.SimilarCounts
 	if err != nil {
 		t.Fatalf("fast-path GetSnapshotsWithMetrics failed: %v", err)
 	}
@@ -271,6 +279,8 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	//    - Ranks B (high, 1 game) ahead of C (base, 2 games) via batched GetItemsByIDs fallback for tierType==0!
 	//    - Excludes archived Z
 	//    - Returns all-mode global match counts (A=20 across Quickplay+Trials, B=1, C=2)
+	manifestMock.getItemsByIDsCalls = 0
+	manifestMock.requestedBatches = nil
 	target, simItems, simStats, simAllCounts, err := statsSvc.GetSimilarSnapshots(ctx, stats.SimilarSnapshotsParams{
 		SnapshotID:   snapA,
 		IncludeStats: true,

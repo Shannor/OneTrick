@@ -511,15 +511,15 @@ func (m *mockStatsService) GetBestPerformingLoadouts(
 func (m *mockStatsService) GetSnapshotsWithMetrics(
 	ctx context.Context,
 	params stats.SnapshotsWithMetricsParams,
-) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, map[string]int, error) {
+) (stats.SnapshotsWithMetricsResult, error) {
 	m.capturedSnapshotsParams = params
 	m.capturedCount = params.Count
 	m.capturedOffset = params.Offset
 	m.capturedGameMode = params.GameMode
 	if m.snapshotsErr != nil {
-		return nil, nil, nil, nil, m.snapshotsErr
+		return stats.SnapshotsWithMetricsResult{}, m.snapshotsErr
 	}
-	return []domain.CharacterSnapshot{}, nil, nil, m.similarCountsResp, nil
+	return stats.SnapshotsWithMetricsResult{Items: []domain.CharacterSnapshot{}, SimilarCounts: m.similarCountsResp}, nil
 }
 
 func (m *mockStatsService) GetSimilarSnapshots(
@@ -703,23 +703,48 @@ func TestGetSnapshotsZeroIndexedPageOffset(t *testing.T) {
 	}
 }
 
-func TestGetSnapshotsForwardsFocusParams(t *testing.T) {
+func TestGetSnapshotsForwardsLibraryParams(t *testing.T) {
 	statsMock := &mockStatsService{}
 	server := Server{StatsService: statsMock}
 
-	_, err := server.GetSnapshots(t.Context(), api.GetSnapshotsRequestObject{
+	resp, err := server.GetSnapshots(t.Context(), api.GetSnapshotsRequestObject{
 		Params: api.GetSnapshotsParams{
-			UserID:       "u1",
-			CharacterID:  "c1",
-			FocusedOnly:  new(true),
-			FocusedFirst: new(true),
+			UserID:         "u1",
+			CharacterID:    "c1",
+			FocusedOnly:    new(true),
+			FocusedFirst:   new(true),
+			MinimumGames:   new(0),
+			SortDir:        new(api.GetSnapshotsParamsSortDir("asc")),
+			Search:         new(" Solar "),
+			Kinetic:        new("100"),
+			KineticType:    new("Hand Cannon"),
+			Energy:         new("200"),
+			EnergyType:     new("Shotgun"),
+			Power:          new("300"),
+			PowerType:      new("Rocket Launcher"),
+			Exotic:         new("400"),
+			Perk:           new(" Opening Shot "),
+			IntrinsicFrame: new("3661387068"),
 		},
 	})
 	if err != nil {
 		t.Fatalf("GetSnapshots failed: %v", err)
 	}
-	if !statsMock.capturedSnapshotsParams.FocusedOnly || !statsMock.capturedSnapshotsParams.FocusedFirst {
-		t.Fatalf("expected focusedOnly and focusedFirst forwarded, got %+v", statsMock.capturedSnapshotsParams)
+	got := statsMock.capturedSnapshotsParams
+	wantGear := stats.SnapshotGearFilters{
+		Kinetic:        stats.SnapshotWeaponFilter{Hash: "100", Type: "Hand Cannon"},
+		Energy:         stats.SnapshotWeaponFilter{Hash: "200", Type: "Shotgun"},
+		Power:          stats.SnapshotWeaponFilter{Hash: "300", Type: "Rocket Launcher"},
+		Exotic:         "400",
+		Perk:           "Opening Shot",
+		IntrinsicFrame: "3661387068",
+	}
+	if !got.FocusedOnly || !got.FocusedFirst || got.MinimumGames != 0 || got.SortDir != stats.SortAscending || got.Search != "Solar" || got.Gear != wantGear {
+		t.Fatalf("unexpected library query: %+v", got)
+	}
+	result, ok := resp.(api.GetSnapshots200JSONResponse)
+	if !ok || result.TotalCount == nil || *result.TotalCount != 0 || result.Facets == nil || result.Facets.IntrinsicFrame == nil {
+		t.Fatalf("expected zero counts and empty facet arrays: %+v", resp)
 	}
 }
 

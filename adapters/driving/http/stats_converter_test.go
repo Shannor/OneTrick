@@ -8,6 +8,13 @@ import (
 	"testing"
 )
 
+func TestToAPIGetSnapshotsManifestFailure(t *testing.T) {
+	response := ToAPIGetSnapshotsError(t.Context(), errors.Join(stats.ErrLibraryManifestUnavailable, errors.New("private store details")))
+	if body, ok := response.(api.GetSnapshots503JSONResponse); !ok || body.Message != "Loadout gear metadata is temporarily unavailable. Retry the request." {
+		t.Fatalf("expected a public retryable response, got %#v", response)
+	}
+}
+
 func TestToSimilarSnapshotsParams(t *testing.T) {
 	t.Run("defaults includeStats to true and tier to all when omitted", func(t *testing.T) {
 		got := ToSimilarSnapshotsParams(api.GetSimilarSnapshotsRequestObject{

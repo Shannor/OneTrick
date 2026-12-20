@@ -188,6 +188,29 @@ func TestCanonicalLoggerWarnsOnSuccessfulResponse(t *testing.T) {
 	}
 }
 
+func TestCanonicalLoggerOmitsSnapshotSearchText(t *testing.T) {
+	var buf bytes.Buffer
+	r := gin.New()
+	r.Use(CanonicalLogger())
+	r.GET("/snapshots", func(c *gin.Context) {
+		if c.Query("search") != "private build" {
+			t.Error("expected the handler to receive the search query")
+		}
+		c.Status(http.StatusOK)
+	})
+	req := httptest.NewRequest(http.MethodGet, "/snapshots?search=private+build&perk=Opening+Shot&count=1", nil)
+	ctx := clog.NewContextWithLogger(req.Context(), slog.New(NewGCPHandlerWithWriter(&buf, slog.LevelInfo)))
+	r.ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+
+	var event struct{ Path string }
+	if err := json.Unmarshal(buf.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Path != "/snapshots?count=1" {
+		t.Fatalf("logged path = %q, want /snapshots?count=1", event.Path)
+	}
+}
+
 type sample500JSONResponse struct {
 	Message string
 }
