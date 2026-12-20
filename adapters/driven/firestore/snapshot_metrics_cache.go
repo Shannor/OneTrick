@@ -127,7 +127,7 @@ func (f *StatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, ga
 		return nil, err
 	}
 	if stored.Generation != "" {
-		clog.WithGroupField(ctx, "statsStore.getSnapshotMatchTotals", "cacheHit", true)
+		clog.Group(ctx, "statsStore.getSnapshotMatchTotals").Set("cacheHit", true)
 		return readShardedSnapshotMetrics(ctx, snapshotMetricsShards(ref, stored.Generation), gameMode)
 	}
 	if len(stored.Totals) != 0 {
@@ -135,11 +135,11 @@ func (f *StatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, ga
 		if err != nil {
 			return nil, err
 		}
-		clog.WithGroupField(ctx, "statsStore.getSnapshotMatchTotals", "cacheHit", true)
+		clog.Group(ctx, "statsStore.getSnapshotMatchTotals").Set("cacheHit", true)
 		return totals[gameMode], nil
 	}
 
-	clog.WithGroupField(ctx, "statsStore.getSnapshotMatchTotals", "cacheHit", false)
+	clog.Group(ctx, "statsStore.getSnapshotMatchTotals").Set("cacheHit", false)
 	totals := make(snapshotTotalsByMode)
 	scanned, err := f.scanCharacterMatchStats(ctx, characterID, "", func(match stats.CharacterMatchStat, mode string) {
 		totals.applyMatch(snapshotMatchContribution{match, mode}, true)
@@ -153,7 +153,7 @@ func (f *StatsStore) GetSnapshotMatchTotals(ctx context.Context, characterID, ga
 	}
 
 	if err := f.initializeSnapshotMetrics(ctx, ref, doc, totals); err != nil {
-		clog.WithGroupField(ctx, "statsStore.getSnapshotMatchTotals", "initializationError", err.Error())
+		clog.Group(ctx, "statsStore.getSnapshotMatchTotals").Set("initializationError", err.Error())
 	}
 	return totals[gameMode], nil
 }

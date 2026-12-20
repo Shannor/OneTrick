@@ -13,11 +13,11 @@ import (
 )
 
 func (s Server) goalOwner(ctx context.Context, key goal.Key, id string) (domain.User, error) {
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"userId": key.UserID, "characterId": key.CharacterID,
 	})
 	if id != "" {
-		clog.WithGroupField(ctx, "request", "goalId", id)
+		clog.Group(ctx, "request").Set("goalId", id)
 	}
 	access, ok := validator.FromContext(ctx)
 	if !ok {
@@ -25,7 +25,7 @@ func (s Server) goalOwner(ctx context.Context, key goal.Key, id string) (domain.
 	}
 	owner, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
 	if err == nil {
-		clog.WithGroupField(ctx, "actor", "userId", owner.ID)
+		clog.Group(ctx, "actor").Set("userId", owner.ID)
 	}
 	return owner, err
 }

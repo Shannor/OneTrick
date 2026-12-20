@@ -125,7 +125,7 @@ func isUserOAuthGrantError(errorType string) bool {
 }
 
 func (g *OAuthGateway) ExchangeCode(ctx context.Context, code string) (domain.OAuthToken, error) {
-	clog.WithGroupFields(ctx, "bungieOAuth.exchangeCode", clog.Fields{
+	clog.Group(ctx, "bungieOAuth.exchangeCode").Fields(clog.Fields{
 		"codeLen":     len(code),
 		"codeSnippet": utils.MaskOAuthCode(code),
 	})
@@ -138,7 +138,7 @@ func (g *OAuthGateway) ExchangeCode(ctx context.Context, code string) (domain.OA
 	if err != nil {
 		return domain.OAuthToken{}, err
 	}
-	clog.WithGroupFields(ctx, "bungieOAuth.exchangeCode", clog.Fields{
+	clog.Group(ctx, "bungieOAuth.exchangeCode").Fields(clog.Fields{
 		"membershipId": tok.MembershipID,
 		"expiresIn":    tok.ExpiresIn,
 	})
@@ -146,7 +146,7 @@ func (g *OAuthGateway) ExchangeCode(ctx context.Context, code string) (domain.OA
 }
 
 func (g *OAuthGateway) RefreshAccessToken(ctx context.Context, refreshToken string) (domain.OAuthToken, error) {
-	clog.WithGroupField(ctx, "bungieOAuth.refreshAccessToken", "refreshTokenLen", len(refreshToken))
+	clog.Group(ctx, "bungieOAuth.refreshAccessToken").Set("refreshTokenLen", len(refreshToken))
 
 	values := url.Values{
 		"grant_type":    {"refresh_token"},
@@ -156,7 +156,7 @@ func (g *OAuthGateway) RefreshAccessToken(ctx context.Context, refreshToken stri
 	if err != nil {
 		return domain.OAuthToken{}, err
 	}
-	clog.WithGroupFields(ctx, "bungieOAuth.refreshAccessToken", clog.Fields{
+	clog.Group(ctx, "bungieOAuth.refreshAccessToken").Fields(clog.Fields{
 		"membershipId": tok.MembershipID,
 		"expiresIn":    tok.ExpiresIn,
 	})
@@ -192,7 +192,7 @@ func (g *OAuthGateway) postTokenForm(
 	if resp.StatusCode >= http.StatusBadRequest {
 		var errWire oauthErrorWire
 		_ = json.Unmarshal(raw, &errWire)
-		clog.WithGroupFields(ctx, logGroup, clog.Fields{
+		clog.Group(ctx, logGroup).Fields(clog.Fields{
 			"statusCode":       resp.StatusCode,
 			"errorType":        errWire.ErrorType,
 			"errorDescription": errWire.ErrorMessage,
@@ -249,13 +249,13 @@ func (g *OAuthGateway) GetCurrentAccount(ctx context.Context, accessToken string
 		_ = json.Unmarshal(resp.Body, &env)
 	}
 	if env.ErrorCode != nil && *env.ErrorCode == bungieErrorCodeWebAuthRequired {
-		clog.WithGroupField(ctx, "bungieOAuth.getCurrentAccount", "bungieErrorCode", *env.ErrorCode)
+		clog.Group(ctx, "bungieOAuth.getCurrentAccount").Set("bungieErrorCode", *env.ErrorCode)
 		return domain.BungieAccount{}, fmt.Errorf("%w: bungie api error %d (%s): %s", domain.ErrInvalidCredentials, *env.ErrorCode, ptr.Deref(env.ErrorStatus), ptr.Deref(env.Message))
 	}
 	if resp.StatusCode() == http.StatusUnauthorized && (env.ErrorCode == nil || !isAPIKeyErrorCode(*env.ErrorCode)) {
-		clog.WithGroupField(ctx, "bungieOAuth.getCurrentAccount", "statusCode", resp.StatusCode())
+		clog.Group(ctx, "bungieOAuth.getCurrentAccount").Set("statusCode", resp.StatusCode())
 		if env.ErrorCode != nil {
-			clog.WithGroupField(ctx, "bungieOAuth.getCurrentAccount", "bungieErrorCode", *env.ErrorCode)
+			clog.Group(ctx, "bungieOAuth.getCurrentAccount").Set("bungieErrorCode", *env.ErrorCode)
 			return domain.BungieAccount{}, fmt.Errorf("%w: bungie api error %d (%s): %s", domain.ErrInvalidCredentials, *env.ErrorCode, ptr.Deref(env.ErrorStatus), ptr.Deref(env.Message))
 		}
 		return domain.BungieAccount{}, fmt.Errorf("%w: bungie api request failed with status %d", domain.ErrInvalidCredentials, resp.StatusCode())
@@ -264,7 +264,7 @@ func (g *OAuthGateway) GetCurrentAccount(ctx context.Context, accessToken string
 		return domain.BungieAccount{}, err
 	}
 	if resp.JSON200 == nil || resp.JSON200.MembershipData == nil {
-		clog.WithGroupField(ctx, "bungieOAuth.getCurrentAccount", "statusCode", resp.StatusCode())
+		clog.Group(ctx, "bungieOAuth.getCurrentAccount").Set("statusCode", resp.StatusCode())
 		return domain.BungieAccount{}, fmt.Errorf("no membership data")
 	}
 
@@ -300,7 +300,7 @@ func (g *OAuthGateway) GetCurrentAccount(ctx context.Context, accessToken string
 	if primaryID == "" {
 		primaryID = "<none>"
 	}
-	clog.WithGroupFields(ctx, "bungieOAuth.getCurrentAccount", clog.Fields{
+	clog.Group(ctx, "bungieOAuth.getCurrentAccount").Fields(clog.Fields{
 		"hasBungieNetUser":      data.BungieNetUser != nil,
 		"primaryMembershipId":   primaryID,
 		"numDestinyMemberships": len(account.DestinyMemberships),

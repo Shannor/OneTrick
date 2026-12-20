@@ -154,7 +154,7 @@ func (r *tickRunner) getLiveProfile(
 			return cached, nil
 		}
 
-		profile, err := r.workflow.liveProfiles.GetLiveProfile(clog.NewContext(tickCtx), membership.primaryID, membership.membershipType)
+		profile, err := r.workflow.liveProfiles.GetLiveProfile(iterCtx, membership.primaryID, membership.membershipType)
 		if err == nil {
 			charIDs := make([]string, 0, 1+len(profile.Characters))
 			if profile.CurrentCharacterID != "" {
@@ -212,11 +212,11 @@ func (r *tickRunner) syncUserRosterIfNeeded(
 		observedAt,
 	)
 	if err != nil {
-		clog.WithGroupField(iterCtx, "sessionService.syncRoster", "rosterSyncWarning", err.Error())
+		clog.Group(iterCtx, "sessionService.syncRoster").Warning("rosterSyncFailed", clog.Fields{"err": err.Error()})
 		return
 	}
 	if !updated {
-		clog.WithGroupField(iterCtx, "sessionService.syncRoster", "rosterSyncSkipped", true)
+		clog.Group(iterCtx, "sessionService.syncRoster").Set("rosterSyncSkipped", true)
 		return
 	}
 	refreshed := user.WithCharacters(profile.Characters, observedAt)
@@ -414,10 +414,9 @@ func (r *tickRunner) stageAndCheckInCharacter(
 
 func (r *tickRunner) clearStagedHandover(ctx context.Context, sessionID string) {
 	if err := r.workflow.store.SetStagedHandover(ctx, sessionID, nil); err != nil && !errors.Is(err, domain.ErrSessionNotFound) {
-		clog.WithGroupFields(ctx, "sessionService.stageHandover", clog.Fields{
-			"warning":             "failed to clear staged handover metadata on session",
-			"sessionId":           sessionID,
-			"stagedHandoverError": err.Error(),
+		clog.Group(ctx, "sessionService.stageHandover").Warning("stagedHandoverClearFailed", clog.Fields{
+			"sessionId": sessionID,
+			"err":       err.Error(),
 		})
 	}
 }
@@ -446,10 +445,9 @@ func (r *tickRunner) saveCharacterLoadout(
 		return cand, sessionTickOutcome{loadoutsThrottled: 1}, nil
 	}
 	if err := r.workflow.store.SetLastSnapshot(ctx, cand.Session.ID, res.SnapshotID, res.SnapshotHash, res.RecordedAt); err != nil {
-		clog.WithGroupFields(ctx, "sessionService.saveLoadout", clog.Fields{
-			"warning":           "failed to persist last snapshot metadata on session",
-			"sessionId":         cand.Session.ID,
-			"lastSnapshotError": err.Error(),
+		clog.Group(ctx, "sessionService.saveLoadout").Warning("lastSnapshotMetadataPersistFailed", clog.Fields{
+			"sessionId": cand.Session.ID,
+			"err":       err.Error(),
 		})
 	} else {
 		cand.LastSnapshotID = res.SnapshotID
@@ -558,7 +556,7 @@ func (r *tickRunner) fetchHandoverActivities(
 }
 
 func (r *tickRunner) executeHandoverPlan(
-	tickCtx, iterCtx context.Context,
+	iterCtx context.Context,
 	sourceCand domain.SessionWithMeta,
 	membership tickMembership,
 	plan handoverPlan,
@@ -571,7 +569,6 @@ func (r *tickRunner) executeHandoverPlan(
 
 	allowCapturePrimary := !plan.clearIfNoHandover && strings.TrimSpace(plan.nextCharacterID) == ""
 	status, primaryOut, primaryErr := r.tryCommitHandover(
-		tickCtx,
 		iterCtx,
 		sourceCand,
 		*plan.primary,
@@ -627,7 +624,6 @@ func (r *tickRunner) executeHandoverPlan(
 	}
 
 	nextStatus, nextOut, nextErr := r.tryCommitHandover(
-		tickCtx,
 		iterCtx,
 		updatedCand,
 		*nextStaged,
@@ -660,7 +656,7 @@ func (r *tickRunner) executeHandoverPlan(
 }
 
 func (r *tickRunner) tryCommitHandover(
-	tickCtx, iterCtx context.Context,
+	iterCtx context.Context,
 	sourceCand domain.SessionWithMeta,
 	staged domain.StagedHandover,
 	membership tickMembership,
@@ -726,7 +722,7 @@ func (r *tickRunner) tryCommitHandover(
 	if len(bHistories) > 0 {
 		hasReadyPerf := false
 		for _, h := range bHistories {
-			perfs, perfErr := r.getPerformances(tickCtx, h.InstanceID, destCharID)
+			perfs, perfErr := r.getPerformances(iterCtx, h.InstanceID, destCharID)
 			if perfErr != nil {
 				out.errorsTotal++
 				return handoverFailed, out, fmt.Errorf("failed to fetch performances for handover activity %s: %w", h.InstanceID, perfErr)
@@ -818,7 +814,7 @@ func (r *tickRunner) tryCommitHandover(
 		destMembership := membership
 		destMembership.participant = destParticipant
 
-		bLinkRes, fatalBErr, linkBErr := r.linkActivities(tickCtx, iterCtx, s2, destParticipant, bHistories)
+		bLinkRes, fatalBErr, linkBErr := r.linkActivities(iterCtx, s2, destParticipant, bHistories)
 		out.errorsTotal += bLinkRes.activityErrors
 		if linkBErr != nil {
 			if fatalBErr {
@@ -881,7 +877,7 @@ func (r *tickRunner) tryCommitHandover(
 	if !r.opts.DryRun && r.workflow.goals != nil {
 		if refreshErr := r.workflow.goals.RefreshProgress(iterCtx, s2.UserID, destCharID); refreshErr != nil {
 			out.errorsTotal++
-			clog.WithGroupField(iterCtx, "goals", "handoverProgressError", refreshErr.Error())
+			clog.Group(iterCtx, "goals").Set("handoverProgressError", refreshErr.Error())
 		}
 	}
 
@@ -917,7 +913,7 @@ func (r *tickRunner) tryCommitHandover(
 		out.sessionsProcessed = 1
 	}
 
-	clog.WithGroupFields(iterCtx, "session.handover", clog.Fields{
+	clog.Group(iterCtx, "session.handover").Fields(clog.Fields{
 		"fromSessionId":   sourceCand.Session.ID,
 		"toSessionId":     s2.ID,
 		"fromCharacterId": sourceCand.Session.CharacterID,
@@ -984,11 +980,10 @@ func (r *tickRunner) captureSwapCompRank(
 	}
 	snap, rankErr := r.fetchCompRank(iterCtx, destCharID, membership)
 	if rankErr != nil {
-		clog.WithGroupFields(iterCtx, "sessionService.stageHandover", clog.Fields{
-			"warning":           "failed to capture competitive rank at swap",
+		clog.Group(iterCtx, "sessionService.stageHandover").Warning("handoverCompetitiveRankUnavailable", clog.Fields{
 			"sessionId":         sourceCand.Session.ID,
 			"targetCharacterId": destCharID,
-			"compRankError":     rankErr.Error(),
+			"err":               rankErr.Error(),
 		})
 		return nil
 	}

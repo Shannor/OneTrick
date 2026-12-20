@@ -52,7 +52,7 @@ func (s *service) GetActivities(ctx context.Context, query ActivityHistoryQuery)
 		return nil, err
 	}
 
-	clog.WithGroupFields(ctx, "activityService.getActivities", clog.Fields{
+	clog.Group(ctx, "activityService.getActivities").Fields(clog.Fields{
 		"userId":       normalized.UserID,
 		"membershipId": normalized.MembershipID,
 		"characterId":  normalized.CharacterID,
@@ -76,7 +76,7 @@ func (s *service) GetActivities(ctx context.Context, query ActivityHistoryQuery)
 	if !ok {
 		return nil, fmt.Errorf("%w: membership %s not found for user", ErrInvalidQuery, normalized.MembershipID)
 	}
-	clog.WithGroupField(ctx, "activityService.getActivities", "membershipType", membershipType)
+	clog.Group(ctx, "activityService.getActivities").Set("membershipType", membershipType)
 
 	history, err := s.history.GetActivityHistory(
 		ctx,
@@ -90,7 +90,7 @@ func (s *service) GetActivities(ctx context.Context, query ActivityHistoryQuery)
 	if err != nil {
 		return nil, err
 	}
-	clog.WithGroupField(ctx, "activityService.getActivities", "activityCount", len(history))
+	clog.Group(ctx, "activityService.getActivities").Set("activityCount", len(history))
 	if history == nil {
 		return []ActivityInfo{}, nil
 	}
@@ -106,7 +106,7 @@ func (s *service) GetActivity(ctx context.Context, activityID string) (MatchRepo
 		return MatchReport{}, fmt.Errorf("%w: %v", ErrInvalidActivityID, err)
 	}
 
-	clog.WithGroupField(ctx, "activityService.getActivity", "activityId", trimmedID)
+	clog.Group(ctx, "activityService.getActivity").Set("activityId", trimmedID)
 
 	report, err := s.carnage.GetPostGameCarnageReport(ctx, trimmedID)
 	if err != nil {
@@ -164,7 +164,7 @@ func (s *service) GetActivity(ctx context.Context, activityID string) (MatchRepo
 	if missingSnapshotCount > 0 {
 		logFields["missingSnapshotCount"] = missingSnapshotCount
 	}
-	clog.WithGroupFields(ctx, "activityService.getActivity", logFields)
+	clog.Group(ctx, "activityService.getActivity").Fields(logFields)
 
 	return MatchReport{
 		Activity:        activityInfo,
@@ -195,8 +195,8 @@ func (s *service) resolveActivityInfo(
 	if hashes := details.ManifestActivityHashes(); len(hashes) > 0 {
 		defs, err := s.manifest.GetActivitiesByIDs(ctx, hashes)
 		if err != nil {
-			clog.WithGroupFields(ctx, "activityService.getActivity", clog.Fields{
-				"manifestActivityWarning": err.Error(),
+			clog.Group(ctx, "activityService.getActivity").Warning("activityManifestUnavailable", clog.Fields{
+				"err": err.Error(),
 			})
 		} else {
 			refDef = defs[details.ReferenceID]
@@ -212,8 +212,8 @@ func (s *service) resolveActivityInfo(
 	if modeHash != 0 || details.Mode != 0 {
 		modeDef, ok, err := s.manifest.GetActivityMode(ctx, modeHash, details.Mode)
 		if err != nil {
-			clog.WithGroupFields(ctx, "activityService.getActivity", clog.Fields{
-				"manifestModeWarning": err.Error(),
+			clog.Group(ctx, "activityService.getActivity").Warning("activityModeManifestUnavailable", clog.Fields{
+				"err": err.Error(),
 			})
 		} else if ok {
 			activityIcon = modeDef.IconURL
@@ -235,8 +235,8 @@ func (s *service) fetchItemDefinitions(ctx context.Context, report CarnageReport
 
 	defs, err := s.manifest.GetItemsByIDs(ctx, hashes)
 	if err != nil {
-		clog.WithGroupFields(ctx, "activityService.getActivity", clog.Fields{
-			"manifestItemsWarning": err.Error(),
+		clog.Group(ctx, "activityService.getActivity").Warning("itemManifestUnavailable", clog.Fields{
+			"err": err.Error(),
 		})
 		return make(map[int64]ItemManifest)
 	}

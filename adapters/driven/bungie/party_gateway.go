@@ -42,7 +42,7 @@ func (g *PartyGateway) GetParty(
 	membershipType int64,
 ) (fireteam.PartySnapshot, error) {
 	const logGroup = "bungieParty.getPartyMembers"
-	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+	clog.Group(ctx, logGroup).Fields(clog.Fields{
 		"primaryMembershipId": primaryMembershipID,
 		"membershipType":      membershipType,
 	})
@@ -71,7 +71,7 @@ func (g *PartyGateway) GetParty(
 		characters = g.hydrateOptionalCharacters(ctx, logGroup, data)
 	}
 
-	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+	clog.Group(ctx, logGroup).Fields(clog.Fields{
 		"partySize":          len(ids),
 		"currentCharacterId": currentCharID,
 	})
@@ -90,7 +90,7 @@ func (g *PartyGateway) ResolveCurrentCharacter(
 	includeCompRank bool,
 ) (fireteam.LiveCharacterProfile, error) {
 	const logGroup = "bungieParty.resolveCurrentCharacter"
-	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+	clog.Group(ctx, logGroup).Fields(clog.Fields{
 		"primaryMembershipId": primaryMembershipID,
 		"membershipType":      membershipType,
 		"includeCompRank":     includeCompRank,
@@ -126,7 +126,7 @@ func (g *PartyGateway) ResolveCurrentCharacter(
 		if g.manifest != nil {
 			def, found, manifestErr := g.manifest.GetProgression(ctx, compProgressionHashInt64)
 			if manifestErr != nil {
-				clog.WithGroupField(ctx, logGroup, "manifestWarning", manifestErr.Error())
+				clog.Group(ctx, logGroup).Warning("progressionManifestUnavailable", clog.Fields{"err": manifestErr.Error()})
 			} else if found {
 				progDef = &def
 			}
@@ -136,7 +136,7 @@ func (g *PartyGateway) ResolveCurrentCharacter(
 		result.HasCompRank = hasComp
 	}
 
-	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+	clog.Group(ctx, logGroup).Fields(clog.Fields{
 		"currentCharacterId": currentCharID,
 		"hasCompRank":        result.HasCompRank,
 	})
@@ -198,7 +198,7 @@ func (g *PartyGateway) hydrateOptionalCharacters(
 	}
 	chars, err := hydrateCharacters(ctx, data, g.manifest)
 	if err != nil {
-		clog.WithGroupField(ctx, logGroup, "characterHydrationWarning", err.Error())
+		clog.Group(ctx, logGroup).Warning("characterHydrationFailed", clog.Fields{"err": err.Error()})
 		return nil
 	}
 	return chars

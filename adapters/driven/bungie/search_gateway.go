@@ -32,14 +32,14 @@ func (g *UserSearchGateway) SearchUsers(
 	namePart = strings.TrimSpace(namePart)
 	codePart = strings.TrimSpace(codePart)
 
-	clog.WithGroupFields(ctx, "bungieSearch.searchUsers", clog.Fields{
+	clog.Group(ctx, "bungieSearch.searchUsers").Fields(clog.Fields{
 		"page":             page,
 		"queryLen":         len(trimmed),
 		"hasDiscriminator": hasDiscriminator,
 	})
 
 	if namePart == "" {
-		clog.WithGroupFields(ctx, "bungieSearch.searchUsers", clog.Fields{
+		clog.Group(ctx, "bungieSearch.searchUsers").Fields(clog.Fields{
 			"hasMore":       false,
 			"returnedCount": 0,
 		})
@@ -48,7 +48,7 @@ func (g *UserSearchGateway) SearchUsers(
 
 	if hasDiscriminator && len(codePart) == 4 && isASCIIDigits(codePart) {
 		if page > 0 {
-			clog.WithGroupFields(ctx, "bungieSearch.searchUsers", clog.Fields{
+			clog.Group(ctx, "bungieSearch.searchUsers").Fields(clog.Fields{
 				"hasMore":       false,
 				"returnedCount": 0,
 			})
@@ -66,7 +66,7 @@ func (g *UserSearchGateway) SearchUsers(
 		return nil, false, fmt.Errorf("no response")
 	}
 
-	clog.WithGroupField(ctx, "bungieSearch.searchUsers", "statusCode", resp.StatusCode())
+	clog.Group(ctx, "bungieSearch.searchUsers").Set("statusCode", resp.StatusCode())
 
 	var env bungieEnvelope
 	if resp.JSON200 != nil {
@@ -102,7 +102,7 @@ func (g *UserSearchGateway) SearchUsers(
 		}
 	}
 
-	clog.WithGroupFields(ctx, "bungieSearch.searchUsers", clog.Fields{
+	clog.Group(ctx, "bungieSearch.searchUsers").Fields(clog.Fields{
 		"hasMore":       hasMore,
 		"returnedCount": len(results),
 	})
@@ -131,7 +131,7 @@ func (g *UserSearchGateway) searchExactBungieName(
 		return nil, false, fmt.Errorf("no response")
 	}
 
-	clog.WithGroupField(ctx, "bungieSearch.searchUsers", "statusCode", resp.StatusCode())
+	clog.Group(ctx, "bungieSearch.searchUsers").Set("statusCode", resp.StatusCode())
 
 	var env bungieEnvelope
 	if resp.JSON200 != nil {
@@ -156,7 +156,7 @@ func (g *UserSearchGateway) searchExactBungieName(
 		}
 	}
 
-	clog.WithGroupFields(ctx, "bungieSearch.searchUsers", clog.Fields{
+	clog.Group(ctx, "bungieSearch.searchUsers").Fields(clog.Fields{
 		"hasMore":       false,
 		"returnedCount": len(results),
 	})

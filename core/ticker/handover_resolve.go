@@ -58,10 +58,9 @@ func (r *tickRunner) persistStagedHandover(
 				return current, nil
 			}
 			if err != nil {
-				clog.WithGroupFields(ctx, "sessionService.stageHandover", clog.Fields{
-					"warning":             "failed to reload session before persisting staged handover",
-					"sessionId":           cand.Session.ID,
-					"stagedHandoverError": err.Error(),
+				clog.Group(ctx, "sessionService.stageHandover").Warning("stagedHandoverReloadFailed", clog.Fields{
+					"sessionId": cand.Session.ID,
+					"err":       err.Error(),
 				})
 				return current, staged
 			}
@@ -94,10 +93,9 @@ func (r *tickRunner) persistStagedHandover(
 			current.StagedHandover = nil
 			return current, nil
 		}
-		clog.WithGroupFields(ctx, "sessionService.stageHandover", clog.Fields{
-			"warning":             "failed to persist staged handover metadata on session",
-			"sessionId":           current.Session.ID,
-			"stagedHandoverError": err.Error(),
+		clog.Group(ctx, "sessionService.stageHandover").Warning("stagedHandoverPersistFailed", clog.Fields{
+			"sessionId": current.Session.ID,
+			"err":       err.Error(),
 		})
 		current.StagedHandover = next
 		return current, next
@@ -279,10 +277,9 @@ func (r *tickRunner) finalizeHandoverSource(
 		if r.workflow.summaries != nil {
 			summary, sumErr := r.workflow.summaries.ComputeSessionSummary(ctx, completed)
 			if sumErr != nil {
-				clog.WithGroupFields(ctx, "sessionService.endSession", clog.Fields{
-					"warning":      "failed to compute session summary while completing handover session",
-					"sessionId":    sourceSessionID,
-					"summaryError": sumErr.Error(),
+				clog.Group(ctx, "sessionService.endSession").Warning("sessionSummaryFailed", clog.Fields{
+					"sessionId": sourceSessionID,
+					"err":       sumErr.Error(),
 				})
 				summaryNeedsUpdate = true
 			} else {

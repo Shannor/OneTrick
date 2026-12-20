@@ -19,7 +19,7 @@ const (
 
 func (s Server) GetLoadoutComparison(ctx context.Context, request api.GetLoadoutComparisonRequestObject) (api.GetLoadoutComparisonResponseObject, error) {
 	params := httpadapter.ToLoadoutComparisonParams(request)
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"userId": params.UserID, "characterId": params.CharacterID,
 		"snapshotCount": len(params.SnapshotIDs), "gameMode": params.GameMode,
 	})
@@ -31,7 +31,7 @@ func (s Server) GetLoadoutComparison(ctx context.Context, request api.GetLoadout
 	if err != nil {
 		return httpadapter.ToAPILoadoutComparisonError(ctx, err), nil
 	}
-	clog.WithGroupField(ctx, "actor", "userId", owner.ID)
+	clog.Group(ctx, "actor").Set("userId", owner.ID)
 
 	comparison, err := s.StatsService.GetLoadoutComparison(ctx, owner, params)
 	if err != nil {
@@ -50,13 +50,13 @@ func (s Server) GetBestPerformingLoadouts(ctx context.Context, request api.GetBe
 	if request.Params.MinimumGames != nil {
 		minimumGames = *request.Params.MinimumGames
 	}
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"characterId":  characterID,
 		"count":        count,
 		"minimumGames": minimumGames,
 	})
 	if request.Params.GameMode != nil {
-		clog.WithGroupField(ctx, "request", "gameMode", string(*request.Params.GameMode))
+		clog.Group(ctx, "request").Set("gameMode", string(*request.Params.GameMode))
 	}
 	result, performanceStats, counts, err := s.StatsService.GetBestPerformingLoadouts(ctx, characterID, httpadapter.ToStatsGameMode(request.Params.GameMode), count, minimumGames)
 	if err != nil {
@@ -70,7 +70,7 @@ func (s Server) GetFeaturedLoadouts(ctx context.Context, request api.GetFeatured
 	if request.Params.Count != nil && *request.Params.Count > 0 {
 		count = *request.Params.Count
 	}
-	clog.WithGroupField(ctx, "request", "count", count)
+	clog.Group(ctx, "request").Set("count", count)
 
 	featured, err := s.StatsService.GetFeaturedLoadouts(ctx, count, httpadapter.ToStatsGameMode(request.Params.GameMode))
 	if err != nil {
@@ -85,13 +85,13 @@ func (s Server) GetFeaturedLoadouts(ctx context.Context, request api.GetFeatured
 
 func (s Server) GetSimilarSnapshots(ctx context.Context, request api.GetSimilarSnapshotsRequestObject) (api.GetSimilarSnapshotsResponseObject, error) {
 	params := httpadapter.ToSimilarSnapshotsParams(request)
-	clog.WithGroupFields(ctx, "request", clog.Fields{
+	clog.Group(ctx, "request").Fields(clog.Fields{
 		"snapshotId":   params.SnapshotID,
 		"includeStats": params.IncludeStats,
 		"tier":         string(params.Tier),
 	})
 	if params.GameMode != "" {
-		clog.WithGroupField(ctx, "request", "gameMode", params.GameMode)
+		clog.Group(ctx, "request").Set("gameMode", params.GameMode)
 	}
 	if params.SnapshotID == "" {
 		return api.GetSimilarSnapshots404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}, nil

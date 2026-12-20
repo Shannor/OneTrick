@@ -75,7 +75,7 @@ func (s *Service) List(ctx context.Context, owner domain.User, key Key) (Overvie
 		if cached.MatchesPlayed <= 0 {
 			return Overview{}, err
 		}
-		clog.WithGroupField(ctx, "goalService.list", "trackedMatchReadError", err.Error())
+		clog.Group(ctx, "goalService.list").Set("trackedMatchReadError", err.Error())
 		// Leave the checkpoint pending so the failed match read can be retried.
 		return Overview{Goals: goals, Suggestions: suggestions(cached, nil)}, nil
 	}

@@ -112,7 +112,7 @@ func checkBungieResponseWithHeaders(
 	retryAfterSeconds := extractRetryAfterSeconds(headers, env)
 
 	if env.ErrorCode != nil && *env.ErrorCode != 0 && *env.ErrorCode != bungieErrorCodeSuccess {
-		clog.WithGroupField(ctx, logGroup, "bungieErrorCode", *env.ErrorCode)
+		clog.Group(ctx, logGroup).Set("bungieErrorCode", *env.ErrorCode)
 		switch *env.ErrorCode {
 		case bungieErrorCodeSystemDisabled:
 			return domain.WithRetryAfter(domain.ErrDestinyUnavailable, retryAfterSeconds)
@@ -132,7 +132,7 @@ func checkBungieResponseWithHeaders(
 	}
 
 	if statusCode != 0 && statusCode != http.StatusOK {
-		clog.WithGroupField(ctx, logGroup, "statusCode", statusCode)
+		clog.Group(ctx, logGroup).Set("statusCode", statusCode)
 		switch statusCode {
 		case http.StatusServiceUnavailable:
 			return domain.WithRetryAfter(domain.ErrDestinyUnavailable, retryAfterSeconds)

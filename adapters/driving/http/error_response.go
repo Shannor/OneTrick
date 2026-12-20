@@ -57,7 +57,7 @@ func writeRequestError(c *gin.Context, event string, err error, status int, lega
 
 // ToAPIInternalError records the cause in the request log and returns a public error body.
 func ToAPIInternalError(ctx context.Context, err error) api.OneTrickError {
-	clog.WithGroupField(ctx, "response", "cause", err.Error())
+	clog.Group(ctx, "response").Set("cause", err.Error())
 	return api.OneTrickError{
 		Message: "Internal server error",
 		Status:  api.ErrInternalSystemDown,

@@ -50,7 +50,7 @@ func (w *startWorkflow) Start(ctx context.Context, actorID string, target firete
 	captureCtx, cancel := context.WithTimeout(ctx, startingLoadoutTimeout)
 	defer cancel()
 	if err := w.captureStartingLoadout(captureCtx, owner, started); err != nil {
-		clog.WithGroupField(ctx, "sessionWorkflow.start", "loadoutCaptureError", err.Error())
+		clog.Group(ctx, "sessionWorkflow.start").Set("loadoutCaptureError", err.Error())
 	}
 	return started, nil
 }

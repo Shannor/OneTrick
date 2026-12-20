@@ -1,10 +1,56 @@
 package main
 
 import (
+	"encoding/json"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestAnalyzeEntriesIncludesStructuredAndLegacyWarnings(t *testing.T) {
+	var entries []GCPLogEntry
+	if err := json.Unmarshal([]byte(`[{
+		"labels": {"logger": "onetrick-service"},
+		"severity": "WARNING",
+		"jsonPayload": {
+			"message": "run-tick-success",
+			"warnings": [{"code": "optionalMetadataUnavailable"}],
+			"request": {"warning": "legacy request warning"},
+			"sessionService": {
+				"processSession": {
+					"warning": "loop iterations reported warnings",
+					"warnings": [{"code": "rosterSyncFailed", "err": "metadata unavailable"}],
+					"warningSamples": [{"activity": {"warnings": [{"code": "missingPerformance"}]}}],
+					"failures": [{"warnings": [{"code": "partialResult"}]}]
+				}
+			},
+			"parent": {"warnings": [{"code": "inheritedWarning"}]}
+		}
+	}]`), &entries); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	report := analyzeEntries(entries, sourceIndex{}, "project", "service", "1h", now.Add(-time.Hour), 2*time.Second, true, false, now)
+	if len(report.IssueGroups) != 1 || len(report.IssueGroups[0].Samples) != 1 {
+		t.Fatalf("expected one flagged event, got %+v", report)
+	}
+	sample := report.IssueGroups[0].Samples[0]
+	want := []string{
+		"optionalMetadataUnavailable",
+		"request: legacy request warning",
+		"sessionService.processSession.failures: partialResult",
+		"sessionService.processSession.warningSamples.activity: missingPerformance",
+		"sessionService.processSession: loop iterations reported warnings",
+		"sessionService.processSession: rosterSyncFailed: metadata unavailable",
+	}
+	if !slices.Equal(sample.Warnings, want) {
+		t.Errorf("got warnings %v, want %v", sample.Warnings, want)
+	}
+	if _, ok := sample.ServiceGroups["warnings"]; ok {
+		t.Errorf("event warnings appeared in service groups: %v", sample.ServiceGroups)
+	}
+}
 
 func TestAnalyzeEntriesAndSourceIndex(t *testing.T) {
 	repoRoot := filepath.Join("..", "..")

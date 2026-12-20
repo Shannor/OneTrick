@@ -74,7 +74,7 @@ func (s *service) bungieStartResolveTimeout() time.Duration {
 
 func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, error) {
 	const logGroup = "fireteamService.getFireteam"
-	clog.WithGroupField(ctx, logGroup, "userId", userID)
+	clog.Group(ctx, logGroup).Set("userId", userID)
 
 	caller, err := s.users.GetUser(ctx, userID)
 	if err != nil {
@@ -95,7 +95,7 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 	rawPartyIDs := partySnap.MembershipIDs
 
 	if len(rawPartyIDs) == 0 {
-		clog.WithGroupFields(ctx, logGroup, clog.Fields{
+		clog.Group(ctx, logGroup).Fields(clog.Fields{
 			"partySize":      0,
 			"matchedMembers": 0,
 			"activeSessions": 0,
@@ -172,7 +172,7 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 		})
 	}
 
-	clog.WithGroupFields(ctx, logGroup, clog.Fields{
+	clog.Group(ctx, logGroup).Fields(clog.Fields{
 		"partySize":            len(rawPartyIDs),
 		"missingMembershipIds": missingMembershipIDs,
 		"matchedMembers":       len(members),
@@ -191,11 +191,11 @@ func (s *service) syncRosterIfNeeded(ctx context.Context, logGroup string, playe
 	characterIDs := domain.CharacterIDsFrom(liveCharacters)
 	updated, err := s.users.UpdateCharactersIfUnchanged(ctx, player.ID, player.LastUpdatedCharacters, liveCharacters, characterIDs, observedAt)
 	if err != nil {
-		clog.WithGroupField(ctx, logGroup, "rosterSyncWarning", err.Error())
+		clog.Group(ctx, logGroup).Warning("rosterSyncFailed", clog.Fields{"err": err.Error()})
 		return player
 	}
 	if !updated {
-		clog.WithGroupField(ctx, logGroup, "rosterSyncSkipped", true)
+		clog.Group(ctx, logGroup).Set("rosterSyncSkipped", true)
 		return player
 	}
 	return player.WithCharacters(liveCharacters, observedAt)

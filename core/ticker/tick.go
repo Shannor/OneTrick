@@ -146,7 +146,7 @@ func (t *TickWorkflow) Run(ctx context.Context, opts Options) (Result, error) {
 	tickStart := time.Now()
 	runner := newTickRunner(t, opts)
 
-	clog.WithGroupFields(ctx, "sessionService.runTick", clog.Fields{
+	clog.Group(ctx, "sessionService.runTick").Fields(clog.Fields{
 		"dryRun":      opts.DryRun,
 		"skipSave":    opts.SkipSave,
 		"concurrency": opts.concurrency(),
@@ -158,7 +158,7 @@ func (t *TickWorkflow) Run(ctx context.Context, opts Options) (Result, error) {
 
 func (r *tickRunner) recordSummary(ctx context.Context, tickStart time.Time) {
 	r.resp.DurationMs = time.Since(tickStart).Milliseconds()
-	clog.WithGroupFields(ctx, "sessionService.runTick", clog.Fields{
+	clog.Group(ctx, "sessionService.runTick").Fields(clog.Fields{
 		"totalSessions":           r.resp.TotalSessions,
 		"sessionsProcessed":       r.resp.SessionsProcessed,
 		"sessionsSkipped":         r.resp.SessionsSkipped,
@@ -280,7 +280,7 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 	}
 	defer unlockSourceChar()
 
-	clog.WithGroupFields(iterCtx, "session", clog.Fields{
+	clog.Group(iterCtx, "session").Fields(clog.Fields{
 		"sessionId":   cand.Session.ID,
 		"userId":      cand.Session.UserID,
 		"characterId": cand.Session.CharacterID,
@@ -322,7 +322,7 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 		defer func() {
 			if refreshErr := r.workflow.goals.RefreshProgress(iterCtx, cand.Session.UserID, cand.Session.CharacterID); refreshErr != nil {
 				out.errorsTotal++
-				clog.WithGroupField(iterCtx, "goals", "progressError", refreshErr.Error())
+				clog.Group(iterCtx, "goals").Set("progressError", refreshErr.Error())
 			}
 		}()
 	}
@@ -335,7 +335,7 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 	}
 	out.activitiesFound += len(histories)
 
-	linkRes, fatalLinkErr, err := r.linkActivities(tickCtx, iterCtx, updatedCand.Session, membership.participant, histories)
+	linkRes, fatalLinkErr, err := r.linkActivities(iterCtx, updatedCand.Session, membership.participant, histories)
 	out.errorsTotal += linkRes.activityErrors
 	if err != nil {
 		if fatalLinkErr {
@@ -370,7 +370,6 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 	if plan.primary != nil && !linkRes.hasUnlinkedPending && !r.opts.DryRun {
 		unlockSourceChar()
 		handedOver, handoverOut, handoverErr := r.executeHandoverPlan(
-			tickCtx,
 			iterCtx,
 			updatedCand,
 			membership,
@@ -582,7 +581,7 @@ type activityLinkOutcome struct {
 	pendingRetry    bool
 }
 
-func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain.Session, participant domain.SnapshotLinkParticipant, histories []domain.ActivityInfo) (linkActivitiesResult, bool, error) {
+func (r *tickRunner) linkActivities(iterCtx context.Context, ses domain.Session, participant domain.SnapshotLinkParticipant, histories []domain.ActivityInfo) (linkActivitiesResult, bool, error) {
 	if r.workflow.aggregates == nil || r.workflow.activityLinker == nil {
 		return linkActivitiesResult{}, true, fmt.Errorf("aggregate service not configured for session %s", ses.ID)
 	}
@@ -638,7 +637,7 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain
 	_ = clog.LoopRollup(iterCtx, "aggregateService.processActivity", histories, func(actCtx context.Context, _ int, history domain.ActivityInfo) error {
 		existing := existingByActivity[history.InstanceID]
 		alreadyLinked := hasSessionLink(existing, ses.CharacterID)
-		outcome, err := r.linkSingleActivity(tickCtx, actCtx, ses, participant, history, existing)
+		outcome, err := r.linkSingleActivity(actCtx, ses, participant, history, existing)
 		if err != nil {
 			res.activityErrors++
 			res.hasPendingRetry = true
@@ -678,7 +677,7 @@ func earliestCompetitive(first time.Time, history domain.ActivityInfo) time.Time
 	return first
 }
 
-func (r *tickRunner) getPerformances(tickCtx context.Context, activityID, requiredCharacterID string) (map[string]domain.Performance, error) {
+func (r *tickRunner) getPerformances(ctx context.Context, activityID, requiredCharacterID string) (map[string]domain.Performance, error) {
 	requiredCharacterID = strings.TrimSpace(requiredCharacterID)
 	r.pgcrMu.RLock()
 	cached, ok := r.pgcrCache[activityID]
@@ -710,7 +709,7 @@ func (r *tickRunner) getPerformances(tickCtx context.Context, activityID, requir
 			extra = append(extra, prevRequested...)
 			requestIDs := r.snapshotTrackedCharacterIDs(extra...)
 
-			performances, err := r.workflow.performances.GetPerformances(clog.NewContext(tickCtx), activityID, requestIDs)
+			performances, err := r.workflow.performances.GetPerformances(ctx, activityID, requestIDs)
 			if err != nil {
 				return cachedPGCR{}, err
 			}
@@ -742,8 +741,8 @@ func (r *tickRunner) getPerformances(tickCtx context.Context, activityID, requir
 	return nil, fmt.Errorf("pgcr cache failed to cover character %s for activity %s", requiredCharacterID, activityID)
 }
 
-func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses domain.Session, participant domain.SnapshotLinkParticipant, history domain.ActivityInfo, existing domain.Aggregate) (activityLinkOutcome, error) {
-	clog.WithGroupField(actCtx, "activity", "activityId", history.InstanceID)
+func (r *tickRunner) linkSingleActivity(actCtx context.Context, ses domain.Session, participant domain.SnapshotLinkParticipant, history domain.ActivityInfo, existing domain.Aggregate) (activityLinkOutcome, error) {
+	log := clog.Group(actCtx, "activity").Set("activityId", history.InstanceID)
 
 	refreshing := false
 	if hasSessionLink(existing, ses.CharacterID) {
@@ -753,19 +752,14 @@ func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses dom
 		refreshing = true
 	}
 
-	performances, err := r.getPerformances(tickCtx, history.InstanceID, ses.CharacterID)
+	performances, err := r.getPerformances(actCtx, history.InstanceID, ses.CharacterID)
 	if err != nil {
 		return activityLinkOutcome{}, fmt.Errorf("failed to fetch performances for activity %s: %w", history.InstanceID, err)
 	}
 
 	performance, ok := performances[ses.CharacterID]
 	if !ok {
-		clog.WithGroupFields(actCtx, "activity", clog.Fields{
-			"warning":     "missing performance entry for character",
-			"warningType": "missing_performance",
-			"userId":      ses.UserID,
-			"activityId":  history.InstanceID,
-		})
+		log.Warning("missingPerformance", clog.Fields{"userId": ses.UserID})
 		return activityLinkOutcome{pendingRetry: true}, nil
 	}
 
@@ -774,12 +768,9 @@ func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses dom
 	// retry on subsequent ticks until extended data arrives or the retry window expires.
 	incomplete := isIncompletePerformance(performance)
 	if incomplete {
-		clog.WithGroupFields(actCtx, "activity", clog.Fields{
-			"warning":     "activity performance missing extended stats, will retry on next tick",
-			"warningType": "incomplete_pgcr_extended",
-			"userId":      ses.UserID,
-			"activityId":  history.InstanceID,
-			"refreshing":  refreshing,
+		log.Warning("incompletePgcrExtendedStats", clog.Fields{
+			"userId":     ses.UserID,
+			"refreshing": refreshing,
 		})
 		if refreshing {
 			return activityLinkOutcome{pendingRetry: true}, nil
@@ -819,7 +810,7 @@ func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses dom
 		return activityLinkOutcome{}, fmt.Errorf("failed to add data to aggregate for activity %s: %w", history.InstanceID, err)
 	}
 	if refreshing {
-		clog.WithGroupFields(actCtx, "activity", clog.Fields{
+		log.Fields(clog.Fields{
 			"refreshed":       true,
 			"aggregateId":     domainAgg.ID,
 			"confidenceLevel": string(stampedLink.ConfidenceLevel),
@@ -904,7 +895,7 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 	if r.opts.DryRun {
 		out.compAutoTriggered = shouldAutoTrigger
 		if shouldAutoTrigger {
-			clog.WithGroupField(iterCtx, "session", "compAutoTriggered", true)
+			clog.Group(iterCtx, "session").Set("compAutoTriggered", true)
 		}
 		updatedSes := ses
 		updatedSes.AggregateIDs = utils.UnionNonZero(ses.AggregateIDs, newAggIDs)
@@ -929,7 +920,7 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 		}
 		ses = persisted
 		out.compAutoTriggered = enabled
-		clog.WithGroupField(iterCtx, "session", "compAutoTriggered", enabled)
+		clog.Group(iterCtx, "session").Set("compAutoTriggered", enabled)
 	}
 
 	var postErrs []error
@@ -1007,7 +998,7 @@ func (r *tickRunner) recomputeDirtySummaries(ctx context.Context) {
 	}
 
 	_ = clog.LoopRollup(ctx, "sessionService.recomputeSummary", sessionIDs, func(iterCtx context.Context, _ int, sessionID string) error {
-		clog.WithGroupField(iterCtx, "session", "sessionId", sessionID)
+		clog.Group(iterCtx, "session").Set("sessionId", sessionID)
 		if sessionID == "" || r.deletedSessionIDs.Contains(sessionID) {
 			return nil
 		}
@@ -1030,7 +1021,7 @@ func (r *tickRunner) recomputeDirtySummaries(ctx context.Context) {
 			r.resp.ErrorsTotal++
 			return fmt.Errorf("failed to compute session summary for session %s: %w", ses.ID, err)
 		}
-		clog.WithGroupField(iterCtx, "sessionService.updateSummary", "sessionId", ses.ID)
+		clog.Group(iterCtx, "sessionService.updateSummary").Set("sessionId", ses.ID)
 		if err := r.workflow.maintenance.UpdateSummary(iterCtx, ses.ID, &summary, time.Now()); err != nil {
 			r.resp.ErrorsTotal++
 			return fmt.Errorf("failed to update session summary for session %s: %w", ses.ID, err)
@@ -1046,7 +1037,7 @@ func (r *tickRunner) finalizeCompSessions(ctx context.Context) {
 		return
 	}
 	if r.opts.DryRun {
-		clog.WithGroupFields(ctx, "sessionService.finalizeCompBatch", clog.Fields{
+		clog.Group(ctx, "sessionService.finalizeCompBatch").Fields(clog.Fields{
 			"sessionCount": len(sessionIDs),
 			"dryRun":       true,
 		})
@@ -1132,10 +1123,9 @@ func (t *TickWorkflow) endSession(ctx context.Context, ses domain.Session) error
 	if t.summaries != nil {
 		summary, err := t.summaries.ComputeSessionSummary(ctx, ses)
 		if err != nil {
-			clog.WithGroupFields(ctx, "sessionService.endSession", clog.Fields{
-				"warning":      "failed to compute session summary while ending session",
-				"sessionId":    ses.ID,
-				"summaryError": err.Error(),
+			clog.Group(ctx, "sessionService.endSession").Warning("sessionSummaryFailed", clog.Fields{
+				"sessionId": ses.ID,
+				"err":       err.Error(),
 			})
 		} else {
 			summaryPtr = &summary

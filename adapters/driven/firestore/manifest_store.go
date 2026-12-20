@@ -558,7 +558,7 @@ func loadAllManifestDocs[Doc any, Dom any](
 			results[h] = dom
 		}
 	}
-	clog.WithGroupField(ctx, group, "count", len(results))
+	clog.Group(ctx, group).Set("count", len(results))
 	return results, nil
 }
 
@@ -571,7 +571,7 @@ func loadManifestDocByHash[Doc any, Dom any](
 	toDomain func(Doc, int64) Dom,
 ) (Dom, bool, error) {
 	var zero Dom
-	clog.WithGroupField(ctx, group, "hash", hash)
+	clog.Group(ctx, group).Set("hash", hash)
 	if hash == 0 {
 		return zero, false, nil
 	}
@@ -641,13 +641,12 @@ func batchedLoadManifestDocs[Doc any, Dom any](
 		}
 	}
 
-	clog.WithGroupFields(ctx, group, clog.Fields{
+	log := clog.Group(ctx, group).Fields(clog.Fields{
 		"requested": len(uniqueIDs),
 		"returned":  len(results),
 	})
 	if missingCount > 0 {
-		clog.WithGroupFields(ctx, group, clog.Fields{
-			"warning":      "some manifest definitions not found",
+		log.Warning("manifestDefinitionsMissing", clog.Fields{
 			"missingCount": missingCount,
 		})
 	}

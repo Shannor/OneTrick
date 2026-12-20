@@ -59,7 +59,7 @@ func (s *service) lockActivity(activityID string) *sync.Mutex {
 }
 
 func (s *service) GetByActivityID(ctx context.Context, activityID string) (domain.Aggregate, error) {
-	clog.WithGroupField(ctx, "aggregateService.getByActivityId", "activityId", activityID)
+	clog.Group(ctx, "aggregateService.getByActivityId").Set("activityId", activityID)
 	agg, found, err := s.reader.GetByActivityID(ctx, activityID)
 	if err != nil {
 		return domain.Aggregate{}, err
@@ -67,21 +67,21 @@ func (s *service) GetByActivityID(ctx context.Context, activityID string) (domai
 	if !found {
 		return domain.Aggregate{}, ErrNotFound
 	}
-	clog.WithGroupField(ctx, "aggregateService.getByActivityId", "aggregateId", agg.ID)
+	clog.Group(ctx, "aggregateService.getByActivityId").Set("aggregateId", agg.ID)
 	return agg, nil
 }
 
 func (s *service) GetByActivityIDs(ctx context.Context, activityIDs []string) ([]domain.Aggregate, error) {
-	clog.WithGroupField(ctx, "aggregateService.getByActivityIds", "requestedCount", len(activityIDs))
+	clog.Group(ctx, "aggregateService.getByActivityIds").Set("requestedCount", len(activityIDs))
 	if len(activityIDs) == 0 {
-		clog.WithGroupField(ctx, "aggregateService.getByActivityIds", "returnedCount", 0)
+		clog.Group(ctx, "aggregateService.getByActivityIds").Set("returnedCount", 0)
 		return []domain.Aggregate{}, nil
 	}
 	aggs, err := s.reader.GetByActivityIDs(ctx, activityIDs)
 	if err != nil {
 		return nil, err
 	}
-	clog.WithGroupField(ctx, "aggregateService.getByActivityIds", "returnedCount", len(aggs))
+	clog.Group(ctx, "aggregateService.getByActivityIds").Set("returnedCount", len(aggs))
 	return aggs, nil
 }
 
@@ -89,15 +89,15 @@ func (s *service) ListBySnapshotID(ctx context.Context, snapshotID string, gameM
 	if snapshotID == "" {
 		return nil, fmt.Errorf("snapshotID is required")
 	}
-	clog.WithGroupField(ctx, "aggregateService.listBySnapshotId", "snapshotId", snapshotID)
+	clog.Group(ctx, "aggregateService.listBySnapshotId").Set("snapshotId", snapshotID)
 	if gameMode != "" && gameMode != gamemode.All {
-		clog.WithGroupField(ctx, "aggregateService.listBySnapshotId", "gameMode", gameMode)
+		clog.Group(ctx, "aggregateService.listBySnapshotId").Set("gameMode", gameMode)
 	}
 	aggs, err := s.reader.ListBySnapshotID(ctx, snapshotID, gameMode)
 	if err != nil {
 		return nil, err
 	}
-	clog.WithGroupField(ctx, "aggregateService.listBySnapshotId", "returnedCount", len(aggs))
+	clog.Group(ctx, "aggregateService.listBySnapshotId").Set("returnedCount", len(aggs))
 	return aggs, nil
 }
 
@@ -175,7 +175,7 @@ func (s *service) UpsertSessionActivity(
 			updated.ActivityDetails.EstimatedGameMode = backfillMode
 		}
 
-		clog.WithGroupFields(ctx, "aggregateService.upsertSessionActivity", clog.Fields{
+		clog.Group(ctx, "aggregateService.upsertSessionActivity").Fields(clog.Fields{
 			"aggregateId":     updated.ID,
 			"activityId":      history.InstanceID,
 			"updatedExisting": true,
@@ -203,7 +203,7 @@ func (s *service) UpsertSessionActivity(
 		return domain.Aggregate{}, err
 	}
 
-	clog.WithGroupFields(ctx, "aggregateService.upsertSessionActivity", clog.Fields{
+	clog.Group(ctx, "aggregateService.upsertSessionActivity").Fields(clog.Fields{
 		"aggregateId":     created.ID,
 		"activityId":      history.InstanceID,
 		"updatedExisting": false,
@@ -218,14 +218,14 @@ func (s *service) BackfillAggregateData(ctx context.Context) (BackfillResult, er
 	}
 	res := BackfillResult{Total: len(aggs)}
 	_ = clog.LoopRollup(ctx, "aggregateService.backfillAggregateItem", aggs, func(iterCtx context.Context, _ int, agg domain.Aggregate) error {
-		clog.WithGroupField(iterCtx, "aggregate", "aggregateId", agg.ID)
+		clog.Group(iterCtx, "aggregate").Set("aggregateId", agg.ID)
 		if len(agg.SnapshotLinks) == 0 {
 			return nil
 		}
 		sessionIDs, snapshotIDs, characterIDs := agg.MembershipIDsFromLinks()
 		if err := s.backfill.BackfillMembershipIDs(iterCtx, agg.ID, sessionIDs, snapshotIDs, characterIDs); err != nil {
 			if errors.Is(err, ErrNotFound) {
-				clog.WithGroupField(iterCtx, "aggregate", "skippedDeleted", true)
+				clog.Group(iterCtx, "aggregate").Set("skippedDeleted", true)
 				return nil
 			}
 			res.Failed++
@@ -234,13 +234,13 @@ func (s *service) BackfillAggregateData(ctx context.Context) (BackfillResult, er
 		res.Updated++
 		return nil
 	})
-	clog.WithGroupFields(ctx, "aggregateService.backfillAggregateData", clog.Fields{
+	clog.Group(ctx, "aggregateService.backfillAggregateData").Fields(clog.Fields{
 		"totalAggregates":   res.Total,
 		"updatedAggregates": res.Updated,
 		"failedAggregates":  res.Failed,
 	})
 	if res.Failed > 0 {
-		clog.WithGroupField(ctx, "aggregateService.backfillAggregateData", "warning", "some aggregates failed to update")
+		clog.Group(ctx, "aggregateService.backfillAggregateData").Warning("aggregateBackfillIncomplete", nil)
 	}
 	return res, nil
 }
