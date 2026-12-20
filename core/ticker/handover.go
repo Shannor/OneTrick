@@ -154,7 +154,7 @@ func (r *tickRunner) getLiveProfile(
 			return cached, nil
 		}
 
-		profile, err := r.workflow.liveProfiles.GetLiveProfile(clog.NewContext(tickCtx), membership.primaryID, membership.membershipType)
+		profile, err := r.workflow.liveProfiles.GetLiveProfile(iterCtx, membership.primaryID, membership.membershipType)
 		if err == nil {
 			charIDs := make([]string, 0, 1+len(profile.Characters))
 			if profile.CurrentCharacterID != "" {
@@ -556,7 +556,7 @@ func (r *tickRunner) fetchHandoverActivities(
 }
 
 func (r *tickRunner) executeHandoverPlan(
-	tickCtx, iterCtx context.Context,
+	iterCtx context.Context,
 	sourceCand domain.SessionWithMeta,
 	membership tickMembership,
 	plan handoverPlan,
@@ -569,7 +569,6 @@ func (r *tickRunner) executeHandoverPlan(
 
 	allowCapturePrimary := !plan.clearIfNoHandover && strings.TrimSpace(plan.nextCharacterID) == ""
 	status, primaryOut, primaryErr := r.tryCommitHandover(
-		tickCtx,
 		iterCtx,
 		sourceCand,
 		*plan.primary,
@@ -625,7 +624,6 @@ func (r *tickRunner) executeHandoverPlan(
 	}
 
 	nextStatus, nextOut, nextErr := r.tryCommitHandover(
-		tickCtx,
 		iterCtx,
 		updatedCand,
 		*nextStaged,
@@ -658,7 +656,7 @@ func (r *tickRunner) executeHandoverPlan(
 }
 
 func (r *tickRunner) tryCommitHandover(
-	tickCtx, iterCtx context.Context,
+	iterCtx context.Context,
 	sourceCand domain.SessionWithMeta,
 	staged domain.StagedHandover,
 	membership tickMembership,
@@ -724,7 +722,7 @@ func (r *tickRunner) tryCommitHandover(
 	if len(bHistories) > 0 {
 		hasReadyPerf := false
 		for _, h := range bHistories {
-			perfs, perfErr := r.getPerformances(tickCtx, h.InstanceID, destCharID)
+			perfs, perfErr := r.getPerformances(iterCtx, h.InstanceID, destCharID)
 			if perfErr != nil {
 				out.errorsTotal++
 				return handoverFailed, out, fmt.Errorf("failed to fetch performances for handover activity %s: %w", h.InstanceID, perfErr)
@@ -816,7 +814,7 @@ func (r *tickRunner) tryCommitHandover(
 		destMembership := membership
 		destMembership.participant = destParticipant
 
-		bLinkRes, fatalBErr, linkBErr := r.linkActivities(tickCtx, iterCtx, s2, destParticipant, bHistories)
+		bLinkRes, fatalBErr, linkBErr := r.linkActivities(iterCtx, s2, destParticipant, bHistories)
 		out.errorsTotal += bLinkRes.activityErrors
 		if linkBErr != nil {
 			if fatalBErr {

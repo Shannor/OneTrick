@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -2661,6 +2662,100 @@ func TestRunTick_DryRunIncompletePGCRParity(t *testing.T) {
 		}
 	})
 }
+func TestRunTick_RollsUpWarningsFromSharedGatewayFetches(t *testing.T) {
+	const (
+		userID          = "user-1"
+		firstCharacter  = "char-1"
+		secondCharacter = "char-2"
+	)
+	now := time.Now()
+	store := newMemorySessionStore()
+	for _, characterID := range []string{firstCharacter, secondCharacter} {
+		sessionID := "session-" + characterID
+		store.docs[sessionID] = &domain.Session{
+			ID:          sessionID,
+			UserID:      userID,
+			CharacterID: characterID,
+			StartedAt:   now.Add(-20 * time.Minute),
+			Status:      domain.SessionStatusPending,
+		}
+	}
+	match := domain.ActivityInfo{
+		InstanceID: "act-shared",
+		Activity:   "Control",
+		Mode:       "Control",
+		Period:     now.Add(-5 * time.Minute),
+	}
+	characters := []domain.Character{{ID: firstCharacter}, {ID: secondCharacter}}
+	profiles := &fakeLiveProfileReader{
+		fn: func(ctx context.Context, _, _ int64) (domain.LiveProfile, error) {
+			clog.Group(ctx, "bungieLoadout.getLiveProfile").Warning("statDefinitionsUnavailable", nil)
+			return domain.LiveProfile{Characters: characters}, nil
+		},
+	}
+	bungie := &fakeSessionD2Service{
+		activitiesByChr: map[string][]domain.ActivityInfo{
+			firstCharacter:  {match},
+			secondCharacter: {match},
+		},
+		getPerformancesFn: func(ctx context.Context, _ string, characterIDs []string) (map[string]domain.Performance, error) {
+			clog.Group(ctx, "bungieCarnage.loadWeaponItems").Warning("weaponItemDefinitionsUnavailable", nil)
+			performances := make(map[string]domain.Performance, len(characterIDs))
+			for _, id := range characterIDs {
+				performances[id] = handoverMatchPerf(12, 4, 2, 0, 1001)
+			}
+			return performances, nil
+		},
+	}
+	svc := &service{
+		store:            store,
+		aggregateService: newFakeSessionAggregateService(),
+		userService: &fakeSessionUserService{u: &domain.User{
+			ID:                  userID,
+			PrimaryMembershipID: "10001",
+			Memberships:         []domain.Membership{{ID: "10001", Type: 3}},
+			Characters:          characters,
+		}},
+		activityHistory: bungie,
+		performances:    bungie,
+		snapshotService: &fakeSessionSnapshotService{},
+		liveProfiles:    profiles,
+	}
+
+	var output bytes.Buffer
+	ctx := clog.NewContextWithLogger(t.Context(), slog.New(clog.NewJSONHandler(&output, nil)))
+	var result Result
+	if err := clog.Run(ctx, "run-tick", func(ctx context.Context) error {
+		var err error
+		result, err = svc.Run(ctx, Options{MaxConcurrency: 2})
+		return err
+	}); err != nil {
+		t.Fatalf("tick failed: %v", err)
+	}
+	if result.ErrorsTotal != 0 || result.SessionsProcessed != 2 {
+		t.Fatalf("expected two processed sessions with zero errors, got %+v", result)
+	}
+	if profileCalls, performanceCalls := profiles.calls.Load(), bungie.perfCalls.Load(); profileCalls != 1 || performanceCalls != 1 {
+		t.Fatalf("expected one fetch of each shared resource, got %d profile and %d performance calls", profileCalls, performanceCalls)
+	}
+
+	var event struct {
+		Level   string
+		Message string
+	}
+	if err := json.Unmarshal(output.Bytes(), &event); err != nil {
+		t.Fatalf("expected one canonical tick event: %v", err)
+	}
+	if event.Level != "WARN" || event.Message != "run-tick-success" {
+		t.Errorf("expected a warned successful tick, got %+v", event)
+	}
+	for _, code := range []string{"statDefinitionsUnavailable", "weaponItemDefinitionsUnavailable"} {
+		if count := bytes.Count(output.Bytes(), []byte(`"code":"`+code+`"`)); count != 1 {
+			t.Errorf("expected warning %q once in tick event, got %d", code, count)
+		}
+	}
+}
+
 func TestRunTick_FireteamSharedActivityDeduplicatesPGCRAndStampsParticipantMetadata(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now()

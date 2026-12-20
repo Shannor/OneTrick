@@ -335,7 +335,7 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 	}
 	out.activitiesFound += len(histories)
 
-	linkRes, fatalLinkErr, err := r.linkActivities(tickCtx, iterCtx, updatedCand.Session, membership.participant, histories)
+	linkRes, fatalLinkErr, err := r.linkActivities(iterCtx, updatedCand.Session, membership.participant, histories)
 	out.errorsTotal += linkRes.activityErrors
 	if err != nil {
 		if fatalLinkErr {
@@ -370,7 +370,6 @@ func (r *tickRunner) processSession(tickCtx, iterCtx context.Context, cand domai
 	if plan.primary != nil && !linkRes.hasUnlinkedPending && !r.opts.DryRun {
 		unlockSourceChar()
 		handedOver, handoverOut, handoverErr := r.executeHandoverPlan(
-			tickCtx,
 			iterCtx,
 			updatedCand,
 			membership,
@@ -582,7 +581,7 @@ type activityLinkOutcome struct {
 	pendingRetry    bool
 }
 
-func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain.Session, participant domain.SnapshotLinkParticipant, histories []domain.ActivityInfo) (linkActivitiesResult, bool, error) {
+func (r *tickRunner) linkActivities(iterCtx context.Context, ses domain.Session, participant domain.SnapshotLinkParticipant, histories []domain.ActivityInfo) (linkActivitiesResult, bool, error) {
 	if r.workflow.aggregates == nil || r.workflow.activityLinker == nil {
 		return linkActivitiesResult{}, true, fmt.Errorf("aggregate service not configured for session %s", ses.ID)
 	}
@@ -638,7 +637,7 @@ func (r *tickRunner) linkActivities(tickCtx, iterCtx context.Context, ses domain
 	_ = clog.LoopRollup(iterCtx, "aggregateService.processActivity", histories, func(actCtx context.Context, _ int, history domain.ActivityInfo) error {
 		existing := existingByActivity[history.InstanceID]
 		alreadyLinked := hasSessionLink(existing, ses.CharacterID)
-		outcome, err := r.linkSingleActivity(tickCtx, actCtx, ses, participant, history, existing)
+		outcome, err := r.linkSingleActivity(actCtx, ses, participant, history, existing)
 		if err != nil {
 			res.activityErrors++
 			res.hasPendingRetry = true
@@ -678,7 +677,7 @@ func earliestCompetitive(first time.Time, history domain.ActivityInfo) time.Time
 	return first
 }
 
-func (r *tickRunner) getPerformances(tickCtx context.Context, activityID, requiredCharacterID string) (map[string]domain.Performance, error) {
+func (r *tickRunner) getPerformances(ctx context.Context, activityID, requiredCharacterID string) (map[string]domain.Performance, error) {
 	requiredCharacterID = strings.TrimSpace(requiredCharacterID)
 	r.pgcrMu.RLock()
 	cached, ok := r.pgcrCache[activityID]
@@ -710,7 +709,7 @@ func (r *tickRunner) getPerformances(tickCtx context.Context, activityID, requir
 			extra = append(extra, prevRequested...)
 			requestIDs := r.snapshotTrackedCharacterIDs(extra...)
 
-			performances, err := r.workflow.performances.GetPerformances(clog.NewContext(tickCtx), activityID, requestIDs)
+			performances, err := r.workflow.performances.GetPerformances(ctx, activityID, requestIDs)
 			if err != nil {
 				return cachedPGCR{}, err
 			}
@@ -742,7 +741,7 @@ func (r *tickRunner) getPerformances(tickCtx context.Context, activityID, requir
 	return nil, fmt.Errorf("pgcr cache failed to cover character %s for activity %s", requiredCharacterID, activityID)
 }
 
-func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses domain.Session, participant domain.SnapshotLinkParticipant, history domain.ActivityInfo, existing domain.Aggregate) (activityLinkOutcome, error) {
+func (r *tickRunner) linkSingleActivity(actCtx context.Context, ses domain.Session, participant domain.SnapshotLinkParticipant, history domain.ActivityInfo, existing domain.Aggregate) (activityLinkOutcome, error) {
 	log := clog.Group(actCtx, "activity").Set("activityId", history.InstanceID)
 
 	refreshing := false
@@ -753,7 +752,7 @@ func (r *tickRunner) linkSingleActivity(tickCtx, actCtx context.Context, ses dom
 		refreshing = true
 	}
 
-	performances, err := r.getPerformances(tickCtx, history.InstanceID, ses.CharacterID)
+	performances, err := r.getPerformances(actCtx, history.InstanceID, ses.CharacterID)
 	if err != nil {
 		return activityLinkOutcome{}, fmt.Errorf("failed to fetch performances for activity %s: %w", history.InstanceID, err)
 	}
