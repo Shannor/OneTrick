@@ -2,7 +2,6 @@ package fireteam
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"oneTrick/core/domain"
@@ -89,10 +88,10 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 	}
 
 	start := time.Now()
-	partySnap, err := fetchPartySnapshot(ctx, s.party, defaultBungieFireteamReadTimeout, pmID, membershipType)
+	partySnap, timedOut, err := fetchPartySnapshot(ctx, s.party, defaultBungieFireteamReadTimeout, pmID, membershipType)
 	log.Fields(clog.Fields{
 		"partyLookupMs":       time.Since(start).Milliseconds(),
-		"partyLookupTimedOut": ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded),
+		"partyLookupTimedOut": timedOut,
 	})
 	if err != nil {
 		return nil, err

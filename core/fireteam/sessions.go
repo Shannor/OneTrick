@@ -747,7 +747,7 @@ func (s *service) authorizeMembersWithTimeout(
 		return authorizedParty{}, err
 	}
 
-	partySnap, err := fetchPartySnapshot(ctx, s.party, timeout, pmID, membershipType)
+	partySnap, _, err := fetchPartySnapshot(ctx, s.party, timeout, pmID, membershipType)
 	if err != nil {
 		return authorizedParty{}, err
 	}
@@ -848,24 +848,27 @@ func (s *service) fetchStartingCompRank(ctx context.Context, member Player, char
 	return snap, ok, nil
 }
 
+var errPartyLookupDeadline = fmt.Errorf("fireteam party lookup: %w", context.DeadlineExceeded)
+
 func fetchPartySnapshot(
 	ctx context.Context,
 	party PartyReader,
 	timeout time.Duration,
 	primaryMembershipID int64,
 	membershipType int64,
-) (PartySnapshot, error) {
-	partyCtx, cancel := context.WithTimeout(ctx, timeout)
+) (PartySnapshot, bool, error) {
+	partyCtx, cancel := context.WithTimeoutCause(ctx, timeout, errPartyLookupDeadline)
 	snap, err := party.GetParty(partyCtx, primaryMembershipID, membershipType)
+	timedOut := context.Cause(partyCtx) == errPartyLookupDeadline
 	cancel()
 	if err != nil {
 		if errors.Is(err, ErrDestinyUnavailable) || (ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded)) {
-			return PartySnapshot{}, fmt.Errorf("%w: %w", ErrDestinyUnavailable, err)
+			return PartySnapshot{}, timedOut, fmt.Errorf("%w: %w", ErrDestinyUnavailable, err)
 		}
 		if errors.Is(err, domain.ErrBungieThrottled) {
-			return PartySnapshot{}, err
+			return PartySnapshot{}, timedOut, err
 		}
-		return PartySnapshot{}, fmt.Errorf("failed to fetch party members: %w", err)
+		return PartySnapshot{}, timedOut, fmt.Errorf("failed to fetch party members: %w", err)
 	}
-	return snap, nil
+	return snap, false, nil
 }
