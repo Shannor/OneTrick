@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"oneTrick/api"
 	"oneTrick/core/domain"
+	"oneTrick/core/gamemode"
 	"oneTrick/core/inventory"
 	"testing"
 	"time"
@@ -113,6 +114,11 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 	check(1, "newer", 2, 2)
 	check(2, "", 2, 2)
 
+	params.Energy = new("200")
+	check(0, "oldest", 2, 2)
+	check(1, "newer", 2, 2)
+	params.Energy = nil
+
 	params.KineticType = nil
 	params.SortDir = new(api.GetSnapshotsParamsSortDir("desc"))
 	check(0, "wrong-slot", 3, 3)
@@ -139,6 +145,44 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 	resp := get()
 	if resp.TotalCount == nil || *resp.TotalCount != 0 || resp.UnfilteredTotalCount == nil || *resp.UnfilteredTotalCount != 4 || len(resp.Items) != 0 {
 		t.Fatalf("minimum games should hide all zero-match loadouts: %+v", resp)
+	}
+
+	for _, match := range []struct{ snapshotID, mode string }{
+		{"oldest", gamemode.Trials},
+		{"newer", gamemode.QuickPlay},
+	} {
+		env.seedAggregate(domain.Aggregate{
+			ID: "agg-" + match.snapshotID, ActivityID: "activity-" + match.snapshotID,
+			CharacterIDs: []string{characterID}, SnapshotIDs: []string{match.snapshotID}, CreatedAt: now,
+			ActivityDetails: domain.ActivityInfo{EstimatedGameMode: match.mode, Period: now},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				characterID: {CharacterID: characterID, SnapshotID: match.snapshotID, UserID: userID},
+			},
+			Performance: map[string]domain.Performance{characterID: buildE2EPerformance(12, 6, 3, 0)},
+		})
+	}
+	params.GameMode = new(api.GameModeTrials)
+	params.SortBy = new(api.SortByMatchesPlayed)
+	params.SortDir = new(api.GetSnapshotsParamsSortDir("asc"))
+	params.Count = new(10)
+	params.MinimumGames = nil
+	modeOnly := get()
+	if len(modeOnly.Items) != 1 || modeOnly.Items[0].ID != "oldest" {
+		t.Fatalf("expected only builds with Trials matches when the minimum is omitted, got %+v", modeOnly.Items)
+	}
+	params.MinimumGames = new(0)
+	withZero := get()
+	if withZero.TotalCount == nil || *withZero.TotalCount != 4 || len(withZero.Items) != 4 ||
+		withZero.Items[0].ID != "no-frame" || withZero.Items[3].ID != "oldest" {
+		t.Fatalf("expected all four builds sorted by Trials matches, got %+v", withZero)
+	}
+	if withZero.Count == nil || (*withZero.Count)["newer"] != 0 || (*withZero.Count)["oldest"] != 1 || withZero.Stats == nil {
+		t.Fatalf("expected Trials-only counts and stats, got %+v", withZero)
+	}
+	newerKills, oldestKills := (*withZero.Stats)["newer"].Kills, (*withZero.Stats)["oldest"].Kills
+	if newerKills == nil || newerKills.Value == nil || *newerKills.Value != 0 ||
+		oldestKills == nil || oldestKills.Value == nil || *oldestKills.Value != 12 {
+		t.Fatalf("expected 0 kills for the Quickplay-only build and 12 for the Trials build, got %+v / %+v", newerKills, oldestKills)
 	}
 
 	params.SortDir = new(api.GetSnapshotsParamsSortDir("invalid"))

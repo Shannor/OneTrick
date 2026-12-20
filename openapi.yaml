@@ -1162,7 +1162,7 @@ paths:
         - name: minimumGames
           in: query
           required: false
-          description: Minimum number of matches. Zero disables the minimum.
+          description: Minimum number of matches. An explicit zero includes loadouts with no matches in the selected game mode. Omitting this parameter with a specific game mode requires at least one match in that mode.
           schema:
             type: integer
             minimum: 0
@@ -1245,7 +1245,7 @@ paths:
             type: string
         - name: intrinsicFrame
           in: query
-          description: Decimal manifest hash of an equipped weapon's intrinsic frame. When weapon filters are active, the frame must be on a weapon matching one of those filters.
+          description: Decimal manifest hash of an equipped weapon's intrinsic frame. The frame must be on a weapon matching an active weapon-type filter, or an active weapon hash filter if no weapon-type filter applies.
           schema:
             $ref: '#/components/schemas/SnapshotGearHash'
         - name: focusedOnly
@@ -1307,6 +1307,12 @@ paths:
                 $ref: '#/components/schemas/OneTrickError'
         '500':
           description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '503':
+          description: Gear metadata required by the filters is temporarily unavailable. Retry the request.
           content:
             application/json:
               schema:

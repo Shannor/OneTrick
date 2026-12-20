@@ -4730,6 +4730,7 @@ type GetSnapshotsClientResponse struct {
 	}
 	JSON400 *OneTrickError
 	JSON500 *OneTrickError
+	JSON503 *OneTrickError
 }
 
 // Status returns HTTPResponse.Status
@@ -7036,6 +7037,13 @@ func ParseGetSnapshotsClientResponse(rsp *http.Response) (*GetSnapshotsClientRes
 			return nil, err
 		}
 		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 

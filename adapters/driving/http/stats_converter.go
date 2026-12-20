@@ -17,6 +17,11 @@ func ToAPIGetSnapshotsError(ctx context.Context, err error) api.GetSnapshotsResp
 	if errors.Is(err, stats.ErrCharacterIDRequired) {
 		return api.GetSnapshots400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
 	}
+	if errors.Is(err, stats.ErrLibraryManifestUnavailable) {
+		response := ToAPIInternalError(ctx, err)
+		response.Message = "Loadout gear metadata is temporarily unavailable. Retry the request."
+		return api.GetSnapshots503JSONResponse(response)
+	}
 	return api.GetSnapshots500JSONResponse(ToAPIInternalError(ctx, err))
 }
 
@@ -262,18 +267,19 @@ func ToSnapshotsWithMetricsParams(query api.GetSnapshotsParams) stats.SnapshotsW
 	}
 	page := max(ptr.Deref(query.Page), 0)
 	return stats.SnapshotsWithMetricsParams{
-		UserID:       query.UserID,
-		CharacterID:  query.CharacterID,
-		GameMode:     ToStatsGameMode(query.GameMode),
-		Count:        count,
-		Offset:       min(page, math.MaxInt/count) * count,
-		MinimumGames: ptr.Deref(query.MinimumGames),
-		IncludeStats: ptr.Deref(query.IncludeStats),
-		SortBy:       cmp.Or(string(ptr.Deref(query.SortBy)), stats.SortCreatedAt),
-		SortDir:      cmp.Or(string(ptr.Deref(query.SortDir)), stats.SortDescending),
-		FocusedOnly:  ptr.Deref(query.FocusedOnly),
-		FocusedFirst: ptr.Deref(query.FocusedFirst),
-		Search:       strings.TrimSpace(ptr.Deref(query.Search)),
+		UserID:                   query.UserID,
+		CharacterID:              query.CharacterID,
+		GameMode:                 ToStatsGameMode(query.GameMode),
+		Count:                    count,
+		Offset:                   min(page, math.MaxInt/count) * count,
+		MinimumGames:             ptr.Deref(query.MinimumGames),
+		IncludeZeroMatchLoadouts: query.MinimumGames != nil && *query.MinimumGames == 0,
+		IncludeStats:             ptr.Deref(query.IncludeStats),
+		SortBy:                   cmp.Or(string(ptr.Deref(query.SortBy)), stats.SortCreatedAt),
+		SortDir:                  cmp.Or(string(ptr.Deref(query.SortDir)), stats.SortDescending),
+		FocusedOnly:              ptr.Deref(query.FocusedOnly),
+		FocusedFirst:             ptr.Deref(query.FocusedFirst),
+		Search:                   strings.TrimSpace(ptr.Deref(query.Search)),
 		Gear: stats.SnapshotGearFilters{
 			Kinetic:        stats.SnapshotWeaponFilter{Hash: ptr.Deref(query.Kinetic), Type: strings.TrimSpace(ptr.Deref(query.KineticType))},
 			Energy:         stats.SnapshotWeaponFilter{Hash: ptr.Deref(query.Energy), Type: strings.TrimSpace(ptr.Deref(query.EnergyType))},

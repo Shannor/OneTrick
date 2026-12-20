@@ -3,6 +3,7 @@ package stats
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"maps"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
@@ -26,6 +27,25 @@ type SnapshotGearFilters struct {
 	Exotic         string
 	Perk           string
 	IntrinsicFrame string
+}
+
+func (filters SnapshotGearFilters) weapons() [len(snapshotWeaponSlots)]SnapshotWeaponFilter {
+	return [...]SnapshotWeaponFilter{filters.Kinetic, filters.Energy, filters.Power}
+}
+
+func (filters SnapshotGearFilters) weaponScopes() (perkSlots, frameSlots [len(snapshotWeaponSlots)]bool) {
+	for slot, filter := range filters.weapons() {
+		perkSlots[slot] = filter.Hash != "" || filter.Type != ""
+		frameSlots[slot] = filter.Hash == "" && filter.Type != ""
+	}
+	if perkSlots == ([len(snapshotWeaponSlots)]bool{}) {
+		perkSlots = [...]bool{true, true, true}
+	}
+	// Frame filters prefer weapon types when the request mixes types and exact hashes.
+	if frameSlots == ([len(snapshotWeaponSlots)]bool{}) {
+		frameSlots = perkSlots
+	}
+	return perkSlots, frameSlots
 }
 
 type SnapshotFacetOption struct {
@@ -119,8 +139,7 @@ func projectLibraryGear(snapshot domain.CharacterSnapshot, defs map[int64]domain
 }
 
 func (gear libraryGear) matches(filters SnapshotGearFilters) bool {
-	weapons := [...]SnapshotWeaponFilter{filters.Kinetic, filters.Energy, filters.Power}
-	for slot, filter := range weapons {
+	for slot, filter := range filters.weapons() {
 		weapon := gear.weapons[slot]
 		switch {
 		case filter.Hash != "":
@@ -140,29 +159,15 @@ func (gear libraryGear) matches(filters SnapshotGearFilters) bool {
 	if filters.IntrinsicFrame == "" && filters.Perk == "" {
 		return true
 	}
-	scoped := scopedLibraryWeapons(filters)
+	perkSlots, frameSlots := filters.weaponScopes()
 	matchesFrame, matchesPerk := filters.IntrinsicFrame == "", filters.Perk == ""
 	for slot, weapon := range gear.weapons {
-		if !scoped[slot] {
-			continue
-		}
-		matchesFrame = matchesFrame || weapon.frame.Value == filters.IntrinsicFrame
-		matchesPerk = matchesPerk || slices.ContainsFunc(weapon.perks, func(perk domain.WeaponTraitPerk) bool {
+		matchesFrame = matchesFrame || (frameSlots[slot] && weapon.frame.Value == filters.IntrinsicFrame)
+		matchesPerk = matchesPerk || (perkSlots[slot] && slices.ContainsFunc(weapon.perks, func(perk domain.WeaponTraitPerk) bool {
 			return strings.EqualFold(perk.Name, filters.Perk)
-		})
+		}))
 	}
 	return matchesFrame && matchesPerk
-}
-
-func scopedLibraryWeapons(filters SnapshotGearFilters) [len(snapshotWeaponSlots)]bool {
-	weapons := [...]SnapshotWeaponFilter{filters.Kinetic, filters.Energy, filters.Power}
-	if weapons == ([len(snapshotWeaponSlots)]SnapshotWeaponFilter{}) {
-		return [...]bool{true, true, true}
-	}
-
-	// Slot matches have already been checked. Perks and frames can only match
-	// the actual weapons selected by the slot filters.
-	return [...]bool{weapons[0] != (SnapshotWeaponFilter{}), weapons[1] != (SnapshotWeaponFilter{}), weapons[2] != (SnapshotWeaponFilter{})}
 }
 
 type facetCounts map[string]SnapshotFacetOption
@@ -235,7 +240,8 @@ func filterSnapshotLibrary(snapshots []domain.CharacterSnapshot, filters Snapsho
 		candidate.Perk = ""
 		if gear.matches(candidate) {
 			seen := set.New[string]()
-			for slot, scoped := range scopedLibraryWeapons(candidate) {
+			perkSlots, _ := candidate.weaponScopes()
+			for slot, scoped := range perkSlots {
 				if !scoped {
 					continue
 				}
@@ -251,7 +257,8 @@ func filterSnapshotLibrary(snapshots []domain.CharacterSnapshot, filters Snapsho
 		candidate.IntrinsicFrame = ""
 		if gear.matches(candidate) {
 			seen := set.New[string]()
-			for slot, scoped := range scopedLibraryWeapons(candidate) {
+			_, frameSlots := candidate.weaponScopes()
+			for slot, scoped := range frameSlots {
 				frame := gear.weapons[slot].frame
 				if scoped && frame.Value != "" && !seen.Contains(frame.Value) {
 					seen.Add(frame.Value)
@@ -268,57 +275,90 @@ func filterSnapshotLibrary(snapshots []domain.CharacterSnapshot, filters Snapsho
 	}
 }
 
-func (s *Service) loadLibraryGearDefinitions(ctx context.Context, snapshots []domain.CharacterSnapshot, withSearch bool) map[int64]domain.ItemManifest {
-	if s.itemManifest == nil {
-		return nil
+// libraryManifestRequests marks definitions needed to evaluate the active filters.
+type libraryManifestRequests map[int64]bool
+
+func (requests libraryManifestRequests) add(hash int64, required bool) {
+	if hash != 0 {
+		requests[hash] = requests[hash] || required
 	}
-	hashes := set.New[int64]()
+}
+
+func (requests libraryManifestRequests) missingRequired(defs map[int64]domain.ItemManifest) bool {
+	for hash, required := range requests {
+		if _, found := defs[hash]; required && !found {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) loadLibraryGearDefinitions(
+	ctx context.Context,
+	snapshots []domain.CharacterSnapshot,
+	filters SnapshotGearFilters,
+	withSearch bool,
+) (map[int64]domain.ItemManifest, error) {
+	if s.itemManifest == nil {
+		return nil, nil
+	}
+	weaponFilters := filters.weapons()
+	_, frameSlots := filters.weaponScopes()
+	requests := make(libraryManifestRequests)
 	for _, snapshot := range snapshots {
-		for _, key := range snapshotWeaponSlots {
+		for slot, key := range snapshotWeaponSlots {
 			item := snapshot.Loadout[key]
 			_, hasFrame := item.WeaponIntrinsicFrame()
-			if !hasFrame || item.DisplayName() == "" || strings.TrimSpace(item.Details.BaseInfo.ItemTypeDisplayName) == "" {
-				hashes.Add(item.EffectiveItemHash())
+			missingName := item.DisplayName() == ""
+			missingType := strings.TrimSpace(item.Details.BaseInfo.ItemTypeDisplayName) == ""
+			filter := weaponFilters[slot]
+			requiresFrame := filters.IntrinsicFrame != "" && frameSlots[slot] && !hasFrame
+			requiresType := filter.Hash == "" && filter.Type != "" && missingType
+			if !hasFrame || missingName || missingType {
+				requests.add(item.EffectiveItemHash(), requiresFrame || requiresType || (withSearch && missingName))
 			}
 			if !hasFrame {
 				for _, hash := range item.UntypedVisibleSocketPlugHashes() {
-					hashes.Add(hash)
+					requests.add(hash, requiresFrame)
 				}
 			}
 		}
 		if _, exotic, found := snapshot.Loadout.FindInlineExoticArmor(); found {
 			if exotic.DisplayName() == "" {
-				hashes.Add(exotic.EffectiveItemHash())
+				requests.add(exotic.EffectiveItemHash(), withSearch)
 			}
 		} else {
 			for _, key := range inventory.ArmorBucketKeys() {
 				item := snapshot.Loadout[key]
 				if item.InlineTierType() == 0 {
-					hashes.Add(item.EffectiveItemHash())
+					requests.add(item.EffectiveItemHash(), withSearch || filters.Exotic != "")
 				}
 			}
 		}
 		if withSearch {
 			subclass := snapshot.Loadout[inventory.SubClassKey]
 			if subclass.DisplayName() == "" {
-				hashes.Add(subclass.EffectiveItemHash())
+				requests.add(subclass.EffectiveItemHash(), true)
 			}
 		}
 	}
-	hashes.Remove(0)
-	if hashes.Size() == 0 {
-		return nil
+	if len(requests) == 0 {
+		return nil, nil
 	}
-	defs, err := s.itemManifest.GetItemsByIDs(ctx, hashes.ToSlice())
-	if err != nil {
-		clog.Group(ctx, "statsService.getSnapshotsWithMetrics").Warning("libraryGearManifestLookupFailed", clog.Fields{"itemCount": hashes.Size()})
+	defs, itemErr := s.itemManifest.GetItemsByIDs(ctx, slices.Collect(maps.Keys(requests)))
+	log := clog.Group(ctx, "statsService.getSnapshotsWithMetrics")
+	if itemErr != nil {
+		log.Warning("libraryGearManifestLookupFailed", clog.Fields{"itemCount": len(requests)})
+		if requests.missingRequired(defs) {
+			return nil, fmt.Errorf("%w: %w", ErrLibraryManifestUnavailable, itemErr)
+		}
 	}
 
-	// Older snapshots may lack socket data. In that case, look up the default
-	// intrinsic plug on the weapon definition, as the Metrics projection does.
-	plugHashes := set.New[int64]()
+	// Older snapshots may lack socket data. Resolve default frames for weapons
+	// that have neither an inline frame nor an identified legacy socket.
+	plugRequests := make(libraryManifestRequests)
 	for _, snapshot := range snapshots {
-		for _, key := range snapshotWeaponSlots {
+		for slot, key := range snapshotWeaponSlots {
 			item := snapshot.Loadout[key]
 			if _, ok := item.WeaponIntrinsicFrame(); ok {
 				continue
@@ -327,16 +367,21 @@ func (s *Service) loadLibraryGearDefinitions(ctx context.Context, snapshots []do
 				continue
 			}
 			for _, hash := range defs[item.EffectiveItemHash()].IntrinsicSocketPlugHashes {
-				if hash != 0 && !hashes.Contains(hash) {
-					plugHashes.Add(hash)
+				_, attempted := requests[hash]
+				_, found := defs[hash]
+				if !found && (!attempted || itemErr != nil) {
+					plugRequests.add(hash, filters.IntrinsicFrame != "" && frameSlots[slot])
 				}
 			}
 		}
 	}
-	if plugHashes.Size() > 0 {
-		plugs, err := s.itemManifest.GetItemsByIDs(ctx, plugHashes.ToSlice())
+	if len(plugRequests) > 0 {
+		plugs, err := s.itemManifest.GetItemsByIDs(ctx, slices.Collect(maps.Keys(plugRequests)))
 		if err != nil {
-			clog.Group(ctx, "statsService.getSnapshotsWithMetrics").Warning("libraryFrameManifestLookupFailed", clog.Fields{"itemCount": plugHashes.Size()})
+			log.Warning("libraryFrameManifestLookupFailed", clog.Fields{"itemCount": len(plugRequests)})
+			if plugRequests.missingRequired(plugs) {
+				return nil, fmt.Errorf("%w: %w", ErrLibraryManifestUnavailable, err)
+			}
 		}
 		if len(plugs) > 0 {
 			defs = maps.Clone(defs)
@@ -346,5 +391,5 @@ func (s *Service) loadLibraryGearDefinitions(ctx context.Context, snapshots []do
 			maps.Copy(defs, plugs)
 		}
 	}
-	return defs
+	return defs, nil
 }

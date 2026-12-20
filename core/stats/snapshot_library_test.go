@@ -1,12 +1,94 @@
 package stats
 
 import (
+	"context"
+	"errors"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
 	"slices"
 	"testing"
 	"time"
 )
+
+type libraryManifestReaderFunc func([]int64) (map[int64]domain.ItemManifest, error)
+
+func (read libraryManifestReaderFunc) GetItemsByIDs(_ context.Context, ids []int64) (map[int64]domain.ItemManifest, error) {
+	return read(ids)
+}
+
+func TestSnapshotLibraryManifestFailures(t *testing.T) {
+	const weaponHash, frameHash = 100, 300
+	readErr := errors.New("manifest read failed")
+	snapshots := &fakeSnapshotService{all: []domain.CharacterSnapshot{{
+		ID: "legacy",
+		Loadout: domain.Loadout{
+			inventory.KineticKey: {ItemHash: weaponHash},
+		},
+	}}}
+	readFailure := libraryManifestReaderFunc(func([]int64) (map[int64]domain.ItemManifest, error) {
+		return nil, readErr
+	})
+	missingDefinition := libraryManifestReaderFunc(func([]int64) (map[int64]domain.ItemManifest, error) {
+		return nil, nil
+	})
+	defaultFrameFailure := libraryManifestReaderFunc(func(ids []int64) (map[int64]domain.ItemManifest, error) {
+		if slices.Equal(ids, []int64{weaponHash}) {
+			return map[int64]domain.ItemManifest{
+				weaponHash: {ItemTypeDisplayName: "Hand Cannon", IntrinsicSocketPlugHashes: []int64{frameHash}},
+			}, nil
+		}
+		return nil, readErr
+	})
+	typeFilter := SnapshotGearFilters{Kinetic: SnapshotWeaponFilter{Type: "Hand Cannon"}}
+	for _, test := range []struct {
+		name  string
+		read  ItemManifestReader
+		gear  SnapshotGearFilters
+		retry bool
+		total int
+	}{
+		{
+			name: "type filter depends on failed read", read: readFailure, gear: typeFilter, retry: true,
+		},
+		{
+			name: "type definition is absent", read: missingDefinition, gear: typeFilter,
+		},
+		{
+			name: "frame filter depends on failed plug read", read: defaultFrameFailure,
+			gear: SnapshotGearFilters{IntrinsicFrame: "300"}, retry: true,
+		},
+		{
+			name: "type filter succeeds with optional frame unavailable", read: defaultFrameFailure, gear: typeFilter, total: 1,
+		},
+		{
+			name: "hash filter needs no manifest", read: readFailure,
+			gear: SnapshotGearFilters{Kinetic: SnapshotWeaponFilter{Hash: "100"}}, total: 1,
+		},
+		{
+			name: "unfiltered caller needs no manifest", read: readFailure, total: 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := &fakeStatsStore{matches: []CharacterMatchStat{{SnapshotID: "legacy", Kills: 5}}}
+			svc := NewService(store, nil, snapshots, nil, test.read)
+			result, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+				CharacterID: "hunter", Gear: test.gear, IncludeStats: true,
+			})
+			if test.retry {
+				if !errors.Is(err, ErrLibraryManifestUnavailable) || !errors.Is(err, readErr) {
+					t.Fatalf("expected retryable manifest error, got %v", err)
+				}
+				return
+			}
+			if err != nil || result.TotalCount != test.total || len(result.Items) != test.total {
+				t.Fatalf("expected %d items, got %+v / %v", test.total, result, err)
+			}
+			if test.total > 0 && result.Stats["legacy"].Kills.Value != 5 {
+				t.Fatalf("expected snapshot stats, got %+v", result.Stats)
+			}
+		})
+	}
+}
 
 func TestSnapshotLibraryResolvesLegacyGear(t *testing.T) {
 	snapshot := domain.CharacterSnapshot{

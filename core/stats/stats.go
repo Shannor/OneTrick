@@ -28,24 +28,26 @@ const (
 )
 
 var (
-	ErrCharacterIDRequired = errors.New("characterID is required")
-	errStatsStoreMissing   = errors.New("stats store is not configured")
+	ErrCharacterIDRequired        = errors.New("characterID is required")
+	ErrLibraryManifestUnavailable = errors.New("loadout gear metadata is temporarily unavailable")
+	errStatsStoreMissing          = errors.New("stats store is not configured")
 )
 
 type SnapshotsWithMetricsParams struct {
-	UserID       string
-	CharacterID  string
-	GameMode     string
-	MinimumGames int
-	SortBy       string
-	SortDir      string
-	Search       string
-	Gear         SnapshotGearFilters
-	IncludeStats bool
-	FocusedOnly  bool
-	FocusedFirst bool
-	Count        int
-	Offset       int
+	UserID                   string
+	CharacterID              string
+	GameMode                 string
+	MinimumGames             int
+	IncludeZeroMatchLoadouts bool
+	SortBy                   string
+	SortDir                  string
+	Search                   string
+	Gear                     SnapshotGearFilters
+	IncludeStats             bool
+	FocusedOnly              bool
+	FocusedFirst             bool
+	Count                    int
+	Offset                   int
 }
 
 type SnapshotsWithMetricsResult struct {
@@ -309,11 +311,18 @@ func (s *Service) GetSnapshotsWithMetrics(
 			counts[snapshotID] = total.Games
 			matchCount += total.Games
 		}
-		eligible = filterSnapshotsByGameModeAndMinGames(eligible, counts, params.GameMode, params.MinimumGames)
+		filterMode := params.GameMode
+		if params.IncludeZeroMatchLoadouts {
+			filterMode = ""
+		}
+		eligible = filterSnapshotsByGameModeAndMinGames(eligible, counts, filterMode, params.MinimumGames)
 		log.Fields(clog.Fields{"numAggregates": matchCount, "uniqueSnapshotsWithAggMatches": len(counts)})
 	}
 	eligible = filterSnapshotsByFocus(eligible, params.FocusedOnly)
-	defs := s.loadLibraryGearDefinitions(ctx, eligible, strings.TrimSpace(params.Search) != "")
+	defs, err := s.loadLibraryGearDefinitions(ctx, eligible, params.Gear, strings.TrimSpace(params.Search) != "")
+	if err != nil {
+		return SnapshotsWithMetricsResult{}, err
+	}
 	filtered, facets := filterSnapshotLibrary(eligible, params.Gear, params.Search, defs)
 
 	slices.SortStableFunc(filtered, func(a, b domain.CharacterSnapshot) int {
