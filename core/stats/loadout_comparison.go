@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -69,15 +70,9 @@ func (s *Service) GetLoadoutComparison(ctx context.Context, owner domain.User, p
 		return LoadoutComparison{}, ErrInvalidGameMode
 	}
 
-	snapshots, err := s.snapshots.GetByIDs(ctx, params.SnapshotIDs)
+	byID, err := s.readActiveComparisonSnapshots(ctx, owner.ID, params.CharacterID, params.SnapshotIDs)
 	if err != nil {
 		return LoadoutComparison{}, fmt.Errorf("read comparison snapshots: %w", err)
-	}
-	byID := make(map[string]domain.CharacterSnapshot, len(snapshots))
-	for _, snapshot := range snapshots {
-		if snapshot.UserID == owner.ID && snapshot.IsActiveFor(owner.ID, params.CharacterID) {
-			byID[snapshot.ID] = snapshot
-		}
 	}
 
 	result := LoadoutComparison{
@@ -92,19 +87,75 @@ func (s *Service) GetLoadoutComparison(ctx context.Context, owner domain.User, p
 		}
 	}
 	if params.IncludeContext || params.IncludeTrend {
-		return s.contextualComparison(ctx, result, params.CharacterID, mode, params.IncludeTrend)
+		result, err = s.contextualComparison(ctx, result, params.CharacterID, mode, params.IncludeTrend)
+		if err != nil {
+			return LoadoutComparison{}, err
+		}
+	} else if len(result.Items) > 0 {
+		if s.store == nil {
+			return LoadoutComparison{}, errStatsStoreMissing
+		}
+		totals, err := s.store.GetSnapshotMatchTotals(ctx, params.CharacterID, mode)
+		if err != nil {
+			return LoadoutComparison{}, fmt.Errorf("read comparison match totals: %w", err)
+		}
+		result.Items = withComparisonTotals(result.Items, totals)
 	}
 	if len(result.Items) == 0 {
 		return result, nil
 	}
-	if s.store == nil {
-		return LoadoutComparison{}, errStatsStoreMissing
-	}
-	totals, err := s.store.GetSnapshotMatchTotals(ctx, params.CharacterID, mode)
+
+	return s.recheckComparisonSnapshots(ctx, params, result)
+}
+
+func (s *Service) readActiveComparisonSnapshots(ctx context.Context, userID, characterID string, ids []string) (map[string]domain.CharacterSnapshot, error) {
+	snapshots, err := s.snapshots.GetByIDs(ctx, ids)
 	if err != nil {
-		return LoadoutComparison{}, fmt.Errorf("read comparison match totals: %w", err)
+		return nil, err
 	}
-	result.Items = withComparisonTotals(result.Items, totals)
+	active := make(map[string]domain.CharacterSnapshot, len(snapshots))
+	for _, snapshot := range snapshots {
+		// A legacy document can have a stored ID different from its requested key.
+		if slices.Contains(ids, snapshot.ID) && snapshot.UserID == userID && snapshot.IsActiveFor(userID, characterID) {
+			active[snapshot.ID] = snapshot
+		}
+	}
+	return active, nil
+}
+
+func (s *Service) recheckComparisonSnapshots(ctx context.Context, params LoadoutComparisonParams, result LoadoutComparison) (LoadoutComparison, error) {
+	// A merge or deletion can commit during the match read, even if stale totals still exist for that ID.
+	ids := make([]string, 0, len(result.Items))
+	for _, item := range result.Items {
+		ids = append(ids, item.Snapshot.ID)
+	}
+	active, err := s.readActiveComparisonSnapshots(ctx, params.UserID, params.CharacterID, ids)
+	if err != nil {
+		return LoadoutComparison{}, fmt.Errorf("recheck comparison snapshots: %w", err)
+	}
+	if len(active) == len(ids) {
+		return result, nil
+	}
+
+	unavailable := func(id string) bool {
+		_, ok := active[id]
+		return !ok
+	}
+	result.Items = slices.DeleteFunc(result.Items, func(item ComparedLoadout) bool {
+		return unavailable(item.Snapshot.ID)
+	})
+	result.Splits = slices.DeleteFunc(result.Splits, func(split ComparisonSplit) bool {
+		return unavailable(split.SnapshotID)
+	})
+	result.TrendMatches = slices.DeleteFunc(result.TrendMatches, func(match ComparisonTrendMatch) bool {
+		return unavailable(match.SnapshotID)
+	})
+	result.UnavailableSnapshotIDs = result.UnavailableSnapshotIDs[:0]
+	for _, id := range params.SnapshotIDs {
+		if unavailable(id) {
+			result.UnavailableSnapshotIDs = append(result.UnavailableSnapshotIDs, id)
+		}
+	}
 	return result, nil
 }
 

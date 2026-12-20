@@ -5,9 +5,11 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
+	"oneTrick/core/inventory"
 )
 
 func TestLoadoutComparisonPreservesSelectionAndUsesPlaylistTotals(t *testing.T) {
@@ -57,8 +59,8 @@ func TestLoadoutComparisonPreservesSelectionAndUsesPlaylistTotals(t *testing.T) 
 		items[2].Snapshot.ID != "first" || items[2].MatchesPlayed != 1 || items[2].KD != 2 || items[2].WinRate != 0 {
 		t.Fatalf("unexpected Trials comparison: %+v", comparison)
 	}
-	if reader.getByIDsHits.Load() != 1 || store.calls.Load() != 1 {
-		t.Fatal("comparison should read snapshots in a batch and totals once")
+	if reader.getByIDsHits.Load() != 2 || store.calls.Load() != 1 {
+		t.Fatal("comparison should read snapshots in a batch before and after reading totals once")
 	}
 
 	params.GameMode = gamemode.All
@@ -99,6 +101,106 @@ func TestLoadoutComparisonUnavailableSnapshots(t *testing.T) {
 	})
 	if err != nil || len(comparison.Items) != 0 || len(comparison.UnavailableSnapshotIDs) != 2 || store.calls.Load() != 3 {
 		t.Fatalf("unexpected result for a fully unavailable selection: %+v, %v", comparison, err)
+	}
+}
+
+func TestLoadoutComparisonRechecksSnapshotsAfterReadingMatches(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		includeTrend bool
+	}{
+		{name: "cached totals"},
+		{name: "context and trend", includeTrend: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			owner := domain.User{ID: "player", CharacterIDs: []string{"100"}}
+			ids := []string{"merge-source", "zero-matches", "delete-source"}
+			snapshots := &fakeSnapshotService{byID: map[string]*domain.CharacterSnapshot{
+				"merge-source":  {ID: "merge-source", UserID: owner.ID, CharacterID: "100"},
+				"delete-source": {ID: "delete-source", UserID: owner.ID, CharacterID: "100"},
+				"zero-matches": {
+					ID: "zero-matches", UserID: owner.ID, CharacterID: "100",
+					Loadout: domain.Loadout{inventory.KineticKey: {Name: "Rose"}},
+				},
+			}}
+			changeSnapshots := func() {
+				if snapshots.getByIDsHits.Load() != 1 {
+					t.Fatal("the first snapshot batch must precede the match read")
+				}
+				snapshots.byID["merge-source"].MergedIntoID = "zero-matches"
+				delete(snapshots.byID, "delete-source")
+			}
+			staleMatch := CharacterMatchStat{SnapshotID: "delete-source", Kills: 2, Deaths: 1, Won: true}
+			store := &fakeStatsStore{
+				fn: func(context.Context, string, string) ([]CharacterMatchStat, error) {
+					changeSnapshots()
+					return []CharacterMatchStat{staleMatch}, nil
+				},
+				beforeMatchStream: changeSnapshots,
+				comparisonMatches: []ComparisonMatch{{
+					CharacterMatchStat: staleMatch,
+					Period:             time.Unix(1, 0),
+				}},
+			}
+
+			service := NewService(store, nil, snapshots, nil, nil)
+			got, err := service.GetLoadoutComparison(t.Context(), owner, LoadoutComparisonParams{
+				UserID: owner.ID, CharacterID: "100", SnapshotIDs: ids, IncludeTrend: tt.includeTrend,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got.UnavailableSnapshotIDs, []string{"merge-source", "delete-source"}) {
+				t.Fatalf("unavailable IDs = %v, want merge-source followed by delete-source", got.UnavailableSnapshotIDs)
+			}
+			if len(got.Items) != 1 || got.Items[0].Snapshot.ID != "zero-matches" ||
+				got.Items[0].Snapshot.Loadout[inventory.KineticKey].Name != "Rose" ||
+				got.Items[0].MatchesPlayed != 0 || got.Items[0].KD != 0 || got.Items[0].WinRate != 0 {
+				t.Fatalf("expected the active zero-match build with its gear: %+v", got.Items)
+			}
+			if tt.includeTrend && (got.Splits == nil || got.TrendMatches == nil ||
+				len(got.Splits) != 0 || len(got.TrendMatches) != 0) {
+				t.Fatalf("expected empty splits and trend matches: %+v", got)
+			}
+		})
+	}
+}
+
+func TestLoadoutComparisonIgnoresUnrequestedLegacySnapshotID(t *testing.T) {
+	owner := domain.User{ID: "player", CharacterIDs: []string{"100"}}
+	active := domain.CharacterSnapshot{ID: "active", UserID: owner.ID, CharacterID: "100"}
+	deleted := domain.CharacterSnapshot{ID: "deleted", UserID: owner.ID, CharacterID: "100"}
+	legacy := domain.CharacterSnapshot{ID: "legacy", UserID: owner.ID, CharacterID: "100"}
+	totalsRead := false
+	snapshots := &fakeSnapshotService{
+		getByIDsFn: func(context.Context, []string) ([]domain.CharacterSnapshot, error) {
+			// The direct lookup by the "active" document key returns its stored
+			// legacy ID, and the fallback lookup returns the actual "active" build.
+			if totalsRead {
+				return []domain.CharacterSnapshot{legacy, active}, nil
+			}
+			return []domain.CharacterSnapshot{legacy, deleted, active}, nil
+		},
+	}
+	store := &fakeStatsStore{
+		fn: func(context.Context, string, string) ([]CharacterMatchStat, error) {
+			totalsRead = true
+			return nil, nil
+		},
+	}
+
+	service := NewService(store, nil, snapshots, nil, nil)
+	got, err := service.GetLoadoutComparison(t.Context(), owner, LoadoutComparisonParams{
+		UserID: owner.ID, CharacterID: "100", SnapshotIDs: []string{deleted.ID, active.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.UnavailableSnapshotIDs, []string{deleted.ID}) {
+		t.Fatalf("unavailable IDs = %v, want [%s]", got.UnavailableSnapshotIDs, deleted.ID)
+	}
+	if len(got.Items) != 1 || got.Items[0].Snapshot.ID != active.ID {
+		t.Fatalf("expected only the selected active build: %+v", got.Items)
 	}
 }
 

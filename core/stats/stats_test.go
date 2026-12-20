@@ -617,6 +617,7 @@ func TestComputeSimilarCountsSkipsArchivedAndIncomplete(t *testing.T) {
 }
 
 type fakeStatsStore struct {
+	beforeMatchStream func()
 	comparisonMatches []ComparisonMatch
 	matches           []CharacterMatchStat
 	err               error
@@ -642,6 +643,9 @@ func (f *fakeStatsStore) ListCharacterMatchStats(ctx context.Context, characterI
 }
 
 func (f *fakeStatsStore) StreamComparisonMatches(_ context.Context, _, _ string, _ []string, visit func(ComparisonMatch)) error {
+	if f.beforeMatchStream != nil {
+		f.beforeMatchStream()
+	}
 	for _, match := range f.comparisonMatches {
 		visit(match)
 	}
