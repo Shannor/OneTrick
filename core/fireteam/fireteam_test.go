@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -555,42 +556,93 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 		}
 	})
 
-	t.Run("maps Destiny unavailable and Bungie party timeout to ErrDestinyUnavailable while preserving caller cancellation", func(t *testing.T) {
-		users := &fakeUserReader{playersByID: map[string]Player{"u-caller": caller}}
+	t.Run("allows a 5s Bungie response", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			users := &fakeUserReader{playersByID: map[string]Player{"u-caller": caller}}
+			party := &fakePartyReader{
+				fn: func(ctx context.Context, _ int64, _ int64) (PartySnapshot, error) {
+					timer := time.NewTimer(5 * time.Second)
+					defer timer.Stop()
+					select {
+					case <-ctx.Done():
+						return PartySnapshot{}, ctx.Err()
+					case <-timer.C:
+						return PartySnapshot{MembershipIDs: []string{caller.PrimaryMembershipID}}, nil
+					}
+				},
+			}
+			svc := NewService(users, party, nil, &fakeSessionStore{}, nil)
+			members, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller")
+			if err != nil || len(members) != 1 || members[0].ID != caller.ID {
+				t.Fatalf("expected the caller's roster after a 5s lookup, got %v, %v", members, err)
+			}
+		})
+	})
 
-		partyDown := &fakePartyReader{err: ErrDestinyUnavailable}
-		svcDown := NewService(users, partyDown, nil, &fakeSessionStore{}, nil)
-		_, err := svcDown.GetFireteam(clog.NewContext(context.Background()), "u-caller")
-		if !errors.Is(err, ErrDestinyUnavailable) {
-			t.Fatalf("expected ErrDestinyUnavailable, got %v", err)
-		}
+	t.Run("distinguishes the party deadline from upstream unavailability and caller cancellation", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			users := &fakeUserReader{playersByID: map[string]Player{"u-caller": caller}}
+			partyDown := &fakePartyReader{err: ErrDestinyUnavailable}
+			svcDown := NewService(users, partyDown, nil, &fakeSessionStore{}, nil)
+			upstreamCtx := clog.NewContext(t.Context())
+			_, err := svcDown.GetFireteam(upstreamCtx, "u-caller")
+			if !errors.Is(err, ErrDestinyUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected upstream ErrDestinyUnavailable, got %v", err)
+			}
+			if attrs := fmt.Sprint(clog.BagFromContext(upstreamCtx).Attrs()); !strings.Contains(attrs, "partyLookupTimedOut=false") {
+				t.Fatalf("expected upstream unavailability without a timeout, got %s", attrs)
+			}
 
-		partyTimeout := &fakePartyReader{
-			fn: func(ctx context.Context, _ int64, _ int64) (PartySnapshot, error) {
-				<-ctx.Done()
-				return PartySnapshot{}, ctx.Err()
-			},
-		}
-		svcTimeout := &service{
-			users:        users,
-			party:        partyTimeout,
-			sessions:     &fakeSessionStore{},
-			partyTimeout: 20 * time.Millisecond,
-		}
-		_, err = svcTimeout.GetFireteam(clog.NewContext(context.Background()), "u-caller")
-		if !errors.Is(err, ErrDestinyUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("expected timeout to map to ErrDestinyUnavailable wrapping DeadlineExceeded, got %v", err)
-		}
+			hangingParty := &fakePartyReader{
+				fn: func(ctx context.Context, _ int64, _ int64) (PartySnapshot, error) {
+					<-ctx.Done()
+					return PartySnapshot{}, context.Cause(ctx)
+				},
+			}
+			svcTimeout := NewService(users, hangingParty, nil, &fakeSessionStore{}, nil)
+			timeoutCtx := clog.NewContext(t.Context())
+			start := time.Now()
+			_, err = svcTimeout.GetFireteam(timeoutCtx, "u-caller")
+			if !errors.Is(err, ErrDestinyUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected timeout to map to ErrDestinyUnavailable wrapping DeadlineExceeded, got %v", err)
+			}
+			if elapsed := time.Since(start); elapsed != 6*time.Second {
+				t.Fatalf("expected the party lookup to time out after 6s, got %v", elapsed)
+			}
+			if attrs := fmt.Sprint(clog.BagFromContext(timeoutCtx).Attrs()); !strings.Contains(attrs, "partyLookupTimedOut=true") {
+				t.Fatalf("expected a party lookup timeout in the log, got %s", attrs)
+			}
 
-		parentCtx, cancelParent := context.WithCancel(clog.NewContext(context.Background()))
-		cancelParent()
-		_, err = svcTimeout.GetFireteam(parentCtx, "u-caller")
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("expected caller cancellation to propagate context.Canceled, got %v", err)
-		}
-		if errors.Is(err, ErrDestinyUnavailable) {
-			t.Fatalf("did not expect caller cancellation to map to ErrDestinyUnavailable: %v", err)
-		}
+			parentCtx, cancelParent := context.WithCancel(clog.NewContext(t.Context()))
+			cancelParent()
+			_, err = svcTimeout.GetFireteam(parentCtx, "u-caller")
+			if !errors.Is(err, context.Canceled) || errors.Is(err, ErrDestinyUnavailable) {
+				t.Fatalf("expected caller cancellation to propagate context.Canceled, got %v", err)
+			}
+		})
+	})
+
+	t.Run("does not log a shorter Bungie client timeout as a party lookup timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			users := &fakeUserReader{playersByID: map[string]Player{"u-caller": caller}}
+			party := &fakePartyReader{
+				fn: func(ctx context.Context, _ int64, _ int64) (PartySnapshot, error) {
+					clientCtx, cancel := context.WithTimeout(ctx, time.Second)
+					defer cancel()
+					<-clientCtx.Done()
+					return PartySnapshot{}, clientCtx.Err()
+				},
+			}
+			svc := NewService(users, party, nil, &fakeSessionStore{}, nil)
+			ctx := clog.NewContext(t.Context())
+			_, err := svc.GetFireteam(ctx, "u-caller")
+			if !errors.Is(err, ErrDestinyUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected the client timeout to map to Destiny unavailable, got %v", err)
+			}
+			if attrs := fmt.Sprint(clog.BagFromContext(ctx).Attrs()); !strings.Contains(attrs, "partyLookupTimedOut=false") {
+				t.Fatalf("expected the client timeout to leave partyLookupTimedOut=false, got %s", attrs)
+			}
+		})
 	})
 
 	t.Run("propagates party batch lookup and active session reader errors", func(t *testing.T) {

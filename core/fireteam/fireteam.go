@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	defaultBungieFireteamReadTimeout = 6 * time.Second
 	defaultBungiePartyTimeout        = 4 * time.Second
 	defaultBungieStartResolveTimeout = 8 * time.Second
 	defaultFireteamRetryAfter        = 10 * time.Second
@@ -74,7 +75,7 @@ func (s *service) bungieStartResolveTimeout() time.Duration {
 
 func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, error) {
 	const logGroup = "fireteamService.getFireteam"
-	clog.Group(ctx, logGroup).Set("userId", userID)
+	log := clog.Group(ctx, logGroup).Set("userId", userID)
 
 	caller, err := s.users.GetUser(ctx, userID)
 	if err != nil {
@@ -86,7 +87,12 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 		return nil, err
 	}
 
-	partySnap, err := fetchPartySnapshot(ctx, s.party, s.bungiePartyTimeout(), pmID, membershipType)
+	start := time.Now()
+	partySnap, timedOut, err := fetchPartySnapshot(ctx, s.party, defaultBungieFireteamReadTimeout, pmID, membershipType)
+	log.Fields(clog.Fields{
+		"partyLookupMs":       time.Since(start).Milliseconds(),
+		"partyLookupTimedOut": timedOut,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +101,7 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 	rawPartyIDs := partySnap.MembershipIDs
 
 	if len(rawPartyIDs) == 0 {
-		clog.Group(ctx, logGroup).Fields(clog.Fields{
+		log.Fields(clog.Fields{
 			"partySize":      0,
 			"matchedMembers": 0,
 			"activeSessions": 0,
@@ -172,7 +178,7 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 		})
 	}
 
-	clog.Group(ctx, logGroup).Fields(clog.Fields{
+	log.Fields(clog.Fields{
 		"partySize":            len(rawPartyIDs),
 		"missingMembershipIds": missingMembershipIDs,
 		"matchedMembers":       len(members),
