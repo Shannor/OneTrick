@@ -8,76 +8,37 @@ import (
 	httpadapter "oneTrick/adapters/driving/http"
 	"oneTrick/api"
 	"oneTrick/core/domain"
-	"oneTrick/core/stats"
-	"oneTrick/ptr"
 	"oneTrick/validator"
 
 	clog "github.com/Shannor/canonical-logger"
 )
 
 func (s Server) GetSnapshots(ctx context.Context, request api.GetSnapshotsRequestObject) (api.GetSnapshotsResponseObject, error) {
-	userID := request.Params.UserID
-	characterID := request.Params.CharacterID
-
-	count := stats.DefaultSnapshotPageSize
-	if request.Params.Count != nil && *request.Params.Count > 0 {
-		count = *request.Params.Count
-	}
-	offset := 0
-	if request.Params.Page != nil && *request.Params.Page > 0 {
-		offset = *request.Params.Page * count
-	}
-
-	minimumGames := 0
-	if request.Params.MinimumGames != nil {
-		minimumGames = *request.Params.MinimumGames
-	}
-	includeStats := false
-	if request.Params.IncludeStats != nil {
-		includeStats = *request.Params.IncludeStats
-	}
-	sortBy := stats.SortCreatedAt
-	if request.Params.SortBy != nil {
-		sortBy = string(*request.Params.SortBy)
-	}
-	focusedOnly := ptr.Deref(request.Params.FocusedOnly)
-	focusedFirst := ptr.Deref(request.Params.FocusedFirst)
-
-	clog.Group(ctx, "request").Fields(clog.Fields{
-		"userId":       userID,
-		"characterId":  characterID,
-		"count":        count,
-		"offset":       offset,
-		"minimumGames": minimumGames,
-		"includeStats": includeStats,
-		"sortBy":       sortBy,
-		"focusedOnly":  focusedOnly,
-		"focusedFirst": focusedFirst,
+	params := httpadapter.ToSnapshotsWithMetricsParams(request.Params)
+	log := clog.Group(ctx, "request")
+	log.Fields(clog.Fields{
+		"userId":       params.UserID,
+		"characterId":  params.CharacterID,
+		"count":        params.Count,
+		"offset":       params.Offset,
+		"minimumGames": params.MinimumGames,
+		"includeStats": params.IncludeStats,
+		"sortBy":       params.SortBy,
+		"sortDir":      params.SortDir,
+		"focusedOnly":  params.FocusedOnly,
+		"focusedFirst": params.FocusedFirst,
+		"hasSearch":    params.Search != "",
 	})
-	if request.Params.GameMode != nil {
-		clog.Group(ctx, "request").Set("gameMode", string(*request.Params.GameMode))
+	if params.GameMode != "" {
+		log.Set("gameMode", params.GameMode)
 	}
 
-	items, statsMap, counts, similarCounts, err := s.StatsService.GetSnapshotsWithMetrics(
-		ctx,
-		stats.SnapshotsWithMetricsParams{
-			UserID:       userID,
-			CharacterID:  characterID,
-			GameMode:     httpadapter.ToStatsGameMode(request.Params.GameMode),
-			MinimumGames: minimumGames,
-			SortBy:       sortBy,
-			IncludeStats: includeStats,
-			FocusedOnly:  focusedOnly,
-			FocusedFirst: focusedFirst,
-			Count:        count,
-			Offset:       offset,
-		},
-	)
+	result, err := s.StatsService.GetSnapshotsWithMetrics(ctx, params)
 	if err != nil {
 		return httpadapter.ToAPIGetSnapshotsError(ctx, err), nil
 	}
 
-	return httpadapter.ToAPISnapshotsResponse(items, statsMap, counts, similarCounts), nil
+	return httpadapter.ToAPISnapshotsResponse(result), nil
 }
 
 func (s Server) GetSnapshotSessions(ctx context.Context, request api.GetSnapshotSessionsRequestObject) (api.GetSnapshotSessionsResponseObject, error) {

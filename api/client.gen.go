@@ -2442,6 +2442,182 @@ func NewGetSnapshotsRequest(server string, params *GetSnapshotsParams) (*http.Re
 
 		}
 
+		if params.SortDir != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "sortDir", runtime.ParamLocationQuery, *params.SortDir); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Search != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "search", runtime.ParamLocationQuery, *params.Search); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Kinetic != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "kinetic", runtime.ParamLocationQuery, *params.Kinetic); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.KineticType != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "kineticType", runtime.ParamLocationQuery, *params.KineticType); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Energy != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "energy", runtime.ParamLocationQuery, *params.Energy); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.EnergyType != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "energyType", runtime.ParamLocationQuery, *params.EnergyType); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Power != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "power", runtime.ParamLocationQuery, *params.Power); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.PowerType != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "powerType", runtime.ParamLocationQuery, *params.PowerType); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Exotic != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "exotic", runtime.ParamLocationQuery, *params.Exotic); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Perk != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "perk", runtime.ParamLocationQuery, *params.Perk); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.IntrinsicFrame != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "intrinsicFrame", runtime.ParamLocationQuery, *params.IntrinsicFrame); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		if params.FocusedOnly != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "focusedOnly", runtime.ParamLocationQuery, *params.FocusedOnly); err != nil {
@@ -4534,14 +4710,23 @@ type GetSnapshotsClientResponse struct {
 	HTTPResponse *http.Response
 	JSON200      *struct {
 		// Count Map of snapshot ID to total matches played
-		Count *map[string]int     `json:"count,omitempty"`
-		Items []CharacterSnapshot `json:"items"`
+		Count *map[string]int `json:"count,omitempty"`
+
+		// Facets Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied.
+		Facets *SnapshotLibraryFacets `json:"facets,omitempty"`
+		Items  []CharacterSnapshot    `json:"items"`
 
 		// SimilarCounts Map of snapshot ID to count of active similar loadouts on this character
 		SimilarCounts *map[string]int `json:"similarCounts,omitempty"`
 
 		// Stats Map of snapshot ID to PlayerStats (populated when includeStats is true or when sorting by metrics)
 		Stats *map[string]PlayerStats `json:"stats,omitempty"`
+
+		// TotalCount Number of active snapshots matching all filters before pagination.
+		TotalCount *int `json:"totalCount,omitempty"`
+
+		// UnfilteredTotalCount Number of active snapshots in the character's library before applying any filters.
+		UnfilteredTotalCount *int `json:"unfilteredTotalCount,omitempty"`
 	}
 	JSON400 *OneTrickError
 	JSON500 *OneTrickError
@@ -6815,14 +7000,23 @@ func ParseGetSnapshotsClientResponse(rsp *http.Response) (*GetSnapshotsClientRes
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest struct {
 			// Count Map of snapshot ID to total matches played
-			Count *map[string]int     `json:"count,omitempty"`
-			Items []CharacterSnapshot `json:"items"`
+			Count *map[string]int `json:"count,omitempty"`
+
+			// Facets Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied.
+			Facets *SnapshotLibraryFacets `json:"facets,omitempty"`
+			Items  []CharacterSnapshot    `json:"items"`
 
 			// SimilarCounts Map of snapshot ID to count of active similar loadouts on this character
 			SimilarCounts *map[string]int `json:"similarCounts,omitempty"`
 
 			// Stats Map of snapshot ID to PlayerStats (populated when includeStats is true or when sorting by metrics)
 			Stats *map[string]PlayerStats `json:"stats,omitempty"`
+
+			// TotalCount Number of active snapshots matching all filters before pagination.
+			TotalCount *int `json:"totalCount,omitempty"`
+
+			// UnfilteredTotalCount Number of active snapshots in the character's library before applying any filters.
+			UnfilteredTotalCount *int `json:"unfilteredTotalCount,omitempty"`
 		}
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err

@@ -1,0 +1,147 @@
+package main
+
+import (
+	"net/http"
+	"oneTrick/api"
+	"oneTrick/core/domain"
+	"oneTrick/core/inventory"
+	"testing"
+	"time"
+)
+
+func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
+	env := newE2EEnv(t)
+	const (
+		userID      = "library-user"
+		characterID = "library-character"
+		lightweight = 3661387068
+		precision   = 1322370662
+	)
+	weapon := func(hash int64, name, weaponType string, frame int) domain.ItemSnapshot {
+		item := domain.ItemSnapshot{ItemHash: hash, Details: domain.ItemProperties{
+			BaseInfo:   domain.BaseItemInfo{Name: name, ItemTypeDisplayName: weaponType},
+			HasSockets: true,
+			Sockets: []domain.Socket{{
+				PlugHash: 123, Name: "Opening Shot", ItemTypeDisplayName: "Trait",
+				IsVisible: new(true), IsEnabled: new(true),
+			}},
+		}}
+		if frame != 0 {
+			name := "Lightweight Frame"
+			if frame == precision {
+				name = "Precision Frame"
+			}
+			item.Details.Sockets = append(item.Details.Sockets, domain.Socket{
+				PlugHash: frame, Name: name, ItemTypeDisplayName: "Intrinsic",
+				IsVisible: new(true), IsEnabled: new(true),
+			})
+		}
+		return item
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	for i, entry := range []struct {
+		id           string
+		kineticFrame int
+		energyFrame  int
+		mergedIntoID string
+	}{
+		{"oldest", lightweight, lightweight, ""},
+		{"newer", lightweight, 0, ""},
+		{"wrong-slot", precision, lightweight, ""},
+		{"no-frame", 0, 0, ""},
+		{"archived", lightweight, lightweight, "oldest"},
+	} {
+		_, err := env.snapshots.Create(env.ctx, domain.CharacterSnapshot{
+			ID: entry.id, UserID: userID, CharacterID: characterID, CreatedAt: now.Add(time.Duration(i) * time.Minute),
+			Name: "Arena", Description: "For competitive play", MergedIntoID: entry.mergedIntoID,
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(100, "Rose", "Hand Cannon", entry.kineticFrame),
+				inventory.EnergyKey:  weapon(200, "Matador", "Shotgun", entry.energyFrame),
+				inventory.HelmetArmorKey: {
+					ItemHash: 500, Name: "Wormhusk Crown",
+					Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.ExoticTierType}},
+				},
+				inventory.SubClassKey: {Name: "Gunslinger"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	params := api.GetSnapshotsParams{
+		UserID: userID, CharacterID: characterID, MinimumGames: new(0), Count: new(1),
+		Search: new("  ARENA competitive Rose gunslinger wormhusk  "), SortDir: new(api.GetSnapshotsParamsSortDir("asc")),
+		KineticType: new("Hand Cannon"), Exotic: new("500"), Perk: new("opening shot"),
+		IntrinsicFrame: new("3661387068"),
+	}
+	get := func() *api.GetSnapshots200JSONResponse {
+		resp, err := env.client.GetSnapshotsWithResponse(env.ctx, &params)
+		requireStatus(t, "GetSnapshots", http.StatusOK, resp, err)
+		return (*api.GetSnapshots200JSONResponse)(requirePayload(t, "GetSnapshots", resp.Body, resp.JSON200))
+	}
+	check := func(page int, wantID string, wantTotal, wantFrameCount int) {
+		t.Helper()
+		params.Page = new(page)
+		got := get()
+		if got.TotalCount == nil || *got.TotalCount != wantTotal ||
+			got.UnfilteredTotalCount == nil || *got.UnfilteredTotalCount != 4 ||
+			got.Facets == nil || len(got.Facets.IntrinsicFrame) == 0 {
+			t.Fatalf("unexpected counts or facets on page %d: %+v", page, got)
+		}
+		frames := got.Facets.IntrinsicFrame
+		if frames[0].Value != "3661387068" || frames[0].Count != wantFrameCount {
+			t.Fatalf("expected lightweight frame count %d on page %d, got %+v", wantFrameCount, page, frames)
+		}
+		if params.KineticType != nil && (len(frames) != 2 || frames[1].Value != "1322370662" || frames[1].Count != 1) {
+			t.Fatalf("expected the alternate kinetic frame even while lightweight is selected, got %+v", frames)
+		}
+		if len(got.Facets.Perk) == 0 || got.Facets.Perk[0].Value != "Opening Shot" || got.Facets.Perk[0].Count != wantTotal {
+			t.Fatalf("expected distinct loadout perk counts, got %+v", got.Facets.Perk)
+		}
+		if wantID == "" {
+			if len(got.Items) != 0 {
+				t.Fatalf("expected empty page %d, got %+v", page, got.Items)
+			}
+			return
+		}
+		if len(got.Items) != 1 || got.Items[0].ID != wantID {
+			t.Fatalf("page %d: wanted %q, got %+v", page, wantID, got.Items)
+		}
+	}
+	check(0, "oldest", 2, 2)
+	check(1, "newer", 2, 2)
+	check(2, "", 2, 2)
+
+	params.KineticType = nil
+	params.SortDir = new(api.GetSnapshotsParamsSortDir("desc"))
+	check(0, "wrong-slot", 3, 3)
+	check(2, "oldest", 3, 3)
+
+	params.IntrinsicFrame = nil
+	check(0, "no-frame", 4, 3)
+
+	params.Exotic = new("999")
+	noExotic := get()
+	if noExotic.TotalCount == nil || *noExotic.TotalCount != 0 || noExotic.Facets == nil ||
+		len(noExotic.Facets.Exotic) != 1 || noExotic.Facets.Exotic[0].Value != "500" || noExotic.Facets.Exotic[0].Count != 4 {
+		t.Fatalf("expected no matches and the available exotic armor choice, got %+v", noExotic)
+	}
+	params.Exotic = new("500")
+	params.Perk = new("Missing Trait")
+	noPerk := get()
+	if noPerk.TotalCount == nil || *noPerk.TotalCount != 0 || noPerk.Facets == nil ||
+		len(noPerk.Facets.Perk) != 1 || noPerk.Facets.Perk[0].Value != "Opening Shot" || noPerk.Facets.Perk[0].Count != 4 {
+		t.Fatalf("expected no matches and the available perk, got %+v", noPerk)
+	}
+	params.Perk = new("opening shot")
+	params.MinimumGames = new(1)
+	resp := get()
+	if resp.TotalCount == nil || *resp.TotalCount != 0 || resp.UnfilteredTotalCount == nil || *resp.UnfilteredTotalCount != 4 || len(resp.Items) != 0 {
+		t.Fatalf("minimum games should hide all zero-match loadouts: %+v", resp)
+	}
+
+	params.SortDir = new(api.GetSnapshotsParamsSortDir("invalid"))
+	bad, err := env.client.GetSnapshotsWithResponse(env.ctx, &params)
+	requireStatus(t, "GetSnapshots invalid sortDir", http.StatusBadRequest, bad, err)
+}

@@ -78,7 +78,15 @@ func CanonicalLogger(sensitiveParams ...string) gin.HandlerFunc {
 
 		stop := time.Since(start)
 		path := c.Request.URL.Path
-		if rawQuery := c.Request.URL.RawQuery; rawQuery != "" {
+		rawQuery := c.Request.URL.RawQuery
+		if c.FullPath() == "/snapshots" && c.Request.Method == http.MethodGet && rawQuery != "" {
+			query := c.Request.URL.Query()
+			for _, key := range [...]string{"search", "perk", "kineticType", "energyType", "powerType"} {
+				query.Del(key)
+			}
+			rawQuery = query.Encode()
+		}
+		if rawQuery != "" {
 			path = path + "?" + rawQuery
 		}
 		for _, param := range sensitiveParams {
