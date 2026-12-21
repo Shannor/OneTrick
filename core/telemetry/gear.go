@@ -325,6 +325,7 @@ func projectSlotWeapon(
 		item.InlineTierType(),
 		domain.ResolveTierType(def.TierType, def.TierTypeName, def.ItemTypeAndTierDisplayName),
 	)
+	intrinsic := item.ResolveWeaponIntrinsic(defs)
 	return &WeaponSummary{
 		ItemHash:            hash,
 		Name:                cmp.Or(name, fallbackWeaponName),
@@ -334,25 +335,9 @@ func projectSlotWeapon(
 		TierType:            tierType,
 		InstanceID:          strings.TrimSpace(item.EffectiveInstanceID()),
 		TraitPerks:          item.WeaponTraitPerks(),
-		IntrinsicFrame:      resolveSnapshotWeaponIntrinsicFrame(item, def, defs),
+		IntrinsicFrame:      intrinsic,
+		WeaponFrame:         intrinsic.ForWeaponTier(tierType),
 	}
-}
-
-func resolveSnapshotWeaponIntrinsicFrame(
-	item domain.ItemSnapshot,
-	def domain.ItemManifest,
-	defs map[int64]domain.ItemManifest,
-) IntrinsicFrame {
-	if frame, ok := item.WeaponIntrinsicFrame(); ok {
-		return frame
-	}
-	if frame, ok := item.ResolveWeaponIntrinsicFrameFromManifest(defs); ok {
-		return frame
-	}
-	if frame, ok := def.ResolveIntrinsicFrame(defs); ok {
-		return frame
-	}
-	return IntrinsicFrame{}
 }
 
 func projectExoticArmor(loadout domain.Loadout, defs map[int64]domain.ItemManifest) *ExoticArmorSummary {
@@ -467,14 +452,16 @@ func buildWeaponSummaries(
 				intrinsicFrame = manifestFrame
 			}
 		}
+		tierType := cmp.Or(defTier, hint.TierType)
 		weapons[hash] = WeaponSummary{
 			ItemHash:            hash,
 			Name:                cmp.Or(strings.TrimSpace(def.Name), hint.Name, fallbackWeaponName),
 			Icon:                cmp.Or(domain.NormalizeBungieIconURL(def.IconURL), hint.Icon),
 			BucketHash:          cmp.Or(def.BucketHash, hint.BucketHash),
 			ItemTypeDisplayName: cmp.Or(strings.TrimSpace(def.ItemTypeDisplayName), hint.ItemTypeDisplayName),
-			TierType:            cmp.Or(defTier, hint.TierType),
+			TierType:            tierType,
 			IntrinsicFrame:      intrinsicFrame,
+			WeaponFrame:         intrinsicFrame.ForWeaponTier(tierType),
 		}
 	}
 	return weapons

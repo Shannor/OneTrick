@@ -150,14 +150,20 @@ func toAPITelemetryWeaponSummary(w telemetry.WeaponSummary) api.TelemetryWeaponS
 		}
 		out.TraitPerks = new(perks)
 	}
-	if w.IntrinsicFrame.IsValid() {
-		out.IntrinsicFrame = &api.TelemetryIntrinsicFrame{
-			Hash: w.IntrinsicFrame.Hash,
-			Name: w.IntrinsicFrame.Name,
-			Icon: ptr.NonEmpty(w.IntrinsicFrame.Icon),
-		}
-	}
+	out.IntrinsicFrame = toAPITelemetryIntrinsic(w.IntrinsicFrame)
+	out.WeaponFrame = toAPITelemetryIntrinsic(w.WeaponFrame)
 	return out
+}
+
+func toAPITelemetryIntrinsic(frame telemetry.IntrinsicFrame) *api.TelemetryIntrinsicFrame {
+	if !frame.IsValid() {
+		return nil
+	}
+	return &api.TelemetryIntrinsicFrame{
+		Hash: frame.Hash,
+		Name: frame.Name,
+		Icon: ptr.NonEmpty(frame.Icon),
+	}
 }
 
 func toAPITelemetryExoticArmorSummary(a telemetry.ExoticArmorSummary) api.TelemetryExoticArmorSummary {

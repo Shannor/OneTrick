@@ -174,9 +174,24 @@ get:
       description: Active weapon trait perk name. Weapon filters restrict which equipped weapons can match.
       schema:
         type: string
+    - name: kineticFrame
+      in: query
+      description: Decimal manifest hash of the equipped non-Exotic Kinetic weapon's intrinsic frame. Combines with the other slot frame filters and with any Kinetic weapon or type filter.
+      schema:
+        $ref: ../components/schemas/SnapshotGearHash.yaml
+    - name: energyFrame
+      in: query
+      description: Decimal manifest hash of the equipped non-Exotic Energy weapon's intrinsic frame. Combines with the other slot frame filters and with any Energy weapon or type filter.
+      schema:
+        $ref: ../components/schemas/SnapshotGearHash.yaml
+    - name: powerFrame
+      in: query
+      description: Decimal manifest hash of the equipped non-Exotic Power weapon's intrinsic frame. Combines with the other slot frame filters and with any Power weapon or type filter.
+      schema:
+        $ref: ../components/schemas/SnapshotGearHash.yaml
     - name: intrinsicFrame
       in: query
-      description: Decimal manifest hash of an equipped weapon's intrinsic frame. The frame must be on a weapon matching an active weapon-type filter, or an active weapon hash filter if no weapon-type filter applies.
+      description: Legacy frame filter. Explicit slot frame filters take precedence. Otherwise the frame must be on an equipped non-Exotic weapon matching an active weapon-type filter, or an active weapon hash filter if no weapon-type filter applies.
       schema:
         $ref: ../components/schemas/SnapshotGearHash.yaml
     - name: focusedOnly

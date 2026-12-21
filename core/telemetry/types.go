@@ -116,6 +116,7 @@ type WeaponSummary struct {
 	InstanceID          string
 	TraitPerks          []TraitPerk
 	IntrinsicFrame      IntrinsicFrame
+	WeaponFrame         IntrinsicFrame
 }
 
 type ExoticArmorSummary struct {

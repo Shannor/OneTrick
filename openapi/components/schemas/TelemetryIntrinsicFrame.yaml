@@ -1,5 +1,5 @@
 type: object
-description: Weapon intrinsic frame / archetype metadata (e.g., Adaptive Frame, Precision Frame, or Exotic intrinsic trait)
+description: Weapon intrinsic plug metadata
 required:
   - hash
   - name

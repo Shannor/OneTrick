@@ -33,4 +33,11 @@ properties:
     items:
       $ref: ./TelemetryTraitPerk.yaml
   intrinsicFrame:
-    $ref: ./TelemetryIntrinsicFrame.yaml
+    description: Legacy weapon intrinsic. Includes weapon-specific Exotic perks such as Memento Mori. Use weaponFrame for frame filtering.
+    deprecated: true
+    allOf:
+      - $ref: ./TelemetryIntrinsicFrame.yaml
+  weaponFrame:
+    description: Verified frame on a known non-Exotic weapon. Omitted when its frame cannot be verified.
+    allOf:
+      - $ref: ./TelemetryIntrinsicFrame.yaml

@@ -281,9 +281,15 @@ func ToSnapshotsWithMetricsParams(query api.GetSnapshotsParams) stats.SnapshotsW
 		FocusedFirst:             ptr.Deref(query.FocusedFirst),
 		Search:                   strings.TrimSpace(ptr.Deref(query.Search)),
 		Gear: stats.SnapshotGearFilters{
-			Kinetic:        stats.SnapshotWeaponFilter{Hash: ptr.Deref(query.Kinetic), Type: strings.TrimSpace(ptr.Deref(query.KineticType))},
-			Energy:         stats.SnapshotWeaponFilter{Hash: ptr.Deref(query.Energy), Type: strings.TrimSpace(ptr.Deref(query.EnergyType))},
-			Power:          stats.SnapshotWeaponFilter{Hash: ptr.Deref(query.Power), Type: strings.TrimSpace(ptr.Deref(query.PowerType))},
+			Kinetic: stats.SnapshotWeaponFilter{
+				Hash: ptr.Deref(query.Kinetic), Type: strings.TrimSpace(ptr.Deref(query.KineticType)), Frame: ptr.Deref(query.KineticFrame),
+			},
+			Energy: stats.SnapshotWeaponFilter{
+				Hash: ptr.Deref(query.Energy), Type: strings.TrimSpace(ptr.Deref(query.EnergyType)), Frame: ptr.Deref(query.EnergyFrame),
+			},
+			Power: stats.SnapshotWeaponFilter{
+				Hash: ptr.Deref(query.Power), Type: strings.TrimSpace(ptr.Deref(query.PowerType)), Frame: ptr.Deref(query.PowerFrame),
+			},
 			Exotic:         ptr.Deref(query.Exotic),
 			Perk:           strings.TrimSpace(ptr.Deref(query.Perk)),
 			IntrinsicFrame: ptr.Deref(query.IntrinsicFrame),
@@ -309,6 +315,9 @@ func ToAPISnapshotsResponse(result stats.SnapshotsWithMetricsResult) api.GetSnap
 			PowerType:      toAPIFacetOptions(facets.PowerType),
 			Exotic:         toAPIFacetOptions(facets.Exotic),
 			Perk:           toAPIFacetOptions(facets.Perk),
+			KineticFrame:   new(toAPIFacetOptions(facets.KineticFrame)),
+			EnergyFrame:    new(toAPIFacetOptions(facets.EnergyFrame)),
+			PowerFrame:     new(toAPIFacetOptions(facets.PowerFrame)),
 			IntrinsicFrame: toAPIFacetOptions(facets.IntrinsicFrame),
 		},
 	}

@@ -2602,6 +2602,54 @@ func NewGetSnapshotsRequest(server string, params *GetSnapshotsParams) (*http.Re
 
 		}
 
+		if params.KineticFrame != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "kineticFrame", runtime.ParamLocationQuery, *params.KineticFrame); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.EnergyFrame != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "energyFrame", runtime.ParamLocationQuery, *params.EnergyFrame); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.PowerFrame != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "powerFrame", runtime.ParamLocationQuery, *params.PowerFrame); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		if params.IntrinsicFrame != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "intrinsicFrame", runtime.ParamLocationQuery, *params.IntrinsicFrame); err != nil {
@@ -4712,7 +4760,7 @@ type GetSnapshotsClientResponse struct {
 		// Count Map of snapshot ID to total matches played
 		Count *map[string]int `json:"count,omitempty"`
 
-		// Facets Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied.
+		// Facets Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied. The legacy intrinsicFrame facet is empty when an explicit slot frame filter is selected.
 		Facets *SnapshotLibraryFacets `json:"facets,omitempty"`
 		Items  []CharacterSnapshot    `json:"items"`
 
@@ -7003,7 +7051,7 @@ func ParseGetSnapshotsClientResponse(rsp *http.Response) (*GetSnapshotsClientRes
 			// Count Map of snapshot ID to total matches played
 			Count *map[string]int `json:"count,omitempty"`
 
-			// Facets Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied.
+			// Facets Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied. The legacy intrinsicFrame facet is empty when an explicit slot frame filter is selected.
 			Facets *SnapshotLibraryFacets `json:"facets,omitempty"`
 			Items  []CharacterSnapshot    `json:"items"`
 
