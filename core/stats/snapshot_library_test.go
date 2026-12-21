@@ -62,6 +62,10 @@ func TestSnapshotLibraryManifestFailures(t *testing.T) {
 			gear: SnapshotGearFilters{Kinetic: SnapshotWeaponFilter{Frame: "300"}}, retry: true,
 		},
 		{
+			name: "matching exact weapon still needs its default frame", read: defaultFrameFailure,
+			gear: SnapshotGearFilters{Kinetic: SnapshotWeaponFilter{Hash: "100", Frame: "300"}}, retry: true,
+		},
+		{
 			name: "energy frame filter permits a failed optional kinetic plug read", read: defaultFrameFailure,
 			gear: SnapshotGearFilters{Energy: SnapshotWeaponFilter{Frame: "300"}},
 		},
@@ -93,6 +97,80 @@ func TestSnapshotLibraryManifestFailures(t *testing.T) {
 			}
 			if test.total > 0 && result.Stats["legacy"].Kills.Value != 5 {
 				t.Fatalf("expected snapshot stats, got %+v", result.Stats)
+			}
+		})
+	}
+}
+
+func TestSnapshotLibraryFrameManifestFailuresOnExcludedLoadouts(t *testing.T) {
+	const roseHash, historicalHash, companionHash, lightweightHash, historicalFrameHash = 100, 200, 300, 400, 500
+	readErr := errors.New("manifest read failed")
+	rose := domain.ItemSnapshot{
+		ItemHash: roseHash,
+		Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{Name: "Rose", ItemTypeDisplayName: "Hand Cannon", TierType: domain.LegendaryTierType},
+			Sockets: []domain.Socket{{
+				PlugHash: lightweightHash, Name: "Lightweight Frame", ItemTypeDisplayName: "Intrinsic",
+				IsEnabled: new(true), IsVisible: new(true),
+			}},
+		},
+	}
+	for _, test := range []struct {
+		name                  string
+		historical            domain.ItemSnapshot
+		historicalDefinitions map[int64]domain.ItemManifest
+		itemErr               error
+	}{
+		{
+			name:       "partial weapon definition failure",
+			historical: domain.ItemSnapshot{ItemHash: historicalHash},
+			itemErr:    readErr,
+		},
+		{
+			name: "partial untyped socket failure",
+			historical: domain.ItemSnapshot{ItemHash: historicalHash, Details: domain.ItemProperties{Sockets: []domain.Socket{{
+				PlugHash: historicalFrameHash, IsEnabled: new(true), IsVisible: new(true),
+			}}}},
+			historicalDefinitions: map[int64]domain.ItemManifest{historicalHash: {TierType: domain.LegendaryTierType}},
+			itemErr:               readErr,
+		},
+		{
+			name:       "default plug failure",
+			historical: domain.ItemSnapshot{ItemHash: historicalHash},
+			historicalDefinitions: map[int64]domain.ItemManifest{
+				historicalHash: {TierType: domain.LegendaryTierType, IntrinsicSocketPlugHashes: []int64{historicalFrameHash}},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			snapshots := &fakeSnapshotService{all: []domain.CharacterSnapshot{
+				{ID: "rose", Loadout: domain.Loadout{inventory.KineticKey: rose, inventory.EnergyKey: {ItemHash: companionHash}}},
+				{ID: "historical", Loadout: domain.Loadout{inventory.KineticKey: test.historical}},
+			}}
+			manifest := libraryManifestReaderFunc(func(ids []int64) (map[int64]domain.ItemManifest, error) {
+				if slices.Equal(ids, []int64{historicalFrameHash}) {
+					return nil, readErr
+				}
+				defs := map[int64]domain.ItemManifest{companionHash: {Name: "Matador 64", ItemTypeDisplayName: "Shotgun"}}
+				for hash, def := range test.historicalDefinitions {
+					defs[hash] = def
+				}
+				return defs, test.itemErr
+			})
+			svc := NewService(nil, nil, snapshots, nil, manifest)
+			for _, gear := range []SnapshotGearFilters{
+				{Kinetic: SnapshotWeaponFilter{Hash: "100", Frame: "400"}},
+				{Energy: SnapshotWeaponFilter{Hash: "300"}, Kinetic: SnapshotWeaponFilter{Frame: "400"}},
+			} {
+				result, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+					CharacterID: "hunter", Gear: gear,
+				})
+				if err != nil || result.TotalCount != 1 || len(result.Items) != 1 || result.Items[0].ID != "rose" {
+					t.Fatalf("expected the Rose loadout for %+v, got %+v / %v", gear, result, err)
+				}
+				if options := result.Facets.Energy; len(options) != 1 || options[0].Label != "Matador 64" {
+					t.Fatalf("expected the available manifest definition in the energy facet, got %+v", options)
+				}
 			}
 		})
 	}

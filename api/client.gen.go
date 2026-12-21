@@ -4760,7 +4760,7 @@ type GetSnapshotsClientResponse struct {
 		// Count Map of snapshot ID to total matches played
 		Count *map[string]int `json:"count,omitempty"`
 
-		// Facets Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied.
+		// Facets Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied. The legacy intrinsicFrame facet is empty when an explicit slot frame filter is selected.
 		Facets *SnapshotLibraryFacets `json:"facets,omitempty"`
 		Items  []CharacterSnapshot    `json:"items"`
 
@@ -7051,7 +7051,7 @@ func ParseGetSnapshotsClientResponse(rsp *http.Response) (*GetSnapshotsClientRes
 			// Count Map of snapshot ID to total matches played
 			Count *map[string]int `json:"count,omitempty"`
 
-			// Facets Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied.
+			// Facets Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied. The legacy intrinsicFrame facet is empty when an explicit slot frame filter is selected.
 			Facets *SnapshotLibraryFacets `json:"facets,omitempty"`
 			Items  []CharacterSnapshot    `json:"items"`
 

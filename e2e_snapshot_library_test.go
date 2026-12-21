@@ -140,6 +140,9 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 	if slotFrames.TotalCount == nil || *slotFrames.TotalCount != 1 || len(slotFrames.Items) != 1 || slotFrames.Items[0].ID != "oldest" {
 		t.Fatalf("expected one build matching all three slot frames, got %+v", slotFrames)
 	}
+	if slotFrames.Facets == nil || slotFrames.Facets.IntrinsicFrame == nil || len(slotFrames.Facets.IntrinsicFrame) != 0 {
+		t.Fatalf("expected an empty legacy frame facet with explicit slot frames, got %+v", slotFrames.Facets)
+	}
 	checkSlotFacets := func(options *[]api.SnapshotFacetOption, want ...string) {
 		t.Helper()
 		if options == nil || len(*options) != len(want) {

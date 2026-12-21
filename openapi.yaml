@@ -4024,7 +4024,7 @@ components:
         $ref: '#/components/schemas/SnapshotFacetOption'
     SnapshotLibraryFacets:
       type: object
-      description: Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied.
+      description: Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied. The legacy intrinsicFrame facet is empty when an explicit slot frame filter is selected.
       required:
         - kinetic
         - kineticType
