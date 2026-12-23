@@ -46,6 +46,9 @@ func GinParamErrorHandler(c *gin.Context, err error, status int) {
 
 func writeRequestError(c *gin.Context, event string, err error, status int, legacyField string) {
 	_ = clog.Run(c.Request.Context(), event, func(context.Context) error { return err })
+	if c.FullPath() == "/users/:userId/characters/:characterId/telemetry" {
+		c.Header("Cache-Control", "no-store")
+	}
 	message := err.Error()
 	body := gin.H{legacyField: message}
 	if status == http.StatusBadRequest || status == http.StatusUnauthorized {
