@@ -7,6 +7,7 @@ import (
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
+	"oneTrick/core/ticker"
 	"testing"
 	"time"
 )
@@ -139,14 +140,14 @@ func TestSnapshotTelemetryInvalidationWrappers(t *testing.T) {
 		t.Fatalf("expected only c2 cached after UpdateMetadata, len=%d", cache.Len())
 	}
 
-	// Partial failure on RemoveSnapshotLinks still invalidates c1 while keeping c2.
+	// Partial failure on RemoveSnapshotLinks invalidates all cached entries (shared across characters).
 	seedTelemetryCache(t, cache, "c1", "c2")
 	aggs.err = errors.New("partial remove failure")
 	if err := bundle.Aggregates.RemoveSnapshotLinks(t.Context(), "snap-1"); err == nil {
 		t.Fatal("expected RemoveSnapshotLinks error")
 	}
-	if cache.Len() != 1 {
-		t.Fatalf("expected c1 invalidated on partial RemoveSnapshotLinks failure, len=%d", cache.Len())
+	if cache.Len() != 0 {
+		t.Fatalf("expected all entries invalidated on partial RemoveSnapshotLinks failure, len=%d", cache.Len())
 	}
 
 	// Unknown snapshotID falls back to InvalidateAll rather than leaving stale data.
@@ -180,6 +181,68 @@ func TestCompletionStoreTelemetryInvalidationWrapper(t *testing.T) {
 	}
 	if cache.Len() != 1 {
 		t.Fatalf("expected only c2 cached after Complete, len=%d", cache.Len())
+	}
+}
+
+type stubSessionAggregateStore struct {
+	coresession.AggregateStore
+	err error
+}
+
+func (s *stubSessionAggregateStore) RemoveSessionLinks(_ context.Context, _ string) ([]string, error) {
+	return nil, s.err
+}
+
+type stubTickUserReader struct {
+	ticker.UserReader
+	updated bool
+	err     error
+}
+
+func (s *stubTickUserReader) UpdateCharactersIfUnchanged(
+	_ context.Context,
+	_ string,
+	_ time.Time,
+	_ []domain.Character,
+	_ []string,
+	_ time.Time,
+) (bool, error) {
+	return s.updated, s.err
+}
+
+func TestSessionAggregateStoreAndTickUserReaderInvalidationWrappers(t *testing.T) {
+	stub := &stubTelemetryService{result: telemetry.Result{TotalCount: 1}}
+	cache := NewTelemetryCache(stub, 60*time.Second)
+
+	aggStore := WrapSessionAggregateStoreTelemetryInvalidation(cache, &stubSessionAggregateStore{
+		err: errors.New("partial detach failure"),
+	})
+	seedTelemetryCache(t, cache, "c1", "c2")
+	if _, err := aggStore.RemoveSessionLinks(t.Context(), "ses-1"); err == nil {
+		t.Fatal("expected RemoveSessionLinks error")
+	}
+	if cache.Len() != 0 {
+		t.Fatalf("expected all entries invalidated on RemoveSessionLinks failure, len=%d", cache.Len())
+	}
+
+	// Unchanged roster should preserve cached entries.
+	userStub := &stubTickUserReader{updated: false}
+	userReader := WrapTickUserReaderTelemetryInvalidation(cache, userStub)
+	seedTelemetryCache(t, cache, "c1", "c2")
+	if _, err := userReader.UpdateCharactersIfUnchanged(t.Context(), "u1", time.Now(), nil, nil, time.Now()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cache.Len() != 2 {
+		t.Fatalf("expected cache preserved when roster unchanged, len=%d", cache.Len())
+	}
+
+	// Changed roster invalidates all entries across aliases.
+	userStub.updated = true
+	if _, err := userReader.UpdateCharactersIfUnchanged(t.Context(), "u1", time.Now(), nil, nil, time.Now()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cache.Len() != 0 {
+		t.Fatalf("expected all entries invalidated when roster changes, len=%d", cache.Len())
 	}
 }
 

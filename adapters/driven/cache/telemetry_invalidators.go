@@ -234,8 +234,58 @@ func (a *invalidatingAggregateLinkUpdater) RebindSnapshotLinks(ctx context.Conte
 }
 
 func (a *invalidatingAggregateLinkUpdater) RemoveSnapshotLinks(ctx context.Context, snapshotID string) error {
-	defer invalidateEntityOrAll(a.cache, a.index, snapshotID)
+	// RemoveSnapshotLinks can clear links across multiple characters and delete shared aggregates.
+	defer a.cache.InvalidateAll()
 	return a.AggregateLinkUpdater.RemoveSnapshotLinks(ctx, snapshotID)
+}
+
+type invalidatingSessionAggregateStore struct {
+	coresession.AggregateStore
+	cache *TelemetryCache
+}
+
+var _ coresession.AggregateStore = (*invalidatingSessionAggregateStore)(nil)
+
+func WrapSessionAggregateStoreTelemetryInvalidation(cache *TelemetryCache, store coresession.AggregateStore) coresession.AggregateStore {
+	return &invalidatingSessionAggregateStore{
+		AggregateStore: store,
+		cache:          cache,
+	}
+}
+
+func (a *invalidatingSessionAggregateStore) RemoveSessionLinks(ctx context.Context, sessionID string) ([]string, error) {
+	// RemoveSessionLinks can detach or delete shared aggregates across multiple characters.
+	defer a.cache.InvalidateAll()
+	return a.AggregateStore.RemoveSessionLinks(ctx, sessionID)
+}
+
+type invalidatingTickUserReader struct {
+	ticker.UserReader
+	cache *TelemetryCache
+}
+
+var _ ticker.UserReader = (*invalidatingTickUserReader)(nil)
+
+func WrapTickUserReaderTelemetryInvalidation(cache *TelemetryCache, inner ticker.UserReader) ticker.UserReader {
+	return &invalidatingTickUserReader{
+		UserReader: inner,
+		cache:      cache,
+	}
+}
+
+func (u *invalidatingTickUserReader) UpdateCharactersIfUnchanged(
+	ctx context.Context,
+	userID string,
+	expectedUpdatedAt time.Time,
+	characters []domain.Character,
+	characterIDs []string,
+	observedAt time.Time,
+) (bool, error) {
+	updated, err := u.UserReader.UpdateCharactersIfUnchanged(ctx, userID, expectedUpdatedAt, characters, characterIDs, observedAt)
+	if updated {
+		u.cache.InvalidateAll()
+	}
+	return updated, err
 }
 
 type invalidatingCompletionStore struct {

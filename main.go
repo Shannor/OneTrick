@@ -131,7 +131,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	)
 	sessionService := coresession.NewService(
 		sessionStore,
-		aggregateStore,
+		cachedriven.WrapSessionAggregateStoreTelemetryInvalidation(telemetryCache, aggregateStore),
 		snapshotStore,
 		userStore,
 		manifestCache,
@@ -162,7 +162,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		sessionStore,
 		aggregateStore,
 		cachedriven.WrapActivityLinkerTelemetryInvalidation(telemetryCache, aggregateService),
-		userStore,
+		cachedriven.WrapTickUserReaderTelemetryInvalidation(telemetryCache, userStore),
 		activityHistoryGateway,
 		carnageGateway,
 		snapshotService,
