@@ -15,6 +15,7 @@ import (
 	"oneTrick/core/telemetry"
 	"oneTrick/core/ticker"
 	"oneTrick/core/user"
+	"time"
 )
 
 var _ api.StrictServerInterface = (*Server)(nil)
@@ -33,6 +34,7 @@ type Server struct {
 	FireteamService            fireteam.Service
 	StatsService               stats.Queries
 	TelemetryService           telemetry.Service
+	TelemetryCacheTTL          time.Duration
 	ActivityService            activity.Service
 	BaselineService            baseline.Queries
 	GoalService                goal.Commands

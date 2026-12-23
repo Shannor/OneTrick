@@ -1,12 +1,23 @@
 package httpadapter
 
 import (
+	"fmt"
 	"oneTrick/api"
 	"oneTrick/core/telemetry"
 	"oneTrick/ptr"
 	"slices"
 	"strconv"
+	"time"
 )
+
+func TelemetryCacheHeaders(ttl time.Duration) (cacheControl, cdnCacheControl string) {
+	maxAge := int(ttl / time.Second)
+	if maxAge <= 0 {
+		return "no-store", "no-store"
+	}
+	header := fmt.Sprintf("public, max-age=%d", maxAge)
+	return header, header
+}
 
 func ToTelemetryQuery(request api.GetCharacterTelemetryRequestObject) telemetry.Query {
 	q := telemetry.Query{
@@ -31,7 +42,7 @@ func ToTelemetryQuery(request api.GetCharacterTelemetryRequestObject) telemetry.
 	return q
 }
 
-func ToAPITelemetryResponse(res telemetry.Result) api.GetCharacterTelemetry200JSONResponse {
+func ToAPITelemetryResponse(res telemetry.Result, cacheTTL time.Duration) api.GetCharacterTelemetry200JSONResponse {
 	matches := make([]api.TelemetryMatch, 0, len(res.Matches))
 	for _, m := range res.Matches {
 		item := api.TelemetryMatch{
@@ -101,12 +112,19 @@ func ToAPITelemetryResponse(res telemetry.Result) api.GetCharacterTelemetry200JS
 		weapons[strconv.FormatInt(hash, 10)] = toAPITelemetryWeaponSummary(weapon)
 	}
 
+	cacheControl, cdnCacheControl := TelemetryCacheHeaders(cacheTTL)
 	return api.GetCharacterTelemetry200JSONResponse{
-		Matches:    matches,
-		Snapshots:  snapshots,
-		Weapons:    weapons,
-		TotalCount: res.TotalCount,
-		Truncated:  res.Truncated,
+		Body: api.CharacterTelemetryResponse{
+			Matches:    matches,
+			Snapshots:  snapshots,
+			Weapons:    weapons,
+			TotalCount: res.TotalCount,
+			Truncated:  res.Truncated,
+		},
+		Headers: api.GetCharacterTelemetry200ResponseHeaders{
+			CacheControl:    cacheControl,
+			CDNCacheControl: cdnCacheControl,
+		},
 	}
 }
 

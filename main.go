@@ -27,6 +27,7 @@ import (
 	"oneTrick/logger"
 	"oneTrick/validator"
 	"os"
+	"time"
 
 	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
@@ -52,6 +53,7 @@ type appConfig struct {
 	internalAPIKey     string
 	openAPIFilePath    string
 	snapshotMetrics    envvars.SnapshotMetrics
+	telemetryCacheTTL  time.Duration
 }
 
 func buildRouter(cfg appConfig) (*gin.Engine, error) {
@@ -107,9 +109,26 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	})
 	snapshotStore := firestoredriven.NewSnapshotStore(appDB)
 	sessionStore := firestoredriven.NewSessionStore(appDB)
+	telemetryMatchStore := firestoredriven.NewTelemetryMatchStore(appDB)
+	telemetryCache := cachedriven.NewTelemetryCache(
+		telemetry.NewService(
+			userStore,
+			snapshotStore,
+			telemetryMatchStore,
+			manifestCache,
+		),
+		cfg.telemetryCacheTTL,
+	)
 	userService := user.NewService(userStore, characterGateway, userSearchGateway)
 	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore)
-	snapshotService := snapshot.NewService(snapshotStore, userStore, liveLoadoutGateway, aggregateStore, manifestCache)
+	wrappedSnapshot := cachedriven.WrapSnapshotTelemetryInvalidation(telemetryCache, snapshotStore, aggregateStore)
+	snapshotService := snapshot.NewService(
+		wrappedSnapshot.Store,
+		userStore,
+		liveLoadoutGateway,
+		wrappedSnapshot.Aggregates,
+		manifestCache,
+	)
 	sessionService := coresession.NewService(
 		sessionStore,
 		aggregateStore,
@@ -118,7 +137,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		manifestCache,
 	)
 	sessionCompletionWorkflow := coresession.NewCompletionWorkflow(
-		sessionStore,
+		cachedriven.WrapCompletionStoreTelemetryInvalidation(telemetryCache, sessionStore),
 		userStore,
 		compRankGateway,
 		snapshotService,
@@ -135,7 +154,6 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		manifestCache,
 	)
 	baselineStore := firestoredriven.NewBaselineStore(appDB)
-	telemetryMatchStore := firestoredriven.NewTelemetryMatchStore(appDB)
 	goalStore := firestoredriven.NewGoalStore(appDB)
 	aggregateStore.EnableGoalCheckpoints(goalStore)
 	goals := goal.NewService(goalStore, baselineStore, telemetryMatchStore)
@@ -143,7 +161,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		sessionStore,
 		sessionStore,
 		aggregateStore,
-		aggregateService,
+		cachedriven.WrapActivityLinkerTelemetryInvalidation(telemetryCache, aggregateService),
 		userStore,
 		activityHistoryGateway,
 		carnageGateway,
@@ -164,12 +182,6 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	)
 	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userStore, manifestCache).
 		WithSnapshotSessions(statsStore, sessionStore)
-	telemetryService := telemetry.NewService(
-		userStore,
-		snapshotStore,
-		telemetryMatchStore,
-		manifestCache,
-	)
 	var activityReports activity.CarnageReportGateway = carnageGateway
 	if cfg.previewFixtures {
 		activityReports = firestoredriven.NewPreviewCarnageGateway(appDB, carnageGateway)
@@ -198,12 +210,13 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		sessionTicker,
 		fireteamService,
 		statsService,
-		telemetryService,
+		telemetryCache,
 		activityService,
 		baselineService,
 		goals,
 		cfg.internalAPIKey,
 	)
+	server.TelemetryCacheTTL = cfg.telemetryCacheTTL
 
 	r := gin.New()
 	r.ContextWithFallback = true
@@ -300,6 +313,7 @@ func main() {
 		bungieClientSecret: env.D2ClientSecret,
 		internalAPIKey:     env.InternalAPIKey,
 		snapshotMetrics:    env.SnapshotMetrics,
+		telemetryCacheTTL:  env.TelemetryCacheTTL,
 	})
 	if err != nil {
 		slog.Error("failed to initialize HTTP router", "error", err)

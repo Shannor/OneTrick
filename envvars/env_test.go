@@ -4,6 +4,7 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestGetEvn(t *testing.T) {
@@ -36,6 +37,7 @@ func TestGetEvn(t *testing.T) {
 			FirestoreDatabaseID: "sbx-ot-75",
 			ManifestDatabaseID:  "(default)",
 			SnapshotMetrics:     SnapshotMetrics{DisableReads: true},
+			TelemetryCacheTTL:   DefaultTelemetryCacheTTL,
 		}
 
 		if got := GetEvn(); !reflect.DeepEqual(got, expected) {
@@ -132,6 +134,32 @@ func TestSnapshotMetricsRolloutSettings(t *testing.T) {
 			want := SnapshotMetrics{Epoch: "v2", DisableReads: tt.disableReads}
 			if got := GetEvn().SnapshotMetrics; got != want {
 				t.Fatalf("snapshot metrics settings = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestTelemetryCacheTTLSettings(t *testing.T) {
+	t.Setenv(D2ApiKey, "test")
+	t.Setenv(D2ClientID, "test")
+	t.Setenv(D2ClientSecret, "test")
+
+	for _, tt := range []struct {
+		name string
+		raw  string
+		want time.Duration
+	}{
+		{name: "unset defaults to 60s", raw: "", want: DefaultTelemetryCacheTTL},
+		{name: "zero disables cache", raw: "0", want: 0},
+		{name: "zero duration disables cache", raw: "0s", want: 0},
+		{name: "explicit duration", raw: "2m30s", want: 150 * time.Second},
+		{name: "negative falls back to default", raw: "-5s", want: DefaultTelemetryCacheTTL},
+		{name: "invalid falls back to default", raw: "not-a-duration", want: DefaultTelemetryCacheTTL},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(TelemetryCacheTTL, tt.raw)
+			if got := GetEvn().TelemetryCacheTTL; got != tt.want {
+				t.Fatalf("TelemetryCacheTTL = %v, want %v", got, tt.want)
 			}
 		})
 	}
