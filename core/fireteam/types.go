@@ -135,10 +135,17 @@ type Member struct {
 	Characters         []Character
 	CurrentCharacterID string
 	ActiveSessions     []ActiveSession
+	Registered         bool
+}
+
+type PartyMember struct {
+	MembershipID string
+	DisplayName  string
 }
 
 type PartySnapshot struct {
 	MembershipIDs      []string
+	PartyMembers       []PartyMember
 	CurrentCharacterID string
 	Characters         []Character
 	ObservedAt         time.Time

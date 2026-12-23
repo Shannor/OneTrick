@@ -56,7 +56,7 @@ func TestGetFireteamCurrentCharacterAndRosterSync(t *testing.T) {
 		}
 		svc := NewService(users, party, profiles, &fakeSessionStore{}, nil)
 
-		members, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller")
+		members, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller", false)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -87,7 +87,7 @@ func TestGetFireteamCurrentCharacterAndRosterSync(t *testing.T) {
 		}
 		svc := NewService(users, party, nil, &fakeSessionStore{}, nil)
 
-		members, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller")
+		members, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller", false)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -125,7 +125,7 @@ func TestGetFireteamCurrentCharacterAndRosterSync(t *testing.T) {
 		}
 		svc := NewService(users, party, nil, &fakeSessionStore{}, nil)
 
-		if _, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller"); err != nil {
+		if _, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller", false); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if len(users.updatedRosters) != 0 {

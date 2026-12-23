@@ -55,11 +55,18 @@ func (g *PartyGateway) GetParty(
 	observedAt := time.Now().UTC()
 
 	ids := make([]string, 0)
+	partyMembers := make([]fireteam.PartyMember, 0)
 	if transitory := profile.ProfileTransitoryData; transitory != nil && transitory.Data != nil && transitory.Data.PartyMembers != nil {
 		members := *transitory.Data.PartyMembers
 		ids = make([]string, 0, len(members))
+		partyMembers = make([]fireteam.PartyMember, 0, len(members))
 		for _, m := range members {
-			ids = append(ids, ptr.Deref(m.MembershipId))
+			mID := ptr.Deref(m.MembershipId)
+			ids = append(ids, mID)
+			partyMembers = append(partyMembers, fireteam.PartyMember{
+				MembershipID: mID,
+				DisplayName:  ptr.Deref(m.DisplayName),
+			})
 		}
 	}
 
@@ -77,6 +84,7 @@ func (g *PartyGateway) GetParty(
 	})
 	return fireteam.PartySnapshot{
 		MembershipIDs:      ids,
+		PartyMembers:       partyMembers,
 		CurrentCharacterID: currentCharID,
 		Characters:         characters,
 		ObservedAt:         observedAt,

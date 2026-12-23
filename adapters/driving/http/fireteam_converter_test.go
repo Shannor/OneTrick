@@ -17,6 +17,7 @@ func TestToAPIFireteamMembers(t *testing.T) {
 			MembershipID:       "4611686018467484863",
 			DisplayName:        "GuardianOne",
 			CurrentCharacterID: "char-1",
+			Registered:         true,
 			Characters: []fireteam.Character{
 				{
 					ID:                  "char-1",
@@ -56,6 +57,7 @@ func TestToAPIFireteamMembers(t *testing.T) {
 			DisplayName:    "GuardianTwo",
 			Characters:     nil,
 			ActiveSessions: nil,
+			Registered:     false,
 		},
 	})
 
@@ -86,6 +88,12 @@ func TestToAPIFireteamMembers(t *testing.T) {
 	}
 	if m1.ActiveSessions == nil || len(*m1.ActiveSessions) != 0 {
 		t.Fatalf("expected non-nil empty activeSessions slice, got %#v", m1.ActiveSessions)
+	}
+	if m0.Registered == nil || !*m0.Registered {
+		t.Fatalf("expected Registered=true on registered member, got %v", m0.Registered)
+	}
+	if m1.Registered == nil || *m1.Registered {
+		t.Fatalf("expected Registered=false on unregistered member, got %v", m1.Registered)
 	}
 	if m1.CurrentCharacterID != nil {
 		t.Fatalf("expected nil CurrentCharacterID for teammate, got %v", *m1.CurrentCharacterID)

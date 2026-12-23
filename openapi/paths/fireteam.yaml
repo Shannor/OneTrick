@@ -3,6 +3,15 @@ get:
   parameters:
     - $ref: ../components/parameters/X-User-ID.yaml
     - $ref: ../components/parameters/X-Membership-ID.yaml
+    - name: includeUnregistered
+      in: query
+      required: false
+      schema:
+        type: boolean
+        default: false
+      description: >-
+        When true, include unmatched Bungie party members in party order with
+        registered set to false, empty id, empty characters, and no active sessions.
   security:
     - bearerAuth: []
   responses:
