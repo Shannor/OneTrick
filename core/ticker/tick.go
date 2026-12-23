@@ -809,11 +809,22 @@ func (r *tickRunner) linkSingleActivity(actCtx context.Context, ses domain.Sessi
 	if err != nil {
 		return activityLinkOutcome{}, fmt.Errorf("failed to add data to aggregate for activity %s: %w", history.InstanceID, err)
 	}
-	r.workflow.invalidateCharacter(ses.CharacterID)
+	affectedChars := set.NewOrdered[string]()
+	if ses.CharacterID != "" {
+		affectedChars.Add(ses.CharacterID)
+	}
 	for charID := range domainAgg.SnapshotLinks {
-		if charID != ses.CharacterID {
-			r.workflow.invalidateCharacter(charID)
+		if charID != "" {
+			affectedChars.Add(charID)
 		}
+	}
+	for _, charID := range domainAgg.CharacterIDs {
+		if charID != "" {
+			affectedChars.Add(charID)
+		}
+	}
+	for _, charID := range affectedChars.ToSlice() {
+		r.workflow.invalidateCharacter(charID)
 	}
 	if refreshing {
 		log.Fields(clog.Fields{

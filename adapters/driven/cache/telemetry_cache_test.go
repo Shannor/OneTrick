@@ -125,6 +125,9 @@ func TestTelemetryCacheQueryKeyIsolation(t *testing.T) {
 	farFutureA := time.Date(2500, 6, 15, 12, 0, 0, 1, time.UTC)
 	farFutureB := time.Date(2500, 6, 15, 12, 0, 0, 2, time.UTC)
 	farFutureC := time.Date(2600, 6, 15, 12, 0, 0, 1, time.UTC)
+	// Differ by exactly 2^64 ns, which collided under UnixNano().
+	wrapA := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+	wrapB := time.Date(2554, 7, 21, 23, 34, 33, 709551616, time.UTC)
 
 	beforeFar := stub.callCount()
 	for i, q := range []telemetry.Query{
@@ -133,13 +136,15 @@ func TestTelemetryCacheQueryKeyIsolation(t *testing.T) {
 		{UserID: "u1", CharacterID: "c1", To: farFutureA},
 		{UserID: "u1", CharacterID: "c1", To: farFutureB},
 		{UserID: "u1", CharacterID: "c1", To: farFutureC},
+		{UserID: "u1", CharacterID: "c1", From: wrapA},
+		{UserID: "u1", CharacterID: "c1", From: wrapB},
 	} {
 		if _, err := c.GetCharacterTelemetry(t.Context(), q); err != nil {
 			t.Fatalf("out-of-range query %d failed: %v", i, err)
 		}
 	}
-	if stub.callCount() != beforeFar+5 {
-		t.Fatalf("expected 5 distinct misses for out-of-UnixNano-range bounds, got %d", stub.callCount()-beforeFar)
+	if stub.callCount() != beforeFar+7 {
+		t.Fatalf("expected 7 distinct misses for out-of-UnixNano-range bounds, got %d", stub.callCount()-beforeFar)
 	}
 	if _, err := c.GetCharacterTelemetry(t.Context(), telemetry.Query{
 		UserID:      "u1",
@@ -148,7 +153,7 @@ func TestTelemetryCacheQueryKeyIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("far future timezone query failed: %v", err)
 	}
-	if stub.callCount() != beforeFar+5 {
+	if stub.callCount() != beforeFar+7 {
 		t.Fatalf("expected timezone-equivalent far-future instant to hit cache, calls=%d", stub.callCount())
 	}
 }
@@ -292,6 +297,52 @@ func TestTelemetryCacheReleasesInFlightOnPanic(t *testing.T) {
 	defer c.mu.Unlock()
 	if len(c.inFlight) != 0 || len(c.epochs) != 0 {
 		t.Fatalf("expected inFlight/epochs cleaned up after panic, inFlight=%v epochs=%v", c.inFlight, c.epochs)
+	}
+}
+
+func TestTelemetryCacheOverlappingPanicPreservesEpoch(t *testing.T) {
+	panicStarted := make(chan struct{})
+	releasePanic := make(chan struct{})
+	survivorStarted := make(chan struct{})
+	releaseSurvivor := make(chan struct{})
+
+	stub := &stubTelemetryService{
+		fn: func(_ context.Context, q telemetry.Query) (telemetry.Result, error) {
+			if q.UserID == "panicker" {
+				close(panicStarted)
+				<-releasePanic
+				panic("boom")
+			}
+			close(survivorStarted)
+			<-releaseSurvivor
+			return telemetry.Result{TotalCount: 42}, nil
+		},
+	}
+	c := NewTelemetryCache(stub, 60*time.Second)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() { _ = recover() }()
+		_, _ = c.GetCharacterTelemetry(t.Context(), telemetry.Query{UserID: "panicker", CharacterID: "c1"})
+	})
+	wg.Go(func() {
+		_, _ = c.GetCharacterTelemetry(t.Context(), telemetry.Query{UserID: "survivor", CharacterID: "c1"})
+	})
+
+	<-panicStarted
+	<-survivorStarted
+	c.InvalidateCharacter("c1")
+	close(releasePanic)
+	close(releaseSurvivor)
+	wg.Wait()
+
+	if c.Len() != 0 {
+		t.Fatalf("expected surviving pre-invalidation read not to repopulate cache, len=%d", c.Len())
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.inFlight) != 0 || len(c.epochs) != 0 {
+		t.Fatalf("expected inFlight/epochs empty after both reads finish, inFlight=%v epochs=%v", c.inFlight, c.epochs)
 	}
 }
 
