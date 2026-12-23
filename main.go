@@ -119,7 +119,8 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		),
 		cfg.telemetryCacheTTL,
 	)
-	userService := user.NewService(userStore, characterGateway, userSearchGateway)
+	invalidatingUserStore := cachedriven.WrapUserStoreTelemetryInvalidation(telemetryCache, userStore)
+	userService := user.NewService(invalidatingUserStore, characterGateway, userSearchGateway)
 	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore)
 	wrappedSnapshot := cachedriven.WrapSnapshotTelemetryInvalidation(telemetryCache, snapshotStore, aggregateStore)
 	snapshotService := snapshot.NewService(
@@ -162,7 +163,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		sessionStore,
 		aggregateStore,
 		cachedriven.WrapActivityLinkerTelemetryInvalidation(telemetryCache, aggregateService),
-		cachedriven.WrapTickUserReaderTelemetryInvalidation(telemetryCache, userStore),
+		invalidatingUserStore,
 		activityHistoryGateway,
 		carnageGateway,
 		snapshotService,
@@ -174,7 +175,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		liveLoadoutGateway,
 	)
 	fireteamService := fireteam.NewService(
-		userStore,
+		invalidatingUserStore,
 		partyGateway,
 		partyGateway,
 		sessionStore,

@@ -3,9 +3,11 @@ package cache
 import (
 	"context"
 	"oneTrick/core/domain"
+	"oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/ticker"
+	"oneTrick/core/user"
 	"oneTrick/set"
 	"sync"
 	"time"
@@ -259,21 +261,54 @@ func (a *invalidatingSessionAggregateStore) RemoveSessionLinks(ctx context.Conte
 	return a.AggregateStore.RemoveSessionLinks(ctx, sessionID)
 }
 
-type invalidatingTickUserReader struct {
-	ticker.UserReader
+type UserRosterStore interface {
+	user.Store
+	FindByPartyMembershipIDs(ctx context.Context, membershipIDs []string) ([]domain.User, error)
+	UpdateCharactersIfUnchanged(
+		ctx context.Context,
+		userID string,
+		expectedUpdatedAt time.Time,
+		characters []domain.Character,
+		characterIDs []string,
+		observedAt time.Time,
+	) (bool, error)
+}
+
+type invalidatingUserStore struct {
+	UserRosterStore
 	cache *TelemetryCache
 }
 
-var _ ticker.UserReader = (*invalidatingTickUserReader)(nil)
+var (
+	_ user.Store         = (*invalidatingUserStore)(nil)
+	_ fireteam.UserStore = (*invalidatingUserStore)(nil)
+	_ ticker.UserReader  = (*invalidatingUserStore)(nil)
+)
 
-func WrapTickUserReaderTelemetryInvalidation(cache *TelemetryCache, inner ticker.UserReader) ticker.UserReader {
-	return &invalidatingTickUserReader{
-		UserReader: inner,
-		cache:      cache,
+// WrapUserStoreTelemetryInvalidation intercepts roster mutations across user,
+// fireteam, and ticker consumers so removed characters cannot serve stale 200s.
+func WrapUserStoreTelemetryInvalidation(cache *TelemetryCache, inner UserRosterStore) UserRosterStore {
+	return &invalidatingUserStore{
+		UserRosterStore: inner,
+		cache:           cache,
 	}
 }
 
-func (u *invalidatingTickUserReader) UpdateCharactersIfUnchanged(
+func (u *invalidatingUserStore) UpdateCharacters(
+	ctx context.Context,
+	userID string,
+	characters []domain.Character,
+	characterIDs []string,
+	updatedAt time.Time,
+) error {
+	err := u.UserRosterStore.UpdateCharacters(ctx, userID, characters, characterIDs, updatedAt)
+	if err == nil {
+		u.cache.InvalidateAll()
+	}
+	return err
+}
+
+func (u *invalidatingUserStore) UpdateCharactersIfUnchanged(
 	ctx context.Context,
 	userID string,
 	expectedUpdatedAt time.Time,
@@ -281,7 +316,7 @@ func (u *invalidatingTickUserReader) UpdateCharactersIfUnchanged(
 	characterIDs []string,
 	observedAt time.Time,
 ) (bool, error) {
-	updated, err := u.UserReader.UpdateCharactersIfUnchanged(ctx, userID, expectedUpdatedAt, characters, characterIDs, observedAt)
+	updated, err := u.UserRosterStore.UpdateCharactersIfUnchanged(ctx, userID, expectedUpdatedAt, characters, characterIDs, observedAt)
 	if updated {
 		u.cache.InvalidateAll()
 	}

@@ -7,7 +7,6 @@ import (
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
-	"oneTrick/core/ticker"
 	"testing"
 	"time"
 )
@@ -193,13 +192,23 @@ func (s *stubSessionAggregateStore) RemoveSessionLinks(_ context.Context, _ stri
 	return nil, s.err
 }
 
-type stubTickUserReader struct {
-	ticker.UserReader
-	updated bool
-	err     error
+type stubUserRosterStore struct {
+	UserRosterStore
+	updated   bool
+	updateErr error
 }
 
-func (s *stubTickUserReader) UpdateCharactersIfUnchanged(
+func (s *stubUserRosterStore) UpdateCharacters(
+	_ context.Context,
+	_ string,
+	_ []domain.Character,
+	_ []string,
+	_ time.Time,
+) error {
+	return s.updateErr
+}
+
+func (s *stubUserRosterStore) UpdateCharactersIfUnchanged(
 	_ context.Context,
 	_ string,
 	_ time.Time,
@@ -207,10 +216,10 @@ func (s *stubTickUserReader) UpdateCharactersIfUnchanged(
 	_ []string,
 	_ time.Time,
 ) (bool, error) {
-	return s.updated, s.err
+	return s.updated, s.updateErr
 }
 
-func TestSessionAggregateStoreAndTickUserReaderInvalidationWrappers(t *testing.T) {
+func TestSessionAggregateStoreAndUserStoreInvalidationWrappers(t *testing.T) {
 	stub := &stubTelemetryService{result: telemetry.Result{TotalCount: 1}}
 	cache := NewTelemetryCache(stub, 60*time.Second)
 
@@ -225,24 +234,40 @@ func TestSessionAggregateStoreAndTickUserReaderInvalidationWrappers(t *testing.T
 		t.Fatalf("expected all entries invalidated on RemoveSessionLinks failure, len=%d", cache.Len())
 	}
 
-	// Unchanged roster should preserve cached entries.
-	userStub := &stubTickUserReader{updated: false}
-	userReader := WrapTickUserReaderTelemetryInvalidation(cache, userStub)
+	userStub := &stubUserRosterStore{updated: false}
+	userStore := WrapUserStoreTelemetryInvalidation(cache, userStub)
 	seedTelemetryCache(t, cache, "c1", "c2")
-	if _, err := userReader.UpdateCharactersIfUnchanged(t.Context(), "u1", time.Now(), nil, nil, time.Now()); err != nil {
+	if _, err := userStore.UpdateCharactersIfUnchanged(t.Context(), "u1", time.Now(), nil, nil, time.Now()); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if cache.Len() != 2 {
 		t.Fatalf("expected cache preserved when roster unchanged, len=%d", cache.Len())
 	}
 
-	// Changed roster invalidates all entries across aliases.
+	// Changed roster via UpdateCharactersIfUnchanged invalidates all entries.
 	userStub.updated = true
-	if _, err := userReader.UpdateCharactersIfUnchanged(t.Context(), "u1", time.Now(), nil, nil, time.Now()); err != nil {
+	if _, err := userStore.UpdateCharactersIfUnchanged(t.Context(), "u1", time.Now(), nil, nil, time.Now()); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if cache.Len() != 0 {
-		t.Fatalf("expected all entries invalidated when roster changes, len=%d", cache.Len())
+		t.Fatalf("expected all entries invalidated when UpdateCharactersIfUnchanged commits, len=%d", cache.Len())
+	}
+
+	// UpdateCharacters error bypasses invalidation; success invalidates all entries.
+	seedTelemetryCache(t, cache, "c1", "c2")
+	userStub.updateErr = errors.New("firestore unavailable")
+	if err := userStore.UpdateCharacters(t.Context(), "u1", nil, nil, time.Now()); err == nil {
+		t.Fatal("expected UpdateCharacters error")
+	}
+	if cache.Len() != 2 {
+		t.Fatalf("expected cache preserved on UpdateCharacters error, len=%d", cache.Len())
+	}
+	userStub.updateErr = nil
+	if err := userStore.UpdateCharacters(t.Context(), "u1", nil, nil, time.Now()); err != nil {
+		t.Fatalf("unexpected UpdateCharacters error: %v", err)
+	}
+	if cache.Len() != 0 {
+		t.Fatalf("expected all entries invalidated when UpdateCharacters commits, len=%d", cache.Len())
 	}
 }
 
