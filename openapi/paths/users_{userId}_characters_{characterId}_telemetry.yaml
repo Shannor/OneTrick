@@ -70,18 +70,33 @@ get:
             $ref: ../components/schemas/CharacterTelemetryResponse.yaml
     "400":
       description: Invalid query parameters
+      headers:
+        Cache-Control:
+          required: true
+          schema:
+            type: string
       content:
         application/json:
           schema:
             $ref: ../components/schemas/OneTrickError.yaml
     "404":
       description: User, character, or snapshot not found
+      headers:
+        Cache-Control:
+          required: true
+          schema:
+            type: string
       content:
         application/json:
           schema:
             $ref: ../components/schemas/OneTrickError.yaml
     "500":
       description: Internal server error
+      headers:
+        Cache-Control:
+          required: true
+          schema:
+            type: string
       content:
         application/json:
           schema:

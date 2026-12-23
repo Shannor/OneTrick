@@ -895,7 +895,7 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 	if err != nil {
 		return domain.CharacterSnapshot{}, err
 	}
-	s.invalidateCharacter(mergedTarget.CharacterID)
+	defer s.invalidateCharacter(mergedTarget.CharacterID)
 
 	totalUpdatedAggregates := 0
 	if s.aggregates != nil {
@@ -1077,6 +1077,7 @@ func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
 		})
 		return ErrUnauthorized
 	}
+	defer s.invalidateCharacter(snap.CharacterID)
 
 	now := time.Now()
 	for _, srcID := range snap.MergedFromIDs {
@@ -1099,7 +1100,6 @@ func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
 	if err := s.store.DeleteSnapshotAndHistory(ctx, snapshotID); err != nil {
 		return err
 	}
-	s.invalidateCharacter(snap.CharacterID)
 
 	clog.Group(ctx, "snapshotService.delete").Set("deleted", true)
 	return nil

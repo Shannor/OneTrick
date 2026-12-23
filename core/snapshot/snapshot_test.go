@@ -528,6 +528,8 @@ type mockAggregateLinkUpdater struct {
 	aggs            map[string]domain.Aggregate
 	removedSnapshot string
 	rebindCalls     int
+	onRebind        func() error
+	onRemove        func() error
 }
 
 func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
@@ -538,6 +540,11 @@ func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
 
 func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
 	m.rebindCalls++
+	if m.onRebind != nil {
+		if err := m.onRebind(); err != nil {
+			return 0, err
+		}
+	}
 	updated := 0
 	for id, agg := range m.aggs {
 		if !slices.Contains(agg.SnapshotIDs, sourceSnapshotID) {
@@ -560,6 +567,9 @@ func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, charac
 
 func (m *mockAggregateLinkUpdater) RemoveSnapshotLinks(_ context.Context, snapshotID string) error {
 	m.removedSnapshot = snapshotID
+	if m.onRemove != nil {
+		return m.onRemove()
+	}
 	return nil
 }
 
@@ -1703,4 +1713,80 @@ func TestServiceInvalidatesCharacterOnTelemetryMutations(t *testing.T) {
 	if !slices.Equal(invalidated, want) {
 		t.Fatalf("invalidated = %v, want %v", invalidated, want)
 	}
+}
+
+func TestServiceInvalidatesCharacterAfterRebindAndOnPartialFailures(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("merge invalidates after rebind including when rebind fails", func(t *testing.T) {
+		snapA := domain.CharacterSnapshot{
+			ID:          "snap-a",
+			UserID:      "user-1",
+			CharacterID: "char-1",
+			Loadout:     makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401),
+		}
+		snapB := domain.CharacterSnapshot{
+			ID:          "snap-b",
+			UserID:      "user-1",
+			CharacterID: "char-1",
+			Loadout:     makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-b", 402),
+		}
+
+		var events []string
+		aggMock := newMockAggregateLinkUpdater()
+		aggMock.onRebind = func() error {
+			events = append(events, "rebind")
+			return errors.New("partial rebind failure")
+		}
+		svc := snapshot.NewService(
+			newMemSnapshotStore(snapA, snapB),
+			nil,
+			nil,
+			aggMock,
+			nil,
+			snapshot.WithCharacterInvalidator(func(characterID string) {
+				events = append(events, "invalidate:"+characterID)
+			}),
+		)
+
+		if _, err := svc.Merge(ctx, "user-1", "snap-b", []string{"snap-a"}); err == nil {
+			t.Fatal("expected merge to surface rebind error")
+		}
+		want := []string{"rebind", "invalidate:char-1"}
+		if !slices.Equal(events, want) {
+			t.Fatalf("events = %v, want %v", events, want)
+		}
+	})
+
+	t.Run("delete invalidates even when aggregate cleanup fails", func(t *testing.T) {
+		snap := domain.CharacterSnapshot{
+			ID:          "snap-del",
+			UserID:      "user-1",
+			CharacterID: "char-1",
+			Loadout:     makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401),
+		}
+
+		var invalidated []string
+		aggMock := newMockAggregateLinkUpdater()
+		aggMock.onRemove = func() error {
+			return errors.New("partial remove failure")
+		}
+		svc := snapshot.NewService(
+			newMemSnapshotStore(snap),
+			nil,
+			nil,
+			aggMock,
+			nil,
+			snapshot.WithCharacterInvalidator(func(characterID string) {
+				invalidated = append(invalidated, characterID)
+			}),
+		)
+
+		if err := svc.Delete(ctx, "snap-del", "user-1"); err == nil {
+			t.Fatal("expected delete to surface aggregate cleanup error")
+		}
+		if !slices.Equal(invalidated, []string{"char-1"}) {
+			t.Fatalf("invalidated = %v, want [char-1]", invalidated)
+		}
+	})
 }

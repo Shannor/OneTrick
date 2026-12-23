@@ -36,8 +36,10 @@ type telemetryQueryKey struct {
 	snapshotID  string
 	gameMode    telemetry.GameMode
 	fromUnix    int64
+	fromNanos   int
 	hasFrom     bool
 	toUnix      int64
+	toNanos     int
 	hasTo       bool
 	limit       int
 }
@@ -51,12 +53,16 @@ func buildTelemetryQueryKey(q telemetry.Query) telemetryQueryKey {
 		limit:       q.Limit,
 	}
 	if !q.From.IsZero() {
+		from := q.From.UTC()
 		key.hasFrom = true
-		key.fromUnix = q.From.UTC().UnixNano()
+		key.fromUnix = from.Unix()
+		key.fromNanos = from.Nanosecond()
 	}
 	if !q.To.IsZero() {
+		to := q.To.UTC()
 		key.hasTo = true
-		key.toUnix = q.To.UTC().UnixNano()
+		key.toUnix = to.Unix()
+		key.toNanos = to.Nanosecond()
 	}
 	return key
 }

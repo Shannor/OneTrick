@@ -118,6 +118,39 @@ func TestTelemetryCacheQueryKeyIsolation(t *testing.T) {
 	if stub.callCount() != len(queries) {
 		t.Fatalf("expected timezone-equivalent instant to hit cache, calls=%d", stub.callCount())
 	}
+
+	// Timestamps outside time.Time.UnixNano()'s [1677, 2262] range must still stay isolated.
+	farPastA := time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)
+	farPastB := time.Date(1001, 1, 1, 0, 0, 0, 0, time.UTC)
+	farFutureA := time.Date(2500, 6, 15, 12, 0, 0, 1, time.UTC)
+	farFutureB := time.Date(2500, 6, 15, 12, 0, 0, 2, time.UTC)
+	farFutureC := time.Date(2600, 6, 15, 12, 0, 0, 1, time.UTC)
+
+	beforeFar := stub.callCount()
+	for i, q := range []telemetry.Query{
+		{UserID: "u1", CharacterID: "c1", From: farPastA},
+		{UserID: "u1", CharacterID: "c1", From: farPastB},
+		{UserID: "u1", CharacterID: "c1", To: farFutureA},
+		{UserID: "u1", CharacterID: "c1", To: farFutureB},
+		{UserID: "u1", CharacterID: "c1", To: farFutureC},
+	} {
+		if _, err := c.GetCharacterTelemetry(t.Context(), q); err != nil {
+			t.Fatalf("out-of-range query %d failed: %v", i, err)
+		}
+	}
+	if stub.callCount() != beforeFar+5 {
+		t.Fatalf("expected 5 distinct misses for out-of-UnixNano-range bounds, got %d", stub.callCount()-beforeFar)
+	}
+	if _, err := c.GetCharacterTelemetry(t.Context(), telemetry.Query{
+		UserID:      "u1",
+		CharacterID: "c1",
+		To:          farFutureA.In(est),
+	}); err != nil {
+		t.Fatalf("far future timezone query failed: %v", err)
+	}
+	if stub.callCount() != beforeFar+5 {
+		t.Fatalf("expected timezone-equivalent far-future instant to hit cache, calls=%d", stub.callCount())
+	}
 }
 
 func TestTelemetryCacheTTLExpiryAndEviction(t *testing.T) {

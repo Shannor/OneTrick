@@ -37,8 +37,11 @@ func (s Server) GetCharacterTelemetry(ctx context.Context, request api.GetCharac
 
 	if request.Params.Limit != nil && (*request.Params.Limit < 1 || *request.Params.Limit > telemetry.MaxLimit) {
 		return api.GetCharacterTelemetry400JSONResponse{
-			Message: fmt.Sprintf("limit must be between 1 and %d", telemetry.MaxLimit),
-			Status:  api.ErrUnknownError,
+			Body: api.OneTrickError{
+				Message: fmt.Sprintf("limit must be between 1 and %d", telemetry.MaxLimit),
+				Status:  api.ErrUnknownError,
+			},
+			Headers: api.GetCharacterTelemetry400ResponseHeaders{CacheControl: "no-store"},
 		}, nil
 	}
 
@@ -46,19 +49,28 @@ func (s Server) GetCharacterTelemetry(ctx context.Context, request api.GetCharac
 	if err != nil {
 		if errors.Is(err, telemetry.ErrInvalidQuery) {
 			return api.GetCharacterTelemetry400JSONResponse{
-				Message: err.Error(),
-				Status:  api.ErrUnknownError,
+				Body: api.OneTrickError{
+					Message: err.Error(),
+					Status:  api.ErrUnknownError,
+				},
+				Headers: api.GetCharacterTelemetry400ResponseHeaders{CacheControl: "no-store"},
 			}, nil
 		}
 		if errors.Is(err, telemetry.ErrNotFound) {
 			return api.GetCharacterTelemetry404JSONResponse{
-				Message: err.Error(),
-				Status:  api.ErrUnknownError,
+				Body: api.OneTrickError{
+					Message: err.Error(),
+					Status:  api.ErrUnknownError,
+				},
+				Headers: api.GetCharacterTelemetry404ResponseHeaders{CacheControl: "no-store"},
 			}, nil
 		}
 		return api.GetCharacterTelemetry500JSONResponse{
-			Message: err.Error(),
-			Status:  api.ErrInternalSystemDown,
+			Body: api.OneTrickError{
+				Message: err.Error(),
+				Status:  api.ErrInternalSystemDown,
+			},
+			Headers: api.GetCharacterTelemetry500ResponseHeaders{CacheControl: "no-store"},
 		}, nil
 	}
 

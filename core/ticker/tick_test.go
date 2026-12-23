@@ -31,6 +31,7 @@ type lastSnapshotRecord struct {
 
 type memorySessionStore struct {
 	autoCompErr                  error
+	addAggregateErr              error
 	createHandoverErr            error
 	finalizeWriteErr             error
 	beforeCreateHandover         func(sourceSessionID string)
@@ -531,6 +532,9 @@ func (m *memorySessionStore) AddAggregateIDs(_ context.Context, sessionID string
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writes.Add(1)
+	if m.addAggregateErr != nil {
+		return m.addAggregateErr
+	}
 	s, ok := m.docs[sessionID]
 	if !ok {
 		return domain.ErrSessionNotFound
@@ -1400,7 +1404,7 @@ func TestRunTick_ActiveSessionHappyPathAndSkipSave(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunTick failed: %v", err)
 		}
-		if len(invalidated) != 1 || invalidated[0] != "char-1" {
+		if len(invalidated) == 0 || invalidated[0] != "char-1" {
 			t.Fatalf("expected telemetry invalidation for char-1, got %v", invalidated)
 		}
 		if resp.TotalSessions != 1 || resp.SessionsProcessed != 1 || resp.LoadoutsSaved != 1 || resp.ActivitiesFoundTotal != 2 || resp.AggregatesAddedTotal != 1 || resp.ErrorsTotal != 0 {
@@ -3815,4 +3819,65 @@ func TestRunTick_AutoCompTracking(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRunTick_InvalidatesCharacterOnUpsertEvenWhenSessionUpdateFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		store := newMemorySessionStore()
+		store.addAggregateErr = errors.New("session write failed")
+		store.docs["ses-active"] = &domain.Session{
+			ID:          "ses-active",
+			UserID:      "user-1",
+			CharacterID: "char-1",
+			StartedAt:   now.Add(-30 * time.Minute),
+			Status:      domain.SessionStatusPending,
+		}
+		d2Svc := &fakeSessionD2Service{
+			activitiesByChr: map[string][]domain.ActivityInfo{
+				"char-1": {
+					{InstanceID: "act-new", Activity: "Control", Mode: "Control", Period: now.Add(-5 * time.Minute), HasIsPrivate: true},
+				},
+			},
+			perfsByAct: map[string]map[string]domain.Performance{
+				"act-new": {
+					"char-1": {
+						PlayerStats: domain.PlayerStats{Standing: statVal(0), Kills: statVal(10), Deaths: statVal(5)},
+						Weapons:     map[string]domain.WeaponMetrics{"1001": weaponMetrics(1001, 10, "Rose", "/img/rose.png")},
+					},
+				},
+			},
+		}
+		var invalidated []string
+		svc := &service{
+			store:            store,
+			aggregateService: newFakeSessionAggregateService(),
+			userService: &fakeSessionUserService{
+				u: &domain.User{
+					ID:                  "user-1",
+					PrimaryMembershipID: "12345",
+					Memberships:         []domain.Membership{{ID: "12345", Type: 3}},
+				},
+			},
+			compRanks:       d2Svc,
+			activityHistory: d2Svc,
+			performances:    d2Svc,
+			snapshotService: &fakeSessionSnapshotService{},
+			manifestService: &fakeSessionManifestService{},
+			invalidateChar: func(characterID string) {
+				invalidated = append(invalidated, characterID)
+			},
+		}
+
+		resp, err := svc.Run(clog.NewContext(t.Context()), Options{})
+		if err != nil {
+			t.Fatalf("unexpected top-level Run error: %v", err)
+		}
+		if resp.SessionsErrored != 1 {
+			t.Fatalf("expected 1 errored session from AddAggregateIDs failure, got %+v", resp)
+		}
+		if len(invalidated) != 1 || invalidated[0] != "char-1" {
+			t.Fatalf("expected invalidation for char-1 after UpsertSessionActivity, got %v", invalidated)
+		}
+	})
 }

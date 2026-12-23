@@ -6394,31 +6394,55 @@ func (response GetCharacterTelemetry200JSONResponse) VisitGetCharacterTelemetryR
 	return json.NewEncoder(w).Encode(response.Body)
 }
 
-type GetCharacterTelemetry400JSONResponse OneTrickError
+type GetCharacterTelemetry400ResponseHeaders struct {
+	CacheControl string
+}
+
+type GetCharacterTelemetry400JSONResponse struct {
+	Body    OneTrickError
+	Headers GetCharacterTelemetry400ResponseHeaders
+}
 
 func (response GetCharacterTelemetry400JSONResponse) VisitGetCharacterTelemetryResponse(w http.ResponseWriter) error {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", fmt.Sprint(response.Headers.CacheControl))
 	w.WriteHeader(400)
 
-	return json.NewEncoder(w).Encode(response)
+	return json.NewEncoder(w).Encode(response.Body)
 }
 
-type GetCharacterTelemetry404JSONResponse OneTrickError
+type GetCharacterTelemetry404ResponseHeaders struct {
+	CacheControl string
+}
+
+type GetCharacterTelemetry404JSONResponse struct {
+	Body    OneTrickError
+	Headers GetCharacterTelemetry404ResponseHeaders
+}
 
 func (response GetCharacterTelemetry404JSONResponse) VisitGetCharacterTelemetryResponse(w http.ResponseWriter) error {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", fmt.Sprint(response.Headers.CacheControl))
 	w.WriteHeader(404)
 
-	return json.NewEncoder(w).Encode(response)
+	return json.NewEncoder(w).Encode(response.Body)
 }
 
-type GetCharacterTelemetry500JSONResponse OneTrickError
+type GetCharacterTelemetry500ResponseHeaders struct {
+	CacheControl string
+}
+
+type GetCharacterTelemetry500JSONResponse struct {
+	Body    OneTrickError
+	Headers GetCharacterTelemetry500ResponseHeaders
+}
 
 func (response GetCharacterTelemetry500JSONResponse) VisitGetCharacterTelemetryResponse(w http.ResponseWriter) error {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", fmt.Sprint(response.Headers.CacheControl))
 	w.WriteHeader(500)
 
-	return json.NewEncoder(w).Encode(response)
+	return json.NewEncoder(w).Encode(response.Body)
 }
 
 type GetUserSessionsRequestObject struct {
@@ -8279,12 +8303,12 @@ var swaggerSpec = []string{
 	"++23f7K2a/QD1oauKh/fJd07GUKPKqa4LPrqByi5atxdoSYfPEGPYODJiOJfXcCYKG4BlpEHACqEv51f",
 	"n3dD4J44F1ofzuUFHP20B6aDikwBthA83gz1wRq20bkFGIm2GS7KkBZpWGydHCaK8G0nic9KauNd1kO8",
 	"N6AHcen8m5/Y/7OiyZHKDaE+eLcP0yVf8Z5qFlau9jULv2nWLEzVpbwXP+jAAYfK2Z40GHPNT+pNRmeU",
-	"FO+Nha7Td0e3ELyy36TUhvRBorvlMahb9CNOIpqQLxK5MJLhYv1JKu72/h0qVts/elxC9o/fxRVrv71d",
-	"xdp9pvx63wqq91b914VLxWP6wOLK8uRJXeZ/bICxJRgX73Iehmn+fhIGvT1Pvl16ju4xeuMCVAPpP6Zk",
-	"wMNONlh+I6TvaCWkNFTFR/qeS2tkdx9o+pCFO7IJKk6ArlM6n8yvdMuYfj0DdUDCULfKAuxeCsuQXAXe",
-	"gvdaESScyHF1QOrz+92tUhBEMazDmZZ9w3Elk2zAF9fe0/4R5Az+9t4j5fEhz22UFxcu8OurUIrPv++9",
-	"svfe5bYTBMiC+eiC+R+siIm9ZTShikVFE9tlTVCJpa79XbFW5eTFZGlM9eLZs1LmtFxKbV78+/N/f468",
-	"vv6uXzx7Ris+Lb6RAiuGXU1zuZp8/vj5/w0AX1ln6RqzAQA=",
+	"FO+Nha7Td0e3ELyy36TUhvRBorvlsHLoA+ttEuFmh1zfw0tEB1xOMmgnkeYjGQnXn3/jbkWLoTq8/aPH",
+	"1XH/+F1cjPfb2xXj3WfKr/ctDntvhY1dJFg8po+Zrux1M8kmvg7/2NhpSzAulOc8DNP8/SQMevvr5naZ",
+	"R7rn8Y2LvQ2k/5jyHA/7D2FlkZCZpJVr01AVH+l7rhqS3X0M7UPWJMkmqBMCuk6pszK/0i1j+vUMlDgJ",
+	"Q90qwbF7BC1D3hh45t5rsZNwIseVOKnP73e3yq4QhecOJ5H2DcdVg7KxbFz7IIJHkA7523tPAoA6Cm4D",
+	"2LhwMW1fhSqDXnXh9dj3rgo7QYAsmI8uT8GD1Wext4wmVLGoHmS7Ygvq59S1vyvWqpy8mCyNqV48e1bK",
+	"nJZLqc2Lf3/+78+R19ff9Ytnz2jFp8U3UmAxtKtpLleTzx8//78BAGMAARP1swEA",
 }
 
 // GetSwagger returns the content of the embedded swagger specification file

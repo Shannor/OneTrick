@@ -2534,6 +2534,12 @@ func TestHTTPRouterCharacterTelemetryEndpoint(t *testing.T) {
 			if w.Code != http.StatusBadRequest {
 				t.Fatalf("expected 400 for %s, got %d: %s", url, w.Code, w.Body.String())
 			}
+			if got := w.Header().Get("Cache-Control"); got != "no-store" {
+				t.Fatalf("expected Cache-Control: no-store on 400 for %s, got %q", url, got)
+			}
+			if got := w.Header().Get("CDN-Cache-Control"); got != "" {
+				t.Fatalf("expected no CDN-Cache-Control header on 400 for %s, got %q", url, got)
+			}
 		}
 	})
 
@@ -2545,12 +2551,15 @@ func TestHTTPRouterCharacterTelemetryEndpoint(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for from > to, got %d: %s", w.Code, w.Body.String())
 		}
-		if w.Header().Get("Cache-Control") != "" || w.Header().Get("CDN-Cache-Control") != "" {
-			t.Fatalf("expected no cache headers on 400, got cc=%q cdn=%q", w.Header().Get("Cache-Control"), w.Header().Get("CDN-Cache-Control"))
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("expected Cache-Control: no-store on 400, got %q", got)
+		}
+		if got := w.Header().Get("CDN-Cache-Control"); got != "" {
+			t.Fatalf("expected no CDN-Cache-Control header on 400, got %q", got)
 		}
 	})
 
-	t.Run("returns no cache headers on 404 and 500", func(t *testing.T) {
+	t.Run("returns Cache-Control: no-store on 404 and 500", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			err  error
@@ -2566,8 +2575,11 @@ func TestHTTPRouterCharacterTelemetryEndpoint(t *testing.T) {
 			if w.Code != tc.code {
 				t.Fatalf("%s: expected %d, got %d", tc.name, tc.code, w.Code)
 			}
-			if w.Header().Get("Cache-Control") != "" || w.Header().Get("CDN-Cache-Control") != "" {
-				t.Fatalf("%s: expected no cache headers, got cc=%q cdn=%q", tc.name, w.Header().Get("Cache-Control"), w.Header().Get("CDN-Cache-Control"))
+			if got := w.Header().Get("Cache-Control"); got != "no-store" {
+				t.Fatalf("%s: expected Cache-Control: no-store, got %q", tc.name, got)
+			}
+			if got := w.Header().Get("CDN-Cache-Control"); got != "" {
+				t.Fatalf("%s: expected no CDN-Cache-Control header, got %q", tc.name, got)
 			}
 		}
 	})

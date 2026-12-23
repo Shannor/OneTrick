@@ -809,6 +809,7 @@ func (r *tickRunner) linkSingleActivity(actCtx context.Context, ses domain.Sessi
 	if err != nil {
 		return activityLinkOutcome{}, fmt.Errorf("failed to add data to aggregate for activity %s: %w", history.InstanceID, err)
 	}
+	r.workflow.invalidateCharacter(ses.CharacterID)
 	if refreshing {
 		log.Fields(clog.Fields{
 			"refreshed":       true,

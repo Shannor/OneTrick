@@ -761,18 +761,33 @@ paths:
                 $ref: '#/components/schemas/CharacterTelemetryResponse'
         '400':
           description: Invalid query parameters
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
         '404':
           description: User, character, or snapshot not found
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
         '500':
           description: Internal server error
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
           content:
             application/json:
               schema:
