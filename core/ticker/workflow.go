@@ -155,6 +155,18 @@ type TickWorkflow struct {
 	cleaner         EmptySessionCleaner
 	goals           GoalProgressRefresher
 	liveProfiles    LiveProfileReader
+	invalidateChar  func(characterID string)
+}
+
+func (t *TickWorkflow) WithCharacterInvalidator(fn func(characterID string)) *TickWorkflow {
+	t.invalidateChar = fn
+	return t
+}
+
+func (t *TickWorkflow) invalidateCharacter(characterID string) {
+	if t.invalidateChar != nil && characterID != "" {
+		t.invalidateChar(characterID)
+	}
 }
 
 func NewTickWorkflow(

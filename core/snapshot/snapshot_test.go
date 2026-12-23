@@ -1661,3 +1661,46 @@ func TestSaveSessionCheckIn_PreloadedLiveProfileRejectsNilMintedAtBeforeHydratin
 		t.Fatalf("expected 0 HydrateLiveLoadout calls when MintedAt is nil, got %d", liveFake.hydrateCalls)
 	}
 }
+
+func TestServiceInvalidatesCharacterOnTelemetryMutations(t *testing.T) {
+	ctx := t.Context()
+	snapA := domain.CharacterSnapshot{
+		ID:          "snap-a",
+		UserID:      "user-1",
+		CharacterID: "char-1",
+		Loadout:     makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401),
+	}
+	snapB := domain.CharacterSnapshot{
+		ID:          "snap-b",
+		UserID:      "user-1",
+		CharacterID: "char-1",
+		Loadout:     makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-b", 402),
+	}
+
+	var invalidated []string
+	svc := snapshot.NewService(
+		newMemSnapshotStore(snapA, snapB),
+		nil,
+		nil,
+		newMockAggregateLinkUpdater(),
+		nil,
+		snapshot.WithCharacterInvalidator(func(characterID string) {
+			invalidated = append(invalidated, characterID)
+		}),
+	)
+
+	if _, err := svc.SetFocus(ctx, "user-1", "snap-a", true); err != nil {
+		t.Fatalf("SetFocus failed: %v", err)
+	}
+	if _, err := svc.Merge(ctx, "user-1", "snap-b", []string{"snap-a"}); err != nil {
+		t.Fatalf("Merge failed: %v", err)
+	}
+	if err := svc.Delete(ctx, "snap-b", "user-1"); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+
+	want := []string{"char-1", "char-1", "char-1"}
+	if !slices.Equal(invalidated, want) {
+		t.Fatalf("invalidated = %v, want %v", invalidated, want)
+	}
+}

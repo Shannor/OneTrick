@@ -15,6 +15,14 @@ type CompletionWorkflow interface {
 	Complete(ctx context.Context, sessionID string) (domain.Session, error)
 }
 
+type CompletionOption func(*completionWorkflow)
+
+func WithCompletionCharacterInvalidator(fn func(characterID string)) CompletionOption {
+	return func(w *completionWorkflow) {
+		w.invalidateChar = fn
+	}
+}
+
 type completionWorkflow struct {
 	store                 CompletionStore
 	users                 CompUserReader
@@ -25,6 +33,7 @@ type completionWorkflow struct {
 	finalCompTimeout      time.Duration
 	finalWriteTimeout     time.Duration
 	onFinalizeDone        func(ctx context.Context, err error)
+	invalidateChar        func(characterID string)
 }
 
 var _ CompletionWorkflow = (*completionWorkflow)(nil)
@@ -34,14 +43,21 @@ func NewCompletionWorkflow(
 	users CompUserReader,
 	compRanks CompRankReader,
 	loadoutCheckIn LoadoutCheckInRecorder,
+	opts ...CompletionOption,
 ) CompletionWorkflow {
-	return &completionWorkflow{
+	w := &completionWorkflow{
 		store:                 store,
 		users:                 users,
 		compRanks:             compRanks,
 		loadoutCheckIn:        loadoutCheckIn,
 		inFlightFinalizations: &sync.Map{},
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(w)
+		}
+	}
+	return w
 }
 
 func (w *completionWorkflow) checkInTimeout() time.Duration {
@@ -146,6 +162,9 @@ func (w *completionWorkflow) Complete(ctx context.Context, sessionID string) (do
 	if justCompleted {
 		if err := w.store.Complete(ctx, sessionID, *completed.CompletedAt); err != nil {
 			return domain.Session{}, fmt.Errorf("failed to complete session: %w", err)
+		}
+		if w.invalidateChar != nil && completed.CharacterID != "" {
+			w.invalidateChar(completed.CharacterID)
 		}
 	} else {
 		log.Set("alreadyCompleted", true).Warning("sessionAlreadyCompleted", nil)

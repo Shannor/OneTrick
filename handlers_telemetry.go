@@ -62,5 +62,5 @@ func (s Server) GetCharacterTelemetry(ctx context.Context, request api.GetCharac
 		}, nil
 	}
 
-	return httpadapter.ToAPITelemetryResponse(result), nil
+	return httpadapter.ToAPITelemetryResponse(result, s.TelemetryCacheTTL), nil
 }

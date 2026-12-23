@@ -33,12 +33,21 @@ type Service interface {
 	BackfillSnapshotInfo(ctx context.Context) (BackfillResult, error)
 }
 
+type ServiceOption func(*service)
+
+func WithCharacterInvalidator(fn func(characterID string)) ServiceOption {
+	return func(s *service) {
+		s.invalidateChar = fn
+	}
+}
+
 type service struct {
-	store        Store
-	users        UserReader
-	liveLoadout  LiveLoadoutReader
-	aggregates   AggregateLinkUpdater
-	itemManifest ItemDefinitionReader
+	store          Store
+	users          UserReader
+	liveLoadout    LiveLoadoutReader
+	aggregates     AggregateLinkUpdater
+	itemManifest   ItemDefinitionReader
+	invalidateChar func(characterID string)
 }
 
 var _ Service = (*service)(nil)
@@ -49,13 +58,26 @@ func NewService(
 	liveLoadout LiveLoadoutReader,
 	aggregates AggregateLinkUpdater,
 	itemManifest ItemDefinitionReader,
+	opts ...ServiceOption,
 ) Service {
-	return &service{
+	s := &service{
 		store:        store,
 		users:        users,
 		liveLoadout:  liveLoadout,
 		aggregates:   aggregates,
 		itemManifest: itemManifest,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *service) invalidateCharacter(characterID string) {
+	if s.invalidateChar != nil && characterID != "" {
+		s.invalidateChar(characterID)
 	}
 }
 
@@ -385,6 +407,7 @@ func (s *service) SetFocus(ctx context.Context, userID, snapshotID string, isFoc
 			UpdatedAt:  updated.UpdatedAt,
 		}, guard)
 		if err == nil {
+			s.invalidateCharacter(updated.CharacterID)
 			return updated, nil
 		}
 		if errors.Is(err, ErrRevisionConflict) {
@@ -872,6 +895,7 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 	if err != nil {
 		return domain.CharacterSnapshot{}, err
 	}
+	s.invalidateCharacter(mergedTarget.CharacterID)
 
 	totalUpdatedAggregates := 0
 	if s.aggregates != nil {
@@ -1075,6 +1099,7 @@ func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
 	if err := s.store.DeleteSnapshotAndHistory(ctx, snapshotID); err != nil {
 		return err
 	}
+	s.invalidateCharacter(snap.CharacterID)
 
 	clog.Group(ctx, "snapshotService.delete").Set("deleted", true)
 	return nil

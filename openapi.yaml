@@ -746,6 +746,15 @@ paths:
       responses:
         '200':
           description: Chronological character telemetry and snapshot summaries
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+            CDN-Cache-Control:
+              required: true
+              schema:
+                type: string
           content:
             application/json:
               schema:

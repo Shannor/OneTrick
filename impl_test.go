@@ -2338,7 +2338,7 @@ func TestGetCharacterTelemetryHandler(t *testing.T) {
 				Truncated:  true,
 			},
 		}
-		srv := Server{TelemetryService: mockSvc}
+		srv := Server{TelemetryService: mockSvc, TelemetryCacheTTL: 60 * time.Second}
 		from := period.Add(-time.Hour)
 		to := period.Add(time.Hour)
 		ctx := clog.NewContext(context.Background())
@@ -2364,23 +2364,26 @@ func TestGetCharacterTelemetryHandler(t *testing.T) {
 		if mockSvc.capturedQuery.UserID != "u1" || mockSvc.capturedQuery.CharacterID != "c1" || mockSvc.capturedQuery.GameMode != telemetry.GameModeTrials || mockSvc.capturedQuery.SnapshotID != "snap_abc123" || mockSvc.capturedQuery.Limit != 250 {
 			t.Fatalf("unexpected query passed to service: %+v", mockSvc.capturedQuery)
 		}
-		if len(okResp.Matches) != 2 || okResp.TotalCount != 248 || !okResp.Truncated {
-			t.Fatalf("unexpected response summary: %+v", okResp)
+		if okResp.Headers.CacheControl != "public, max-age=60" || okResp.Headers.CDNCacheControl != "public, max-age=60" {
+			t.Fatalf("unexpected cache headers: %+v", okResp.Headers)
 		}
-		m0 := okResp.Matches[0]
+		if len(okResp.Body.Matches) != 2 || okResp.Body.TotalCount != 248 || !okResp.Body.Truncated {
+			t.Fatalf("unexpected response summary: %+v", okResp.Body)
+		}
+		m0 := okResp.Body.Matches[0]
 		if m0.EstimatedGameMode == nil || *m0.EstimatedGameMode != api.GameModeTrials || m0.TimePlayedSeconds == nil || *m0.TimePlayedSeconds != 512 || m0.SessionID == nil || *m0.SessionID != "sess_987xyz" || m0.SnapshotID == nil || *m0.SnapshotID != "snap_abc123" || m0.OriginalSnapshotID == nil || *m0.OriginalSnapshotID != "snap_orig" || m0.SnapshotConfidence == nil || *m0.SnapshotConfidence != api.HighConfidenceLevel || m0.WeaponKills == nil || (*m0.WeaponKills)["1001"] != 8 || m0.WeaponPrecisionKills == nil || (*m0.WeaponPrecisionKills)["1001"] != 5 {
 			t.Fatalf("unexpected match[0] DTO: %+v", m0)
 		}
-		m1 := okResp.Matches[1]
+		m1 := okResp.Body.Matches[1]
 		if m1.EstimatedGameMode != nil || m1.TimePlayedSeconds != nil || m1.SessionID != nil || m1.SnapshotID != nil || m1.OriginalSnapshotID != nil || m1.WeaponKills != nil || m1.WeaponPrecisionKills != nil || m1.SnapshotConfidence == nil || *m1.SnapshotConfidence != api.NoMatchConfidenceLevel {
 			t.Fatalf("unexpected match[1] DTO: %+v", m1)
 		}
-		snapABC := okResp.Snapshots["snap_abc123"]
-		if snapABC.Name != "Solar Hand Cannon" || snapABC.Kinetic == nil || snapABC.Kinetic.InstanceID == nil || *snapABC.Kinetic.InstanceID != "inst-rose-1" || snapABC.Kinetic.TraitPerks == nil || len(*snapABC.Kinetic.TraitPerks) != 1 || (*snapABC.Kinetic.TraitPerks)[0].Name != "Slideshot" || okResp.Snapshots["snap_orig"].Name != "Pre-Merge Solar" {
-			t.Fatalf("unexpected snapshots DTO: %+v", okResp.Snapshots)
+		snapABC := okResp.Body.Snapshots["snap_abc123"]
+		if snapABC.Name != "Solar Hand Cannon" || snapABC.Kinetic == nil || snapABC.Kinetic.InstanceID == nil || *snapABC.Kinetic.InstanceID != "inst-rose-1" || snapABC.Kinetic.TraitPerks == nil || len(*snapABC.Kinetic.TraitPerks) != 1 || (*snapABC.Kinetic.TraitPerks)[0].Name != "Slideshot" || okResp.Body.Snapshots["snap_orig"].Name != "Pre-Merge Solar" {
+			t.Fatalf("unexpected snapshots DTO: %+v", okResp.Body.Snapshots)
 		}
-		if okResp.Weapons["1001"].Name != "Rose" {
-			t.Fatalf("unexpected weapons DTO: %+v", okResp.Weapons)
+		if okResp.Body.Weapons["1001"].Name != "Rose" {
+			t.Fatalf("unexpected weapons DTO: %+v", okResp.Body.Weapons)
 		}
 
 		reqAttrs := make(map[string]string)
@@ -2473,7 +2476,7 @@ func TestHTTPRouterCharacterTelemetryEndpoint(t *testing.T) {
 	swagger.Servers = nil
 
 	mockSvc := &mockTelemetryService{}
-	server := Server{TelemetryService: mockSvc}
+	server := Server{TelemetryService: mockSvc, TelemetryCacheTTL: 60 * time.Second}
 
 	r := gin.New()
 	r.ContextWithFallback = true
@@ -2498,6 +2501,12 @@ func TestHTTPRouterCharacterTelemetryEndpoint(t *testing.T) {
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
 			t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+		}
+		if got := w.Header().Get("Cache-Control"); got != "public, max-age=60" {
+			t.Fatalf("expected Cache-Control header, got %q", got)
+		}
+		if got := w.Header().Get("CDN-Cache-Control"); got != "public, max-age=60" {
+			t.Fatalf("expected CDN-Cache-Control header, got %q", got)
 		}
 		var body map[string]any
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
@@ -2535,6 +2544,31 @@ func TestHTTPRouterCharacterTelemetryEndpoint(t *testing.T) {
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for from > to, got %d: %s", w.Code, w.Body.String())
+		}
+		if w.Header().Get("Cache-Control") != "" || w.Header().Get("CDN-Cache-Control") != "" {
+			t.Fatalf("expected no cache headers on 400, got cc=%q cdn=%q", w.Header().Get("Cache-Control"), w.Header().Get("CDN-Cache-Control"))
+		}
+	})
+
+	t.Run("returns no cache headers on 404 and 500", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+			code int
+		}{
+			{name: "404", err: fmt.Errorf("missing: %w", telemetry.ErrNotFound), code: http.StatusNotFound},
+			{name: "500", err: errors.New("boom"), code: http.StatusInternalServerError},
+		} {
+			mockSvc.err = tc.err
+			req := httptest.NewRequest(http.MethodGet, "/users/u1/characters/c1/telemetry", nil)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != tc.code {
+				t.Fatalf("%s: expected %d, got %d", tc.name, tc.code, w.Code)
+			}
+			if w.Header().Get("Cache-Control") != "" || w.Header().Get("CDN-Cache-Control") != "" {
+				t.Fatalf("%s: expected no cache headers, got cc=%q cdn=%q", tc.name, w.Header().Get("Cache-Control"), w.Header().Get("CDN-Cache-Control"))
+			}
 		}
 	})
 }

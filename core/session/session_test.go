@@ -514,6 +514,38 @@ func TestCompletionWorkflow_CompleteAsyncFinalization(t *testing.T) {
 	})
 }
 
+func TestCompletionWorkflow_InvalidatesCharacterOnComplete(t *testing.T) {
+	store := newFakeSessionStore()
+	store.docs["ses-1"] = domain.Session{
+		ID:          "ses-1",
+		UserID:      "user-1",
+		CharacterID: "char-1",
+		StartedAt:   time.Now().Add(-10 * time.Minute),
+		Status:      domain.SessionStatusPending,
+	}
+
+	var invalidated []string
+	wf := NewCompletionWorkflow(
+		store,
+		nil,
+		nil,
+		nil,
+		WithCompletionCharacterInvalidator(func(characterID string) {
+			invalidated = append(invalidated, characterID)
+		}),
+	)
+
+	if _, err := wf.Complete(t.Context(), "ses-1"); err != nil {
+		t.Fatalf("first Complete failed: %v", err)
+	}
+	if _, err := wf.Complete(t.Context(), "ses-1"); err != nil {
+		t.Fatalf("second Complete failed: %v", err)
+	}
+	if len(invalidated) != 1 || invalidated[0] != "char-1" {
+		t.Fatalf("expected exactly one invalidation for char-1, got %v", invalidated)
+	}
+}
+
 func TestService_ComputeSessionSummary(t *testing.T) {
 	aggStore := newFakeAggregateStore()
 	manifests := &fakeManifestReader{

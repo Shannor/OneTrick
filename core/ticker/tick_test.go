@@ -1172,6 +1172,12 @@ type service struct {
 	snapshotService  *fakeSessionSnapshotService
 	manifestService  coresession.ManifestReader
 	liveProfiles     LiveProfileReader
+	invalidateChar   func(characterID string)
+}
+
+func (s *service) WithCharacterInvalidator(fn func(characterID string)) *service {
+	s.invalidateChar = fn
+	return s
 }
 
 func (s *service) Run(ctx context.Context, opts Options) (Result, error) {
@@ -1219,7 +1225,8 @@ func (s *service) Run(ctx context.Context, opts Options) (Result, error) {
 	if compStore != nil && compUser != nil && s.compRanks != nil {
 		compFinalizer = coresession.NewCompFinalizationWorkflow(compStore, compUser, s.compRanks)
 	}
-	t := NewTickWorkflow(tickStore, maintenance, aggReader, aggSvc, tickUser, s.activityHistory, s.performances, snapSvc, summaries, s.compRanks, compFinalizer, cleaner, nil, s.liveProfiles)
+	t := NewTickWorkflow(tickStore, maintenance, aggReader, aggSvc, tickUser, s.activityHistory, s.performances, snapSvc, summaries, s.compRanks, compFinalizer, cleaner, nil, s.liveProfiles).
+		WithCharacterInvalidator(s.invalidateChar)
 	return t.Run(ctx, opts)
 }
 
@@ -1384,9 +1391,17 @@ func TestRunTick_ActiveSessionHappyPathAndSkipSave(t *testing.T) {
 			manifestService: &fakeSessionManifestService{},
 		}
 
+		var invalidated []string
+		svc.WithCharacterInvalidator(func(characterID string) {
+			invalidated = append(invalidated, characterID)
+		})
+
 		resp, err := svc.Run(clog.NewContext(t.Context()), Options{})
 		if err != nil {
 			t.Fatalf("RunTick failed: %v", err)
+		}
+		if len(invalidated) != 1 || invalidated[0] != "char-1" {
+			t.Fatalf("expected telemetry invalidation for char-1, got %v", invalidated)
 		}
 		if resp.TotalSessions != 1 || resp.SessionsProcessed != 1 || resp.LoadoutsSaved != 1 || resp.ActivitiesFoundTotal != 2 || resp.AggregatesAddedTotal != 1 || resp.ErrorsTotal != 0 {
 			t.Fatalf("unexpected RunTick response: %+v", resp)

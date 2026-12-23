@@ -957,6 +957,9 @@ func (r *tickRunner) persistSessionProgress(iterCtx context.Context, cand domain
 	updatedSes.AggregateIDs = slices.Clone(utils.UnionNonZero(ses.AggregateIDs, newAggIDs))
 	out.updatedSession = &updatedSes
 	out.persistSessionMap = true
+	if len(newAggIDs) > 0 || linkRes.refreshedCount > 0 || shouldAutoTrigger {
+		r.workflow.invalidateCharacter(ses.CharacterID)
+	}
 
 	dirty := make([]string, 0, 1+len(linkRes.dirtySessionIDs))
 	if ses.ID != "" {
