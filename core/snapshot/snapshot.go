@@ -349,6 +349,7 @@ func (s *service) Update(ctx context.Context, userID, snapshotID string, input U
 	if err := s.store.UpdateMetadata(ctx, snapshotID, name, description, now); err != nil {
 		return domain.CharacterSnapshot{}, err
 	}
+	s.invalidateCharacter(snap.CharacterID)
 	snap.Name = name
 	snap.Description = description
 	snap.UpdatedAt = now

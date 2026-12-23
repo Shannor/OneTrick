@@ -271,6 +271,30 @@ func TestTelemetryCacheInvalidateCharacterAndInFlightRace(t *testing.T) {
 	}
 }
 
+func TestTelemetryCacheReleasesInFlightOnPanic(t *testing.T) {
+	panicStub := &stubTelemetryService{
+		fn: func(_ context.Context, _ telemetry.Query) (telemetry.Result, error) {
+			panic("boom")
+		},
+	}
+	c := NewTelemetryCache(panicStub, 60*time.Second)
+
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected panic to propagate")
+			}
+		}()
+		_, _ = c.GetCharacterTelemetry(t.Context(), telemetry.Query{UserID: "u1", CharacterID: "c1"})
+	}()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.inFlight) != 0 || len(c.epochs) != 0 {
+		t.Fatalf("expected inFlight/epochs cleaned up after panic, inFlight=%v epochs=%v", c.inFlight, c.epochs)
+	}
+}
+
 func telemetryCacheLogBool(ctx context.Context, key string) string {
 	for _, attr := range clog.BagFromContext(ctx).Attrs() {
 		if attr.Key == "telemetryCache" {

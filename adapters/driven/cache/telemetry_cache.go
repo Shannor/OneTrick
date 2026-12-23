@@ -144,15 +144,24 @@ func (c *TelemetryCache) GetCharacterTelemetry(ctx context.Context, query teleme
 	startEpoch := c.epochs[q.CharacterID]
 	c.mu.Unlock()
 
-	res, err := c.inner.GetCharacterTelemetry(ctx, q)
+	var res telemetry.Result
+	func() {
+		var finished bool
+		defer func() {
+			if finished {
+				return
+			}
+			c.mu.Lock()
+			c.releaseInFlightLocked(q.CharacterID)
+			c.mu.Unlock()
+		}()
+		res, err = c.inner.GetCharacterTelemetry(ctx, q)
+		finished = true
+	}()
 
 	c.mu.Lock()
-	c.inFlight[q.CharacterID]--
 	currentEpoch := c.epochs[q.CharacterID]
-	if c.inFlight[q.CharacterID] <= 0 {
-		delete(c.inFlight, q.CharacterID)
-		delete(c.epochs, q.CharacterID)
-	}
+	c.releaseInFlightLocked(q.CharacterID)
 
 	if err != nil {
 		c.mu.Unlock()
@@ -194,6 +203,14 @@ func (c *TelemetryCache) InvalidateCharacter(characterID string) {
 		c.removeFromCollectionsLocked(elem)
 	}
 	delete(c.byChar, characterID)
+}
+
+func (c *TelemetryCache) releaseInFlightLocked(characterID string) {
+	c.inFlight[characterID]--
+	if c.inFlight[characterID] <= 0 {
+		delete(c.inFlight, characterID)
+		delete(c.epochs, characterID)
+	}
 }
 
 func (c *TelemetryCache) Len() int {

@@ -1702,6 +1702,9 @@ func TestServiceInvalidatesCharacterOnTelemetryMutations(t *testing.T) {
 	if _, err := svc.SetFocus(ctx, "user-1", "snap-a", true); err != nil {
 		t.Fatalf("SetFocus failed: %v", err)
 	}
+	if _, err := svc.Update(ctx, "user-1", "snap-a", snapshot.UpdateInput{Name: "Renamed"}); err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
 	if _, err := svc.Merge(ctx, "user-1", "snap-b", []string{"snap-a"}); err != nil {
 		t.Fatalf("Merge failed: %v", err)
 	}
@@ -1709,7 +1712,7 @@ func TestServiceInvalidatesCharacterOnTelemetryMutations(t *testing.T) {
 		t.Fatalf("Delete failed: %v", err)
 	}
 
-	want := []string{"char-1", "char-1", "char-1"}
+	want := []string{"char-1", "char-1", "char-1", "char-1"}
 	if !slices.Equal(invalidated, want) {
 		t.Fatalf("invalidated = %v, want %v", invalidated, want)
 	}

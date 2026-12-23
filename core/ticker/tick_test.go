@@ -3848,10 +3848,18 @@ func TestRunTick_InvalidatesCharacterOnUpsertEvenWhenSessionUpdateFails(t *testi
 				},
 			},
 		}
+		aggSvc := newFakeSessionAggregateService()
+		aggSvc.seed(domain.Aggregate{
+			ID:         "agg-new",
+			ActivityID: "act-new",
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-peer": {SessionID: "ses-peer"},
+			},
+		})
 		var invalidated []string
 		svc := &service{
 			store:            store,
-			aggregateService: newFakeSessionAggregateService(),
+			aggregateService: aggSvc,
 			userService: &fakeSessionUserService{
 				u: &domain.User{
 					ID:                  "user-1",
@@ -3876,8 +3884,8 @@ func TestRunTick_InvalidatesCharacterOnUpsertEvenWhenSessionUpdateFails(t *testi
 		if resp.SessionsErrored != 1 {
 			t.Fatalf("expected 1 errored session from AddAggregateIDs failure, got %+v", resp)
 		}
-		if len(invalidated) != 1 || invalidated[0] != "char-1" {
-			t.Fatalf("expected invalidation for char-1 after UpsertSessionActivity, got %v", invalidated)
+		if !slices.Contains(invalidated, "char-1") || !slices.Contains(invalidated, "char-peer") {
+			t.Fatalf("expected invalidation for char-1 and char-peer after UpsertSessionActivity, got %v", invalidated)
 		}
 	})
 }
