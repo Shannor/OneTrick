@@ -7,6 +7,7 @@ import (
 	coresession "oneTrick/core/session"
 	"oneTrick/core/snapshot"
 	"oneTrick/core/telemetry"
+	"sync"
 	"testing"
 	"time"
 )
@@ -268,6 +269,49 @@ func TestSessionAggregateStoreAndUserStoreInvalidationWrappers(t *testing.T) {
 	}
 	if cache.Len() != 0 {
 		t.Fatalf("expected all entries invalidated when UpdateCharacters commits, len=%d", cache.Len())
+	}
+}
+
+func TestUserStoreUpdateCharactersInvalidatesInFlightMiss(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls int
+	var mu sync.Mutex
+	stub := &stubTelemetryService{
+		fn: func(_ context.Context, _ telemetry.Query) (telemetry.Result, error) {
+			mu.Lock()
+			calls++
+			attempt := calls
+			mu.Unlock()
+			if attempt == 1 {
+				close(started)
+				<-release
+				return telemetry.Result{TotalCount: 1}, nil
+			}
+			return telemetry.Result{}, telemetry.ErrNotFound
+		},
+	}
+	cache := NewTelemetryCache(stub, 60*time.Second)
+	userStore := WrapUserStoreTelemetryInvalidation(cache, &stubUserRosterStore{})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = cache.GetCharacterTelemetry(t.Context(), telemetry.Query{UserID: "u1", CharacterID: "c1"})
+	}()
+
+	<-started
+	if err := userStore.UpdateCharacters(t.Context(), "u1", nil, nil, time.Now()); err != nil {
+		t.Fatalf("UpdateCharacters failed: %v", err)
+	}
+	close(release)
+	<-done
+
+	if cache.Len() != 0 {
+		t.Fatalf("expected stale in-flight read not to repopulate cache after InvalidateAll, len=%d", cache.Len())
+	}
+	if _, err := cache.GetCharacterTelemetry(t.Context(), telemetry.Query{UserID: "u1", CharacterID: "c1"}); !errors.Is(err, telemetry.ErrNotFound) {
+		t.Fatalf("expected subsequent request to reload and return ErrNotFound, got %v", err)
 	}
 }
 
