@@ -2717,6 +2717,29 @@ func TestGetFireteamEndpoint(t *testing.T) {
 		}
 	})
 
+	t.Run("400 returns validation error for invalid includeUnregistered query param", func(t *testing.T) {
+		ftMock := &mockFireteamService{}
+
+		r := newRouter(ftMock)
+		req := httptest.NewRequest(http.MethodGet, "/fireteam?includeUnregistered=maybe", nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		req.Header.Set("X-User-ID", "u-1")
+		req.Header.Set("X-Membership-ID", "4611686018467484863")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request, got %d: %s", w.Code, w.Body.String())
+		}
+		var body api.OneTrickError
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatalf("failed to decode 400 response JSON: %v", err)
+		}
+		if body.Message == "" {
+			t.Fatalf("expected non-empty error message in 400 body, got %+v", body)
+		}
+	})
+
 	t.Run("404 returns user not found when caller does not exist", func(t *testing.T) {
 		ftMock := &mockFireteamService{
 			err: fmt.Errorf("failed to fetch user: %w", fireteam.ErrUserNotFound),

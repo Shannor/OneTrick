@@ -25,6 +25,12 @@ get:
             type: array
             items:
               $ref: ../components/schemas/FireteamMember.yaml
+    '400':
+      description: Invalid query parameters
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
     '404':
       description: User not found
       content:

@@ -245,6 +245,12 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/FireteamMember'
+        '400':
+          description: Invalid query parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
         '401':
           description: Missing, invalid, or expired Bungie credentials
           content:
