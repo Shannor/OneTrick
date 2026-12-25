@@ -55,6 +55,7 @@ func ToAPIFireteamMembers(members []fireteam.Member) []api.FireteamMember {
 			Characters:         chars,
 			CurrentCharacterID: currentCharacterID,
 			ActiveSessions:     new(active),
+			Registered:         new(m.Registered),
 		})
 	}
 	return out

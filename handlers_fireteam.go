@@ -50,7 +50,9 @@ func (s Server) GetFireteam(ctx context.Context, request api.GetFireteamRequestO
 		return httpadapter.ToAPIGetFireteamError(ctx, err), nil
 	}
 	clog.Group(ctx, "actor").Set("userId", principal.ID)
-	members, err := s.FireteamService.GetFireteam(ctx, principal.ID)
+	includeUnregistered := request.Params.IncludeUnregistered != nil && *request.Params.IncludeUnregistered
+	clog.Group(ctx, "request").Set("includeUnregistered", includeUnregistered)
+	members, err := s.FireteamService.GetFireteam(ctx, principal.ID, includeUnregistered)
 	if err != nil {
 		return httpadapter.ToAPIGetFireteamError(ctx, err), nil
 	}

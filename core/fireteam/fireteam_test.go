@@ -90,6 +90,7 @@ func (f *fakeUserReader) UpdateCharactersIfUnchanged(
 
 type fakePartyReader struct {
 	membershipIDs      []string
+	partyMembers       []PartyMember
 	currentCharacterID string
 	characters         []Character
 	err                error
@@ -111,6 +112,7 @@ func (f *fakePartyReader) GetParty(ctx context.Context, primaryMembershipID int6
 	}
 	return PartySnapshot{
 		MembershipIDs:      f.membershipIDs,
+		PartyMembers:       f.partyMembers,
 		CurrentCharacterID: f.currentCharacterID,
 		Characters:         f.characters,
 	}, nil
@@ -310,7 +312,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 		sessions := &fakeSessionStore{}
 		svc := NewService(users, party, nil, sessions, nil)
 
-		got, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller")
+		got, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller", false)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -346,7 +348,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 		}
 		svc := NewService(users, party, nil, sessions, nil)
 
-		got, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller")
+		got, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller", false)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -379,7 +381,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 		sessions := &fakeSessionStore{}
 		svc := NewService(users, party, nil, sessions, nil)
 
-		got, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller")
+		got, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller", false)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -459,7 +461,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 		}
 		svc := NewService(users, party, nil, sessions, nil)
 
-		got, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller")
+		got, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller", false)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -523,7 +525,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 		sessions := &fakeSessionStore{}
 		svc := NewService(users, party, nil, sessions, nil)
 
-		got, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller")
+		got, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller", false)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -544,7 +546,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 		sessions := &fakeSessionStore{}
 		svc := NewService(users, party, nil, sessions, nil)
 
-		_, err := svc.GetFireteam(clog.NewContext(context.Background()), "missing-user")
+		_, err := svc.GetFireteam(clog.NewContext(context.Background()), "missing-user", false)
 		if !errors.Is(err, ErrUserNotFound) {
 			t.Fatalf("expected error wrapping ErrUserNotFound, got %v", err)
 		}
@@ -572,7 +574,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 				},
 			}
 			svc := NewService(users, party, nil, &fakeSessionStore{}, nil)
-			members, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller")
+			members, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller", false)
 			if err != nil || len(members) != 1 || members[0].ID != caller.ID {
 				t.Fatalf("expected the caller's roster after a 5s lookup, got %v, %v", members, err)
 			}
@@ -585,7 +587,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 			partyDown := &fakePartyReader{err: ErrDestinyUnavailable}
 			svcDown := NewService(users, partyDown, nil, &fakeSessionStore{}, nil)
 			upstreamCtx := clog.NewContext(t.Context())
-			_, err := svcDown.GetFireteam(upstreamCtx, "u-caller")
+			_, err := svcDown.GetFireteam(upstreamCtx, "u-caller", false)
 			if !errors.Is(err, ErrDestinyUnavailable) || errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("expected upstream ErrDestinyUnavailable, got %v", err)
 			}
@@ -602,7 +604,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 			svcTimeout := NewService(users, hangingParty, nil, &fakeSessionStore{}, nil)
 			timeoutCtx := clog.NewContext(t.Context())
 			start := time.Now()
-			_, err = svcTimeout.GetFireteam(timeoutCtx, "u-caller")
+			_, err = svcTimeout.GetFireteam(timeoutCtx, "u-caller", false)
 			if !errors.Is(err, ErrDestinyUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("expected timeout to map to ErrDestinyUnavailable wrapping DeadlineExceeded, got %v", err)
 			}
@@ -615,7 +617,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 
 			parentCtx, cancelParent := context.WithCancel(clog.NewContext(t.Context()))
 			cancelParent()
-			_, err = svcTimeout.GetFireteam(parentCtx, "u-caller")
+			_, err = svcTimeout.GetFireteam(parentCtx, "u-caller", false)
 			if !errors.Is(err, context.Canceled) || errors.Is(err, ErrDestinyUnavailable) {
 				t.Fatalf("expected caller cancellation to propagate context.Canceled, got %v", err)
 			}
@@ -635,7 +637,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 			}
 			svc := NewService(users, party, nil, &fakeSessionStore{}, nil)
 			ctx := clog.NewContext(t.Context())
-			_, err := svc.GetFireteam(ctx, "u-caller")
+			_, err := svc.GetFireteam(ctx, "u-caller", false)
 			if !errors.Is(err, ErrDestinyUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("expected the client timeout to map to Destiny unavailable, got %v", err)
 			}
@@ -643,6 +645,104 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 				t.Fatalf("expected the client timeout to leave partyLookupTimedOut=false, got %s", attrs)
 			}
 		})
+	})
+
+	t.Run("includeUnregistered returns unrecorded Bungie party members in party order and skips blank membershipIds", func(t *testing.T) {
+		mate1 := Player{
+			ID:                  "u-mate1",
+			MemberID:            "bnet-mate1",
+			PrimaryMembershipID: "4611686018467484001",
+			DisplayName:         "MateOne",
+			Memberships:         []Membership{{ID: "4611686018467484001", Type: 3}},
+			Characters:          []Character{titan},
+		}
+		users := &fakeUserReader{
+			playersByID:  map[string]Player{"u-caller": caller},
+			partyPlayers: []Player{mate1},
+		}
+		party := &fakePartyReader{
+			partyMembers: []PartyMember{
+				{MembershipID: "4611686018499999991", DisplayName: " FirstUnreg "},
+				{MembershipID: "   ", DisplayName: "MissingID"},
+				{MembershipID: caller.PrimaryMembershipID, DisplayName: "CallerBungieName"},
+				{MembershipID: "4611686018499999991", DisplayName: "DuplicateFirstUnreg"},
+				{MembershipID: mate1.PrimaryMembershipID, DisplayName: "MateOneBungie"},
+				{MembershipID: "4611686018499999992", DisplayName: "SecondUnreg"},
+			},
+		}
+		sessions := &fakeSessionStore{
+			activeSummaries: []ActiveSession{
+				{SessionID: "ses-caller", UserID: "u-caller", CharacterID: "char-1", StartedAt: t1},
+			},
+		}
+		svc := NewService(users, party, nil, sessions, nil)
+
+		defaultGot, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller", false)
+		if err != nil {
+			t.Fatalf("unexpected error with includeUnregistered=false: %v", err)
+		}
+		if len(defaultGot) != 2 {
+			t.Fatalf("expected 2 registered members when includeUnregistered=false, got %d: %+v", len(defaultGot), defaultGot)
+		}
+		if !defaultGot[0].Registered || defaultGot[0].ID != "u-caller" || !defaultGot[1].Registered || defaultGot[1].ID != "u-mate1" {
+			t.Fatalf("unexpected default registered members: %+v", defaultGot)
+		}
+
+		allGot, err := svc.GetFireteam(clog.NewContext(t.Context()), "u-caller", true)
+		if err != nil {
+			t.Fatalf("unexpected error with includeUnregistered=true: %v", err)
+		}
+		if len(allGot) != 4 {
+			t.Fatalf("expected 4 members (2 registered + 2 unique unrecorded) in party order, got %d: %+v", len(allGot), allGot)
+		}
+
+		if allGot[0].Registered || allGot[0].ID != "" || allGot[0].MembershipID != "4611686018499999991" ||
+			allGot[0].DisplayName != "FirstUnreg" || allGot[0].Characters == nil || len(allGot[0].Characters) != 0 ||
+			allGot[0].ActiveSessions == nil || len(allGot[0].ActiveSessions) != 0 {
+			t.Fatalf("unexpected first unrecorded member: %+v", allGot[0])
+		}
+		if !allGot[1].Registered || allGot[1].ID != "u-caller" || allGot[1].DisplayName != "Caller" || len(allGot[1].ActiveSessions) != 1 {
+			t.Fatalf("unexpected caller member: %+v", allGot[1])
+		}
+		if !allGot[2].Registered || allGot[2].ID != "u-mate1" || allGot[2].DisplayName != "MateOne" {
+			t.Fatalf("unexpected registered teammate member: %+v", allGot[2])
+		}
+		if allGot[3].Registered || allGot[3].ID != "" || allGot[3].MembershipID != "4611686018499999992" ||
+			allGot[3].DisplayName != "SecondUnreg" || allGot[3].Characters == nil || len(allGot[3].Characters) != 0 ||
+			allGot[3].ActiveSessions == nil || len(allGot[3].ActiveSessions) != 0 {
+			t.Fatalf("unexpected trailing unrecorded member: %+v", allGot[3])
+		}
+	})
+
+	t.Run("StartSession and StartSessions reject blank and unregistered targets cleanly", func(t *testing.T) {
+		users := &fakeUserReader{
+			playersByID:  map[string]Player{"u-caller": caller},
+			partyPlayers: []Player{},
+		}
+		party := &fakePartyReader{
+			partyMembers: []PartyMember{
+				{MembershipID: caller.PrimaryMembershipID, DisplayName: "Caller"},
+				{MembershipID: "4611686018499999999", DisplayName: "UnregMate"},
+			},
+		}
+		store := &fakeSessionStore{}
+		svc := NewService(users, party, nil, store, nil)
+
+		if _, err := svc.StartSession(clog.NewContext(t.Context()), "u-caller", StartSessionTarget{UserID: "   ", CharacterID: "char-1"}, false); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("expected ErrInvalidRequest for blank StartSession target, got %v", err)
+		}
+		if _, err := svc.StartSession(clog.NewContext(t.Context()), "u-caller", StartSessionTarget{UserID: "4611686018499999999", CharacterID: "char-1"}, false); !errors.Is(err, ErrNotInFireteam) {
+			t.Fatalf("expected ErrNotInFireteam for unregistered StartSession target, got %v", err)
+		}
+		if _, err := svc.StartSessions(clog.NewContext(t.Context()), "u-caller", []StartSessionTarget{{UserID: "  "}}, false); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("expected ErrInvalidRequest for blank StartSessions target, got %v", err)
+		}
+		if _, err := svc.StartSessions(clog.NewContext(t.Context()), "u-caller", []StartSessionTarget{{UserID: "4611686018499999999"}}, false); !errors.Is(err, ErrNotInFireteam) {
+			t.Fatalf("expected ErrNotInFireteam for unregistered StartSessions target, got %v", err)
+		}
+		if store.createCalls != 0 {
+			t.Fatalf("expected zero sessions created for rejected targets, got %d", store.createCalls)
+		}
 	})
 
 	t.Run("propagates party batch lookup and active session reader errors", func(t *testing.T) {
@@ -654,7 +754,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 			membershipIDs: []string{"4611686018467484001"},
 		}
 		svcPartyErr := NewService(usersPartyErr, partyWithMate, nil, &fakeSessionStore{}, nil)
-		if _, err := svcPartyErr.GetFireteam(clog.NewContext(context.Background()), "u-caller"); err == nil {
+		if _, err := svcPartyErr.GetFireteam(clog.NewContext(context.Background()), "u-caller", false); err == nil {
 			t.Fatal("expected error when party batch lookup fails")
 		}
 
@@ -664,7 +764,7 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 		}
 		sessionsErr := &fakeSessionStore{activeSummaryErr: errors.New("sessions query failed")}
 		svcSesErr := NewService(users, partySolo, nil, sessionsErr, nil)
-		if _, err := svcSesErr.GetFireteam(clog.NewContext(context.Background()), "u-caller"); err == nil {
+		if _, err := svcSesErr.GetFireteam(clog.NewContext(context.Background()), "u-caller", false); err == nil {
 			t.Fatal("expected error when active session lookup fails")
 		}
 	})
@@ -1462,7 +1562,7 @@ func TestGetFireteamSortsActiveSessionsNewestFirstWithIDTieBreaker(t *testing.T)
 	}
 	svc := NewService(users, party, nil, store, nil)
 
-	members, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller")
+	members, err := svc.GetFireteam(clog.NewContext(context.Background()), "u-caller", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

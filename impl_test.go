@@ -117,7 +117,8 @@ type mockFireteamService struct {
 	members               []fireteam.Member
 	err                   error
 	capturedUserID        string
-	capturedActorUserID   string
+	capturedIncludeUnregistered bool
+	capturedActorUserID         string
 	capturedTargetUserID  string
 	capturedCharacterID   string
 	capturedTrackComp     bool
@@ -129,8 +130,9 @@ type mockFireteamService struct {
 	bulkErr               error
 }
 
-func (m *mockFireteamService) GetFireteam(_ context.Context, userID string) ([]fireteam.Member, error) {
+func (m *mockFireteamService) GetFireteam(_ context.Context, userID string, includeUnregistered bool) ([]fireteam.Member, error) {
 	m.capturedUserID = userID
+	m.capturedIncludeUnregistered = includeUnregistered
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -2680,6 +2682,9 @@ func TestGetFireteamEndpoint(t *testing.T) {
 		if ftMock.capturedUserID != "u-1" {
 			t.Fatalf("expected actor userId=u-1, got %q", ftMock.capturedUserID)
 		}
+		if ftMock.capturedIncludeUnregistered {
+			t.Fatal("expected default includeUnregistered=false")
+		}
 
 		var got []api.FireteamMember
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
@@ -2703,6 +2708,82 @@ func TestGetFireteamEndpoint(t *testing.T) {
 		}
 		if got[1].Characters == nil || got[1].ActiveSessions == nil || len(*got[1].ActiveSessions) != 0 {
 			t.Fatalf("expected empty non-nil characters and activeSessions on second member, got %+v", got[1])
+		}
+	})
+
+	t.Run("200 forwards includeUnregistered=true and returns registered flag", func(t *testing.T) {
+		ftMock := &mockFireteamService{
+			members: []fireteam.Member{
+				{
+					ID:           "u-1",
+					MembershipID: "4611686018467484863",
+					DisplayName:  "GuardianOne",
+					Registered:   true,
+				},
+				{
+					ID:             "",
+					MembershipID:   "4611686018499999999",
+					DisplayName:    "UnrecordedFriend",
+					Characters:     []fireteam.Character{},
+					ActiveSessions: []fireteam.ActiveSession{},
+					Registered:     false,
+				},
+			},
+		}
+
+		r := newRouter(ftMock)
+		req := httptest.NewRequest(http.MethodGet, "/fireteam?includeUnregistered=true", nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		req.Header.Set("X-User-ID", "u-1")
+		req.Header.Set("X-Membership-ID", "4611686018467484863")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+		}
+		if !ftMock.capturedIncludeUnregistered {
+			t.Fatal("expected includeUnregistered=true to be forwarded to FireteamService")
+		}
+
+		var got []api.FireteamMember
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatalf("failed to decode response JSON: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("expected 2 members, got %d", len(got))
+		}
+		if got[0].Registered == nil || !*got[0].Registered {
+			t.Fatalf("expected registered=true on first member, got %+v", got[0])
+		}
+		if got[1].Registered == nil || *got[1].Registered || got[1].ID != "" ||
+			got[1].MembershipID != "4611686018499999999" || got[1].DisplayName != "UnrecordedFriend" ||
+			got[1].Characters == nil || len(got[1].Characters) != 0 ||
+			got[1].ActiveSessions == nil || len(*got[1].ActiveSessions) != 0 {
+			t.Fatalf("unexpected unrecorded member payload: %+v", got[1])
+		}
+	})
+
+	t.Run("400 returns validation error for invalid includeUnregistered query param", func(t *testing.T) {
+		ftMock := &mockFireteamService{}
+
+		r := newRouter(ftMock)
+		req := httptest.NewRequest(http.MethodGet, "/fireteam?includeUnregistered=maybe", nil)
+		req.Header.Set("Authorization", "Bearer test-token")
+		req.Header.Set("X-User-ID", "u-1")
+		req.Header.Set("X-Membership-ID", "4611686018467484863")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request, got %d: %s", w.Code, w.Body.String())
+		}
+		parsed, err := api.ParseGetFireteamClientResponse(w.Result())
+		if err != nil {
+			t.Fatalf("failed to parse 400 response with generated client: %v", err)
+		}
+		if parsed.JSON400 == nil || parsed.JSON400.Message == "" {
+			t.Fatalf("expected non-empty JSON400 error message, got %+v", parsed.JSON400)
 		}
 	})
 

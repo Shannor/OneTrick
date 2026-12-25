@@ -227,6 +227,13 @@ paths:
       parameters:
         - $ref: '#/components/parameters/X-User-ID'
         - $ref: '#/components/parameters/X-Membership-ID'
+        - name: includeUnregistered
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: When true, include unmatched Bungie party members in party order with registered set to false, empty id, empty characters, and no active sessions.
       security:
         - bearerAuth: []
       responses:
@@ -238,6 +245,12 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/FireteamMember'
+        '400':
+          description: Invalid query parameters or request headers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
         '401':
           description: Missing, invalid, or expired Bungie credentials
           content:
@@ -2815,6 +2828,9 @@ components:
           type: string
           x-go-name: CurrentCharacterID
           description: Live Current Character ID (max dateLastPlayed) for the caller when resolvable from Bungie.
+        registered:
+          type: boolean
+          description: True for registered 1 Trick users, false for unmatched Bungie party members.
         activeSessions:
           type: array
           items:

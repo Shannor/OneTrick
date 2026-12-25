@@ -23,7 +23,7 @@ const (
 
 type Service interface {
 	EnableCompTracking(ctx context.Context, actorUserID, sessionID string) (Session, error)
-	GetFireteam(ctx context.Context, userID string) ([]Member, error)
+	GetFireteam(ctx context.Context, userID string, includeUnregistered bool) ([]Member, error)
 	StartSession(ctx context.Context, actorUserID string, target StartSessionTarget, trackComp bool) (Session, error)
 	StartSessions(ctx context.Context, actorUserID string, targets []StartSessionTarget, trackComp bool) ([]StartSessionResult, error)
 }
@@ -73,9 +73,12 @@ func (s *service) bungieStartResolveTimeout() time.Duration {
 	return defaultBungieStartResolveTimeout
 }
 
-func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, error) {
+func (s *service) GetFireteam(ctx context.Context, userID string, includeUnregistered bool) ([]Member, error) {
 	const logGroup = "fireteamService.getFireteam"
-	log := clog.Group(ctx, logGroup).Set("userId", userID)
+	log := clog.Group(ctx, logGroup).Fields(clog.Fields{
+		"userId":              userID,
+		"includeUnregistered": includeUnregistered,
+	})
 
 	caller, err := s.users.GetUser(ctx, userID)
 	if err != nil {
@@ -98,29 +101,33 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 	}
 
 	caller = s.syncRosterIfNeeded(ctx, logGroup, caller, partySnap.Characters, partySnap.ObservedAt)
-	rawPartyIDs := partySnap.MembershipIDs
+	partyEntries := partySnap.Entries()
 
-	if len(rawPartyIDs) == 0 {
+	if len(partyEntries) == 0 {
 		log.Fields(clog.Fields{
-			"partySize":      0,
-			"matchedMembers": 0,
-			"activeSessions": 0,
+			"partySize":           0,
+			"matchedMembers":      0,
+			"unregisteredMembers": 0,
+			"activeSessions":      0,
 		})
 		return []Member{}, nil
 	}
 
 	playersByMembership := indexPlayersByMembership(nil, caller)
 
-	partyMembershipIDs := make([]string, 0, len(rawPartyIDs))
-	lookupIDs := make([]string, 0, len(rawPartyIDs))
+	validEntries := make([]PartyMember, 0, len(partyEntries))
+	lookupIDs := make([]string, 0, len(partyEntries))
 	missingMembershipIDs := 0
-	for _, rawID := range rawPartyIDs {
-		mID := strings.TrimSpace(rawID)
+	for _, entry := range partyEntries {
+		mID := strings.TrimSpace(entry.MembershipID)
 		if mID == "" {
 			missingMembershipIDs++
 			continue
 		}
-		partyMembershipIDs = append(partyMembershipIDs, mID)
+		validEntries = append(validEntries, PartyMember{
+			MembershipID: mID,
+			DisplayName:  strings.TrimSpace(entry.DisplayName),
+		})
 		if _, ok := playersByMembership[mID]; !ok {
 			lookupIDs = append(lookupIDs, mID)
 		}
@@ -136,13 +143,10 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 	}
 
 	matchedUserIDs := set.NewOrdered[string]()
-	matchedInOrder := make([]Player, 0, len(partyMembershipIDs))
-	for _, mID := range partyMembershipIDs {
-		p, ok := playersByMembership[mID]
-		if !ok || !matchedUserIDs.Add(p.ID) {
-			continue
+	for _, entry := range validEntries {
+		if p, ok := playersByMembership[entry.MembershipID]; ok {
+			matchedUserIDs.Add(p.ID)
 		}
-		matchedInOrder = append(matchedInOrder, p)
 	}
 
 	sessionsByUser := make(map[string][]ActiveSession, matchedUserIDs.Size())
@@ -158,30 +162,57 @@ func (s *service) GetFireteam(ctx context.Context, userID string) ([]Member, err
 		}
 	}
 
-	members := make([]Member, 0, len(matchedInOrder))
-	for _, p := range matchedInOrder {
-		chars := p.Characters
-		if chars == nil {
-			chars = []Character{}
+	seenMatched := set.New[string]()
+	seenUnregistered := set.New[string]()
+	members := make([]Member, 0, len(validEntries))
+	matchedCount := 0
+	unregisteredCount := 0
+	for _, entry := range validEntries {
+		if p, ok := playersByMembership[entry.MembershipID]; ok {
+			if seenMatched.Contains(p.ID) {
+				continue
+			}
+			seenMatched.Add(p.ID)
+			chars := p.Characters
+			if chars == nil {
+				chars = []Character{}
+			}
+			var currentCharacterID string
+			if p.ID == caller.ID {
+				currentCharacterID = partySnap.CurrentCharacterID
+			}
+			members = append(members, Member{
+				ID:                 p.ID,
+				MembershipID:       p.PrimaryMembershipID,
+				DisplayName:        p.DisplayName,
+				Characters:         chars,
+				CurrentCharacterID: currentCharacterID,
+				ActiveSessions:     domain.SortActiveSessions(sessionsByUser[p.ID]),
+				Registered:         true,
+			})
+			matchedCount++
+			continue
 		}
-		var currentCharacterID string
-		if p.ID == caller.ID {
-			currentCharacterID = partySnap.CurrentCharacterID
+		if !includeUnregistered || seenUnregistered.Contains(entry.MembershipID) {
+			continue
 		}
+		seenUnregistered.Add(entry.MembershipID)
 		members = append(members, Member{
-			ID:                 p.ID,
-			MembershipID:       p.PrimaryMembershipID,
-			DisplayName:        p.DisplayName,
-			Characters:         chars,
-			CurrentCharacterID: currentCharacterID,
-			ActiveSessions:     domain.SortActiveSessions(sessionsByUser[p.ID]),
+			ID:             "",
+			MembershipID:   entry.MembershipID,
+			DisplayName:    entry.DisplayName,
+			Characters:     []Character{},
+			ActiveSessions: []ActiveSession{},
+			Registered:     false,
 		})
+		unregisteredCount++
 	}
 
 	log.Fields(clog.Fields{
-		"partySize":            len(rawPartyIDs),
+		"partySize":            len(partyEntries),
 		"missingMembershipIds": missingMembershipIDs,
-		"matchedMembers":       len(members),
+		"matchedMembers":       matchedCount,
+		"unregisteredMembers":  unregisteredCount,
 		"activeSessions":       totalActiveSessions,
 	})
 	return members, nil

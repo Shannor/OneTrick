@@ -21,6 +21,9 @@ properties:
     type: string
     x-go-name: CurrentCharacterID
     description: Live Current Character ID (max dateLastPlayed) for the caller when resolvable from Bungie.
+  registered:
+    type: boolean
+    description: True for registered 1 Trick users, false for unmatched Bungie party members.
   activeSessions:
     type: array
     items:

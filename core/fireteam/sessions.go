@@ -752,7 +752,7 @@ func (s *service) authorizeMembersWithTimeout(
 		return authorizedParty{}, err
 	}
 
-	partyIDSet, lookupIDs := parsePartyMembershipIDs(partySnap.MembershipIDs, caller)
+	partyIDSet, lookupIDs := parsePartyMembershipIDs(partySnap.AllMembershipIDs(), caller)
 	if partyIDSet.Size() == 0 || (requireOnlineParty && !caller.MatchesAnyMembership(partyIDSet)) {
 		clog.Group(ctx, "fireteamService.authorizeMembers").Fields(clog.Fields{
 			"nonSelfCount":      len(nonSelfTargets),

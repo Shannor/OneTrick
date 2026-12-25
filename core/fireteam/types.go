@@ -135,13 +135,45 @@ type Member struct {
 	Characters         []Character
 	CurrentCharacterID string
 	ActiveSessions     []ActiveSession
+	Registered         bool
+}
+
+type PartyMember struct {
+	MembershipID string
+	DisplayName  string
 }
 
 type PartySnapshot struct {
 	MembershipIDs      []string
+	PartyMembers       []PartyMember
 	CurrentCharacterID string
 	Characters         []Character
 	ObservedAt         time.Time
+}
+
+func (s PartySnapshot) Entries() []PartyMember {
+	if len(s.PartyMembers) > 0 {
+		return s.PartyMembers
+	}
+	if len(s.MembershipIDs) == 0 {
+		return nil
+	}
+	entries := make([]PartyMember, len(s.MembershipIDs))
+	for i, id := range s.MembershipIDs {
+		entries[i] = PartyMember{MembershipID: id}
+	}
+	return entries
+}
+
+func (s PartySnapshot) AllMembershipIDs() []string {
+	if len(s.PartyMembers) == 0 {
+		return s.MembershipIDs
+	}
+	ids := make([]string, len(s.PartyMembers))
+	for i, member := range s.PartyMembers {
+		ids[i] = member.MembershipID
+	}
+	return ids
 }
 
 type LiveCharacterProfile struct {

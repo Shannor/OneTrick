@@ -130,8 +130,8 @@ func TestPartyGateway(t *testing.T) {
 						ProfileTransitoryData: &bungie.SingleComponentResponseOfDestinyProfileTransitoryComponent{
 							Data: &bungie.DestinyComponentsProfilesDestinyProfileTransitoryComponent{
 								PartyMembers: &[]bungie.PartyMember{
-									{MembershipId: new("m-1")},
-									{MembershipId: new("m-2")},
+									{MembershipId: new("m-1"), DisplayName: new("One")},
+									{MembershipId: new("m-2"), DisplayName: new("Two")},
 								},
 							},
 						},
@@ -168,6 +168,10 @@ func TestPartyGateway(t *testing.T) {
 		}
 		if !slices.Equal(snap.MembershipIDs, []string{"m-1", "m-2"}) {
 			t.Fatalf("unexpected party IDs: %+v", snap.MembershipIDs)
+		}
+		if len(snap.PartyMembers) != 2 || snap.PartyMembers[0].MembershipID != "m-1" || snap.PartyMembers[0].DisplayName != "One" ||
+			snap.PartyMembers[1].MembershipID != "m-2" || snap.PartyMembers[1].DisplayName != "Two" {
+			t.Fatalf("unexpected party members: %+v", snap.PartyMembers)
 		}
 		if snap.CurrentCharacterID != "char-active" {
 			t.Fatalf("expected CurrentCharacterID=char-active (max dateLastPlayed), got %q", snap.CurrentCharacterID)
