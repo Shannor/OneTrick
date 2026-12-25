@@ -474,3 +474,100 @@ func TestSnapshotLibraryTypeFrameFacets(t *testing.T) {
 		t.Fatalf("expected empty power type groups, got %+v", result.Facets.PowerTypeFrames)
 	}
 }
+
+func TestSnapshotLibraryCrossSlotWeaponTypeAndFrame(t *testing.T) {
+	const (
+		aggressive  = 1831499663
+		adaptive    = 1322370662
+		mementoMori = 647617635
+	)
+	weapon := func(hash int64, name, weaponType string, tier int32, frameHash int, frameName string) domain.ItemSnapshot {
+		item := domain.ItemSnapshot{
+			ItemHash: hash,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{Name: name, ItemTypeDisplayName: weaponType, TierType: tier},
+			},
+		}
+		if frameHash != 0 {
+			item.Details.Sockets = []domain.Socket{{
+				PlugHash: frameHash, Name: frameName, ItemTypeDisplayName: "Intrinsic",
+				IsEnabled: new(true), IsVisible: new(true),
+			}}
+		}
+		return item
+	}
+	snapshots := []domain.CharacterSnapshot{
+		{
+			ID: "kinetic-hc",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(100, "Crimil's Dagger", "Hand Cannon", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+				inventory.EnergyKey:  weapon(200, "Matador", "Shotgun", domain.LegendaryTierType, adaptive, "Precision Frame"),
+			},
+		},
+		{
+			ID: "energy-hc",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(101, "Frigid Jackal", "Sniper Rifle", domain.LegendaryTierType, adaptive, "Rapid-Fire Frame"),
+				inventory.EnergyKey:  weapon(201, "Igneous Hammer", "Hand Cannon", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+			},
+		},
+		{
+			ID: "both-slots-hc",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(100, "Crimil's Dagger", "Hand Cannon", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+				inventory.EnergyKey:  weapon(201, "Igneous Hammer", "Hand Cannon", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+			},
+		},
+		{
+			ID: "split-type-and-frame",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(102, "Austringer", "Hand Cannon", domain.LegendaryTierType, adaptive, "Adaptive Frame"),
+				inventory.PowerKey:   weapon(300, "Apex Predator", "Rocket Launcher", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+			},
+		},
+		{
+			ID: "exotic-hc",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(103, "Ace of Spades", "Hand Cannon", domain.ExoticTierType, mementoMori, "Memento Mori"),
+			},
+		},
+	}
+
+	svc := NewService(nil, nil, &fakeSnapshotService{all: snapshots}, nil, nil)
+	gotIDs := func(gear SnapshotGearFilters) []string {
+		t.Helper()
+		result, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+			CharacterID: "hunter", Gear: gear,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.TotalCount != len(result.Items) {
+			t.Fatalf("totalCount %d != len(items) %d", result.TotalCount, len(result.Items))
+		}
+		ids := make([]string, len(result.Items))
+		for i, item := range result.Items {
+			ids[i] = item.ID
+		}
+		return ids
+	}
+
+	if got := gotIDs(SnapshotGearFilters{WeaponType: "hand cannon", WeaponFrame: "aggressive frame"}); !slices.Equal(got, []string{"kinetic-hc", "energy-hc", "both-slots-hc"}) {
+		t.Fatalf("expected deduplicated cross-slot Aggressive Hand Cannons, got %v", got)
+	}
+	if got := gotIDs(SnapshotGearFilters{WeaponType: "Hand Cannon"}); len(got) != 5 {
+		t.Fatalf("expected all 5 Hand Cannon loadouts when weaponFrame is omitted, got %v", got)
+	}
+	if got := gotIDs(SnapshotGearFilters{WeaponFrame: "Aggressive Frame"}); len(got) != 5 {
+		t.Fatalf("expected weaponFrame without weaponType to be ignored, got %v", got)
+	}
+	if got := gotIDs(SnapshotGearFilters{WeaponType: "Hand Cannon", WeaponFrame: "Memento Mori"}); len(got) != 0 {
+		t.Fatalf("expected Exotic intrinsic not to match weaponFrame, got %v", got)
+	}
+	if got := gotIDs(SnapshotGearFilters{
+		WeaponType: "Hand Cannon", WeaponFrame: "Aggressive Frame",
+		Energy: SnapshotWeaponFilter{Type: "Shotgun"},
+	}); !slices.Equal(got, []string{"kinetic-hc"}) {
+		t.Fatalf("expected per-slot filter to combine with cross-slot filter, got %v", got)
+	}
+}

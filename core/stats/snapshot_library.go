@@ -27,6 +27,8 @@ type SnapshotGearFilters struct {
 	Power          SnapshotWeaponFilter
 	Exotic         string
 	Perk           string
+	WeaponType     string
+	WeaponFrame    string
 	IntrinsicFrame string
 }
 
@@ -196,6 +198,9 @@ func (gear libraryGear) matches(filters SnapshotGearFilters) bool {
 	if filters.Exotic != "" && gear.exotic.Value != filters.Exotic {
 		return false
 	}
+	if filters.WeaponType != "" && !gear.matchesCrossSlotWeapon(filters.WeaponType, filters.WeaponFrame) {
+		return false
+	}
 
 	legacyFrame := filters.legacyFrame()
 	if legacyFrame == "" && filters.Perk == "" {
@@ -210,6 +215,19 @@ func (gear libraryGear) matches(filters SnapshotGearFilters) bool {
 		}))
 	}
 	return matchesFrame && matchesPerk
+}
+
+func (gear libraryGear) matchesCrossSlotWeapon(weaponType, weaponFrame string) bool {
+	for _, weapon := range gear.weapons {
+		if !strings.EqualFold(weapon.weaponType.Value, weaponType) {
+			continue
+		}
+		if weaponFrame != "" && !strings.EqualFold(weapon.frame.Label, weaponFrame) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 type facetCounts map[string]SnapshotFacetOption
@@ -401,8 +419,9 @@ func (s *Service) loadLibraryGearDefinitions(
 	weaponFilters := filters.weapons()
 	_, requiredFrameSlots := filters.weaponScopes()
 	legacyFrame := filters.legacyFrame()
+	requireCrossSlotFrame := filters.WeaponType != "" && filters.WeaponFrame != ""
 	for slot, filter := range weaponFilters {
-		requiredFrameSlots[slot] = filter.Frame != "" || (legacyFrame != "" && requiredFrameSlots[slot])
+		requiredFrameSlots[slot] = filter.Frame != "" || requireCrossSlotFrame || (legacyFrame != "" && requiredFrameSlots[slot])
 	}
 	hasRequiredFrameSlot := requiredFrameSlots != ([len(snapshotWeaponSlots)]bool{})
 	requests := make(libraryManifestRequests)
@@ -418,7 +437,7 @@ func (s *Service) loadLibraryGearDefinitions(
 			tierType := item.InlineTierType()
 			needsFrameMetadata := tierType == 0 || domain.WeaponTierHasFrame(tierType) && !hasFrame
 			requiresFrame := canMatchFrame && requiredFrameSlots[slot] && needsFrameMetadata
-			requiresType := filter.Hash == "" && filter.Type != "" && missingType
+			requiresType := ((filter.Hash == "" && filter.Type != "") || filters.WeaponType != "") && missingType
 			if needsFrameMetadata || missingName || missingType {
 				requests.add(item.EffectiveItemHash(), requiresFrame || requiresType || (withSearch && missingName))
 			}

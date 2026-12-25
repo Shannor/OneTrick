@@ -316,4 +316,55 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 			t.Fatalf("expected only the matching Hand Cannon / Lightweight Frame group, got %+v", groups)
 		}
 	})
+
+	t.Run("cross-slot weaponType and weaponFrame match any slot on same weapon", func(t *testing.T) {
+		const (
+			crossUser      = "library-cross-slot-user"
+			crossCharacter = "library-cross-slot-character"
+			adaptive       = 1909038036
+		)
+		framedWeapon := func(hash int64, weaponType string, frame int, frameName string) domain.ItemSnapshot {
+			return domain.ItemSnapshot{ItemHash: hash, Details: domain.ItemProperties{
+				BaseInfo:   domain.BaseItemInfo{Name: weaponType, ItemTypeDisplayName: weaponType, TierType: domain.LegendaryTierType},
+				HasSockets: true,
+				Sockets: []domain.Socket{
+					{PlugHash: frame, Name: frameName, ItemTypeDisplayName: "Intrinsic", IsVisible: new(true), IsEnabled: new(true)},
+				},
+			}}
+		}
+		for i, entry := range []struct {
+			id      string
+			loadout domain.Loadout
+		}{
+			{"kinetic-agg", domain.Loadout{inventory.KineticKey: framedWeapon(100, "Hand Cannon", aggressive, "Aggressive Frame")}},
+			{"energy-agg", domain.Loadout{inventory.EnergyKey: framedWeapon(200, "Hand Cannon", aggressive, "Aggressive Frame")}},
+			{"both-agg", domain.Loadout{
+				inventory.KineticKey: framedWeapon(100, "Hand Cannon", aggressive, "Aggressive Frame"),
+				inventory.EnergyKey:  framedWeapon(200, "Hand Cannon", aggressive, "Aggressive Frame"),
+			}},
+			{"split", domain.Loadout{
+				inventory.KineticKey: framedWeapon(101, "Hand Cannon", adaptive, "Adaptive Frame"),
+				inventory.PowerKey:   framedWeapon(300, "Rocket Launcher", aggressive, "Aggressive Frame"),
+			}},
+		} {
+			_, err := env.snapshots.Create(env.ctx, domain.CharacterSnapshot{
+				ID: entry.id, UserID: crossUser, CharacterID: crossCharacter,
+				CreatedAt: now.Add(time.Duration(i) * time.Minute), Name: entry.id, Loadout: entry.loadout,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		crossParams := api.GetSnapshotsParams{
+			UserID: crossUser, CharacterID: crossCharacter, MinimumGames: new(0),
+			WeaponType: new("hand cannon"), WeaponFrame: new("aggressive frame"),
+		}
+		resp, err := env.client.GetSnapshotsWithResponse(env.ctx, &crossParams)
+		requireStatus(t, "GetSnapshots cross-slot weaponType/weaponFrame", http.StatusOK, resp, err)
+		got := (*api.GetSnapshots200JSONResponse)(requirePayload(t, "GetSnapshots cross-slot weaponType/weaponFrame", resp.Body, resp.JSON200))
+		if got.TotalCount == nil || *got.TotalCount != 3 || len(got.Items) != 3 {
+			t.Fatalf("expected 3 deduplicated cross-slot Aggressive Hand Cannon loadouts, got %+v", got)
+		}
+	})
 }

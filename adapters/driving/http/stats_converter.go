@@ -292,6 +292,8 @@ func ToSnapshotsWithMetricsParams(query api.GetSnapshotsParams) stats.SnapshotsW
 			},
 			Exotic:         ptr.Deref(query.Exotic),
 			Perk:           strings.TrimSpace(ptr.Deref(query.Perk)),
+			WeaponType:     strings.TrimSpace(ptr.Deref(query.WeaponType)),
+			WeaponFrame:    strings.TrimSpace(ptr.Deref(query.WeaponFrame)),
 			IntrinsicFrame: ptr.Deref(query.IntrinsicFrame),
 		},
 	}

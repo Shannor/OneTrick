@@ -174,6 +174,16 @@ get:
       description: Active weapon trait perk name. Weapon filters restrict which equipped weapons can match.
       schema:
         type: string
+    - name: weaponType
+      in: query
+      description: Slot-agnostic weapon type display name (e.g. Hand Cannon). Matches if any weapon slot (kinetic, energy, or power) equips this weapon type. Case-insensitive.
+      schema:
+        type: string
+    - name: weaponFrame
+      in: query
+      description: Verified intrinsic frame display name (e.g. Aggressive Frame) that must appear on the same equipped weapon matching weaponType. Case-insensitive. Ignored when weaponType is omitted.
+      schema:
+        type: string
     - name: kineticFrame
       in: query
       description: Decimal manifest hash of the equipped non-Exotic Kinetic weapon's intrinsic frame. Combines with the other slot frame filters and with any Kinetic weapon or type filter.
