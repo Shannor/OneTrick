@@ -253,4 +253,67 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 	params.SortDir = new(api.GetSnapshotsParamsSortDir("invalid"))
 	bad, err := env.client.GetSnapshotsWithResponse(env.ctx, &params)
 	requireStatus(t, "GetSnapshots invalid sortDir", http.StatusBadRequest, bad, err)
+
+	t.Run("type-frame facets honor exotic perk and search filters", func(t *testing.T) {
+		const (
+			scopedUser      = "library-facet-filter-user"
+			scopedCharacter = "library-facet-filter-character"
+			rapidFire       = 1909038036
+		)
+		framedWeapon := func(hash int64, name, weaponType string, frame int, frameName, perkName string) domain.ItemSnapshot {
+			return domain.ItemSnapshot{ItemHash: hash, Details: domain.ItemProperties{
+				BaseInfo:   domain.BaseItemInfo{Name: name, ItemTypeDisplayName: weaponType, TierType: domain.LegendaryTierType},
+				HasSockets: true,
+				Sockets: []domain.Socket{
+					{PlugHash: 123, Name: perkName, ItemTypeDisplayName: "Trait", IsVisible: new(true), IsEnabled: new(true)},
+					{PlugHash: frame, Name: frameName, ItemTypeDisplayName: "Intrinsic", IsVisible: new(true), IsEnabled: new(true)},
+				},
+			}}
+		}
+		for i, entry := range []struct {
+			id         string
+			name       string
+			weaponType string
+			frame      int
+			frameName  string
+			exoticHash int64
+			perkName   string
+		}{
+			{"match", "Arena", "Hand Cannon", lightweight, "Lightweight Frame", 500, "Opening Shot"},
+			{"wrong-exotic", "Arena", "Hand Cannon", precision, "Precision Frame", 600, "Opening Shot"},
+			{"wrong-perk", "Arena", "Pulse Rifle", rapidFire, "Rapid-Fire Frame", 500, "Snapshot Sights"},
+			{"wrong-search", "Trials", "Scout Rifle", precision, "Precision Frame", 500, "Opening Shot"},
+		} {
+			_, err := env.snapshots.Create(env.ctx, domain.CharacterSnapshot{
+				ID: entry.id, UserID: scopedUser, CharacterID: scopedCharacter,
+				CreatedAt: now.Add(time.Duration(i) * time.Minute), Name: entry.name,
+				Loadout: domain.Loadout{
+					inventory.KineticKey: framedWeapon(100+int64(i), "Weapon", entry.weaponType, entry.frame, entry.frameName, entry.perkName),
+					inventory.HelmetArmorKey: {
+						ItemHash: entry.exoticHash, Name: "Exotic Helm",
+						Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.ExoticTierType}},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		filteredParams := api.GetSnapshotsParams{
+			UserID: scopedUser, CharacterID: scopedCharacter, MinimumGames: new(0),
+			Search: new("arena"), Exotic: new("500"), Perk: new("opening shot"),
+		}
+		resp, err := env.client.GetSnapshotsWithResponse(env.ctx, &filteredParams)
+		requireStatus(t, "GetSnapshots type-frame filter scoping", http.StatusOK, resp, err)
+		got := (*api.GetSnapshots200JSONResponse)(requirePayload(t, "GetSnapshots type-frame filter scoping", resp.Body, resp.JSON200))
+		if got.TotalCount == nil || *got.TotalCount != 1 || got.Facets == nil || got.Facets.KineticTypeFrames == nil {
+			t.Fatalf("expected 1 matching loadout with kineticTypeFrames, got %+v", got)
+		}
+		groups := *got.Facets.KineticTypeFrames
+		if len(groups) != 1 || groups[0].Value != "Hand Cannon" || groups[0].Count != 1 ||
+			len(groups[0].Frames) != 1 || groups[0].Frames[0].Value != "1458010786" || groups[0].Frames[0].Count != 1 {
+			t.Fatalf("expected only the matching Hand Cannon / Lightweight Frame group, got %+v", groups)
+		}
+	})
 }
