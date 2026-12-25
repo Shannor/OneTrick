@@ -1280,6 +1280,16 @@ paths:
           description: Active weapon trait perk name. Weapon filters restrict which equipped weapons can match.
           schema:
             type: string
+        - name: weaponType
+          in: query
+          description: Slot-agnostic weapon type display name (e.g. Hand Cannon). Matches if any weapon slot (kinetic, energy, or power) equips this weapon type. Case-insensitive.
+          schema:
+            type: string
+        - name: weaponFrame
+          in: query
+          description: Verified intrinsic frame display name (e.g. Aggressive Frame) that must appear on the same equipped weapon matching weaponType. Case-insensitive. Ignored when weaponType is omitted.
+          schema:
+            type: string
         - name: kineticFrame
           in: query
           description: Decimal manifest hash of the equipped non-Exotic Kinetic weapon's intrinsic frame. Combines with the other slot frame filters and with any Kinetic weapon or type filter.
@@ -4062,6 +4072,26 @@ components:
       type: array
       items:
         $ref: '#/components/schemas/SnapshotFacetOption'
+    SnapshotTypeFrameFacet:
+      type: object
+      description: Verified intrinsic frames grouped under a weapon type for a single slot.
+      required:
+        - value
+        - label
+        - count
+        - frames
+      properties:
+        value:
+          type: string
+          description: Weapon type value to send as the corresponding slot type query parameter.
+        label:
+          type: string
+        count:
+          type: integer
+          minimum: 1
+          description: Number of matching loadouts with a weapon of this type and a verified intrinsic frame in this slot.
+        frames:
+          $ref: '#/components/schemas/SnapshotFacetOptions'
     SnapshotLibraryFacets:
       type: object
       description: Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied. The legacy intrinsicFrame facet is empty when an explicit slot frame filter is selected.
@@ -4098,6 +4128,21 @@ components:
           $ref: '#/components/schemas/SnapshotFacetOptions'
         powerFrame:
           $ref: '#/components/schemas/SnapshotFacetOptions'
+        kineticTypeFrames:
+          type: array
+          description: Verified Kinetic-slot intrinsic frames grouped by weapon type across all pages.
+          items:
+            $ref: '#/components/schemas/SnapshotTypeFrameFacet'
+        energyTypeFrames:
+          type: array
+          description: Verified Energy-slot intrinsic frames grouped by weapon type across all pages.
+          items:
+            $ref: '#/components/schemas/SnapshotTypeFrameFacet'
+        powerTypeFrames:
+          type: array
+          description: Verified Power-slot intrinsic frames grouped by weapon type across all pages.
+          items:
+            $ref: '#/components/schemas/SnapshotTypeFrameFacet'
         intrinsicFrame:
           $ref: '#/components/schemas/SnapshotFacetOptions'
     LoadoutSessionStats:

@@ -73,6 +73,18 @@ func TestSnapshotLibraryManifestFailures(t *testing.T) {
 			name: "type filter succeeds with optional frame unavailable", read: defaultFrameFailure, gear: typeFilter, total: 1,
 		},
 		{
+			name: "cross-slot weaponType fails when item definition lookup fails", read: readFailure,
+			gear: SnapshotGearFilters{WeaponType: "Hand Cannon"}, retry: true,
+		},
+		{
+			name: "cross-slot weaponType and weaponFrame fail when default plug lookup fails", read: defaultFrameFailure,
+			gear: SnapshotGearFilters{WeaponType: "Hand Cannon", WeaponFrame: "Aggressive Frame"}, retry: true,
+		},
+		{
+			name: "cross-slot weaponType succeeds with optional frame plug unavailable", read: defaultFrameFailure,
+			gear: SnapshotGearFilters{WeaponType: "Hand Cannon"}, total: 1,
+		},
+		{
 			name: "hash filter needs no manifest", read: readFailure,
 			gear: SnapshotGearFilters{Kinetic: SnapshotWeaponFilter{Hash: "100"}}, total: 1,
 		},
@@ -353,5 +365,301 @@ func TestSnapshotLibraryOnlyFacetsSharedWeaponFrames(t *testing.T) {
 	result, err = svc.GetSnapshotsWithMetrics(t.Context(), params)
 	if err != nil || result.TotalCount != 2 {
 		t.Fatalf("expected both Ace of Spades loadouts when filtering the weapon by hash, got %+v, %v", result, err)
+	}
+}
+
+func TestSnapshotLibraryTypeFrameFacets(t *testing.T) {
+	const (
+		lightweight = 1458010786
+		adaptive    = 1322370662
+		rapidFire   = 1831499663
+		mementoMori = 647617635
+	)
+	weapon := func(hash int64, name, weaponType string, tier int32, frameHash int, frameName string) domain.ItemSnapshot {
+		item := domain.ItemSnapshot{
+			ItemHash: hash,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{Name: name, ItemTypeDisplayName: weaponType, TierType: tier},
+			},
+		}
+		if frameHash != 0 {
+			item.Details.Sockets = []domain.Socket{{
+				PlugHash: frameHash, Name: frameName, ItemTypeDisplayName: "Intrinsic",
+				IsEnabled: new(true), IsVisible: new(true),
+			}}
+		}
+		return item
+	}
+	snapshots := []domain.CharacterSnapshot{
+		{
+			ID: "hc-light-1",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(100, "Rose", "Hand Cannon", domain.LegendaryTierType, lightweight, "Lightweight Frame"),
+				inventory.EnergyKey:  weapon(200, "Matador", "Shotgun", domain.LegendaryTierType, rapidFire, "Precision Frame"),
+			},
+		},
+		{
+			ID: "hc-light-2",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(100, "Rose", "hand cannon", domain.LegendaryTierType, lightweight, "Lightweight Frame"),
+				inventory.EnergyKey:  weapon(201, "Igneous", "Hand Cannon", domain.LegendaryTierType, adaptive, "Aggressive Frame"),
+			},
+		},
+		{
+			ID: "hc-adapt",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(101, "Austringer", "Hand Cannon", domain.LegendaryTierType, adaptive, "Adaptive Frame"),
+				inventory.EnergyKey:  weapon(200, "Matador", "Shotgun", domain.LegendaryTierType, rapidFire, "Precision Frame"),
+			},
+		},
+		{
+			ID: "hc-exotic",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(102, "Ace of Spades", "Hand Cannon", domain.ExoticTierType, mementoMori, "Memento Mori"),
+				inventory.EnergyKey:  weapon(200, "Matador", "Shotgun", domain.LegendaryTierType, rapidFire, "Precision Frame"),
+			},
+		},
+		{
+			ID: "pulse-rapid",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(103, "Piece of Mind", "Pulse Rifle", domain.LegendaryTierType, rapidFire, "Rapid-Fire Frame"),
+				inventory.EnergyKey:  weapon(200, "Matador", "Shotgun", domain.LegendaryTierType, rapidFire, "Precision Frame"),
+			},
+		},
+	}
+
+	svc := NewService(nil, nil, &fakeSnapshotService{all: snapshots}, nil, nil)
+	result, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		CharacterID: "hunter",
+		Gear: SnapshotGearFilters{
+			Kinetic: SnapshotWeaponFilter{Type: "Hand Cannon", Frame: "1458010786"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.TotalCount != 2 {
+		t.Fatalf("expected 2 matching loadouts, got %d", result.TotalCount)
+	}
+
+	// Slot selection is replaced when computing that slot's type->frame choices,
+	// and Exotic weapons without verified frames are excluded from typeFrames.
+	kinetic := result.Facets.KineticTypeFrames
+	if len(kinetic) != 2 {
+		t.Fatalf("expected 2 kinetic type groups, got %+v", kinetic)
+	}
+	if kinetic[0].Value != "Hand Cannon" || kinetic[0].Count != 3 || len(kinetic[0].Frames) != 2 {
+		t.Fatalf("unexpected first kinetic group: %+v", kinetic[0])
+	}
+	if kinetic[0].Frames[0].Value != "1458010786" || kinetic[0].Frames[0].Count != 2 ||
+		kinetic[0].Frames[1].Value != "1322370662" || kinetic[0].Frames[1].Count != 1 {
+		t.Fatalf("unexpected Hand Cannon frames: %+v", kinetic[0].Frames)
+	}
+	if kinetic[1].Value != "Pulse Rifle" || kinetic[1].Count != 1 || len(kinetic[1].Frames) != 1 ||
+		kinetic[1].Frames[0].Value != "1831499663" || kinetic[1].Frames[0].Count != 1 {
+		t.Fatalf("unexpected Pulse Rifle group: %+v", kinetic[1])
+	}
+
+	// Other slots respect the active kinetic filter.
+	energy := result.Facets.EnergyTypeFrames
+	if len(energy) != 2 || energy[0].Value != "Hand Cannon" || energy[0].Count != 1 ||
+		energy[1].Value != "Shotgun" || energy[1].Count != 1 {
+		t.Fatalf("unexpected energy type groups under kinetic filter: %+v", energy)
+	}
+
+	// Filtering another slot narrows kinetic type->frame counts.
+	result, err = svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		CharacterID: "hunter",
+		Gear: SnapshotGearFilters{
+			Energy: SnapshotWeaponFilter{Type: "Shotgun"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinetic = result.Facets.KineticTypeFrames
+	if len(kinetic) != 2 || kinetic[0].Value != "Hand Cannon" || kinetic[0].Count != 2 ||
+		len(kinetic[0].Frames) != 2 || kinetic[0].Frames[0].Count != 1 || kinetic[0].Frames[1].Count != 1 {
+		t.Fatalf("expected energy filter to narrow kinetic type groups, got %+v", kinetic)
+	}
+	if len(result.Facets.PowerTypeFrames) != 0 {
+		t.Fatalf("expected empty power type groups, got %+v", result.Facets.PowerTypeFrames)
+	}
+}
+
+func TestSnapshotLibraryCrossSlotWeaponTypeAndFrame(t *testing.T) {
+	const (
+		aggressive  = 1831499663
+		adaptive    = 1322370662
+		mementoMori = 647617635
+	)
+	weapon := func(hash int64, name, weaponType string, tier int32, frameHash int, frameName string) domain.ItemSnapshot {
+		item := domain.ItemSnapshot{
+			ItemHash: hash,
+			Details: domain.ItemProperties{
+				BaseInfo: domain.BaseItemInfo{Name: name, ItemTypeDisplayName: weaponType, TierType: tier},
+			},
+		}
+		if frameHash != 0 {
+			item.Details.Sockets = []domain.Socket{{
+				PlugHash: frameHash, Name: frameName, ItemTypeDisplayName: "Intrinsic",
+				IsEnabled: new(true), IsVisible: new(true),
+			}}
+		}
+		return item
+	}
+	snapshots := []domain.CharacterSnapshot{
+		{
+			ID: "kinetic-hc",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(100, "Crimil's Dagger", "Hand Cannon", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+				inventory.EnergyKey:  weapon(200, "Matador", "Shotgun", domain.LegendaryTierType, adaptive, "Precision Frame"),
+			},
+		},
+		{
+			ID: "energy-hc",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(101, "Frigid Jackal", "Sniper Rifle", domain.LegendaryTierType, adaptive, "Rapid-Fire Frame"),
+				inventory.EnergyKey:  weapon(201, "Igneous Hammer", "Hand Cannon", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+			},
+		},
+		{
+			ID: "both-slots-hc",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(100, "Crimil's Dagger", "Hand Cannon", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+				inventory.EnergyKey:  weapon(201, "Igneous Hammer", "Hand Cannon", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+			},
+		},
+		{
+			ID: "power-only-hc",
+			Loadout: domain.Loadout{
+				inventory.PowerKey: weapon(301, "Power Cannon", "Hand Cannon", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+			},
+		},
+		{
+			ID: "split-type-and-frame",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(102, "Austringer", "Hand Cannon", domain.LegendaryTierType, adaptive, "Adaptive Frame"),
+				inventory.PowerKey:   weapon(300, "Apex Predator", "Rocket Launcher", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+			},
+		},
+		{
+			ID: "exotic-hc",
+			Loadout: domain.Loadout{
+				inventory.KineticKey: weapon(103, "Ace of Spades", "Hand Cannon", domain.ExoticTierType, mementoMori, "Memento Mori"),
+			},
+		},
+	}
+
+	svc := NewService(nil, nil, &fakeSnapshotService{all: snapshots}, nil, nil)
+	gotIDs := func(gear SnapshotGearFilters) []string {
+		t.Helper()
+		result, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+			CharacterID: "hunter", Gear: gear,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.TotalCount != len(result.Items) {
+			t.Fatalf("totalCount %d != len(items) %d", result.TotalCount, len(result.Items))
+		}
+		ids := make([]string, len(result.Items))
+		for i, item := range result.Items {
+			ids[i] = item.ID
+		}
+		return ids
+	}
+
+	if got := gotIDs(SnapshotGearFilters{WeaponType: "hand cannon", WeaponFrame: "aggressive frame"}); !slices.Equal(got, []string{"kinetic-hc", "energy-hc", "both-slots-hc", "power-only-hc"}) {
+		t.Fatalf("expected deduplicated cross-slot Aggressive Hand Cannons, got %v", got)
+	}
+	if got := gotIDs(SnapshotGearFilters{WeaponType: "Hand Cannon"}); len(got) != 6 {
+		t.Fatalf("expected all 6 Hand Cannon loadouts when weaponFrame is omitted, got %v", got)
+	}
+	if got := gotIDs(SnapshotGearFilters{WeaponFrame: "Aggressive Frame"}); len(got) != 6 {
+		t.Fatalf("expected weaponFrame without weaponType to be ignored, got %v", got)
+	}
+	if got := gotIDs(SnapshotGearFilters{WeaponType: "Hand Cannon", WeaponFrame: "Memento Mori"}); len(got) != 0 {
+		t.Fatalf("expected Exotic intrinsic not to match weaponFrame, got %v", got)
+	}
+	if got := gotIDs(SnapshotGearFilters{
+		WeaponType: "Hand Cannon", WeaponFrame: "Aggressive Frame",
+		Energy: SnapshotWeaponFilter{Type: "Shotgun"},
+	}); !slices.Equal(got, []string{"kinetic-hc"}) {
+		t.Fatalf("expected per-slot filter to combine with cross-slot filter, got %v", got)
+	}
+}
+
+func TestSnapshotLibraryCrossSlotPartialManifestFailure(t *testing.T) {
+	const (
+		hcHash          = 100
+		shotgunHash     = 200
+		aggressiveHash  = 300
+		shotgunPlugHash = 400
+	)
+	readErr := errors.New("manifest read failed")
+	inlineAggressiveHC := domain.ItemSnapshot{
+		ItemHash: hcHash,
+		Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{Name: "Crimil's Dagger", ItemTypeDisplayName: "Hand Cannon", TierType: domain.LegendaryTierType},
+			Sockets: []domain.Socket{{
+				PlugHash: aggressiveHash, Name: "Aggressive Frame", ItemTypeDisplayName: "Intrinsic",
+				IsEnabled: new(true), IsVisible: new(true),
+			}},
+		},
+	}
+	legacyShotgun := domain.ItemSnapshot{
+		ItemHash: shotgunHash,
+		Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{Name: "Matador", ItemTypeDisplayName: "Shotgun", TierType: domain.LegendaryTierType},
+		},
+	}
+	manifest := libraryManifestReaderFunc(func(ids []int64) (map[int64]domain.ItemManifest, error) {
+		if slices.Equal(ids, []int64{shotgunHash}) {
+			return map[int64]domain.ItemManifest{
+				shotgunHash: {ItemTypeDisplayName: "Shotgun", TierType: domain.LegendaryTierType, IntrinsicSocketPlugHashes: []int64{shotgunPlugHash}},
+			}, nil
+		}
+		return nil, readErr
+	})
+	svc := NewService(nil, nil, &fakeSnapshotService{all: []domain.CharacterSnapshot{
+		{ID: "hc-with-legacy-shotgun", Loadout: domain.Loadout{
+			inventory.KineticKey: inlineAggressiveHC,
+			inventory.EnergyKey:  legacyShotgun,
+		}},
+	}}, nil, manifest)
+
+	result, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		CharacterID: "hunter",
+		Gear:        SnapshotGearFilters{WeaponType: "Hand Cannon", WeaponFrame: "Aggressive Frame"},
+	})
+	if err != nil || result.TotalCount != 1 || result.Items[0].ID != "hc-with-legacy-shotgun" {
+		t.Fatalf("expected inline Hand Cannon match to succeed when Shotgun frame lookup fails, got %+v / %v", result, err)
+	}
+
+	// When the only possible match is a legacy Hand Cannon whose plug lookup fails, error is retryable.
+	legacyHC := domain.ItemSnapshot{
+		ItemHash: hcHash,
+		Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{Name: "Crimil's Dagger", ItemTypeDisplayName: "Hand Cannon", TierType: domain.LegendaryTierType},
+		},
+	}
+	hcManifest := libraryManifestReaderFunc(func(ids []int64) (map[int64]domain.ItemManifest, error) {
+		if slices.Equal(ids, []int64{hcHash}) {
+			return map[int64]domain.ItemManifest{
+				hcHash: {ItemTypeDisplayName: "Hand Cannon", TierType: domain.LegendaryTierType, IntrinsicSocketPlugHashes: []int64{aggressiveHash}},
+			}, nil
+		}
+		return nil, readErr
+	})
+	svc = NewService(nil, nil, &fakeSnapshotService{all: []domain.CharacterSnapshot{
+		{ID: "only-legacy-hc", Loadout: domain.Loadout{inventory.KineticKey: legacyHC}},
+	}}, nil, hcManifest)
+	_, err = svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		CharacterID: "hunter",
+		Gear:        SnapshotGearFilters{WeaponType: "Hand Cannon", WeaponFrame: "Aggressive Frame"},
+	})
+	if !errors.Is(err, ErrLibraryManifestUnavailable) || !errors.Is(err, readErr) {
+		t.Fatalf("expected retryable manifest error when only matching Hand Cannon plug fails, got %v", err)
 	}
 }

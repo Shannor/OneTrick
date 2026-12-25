@@ -157,6 +157,24 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 	checkSlotFacets(slotFrames.Facets.KineticFrame, "1458010786", "1322370662")
 	checkSlotFacets(slotFrames.Facets.EnergyFrame, "1458010786")
 	checkSlotFacets(slotFrames.Facets.PowerFrame, "1831499663")
+	checkTypeFrames := func(groups *[]api.SnapshotTypeFrameFacet, wantType string, wantCount int, wantFrames ...string) {
+		t.Helper()
+		if groups == nil || len(*groups) != 1 || (*groups)[0].Value != wantType || (*groups)[0].Count != wantCount {
+			t.Fatalf("expected type-frame group %q (count %d), got %+v", wantType, wantCount, groups)
+		}
+		frames := (*groups)[0].Frames
+		if len(frames) != len(wantFrames) {
+			t.Fatalf("expected frames %v for %q, got %+v", wantFrames, wantType, frames)
+		}
+		for index, frame := range frames {
+			if frame.Value != wantFrames[index] {
+				t.Fatalf("expected frame %q at index %d for %q, got %+v", wantFrames[index], index, wantType, frames)
+			}
+		}
+	}
+	checkTypeFrames(slotFrames.Facets.KineticTypeFrames, "Hand Cannon", 2, "1458010786", "1322370662")
+	checkTypeFrames(slotFrames.Facets.EnergyTypeFrames, "Shotgun", 1, "1458010786")
+	checkTypeFrames(slotFrames.Facets.PowerTypeFrames, "Machine Gun", 1, "1831499663")
 	params.Page = new(1)
 	if beyond := get(); beyond.TotalCount == nil || *beyond.TotalCount != 1 || len(beyond.Items) != 0 {
 		t.Fatalf("expected filtering before pagination, got %+v", beyond)
@@ -235,4 +253,127 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 	params.SortDir = new(api.GetSnapshotsParamsSortDir("invalid"))
 	bad, err := env.client.GetSnapshotsWithResponse(env.ctx, &params)
 	requireStatus(t, "GetSnapshots invalid sortDir", http.StatusBadRequest, bad, err)
+
+	t.Run("type-frame facets honor exotic perk and search filters", func(t *testing.T) {
+		const (
+			scopedUser      = "library-facet-filter-user"
+			scopedCharacter = "library-facet-filter-character"
+			rapidFire       = 1909038036
+		)
+		framedWeapon := func(hash int64, name, weaponType string, frame int, frameName, perkName string) domain.ItemSnapshot {
+			return domain.ItemSnapshot{ItemHash: hash, Details: domain.ItemProperties{
+				BaseInfo:   domain.BaseItemInfo{Name: name, ItemTypeDisplayName: weaponType, TierType: domain.LegendaryTierType},
+				HasSockets: true,
+				Sockets: []domain.Socket{
+					{PlugHash: 123, Name: perkName, ItemTypeDisplayName: "Trait", IsVisible: new(true), IsEnabled: new(true)},
+					{PlugHash: frame, Name: frameName, ItemTypeDisplayName: "Intrinsic", IsVisible: new(true), IsEnabled: new(true)},
+				},
+			}}
+		}
+		for i, entry := range []struct {
+			id         string
+			name       string
+			weaponType string
+			frame      int
+			frameName  string
+			exoticHash int64
+			perkName   string
+		}{
+			{"match", "Arena", "Hand Cannon", lightweight, "Lightweight Frame", 500, "Opening Shot"},
+			{"wrong-exotic", "Arena", "Hand Cannon", precision, "Precision Frame", 600, "Opening Shot"},
+			{"wrong-perk", "Arena", "Pulse Rifle", rapidFire, "Rapid-Fire Frame", 500, "Snapshot Sights"},
+			{"wrong-search", "Trials", "Scout Rifle", precision, "Precision Frame", 500, "Opening Shot"},
+		} {
+			_, err := env.snapshots.Create(env.ctx, domain.CharacterSnapshot{
+				ID: entry.id, UserID: scopedUser, CharacterID: scopedCharacter,
+				CreatedAt: now.Add(time.Duration(i) * time.Minute), Name: entry.name,
+				Loadout: domain.Loadout{
+					inventory.KineticKey: framedWeapon(100+int64(i), "Weapon", entry.weaponType, entry.frame, entry.frameName, entry.perkName),
+					inventory.HelmetArmorKey: {
+						ItemHash: entry.exoticHash, Name: "Exotic Helm",
+						Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.ExoticTierType}},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		filteredParams := api.GetSnapshotsParams{
+			UserID: scopedUser, CharacterID: scopedCharacter, MinimumGames: new(0),
+			Search: new("arena"), Exotic: new("500"), Perk: new("opening shot"),
+		}
+		resp, err := env.client.GetSnapshotsWithResponse(env.ctx, &filteredParams)
+		requireStatus(t, "GetSnapshots type-frame filter scoping", http.StatusOK, resp, err)
+		got := (*api.GetSnapshots200JSONResponse)(requirePayload(t, "GetSnapshots type-frame filter scoping", resp.Body, resp.JSON200))
+		if got.TotalCount == nil || *got.TotalCount != 1 || got.Facets == nil || got.Facets.KineticTypeFrames == nil {
+			t.Fatalf("expected 1 matching loadout with kineticTypeFrames, got %+v", got)
+		}
+		groups := *got.Facets.KineticTypeFrames
+		if len(groups) != 1 || groups[0].Value != "Hand Cannon" || groups[0].Count != 1 ||
+			len(groups[0].Frames) != 1 || groups[0].Frames[0].Value != "1458010786" || groups[0].Frames[0].Count != 1 {
+			t.Fatalf("expected only the matching Hand Cannon / Lightweight Frame group, got %+v", groups)
+		}
+	})
+
+	t.Run("cross-slot weaponType and weaponFrame match any slot on same weapon", func(t *testing.T) {
+		const (
+			crossUser      = "library-cross-slot-user"
+			crossCharacter = "library-cross-slot-character"
+			adaptive       = 1909038036
+		)
+		framedWeapon := func(hash int64, weaponType string, frame int, frameName string) domain.ItemSnapshot {
+			return domain.ItemSnapshot{ItemHash: hash, Details: domain.ItemProperties{
+				BaseInfo:   domain.BaseItemInfo{Name: weaponType, ItemTypeDisplayName: weaponType, TierType: domain.LegendaryTierType},
+				HasSockets: true,
+				Sockets: []domain.Socket{
+					{PlugHash: frame, Name: frameName, ItemTypeDisplayName: "Intrinsic", IsVisible: new(true), IsEnabled: new(true)},
+				},
+			}}
+		}
+		for i, entry := range []struct {
+			id      string
+			loadout domain.Loadout
+		}{
+			{"kinetic-agg", domain.Loadout{inventory.KineticKey: framedWeapon(100, "Hand Cannon", aggressive, "Aggressive Frame")}},
+			{"energy-agg", domain.Loadout{inventory.EnergyKey: framedWeapon(200, "Hand Cannon", aggressive, "Aggressive Frame")}},
+			{"both-agg", domain.Loadout{
+				inventory.KineticKey: framedWeapon(100, "Hand Cannon", aggressive, "Aggressive Frame"),
+				inventory.EnergyKey:  framedWeapon(200, "Hand Cannon", aggressive, "Aggressive Frame"),
+			}},
+			{"power-agg", domain.Loadout{
+				inventory.PowerKey: framedWeapon(301, "Hand Cannon", aggressive, "Aggressive Frame"),
+			}},
+			{"split", domain.Loadout{
+				inventory.KineticKey: framedWeapon(101, "Hand Cannon", adaptive, "Adaptive Frame"),
+				inventory.PowerKey:   framedWeapon(300, "Rocket Launcher", aggressive, "Aggressive Frame"),
+			}},
+		} {
+			_, err := env.snapshots.Create(env.ctx, domain.CharacterSnapshot{
+				ID: entry.id, UserID: crossUser, CharacterID: crossCharacter,
+				CreatedAt: now.Add(time.Duration(i) * time.Minute), Name: entry.id, Loadout: entry.loadout,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		crossParams := api.GetSnapshotsParams{
+			UserID: crossUser, CharacterID: crossCharacter, MinimumGames: new(0),
+			WeaponType: new("hand cannon"), WeaponFrame: new("aggressive frame"),
+		}
+		resp, err := env.client.GetSnapshotsWithResponse(env.ctx, &crossParams)
+		requireStatus(t, "GetSnapshots cross-slot weaponType/weaponFrame", http.StatusOK, resp, err)
+		got := (*api.GetSnapshots200JSONResponse)(requirePayload(t, "GetSnapshots cross-slot weaponType/weaponFrame", resp.Body, resp.JSON200))
+		if got.TotalCount == nil || *got.TotalCount != 4 || len(got.Items) != 4 {
+			t.Fatalf("expected 4 deduplicated cross-slot Aggressive Hand Cannon loadouts, got %+v", got)
+		}
+		wantIDs := []string{"power-agg", "both-agg", "energy-agg", "kinetic-agg"}
+		for i, wantID := range wantIDs {
+			if got.Items[i].ID != wantID {
+				t.Fatalf("item[%d] = %q, want %q (all: %+v)", i, got.Items[i].ID, wantID, got.Items)
+			}
+		}
+	})
 }

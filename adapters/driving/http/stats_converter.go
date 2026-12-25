@@ -292,6 +292,8 @@ func ToSnapshotsWithMetricsParams(query api.GetSnapshotsParams) stats.SnapshotsW
 			},
 			Exotic:         ptr.Deref(query.Exotic),
 			Perk:           strings.TrimSpace(ptr.Deref(query.Perk)),
+			WeaponType:     strings.TrimSpace(ptr.Deref(query.WeaponType)),
+			WeaponFrame:    strings.TrimSpace(ptr.Deref(query.WeaponFrame)),
 			IntrinsicFrame: ptr.Deref(query.IntrinsicFrame),
 		},
 	}
@@ -315,12 +317,28 @@ func ToAPISnapshotsResponse(result stats.SnapshotsWithMetricsResult) api.GetSnap
 			PowerType:      toAPIFacetOptions(facets.PowerType),
 			Exotic:         toAPIFacetOptions(facets.Exotic),
 			Perk:           toAPIFacetOptions(facets.Perk),
-			KineticFrame:   new(toAPIFacetOptions(facets.KineticFrame)),
-			EnergyFrame:    new(toAPIFacetOptions(facets.EnergyFrame)),
-			PowerFrame:     new(toAPIFacetOptions(facets.PowerFrame)),
-			IntrinsicFrame: toAPIFacetOptions(facets.IntrinsicFrame),
+			KineticFrame:      new(toAPIFacetOptions(facets.KineticFrame)),
+			EnergyFrame:       new(toAPIFacetOptions(facets.EnergyFrame)),
+			PowerFrame:        new(toAPIFacetOptions(facets.PowerFrame)),
+			KineticTypeFrames: new(toAPITypeFrameFacets(facets.KineticTypeFrames)),
+			EnergyTypeFrames:  new(toAPITypeFrameFacets(facets.EnergyTypeFrames)),
+			PowerTypeFrames:   new(toAPITypeFrameFacets(facets.PowerTypeFrames)),
+			IntrinsicFrame:    toAPIFacetOptions(facets.IntrinsicFrame),
 		},
 	}
+}
+
+func toAPITypeFrameFacets(groups []stats.SnapshotTypeFrameFacet) []api.SnapshotTypeFrameFacet {
+	out := make([]api.SnapshotTypeFrameFacet, len(groups))
+	for i, group := range groups {
+		out[i] = api.SnapshotTypeFrameFacet{
+			Value:  group.Value,
+			Label:  group.Label,
+			Count:  group.Count,
+			Frames: toAPIFacetOptions(group.Frames),
+		}
+	}
+	return out
 }
 
 func toAPIFacetOptions(options []stats.SnapshotFacetOption) []api.SnapshotFacetOption {
