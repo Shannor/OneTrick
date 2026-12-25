@@ -101,7 +101,7 @@ func (s *service) GetFireteam(ctx context.Context, userID string, includeUnregis
 	}
 
 	caller = s.syncRosterIfNeeded(ctx, logGroup, caller, partySnap.Characters, partySnap.ObservedAt)
-	partyEntries := partyEntriesFromSnapshot(partySnap)
+	partyEntries := partySnap.Entries()
 
 	if len(partyEntries) == 0 {
 		log.Fields(clog.Fields{
@@ -216,20 +216,6 @@ func (s *service) GetFireteam(ctx context.Context, userID string, includeUnregis
 		"activeSessions":       totalActiveSessions,
 	})
 	return members, nil
-}
-
-func partyEntriesFromSnapshot(snap PartySnapshot) []PartyMember {
-	if len(snap.PartyMembers) > 0 {
-		return snap.PartyMembers
-	}
-	if len(snap.MembershipIDs) == 0 {
-		return nil
-	}
-	entries := make([]PartyMember, len(snap.MembershipIDs))
-	for i, id := range snap.MembershipIDs {
-		entries[i] = PartyMember{MembershipID: id}
-	}
-	return entries
 }
 
 func (s *service) syncRosterIfNeeded(ctx context.Context, logGroup string, player Player, liveCharacters []Character, observedAt time.Time) Player {

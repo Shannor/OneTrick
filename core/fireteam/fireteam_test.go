@@ -720,7 +720,6 @@ func TestFireteamServiceGetFireteam(t *testing.T) {
 			partyPlayers: []Player{},
 		}
 		party := &fakePartyReader{
-			membershipIDs: []string{caller.PrimaryMembershipID, "4611686018499999999"},
 			partyMembers: []PartyMember{
 				{MembershipID: caller.PrimaryMembershipID, DisplayName: "Caller"},
 				{MembershipID: "4611686018499999999", DisplayName: "UnregMate"},

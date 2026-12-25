@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 )
 
 const (
@@ -19,9 +20,11 @@ const (
 	ManifestDatabaseID   = "MANIFEST_DATABASE_ID"
 	SnapshotMetricsReads = "SNAPSHOT_METRICS_READS"
 	SnapshotMetricsEpoch = "SNAPSHOT_METRICS_EPOCH"
+	TelemetryCacheTTL    = "TELEMETRY_CACHE_TTL"
 
 	DefaultGCPProjectID        = "gruntt-destiny"
 	DefaultFirestoreDatabaseID = "(default)"
+	DefaultTelemetryCacheTTL   = 60 * time.Second
 )
 
 type Env struct {
@@ -36,6 +39,7 @@ type Env struct {
 	ManifestDatabaseID  string
 	PreviewFixtures     bool
 	SnapshotMetrics     SnapshotMetrics
+	TelemetryCacheTTL   time.Duration
 }
 
 type SnapshotMetrics struct {
@@ -107,7 +111,24 @@ func GetEvn() Env {
 			Epoch:        strings.TrimSpace(os.Getenv(SnapshotMetricsEpoch)),
 			DisableReads: reads != "true" && (hosted || reads != ""),
 		},
+		TelemetryCacheTTL: parseTelemetryCacheTTL(os.Getenv(TelemetryCacheTTL)),
 	}
+}
+
+func parseTelemetryCacheTTL(raw string) time.Duration {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return DefaultTelemetryCacheTTL
+	}
+	if trimmed == "0" {
+		return 0
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil || d < 0 {
+		slog.Warn("Invalid TELEMETRY_CACHE_TTL, using default", "value", trimmed, "default", DefaultTelemetryCacheTTL.String())
+		return DefaultTelemetryCacheTTL
+	}
+	return d
 }
 
 func IsProd(env Env) bool {

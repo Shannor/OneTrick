@@ -26,7 +26,7 @@ get:
             items:
               $ref: ../components/schemas/FireteamMember.yaml
     '400':
-      description: Invalid query parameters
+      description: Invalid query parameters or request headers
       content:
         application/json:
           schema:

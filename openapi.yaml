@@ -246,7 +246,7 @@ paths:
                 items:
                   $ref: '#/components/schemas/FireteamMember'
         '400':
-          description: Invalid query parameters
+          description: Invalid query parameters or request headers
           content:
             application/json:
               schema:
@@ -759,24 +759,48 @@ paths:
       responses:
         '200':
           description: Chronological character telemetry and snapshot summaries
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+            CDN-Cache-Control:
+              required: true
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CharacterTelemetryResponse'
         '400':
           description: Invalid query parameters
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
         '404':
           description: User, character, or snapshot not found
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
         '500':
           description: Internal server error
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
           content:
             application/json:
               schema:
