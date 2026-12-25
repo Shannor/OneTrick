@@ -81,6 +81,13 @@ type SnapshotFacetOption struct {
 	Count    int
 }
 
+type SnapshotTypeFrameFacet struct {
+	Value  string
+	Label  string
+	Count  int
+	Frames []SnapshotFacetOption
+}
+
 type SnapshotLibraryFacets struct {
 	Kinetic, KineticType []SnapshotFacetOption
 	Energy, EnergyType   []SnapshotFacetOption
@@ -89,6 +96,9 @@ type SnapshotLibraryFacets struct {
 	KineticFrame         []SnapshotFacetOption
 	EnergyFrame          []SnapshotFacetOption
 	PowerFrame           []SnapshotFacetOption
+	KineticTypeFrames    []SnapshotTypeFrameFacet
+	EnergyTypeFrames     []SnapshotTypeFrameFacet
+	PowerTypeFrames      []SnapshotTypeFrameFacet
 	IntrinsicFrame       []SnapshotFacetOption
 }
 
@@ -231,13 +241,52 @@ func (counts facetCounts) options() []SnapshotFacetOption {
 	return options
 }
 
+type typeFrameEntry struct {
+	option SnapshotFacetOption
+	frames facetCounts
+}
+
+type typeFrameCounts map[string]typeFrameEntry
+
+func (counts typeFrameCounts) add(weaponType, frame SnapshotFacetOption) {
+	key := strings.ToLower(weaponType.Value)
+	entry, ok := counts[key]
+	if !ok {
+		entry = typeFrameEntry{
+			option: SnapshotFacetOption{Value: weaponType.Value, Label: weaponType.Label},
+			frames: make(facetCounts),
+		}
+	}
+	entry.option.Count++
+	entry.frames.add(frame)
+	counts[key] = entry
+}
+
+func (counts typeFrameCounts) options() []SnapshotTypeFrameFacet {
+	groups := make([]SnapshotTypeFrameFacet, 0, len(counts))
+	for _, entry := range counts {
+		groups = append(groups, SnapshotTypeFrameFacet{
+			Value:  entry.option.Value,
+			Label:  entry.option.Label,
+			Count:  entry.option.Count,
+			Frames: entry.frames.options(),
+		})
+	}
+	slices.SortFunc(groups, func(a, b SnapshotTypeFrameFacet) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(strings.ToLower(a.Label), strings.ToLower(b.Label)), cmp.Compare(a.Value, b.Value))
+	})
+	return groups
+}
+
 func filterSnapshotLibrary(snapshots []domain.CharacterSnapshot, filters SnapshotGearFilters, search string, defs map[int64]domain.ItemManifest) ([]domain.CharacterSnapshot, SnapshotLibraryFacets) {
 	keywords := strings.Fields(strings.ToLower(search))
 	includeLegacyFrameFacet := !filters.hasSlotFrameFilter()
 	filtered := make([]domain.CharacterSnapshot, 0, len(snapshots))
 	var weapons, weaponTypes, slotFrames [len(snapshotWeaponSlots)]facetCounts
+	var slotTypeFrames [len(snapshotWeaponSlots)]typeFrameCounts
 	for slot := range weapons {
 		weapons[slot], weaponTypes[slot], slotFrames[slot] = make(facetCounts), make(facetCounts), make(facetCounts)
+		slotTypeFrames[slot] = make(typeFrameCounts)
 	}
 	exotics, perks, frames := make(facetCounts), make(facetCounts), make(facetCounts)
 
@@ -266,6 +315,10 @@ func filterSnapshotLibrary(snapshots []domain.CharacterSnapshot, filters Snapsho
 			slotFilters[slot].Frame = weapon.frame.Value
 			if weapon.frame.Value != "" && gear.matches(candidate) {
 				slotFrames[slot].add(weapon.frame)
+			}
+			*slotFilters[slot] = SnapshotWeaponFilter{Type: weapon.weaponType.Value, Frame: weapon.frame.Value}
+			if weapon.weaponType.Value != "" && weapon.frame.Value != "" && gear.matches(candidate) {
+				slotTypeFrames[slot].add(weapon.weaponType, weapon.frame)
 			}
 			*slotFilters[slot] = original
 		}
@@ -313,6 +366,7 @@ func filterSnapshotLibrary(snapshots []domain.CharacterSnapshot, filters Snapsho
 		Energy: weapons[1].options(), EnergyType: weaponTypes[1].options(),
 		Power: weapons[2].options(), PowerType: weaponTypes[2].options(),
 		KineticFrame: slotFrames[0].options(), EnergyFrame: slotFrames[1].options(), PowerFrame: slotFrames[2].options(),
+		KineticTypeFrames: slotTypeFrames[0].options(), EnergyTypeFrames: slotTypeFrames[1].options(), PowerTypeFrames: slotTypeFrames[2].options(),
 		Exotic: exotics.options(), Perk: perks.options(), IntrinsicFrame: frames.options(),
 	}
 }

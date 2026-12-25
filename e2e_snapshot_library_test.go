@@ -157,6 +157,24 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 	checkSlotFacets(slotFrames.Facets.KineticFrame, "1458010786", "1322370662")
 	checkSlotFacets(slotFrames.Facets.EnergyFrame, "1458010786")
 	checkSlotFacets(slotFrames.Facets.PowerFrame, "1831499663")
+	checkTypeFrames := func(groups *[]api.SnapshotTypeFrameFacet, wantType string, wantCount int, wantFrames ...string) {
+		t.Helper()
+		if groups == nil || len(*groups) != 1 || (*groups)[0].Value != wantType || (*groups)[0].Count != wantCount {
+			t.Fatalf("expected type-frame group %q (count %d), got %+v", wantType, wantCount, groups)
+		}
+		frames := (*groups)[0].Frames
+		if len(frames) != len(wantFrames) {
+			t.Fatalf("expected frames %v for %q, got %+v", wantFrames, wantType, frames)
+		}
+		for index, frame := range frames {
+			if frame.Value != wantFrames[index] {
+				t.Fatalf("expected frame %q at index %d for %q, got %+v", wantFrames[index], index, wantType, frames)
+			}
+		}
+	}
+	checkTypeFrames(slotFrames.Facets.KineticTypeFrames, "Hand Cannon", 2, "1458010786", "1322370662")
+	checkTypeFrames(slotFrames.Facets.EnergyTypeFrames, "Shotgun", 1, "1458010786")
+	checkTypeFrames(slotFrames.Facets.PowerTypeFrames, "Machine Gun", 1, "1831499663")
 	params.Page = new(1)
 	if beyond := get(); beyond.TotalCount == nil || *beyond.TotalCount != 1 || len(beyond.Items) != 0 {
 		t.Fatalf("expected filtering before pagination, got %+v", beyond)

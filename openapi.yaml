@@ -4062,6 +4062,26 @@ components:
       type: array
       items:
         $ref: '#/components/schemas/SnapshotFacetOption'
+    SnapshotTypeFrameFacet:
+      type: object
+      description: Verified intrinsic frames grouped under a weapon type for a single slot.
+      required:
+        - value
+        - label
+        - count
+        - frames
+      properties:
+        value:
+          type: string
+          description: Weapon type value to send as the corresponding slot type query parameter.
+        label:
+          type: string
+        count:
+          type: integer
+          minimum: 1
+          description: Number of matching loadouts with a weapon of this type and a verified intrinsic frame in this slot.
+        frames:
+          $ref: '#/components/schemas/SnapshotFacetOptions'
     SnapshotLibraryFacets:
       type: object
       description: Gear choices across all pages. Each option counts the loadouts that would match if it replaced the current selection for that facet, with the other filters applied. The legacy intrinsicFrame facet is empty when an explicit slot frame filter is selected.
@@ -4098,6 +4118,21 @@ components:
           $ref: '#/components/schemas/SnapshotFacetOptions'
         powerFrame:
           $ref: '#/components/schemas/SnapshotFacetOptions'
+        kineticTypeFrames:
+          type: array
+          description: Verified Kinetic-slot intrinsic frames grouped by weapon type across all pages.
+          items:
+            $ref: '#/components/schemas/SnapshotTypeFrameFacet'
+        energyTypeFrames:
+          type: array
+          description: Verified Energy-slot intrinsic frames grouped by weapon type across all pages.
+          items:
+            $ref: '#/components/schemas/SnapshotTypeFrameFacet'
+        powerTypeFrames:
+          type: array
+          description: Verified Power-slot intrinsic frames grouped by weapon type across all pages.
+          items:
+            $ref: '#/components/schemas/SnapshotTypeFrameFacet'
         intrinsicFrame:
           $ref: '#/components/schemas/SnapshotFacetOptions'
     LoadoutSessionStats:

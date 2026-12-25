@@ -28,5 +28,20 @@ properties:
     $ref: ./SnapshotFacetOptions.yaml
   powerFrame:
     $ref: ./SnapshotFacetOptions.yaml
+  kineticTypeFrames:
+    type: array
+    description: Verified Kinetic-slot intrinsic frames grouped by weapon type across all pages.
+    items:
+      $ref: ./SnapshotTypeFrameFacet.yaml
+  energyTypeFrames:
+    type: array
+    description: Verified Energy-slot intrinsic frames grouped by weapon type across all pages.
+    items:
+      $ref: ./SnapshotTypeFrameFacet.yaml
+  powerTypeFrames:
+    type: array
+    description: Verified Power-slot intrinsic frames grouped by weapon type across all pages.
+    items:
+      $ref: ./SnapshotTypeFrameFacet.yaml
   intrinsicFrame:
     $ref: ./SnapshotFacetOptions.yaml
