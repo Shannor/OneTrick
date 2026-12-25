@@ -144,7 +144,7 @@ func projectLibraryGear(snapshot domain.CharacterSnapshot, defs map[int64]domain
 		if withSearch {
 			weaponNames[slot] = cmp.Or(item.DisplayName(), def.Name)
 		}
-		weaponType := cmp.Or(strings.TrimSpace(item.Details.BaseInfo.ItemTypeDisplayName), strings.TrimSpace(def.ItemTypeDisplayName))
+		weaponType := resolvedWeaponType(item, def)
 		weapon := libraryWeapon{
 			item:       itemFacet(item, def),
 			weaponType: SnapshotFacetOption{Value: weaponType, Label: weaponType},
