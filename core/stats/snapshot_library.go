@@ -407,6 +407,46 @@ func (requests libraryManifestRequests) missingRequired(defs map[int64]domain.It
 	return false
 }
 
+func resolvedWeaponType(item domain.ItemSnapshot, def domain.ItemManifest) string {
+	return cmp.Or(strings.TrimSpace(item.Details.BaseInfo.ItemTypeDisplayName), strings.TrimSpace(def.ItemTypeDisplayName))
+}
+
+func crossSlotMatchWithDefs(item domain.ItemSnapshot, defs map[int64]domain.ItemManifest, weaponType, weaponFrame string) bool {
+	if weaponType == "" {
+		return false
+	}
+	def := defs[item.EffectiveItemHash()]
+	if !strings.EqualFold(resolvedWeaponType(item, def), weaponType) {
+		return false
+	}
+	if weaponFrame == "" {
+		return true
+	}
+	tierType := libraryTierType(item, def)
+	if !domain.WeaponTierHasFrame(tierType) {
+		return false
+	}
+	frame := item.ResolveWeaponIntrinsic(defs).ForWeaponTier(tierType)
+	return frame.IsValid() && strings.EqualFold(frame.Name, weaponFrame)
+}
+
+func loadoutSatisfiesCrossSlot(loadout domain.Loadout, defs map[int64]domain.ItemManifest, weaponType, weaponFrame string) bool {
+	if weaponType == "" {
+		return false
+	}
+	for _, key := range snapshotWeaponSlots {
+		if crossSlotMatchWithDefs(loadout[key], defs, weaponType, weaponFrame) {
+			return true
+		}
+	}
+	return false
+}
+
+func crossSlotSlotCanMatchType(item domain.ItemSnapshot, defs map[int64]domain.ItemManifest, weaponType string) bool {
+	itemType := resolvedWeaponType(item, defs[item.EffectiveItemHash()])
+	return itemType == "" || strings.EqualFold(itemType, weaponType)
+}
+
 func (s *Service) loadLibraryGearDefinitions(
 	ctx context.Context,
 	snapshots []domain.CharacterSnapshot,
@@ -419,15 +459,16 @@ func (s *Service) loadLibraryGearDefinitions(
 	weaponFilters := filters.weapons()
 	_, requiredFrameSlots := filters.weaponScopes()
 	legacyFrame := filters.legacyFrame()
-	requireCrossSlotFrame := filters.WeaponType != "" && filters.WeaponFrame != ""
 	for slot, filter := range weaponFilters {
-		requiredFrameSlots[slot] = filter.Frame != "" || requireCrossSlotFrame || (legacyFrame != "" && requiredFrameSlots[slot])
+		requiredFrameSlots[slot] = filter.Frame != "" || (legacyFrame != "" && requiredFrameSlots[slot])
 	}
 	hasRequiredFrameSlot := requiredFrameSlots != ([len(snapshotWeaponSlots)]bool{})
+	requireCrossSlotFrame := filters.WeaponType != "" && filters.WeaponFrame != ""
 	requests := make(libraryManifestRequests)
 	for _, snapshot := range snapshots {
 		// Frame reads for excluded loadouts can still provide alternate weapon facets.
-		canMatchFrame := hasRequiredFrameSlot && filters.matchesWeaponHashes(snapshot.Loadout)
+		matchesHashes := filters.matchesWeaponHashes(snapshot.Loadout)
+		crossSlotSatisfiedInline := loadoutSatisfiesCrossSlot(snapshot.Loadout, nil, filters.WeaponType, filters.WeaponFrame)
 		for slot, key := range snapshotWeaponSlots {
 			item := snapshot.Loadout[key]
 			_, hasFrame := item.WeaponIntrinsicFrame()
@@ -436,8 +477,10 @@ func (s *Service) loadLibraryGearDefinitions(
 			filter := weaponFilters[slot]
 			tierType := item.InlineTierType()
 			needsFrameMetadata := tierType == 0 || domain.WeaponTierHasFrame(tierType) && !hasFrame
-			requiresFrame := canMatchFrame && requiredFrameSlots[slot] && needsFrameMetadata
-			requiresType := ((filter.Hash == "" && filter.Type != "") || filters.WeaponType != "") && missingType
+			needSlotFrame := hasRequiredFrameSlot && requiredFrameSlots[slot]
+			needCrossSlotFrame := requireCrossSlotFrame && !crossSlotSatisfiedInline && crossSlotSlotCanMatchType(item, nil, filters.WeaponType)
+			requiresFrame := matchesHashes && (needSlotFrame || needCrossSlotFrame) && needsFrameMetadata
+			requiresType := ((filter.Hash == "" && filter.Type != "") || (filters.WeaponType != "" && !crossSlotSatisfiedInline)) && missingType
 			if needsFrameMetadata || missingName || missingType {
 				requests.add(item.EffectiveItemHash(), requiresFrame || requiresType || (withSearch && missingName))
 			}
@@ -482,7 +525,8 @@ func (s *Service) loadLibraryGearDefinitions(
 	// that have neither an inline frame nor an identified legacy socket.
 	plugRequests := make(libraryManifestRequests)
 	for _, snapshot := range snapshots {
-		canMatchFrame := hasRequiredFrameSlot && filters.matchesWeaponHashes(snapshot.Loadout)
+		matchesHashes := filters.matchesWeaponHashes(snapshot.Loadout)
+		crossSlotSatisfied := loadoutSatisfiesCrossSlot(snapshot.Loadout, defs, filters.WeaponType, filters.WeaponFrame)
 		for slot, key := range snapshotWeaponSlots {
 			item := snapshot.Loadout[key]
 			def := defs[item.EffectiveItemHash()]
@@ -495,11 +539,13 @@ func (s *Service) loadLibraryGearDefinitions(
 			if _, ok := item.ResolveWeaponIntrinsicFrameFromManifest(defs); ok {
 				continue
 			}
+			needSlotFrame := hasRequiredFrameSlot && requiredFrameSlots[slot]
+			needCrossSlotFrame := requireCrossSlotFrame && !crossSlotSatisfied && crossSlotSlotCanMatchType(item, defs, filters.WeaponType)
 			for _, hash := range def.IntrinsicSocketPlugHashes {
 				_, attempted := requests[hash]
 				_, found := defs[hash]
 				if !found && (!attempted || itemErr != nil) {
-					plugRequests.add(hash, canMatchFrame && requiredFrameSlots[slot])
+					plugRequests.add(hash, matchesHashes && (needSlotFrame || needCrossSlotFrame))
 				}
 			}
 		}

@@ -342,6 +342,9 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 				inventory.KineticKey: framedWeapon(100, "Hand Cannon", aggressive, "Aggressive Frame"),
 				inventory.EnergyKey:  framedWeapon(200, "Hand Cannon", aggressive, "Aggressive Frame"),
 			}},
+			{"power-agg", domain.Loadout{
+				inventory.PowerKey: framedWeapon(301, "Hand Cannon", aggressive, "Aggressive Frame"),
+			}},
 			{"split", domain.Loadout{
 				inventory.KineticKey: framedWeapon(101, "Hand Cannon", adaptive, "Adaptive Frame"),
 				inventory.PowerKey:   framedWeapon(300, "Rocket Launcher", aggressive, "Aggressive Frame"),
@@ -363,8 +366,14 @@ func TestE2ESnapshotLibraryFiltersAndFacets(t *testing.T) {
 		resp, err := env.client.GetSnapshotsWithResponse(env.ctx, &crossParams)
 		requireStatus(t, "GetSnapshots cross-slot weaponType/weaponFrame", http.StatusOK, resp, err)
 		got := (*api.GetSnapshots200JSONResponse)(requirePayload(t, "GetSnapshots cross-slot weaponType/weaponFrame", resp.Body, resp.JSON200))
-		if got.TotalCount == nil || *got.TotalCount != 3 || len(got.Items) != 3 {
-			t.Fatalf("expected 3 deduplicated cross-slot Aggressive Hand Cannon loadouts, got %+v", got)
+		if got.TotalCount == nil || *got.TotalCount != 4 || len(got.Items) != 4 {
+			t.Fatalf("expected 4 deduplicated cross-slot Aggressive Hand Cannon loadouts, got %+v", got)
+		}
+		wantIDs := []string{"power-agg", "both-agg", "energy-agg", "kinetic-agg"}
+		for i, wantID := range wantIDs {
+			if got.Items[i].ID != wantID {
+				t.Fatalf("item[%d] = %q, want %q (all: %+v)", i, got.Items[i].ID, wantID, got.Items)
+			}
 		}
 	})
 }

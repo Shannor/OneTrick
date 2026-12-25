@@ -73,6 +73,18 @@ func TestSnapshotLibraryManifestFailures(t *testing.T) {
 			name: "type filter succeeds with optional frame unavailable", read: defaultFrameFailure, gear: typeFilter, total: 1,
 		},
 		{
+			name: "cross-slot weaponType fails when item definition lookup fails", read: readFailure,
+			gear: SnapshotGearFilters{WeaponType: "Hand Cannon"}, retry: true,
+		},
+		{
+			name: "cross-slot weaponType and weaponFrame fail when default plug lookup fails", read: defaultFrameFailure,
+			gear: SnapshotGearFilters{WeaponType: "Hand Cannon", WeaponFrame: "Aggressive Frame"}, retry: true,
+		},
+		{
+			name: "cross-slot weaponType succeeds with optional frame plug unavailable", read: defaultFrameFailure,
+			gear: SnapshotGearFilters{WeaponType: "Hand Cannon"}, total: 1,
+		},
+		{
 			name: "hash filter needs no manifest", read: readFailure,
 			gear: SnapshotGearFilters{Kinetic: SnapshotWeaponFilter{Hash: "100"}}, total: 1,
 		},
@@ -519,6 +531,12 @@ func TestSnapshotLibraryCrossSlotWeaponTypeAndFrame(t *testing.T) {
 			},
 		},
 		{
+			ID: "power-only-hc",
+			Loadout: domain.Loadout{
+				inventory.PowerKey: weapon(301, "Power Cannon", "Hand Cannon", domain.LegendaryTierType, aggressive, "Aggressive Frame"),
+			},
+		},
+		{
 			ID: "split-type-and-frame",
 			Loadout: domain.Loadout{
 				inventory.KineticKey: weapon(102, "Austringer", "Hand Cannon", domain.LegendaryTierType, adaptive, "Adaptive Frame"),
@@ -552,13 +570,13 @@ func TestSnapshotLibraryCrossSlotWeaponTypeAndFrame(t *testing.T) {
 		return ids
 	}
 
-	if got := gotIDs(SnapshotGearFilters{WeaponType: "hand cannon", WeaponFrame: "aggressive frame"}); !slices.Equal(got, []string{"kinetic-hc", "energy-hc", "both-slots-hc"}) {
+	if got := gotIDs(SnapshotGearFilters{WeaponType: "hand cannon", WeaponFrame: "aggressive frame"}); !slices.Equal(got, []string{"kinetic-hc", "energy-hc", "both-slots-hc", "power-only-hc"}) {
 		t.Fatalf("expected deduplicated cross-slot Aggressive Hand Cannons, got %v", got)
 	}
-	if got := gotIDs(SnapshotGearFilters{WeaponType: "Hand Cannon"}); len(got) != 5 {
-		t.Fatalf("expected all 5 Hand Cannon loadouts when weaponFrame is omitted, got %v", got)
+	if got := gotIDs(SnapshotGearFilters{WeaponType: "Hand Cannon"}); len(got) != 6 {
+		t.Fatalf("expected all 6 Hand Cannon loadouts when weaponFrame is omitted, got %v", got)
 	}
-	if got := gotIDs(SnapshotGearFilters{WeaponFrame: "Aggressive Frame"}); len(got) != 5 {
+	if got := gotIDs(SnapshotGearFilters{WeaponFrame: "Aggressive Frame"}); len(got) != 6 {
 		t.Fatalf("expected weaponFrame without weaponType to be ignored, got %v", got)
 	}
 	if got := gotIDs(SnapshotGearFilters{WeaponType: "Hand Cannon", WeaponFrame: "Memento Mori"}); len(got) != 0 {
@@ -569,5 +587,79 @@ func TestSnapshotLibraryCrossSlotWeaponTypeAndFrame(t *testing.T) {
 		Energy: SnapshotWeaponFilter{Type: "Shotgun"},
 	}); !slices.Equal(got, []string{"kinetic-hc"}) {
 		t.Fatalf("expected per-slot filter to combine with cross-slot filter, got %v", got)
+	}
+}
+
+func TestSnapshotLibraryCrossSlotPartialManifestFailure(t *testing.T) {
+	const (
+		hcHash          = 100
+		shotgunHash     = 200
+		aggressiveHash  = 300
+		shotgunPlugHash = 400
+	)
+	readErr := errors.New("manifest read failed")
+	inlineAggressiveHC := domain.ItemSnapshot{
+		ItemHash: hcHash,
+		Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{Name: "Crimil's Dagger", ItemTypeDisplayName: "Hand Cannon", TierType: domain.LegendaryTierType},
+			Sockets: []domain.Socket{{
+				PlugHash: aggressiveHash, Name: "Aggressive Frame", ItemTypeDisplayName: "Intrinsic",
+				IsEnabled: new(true), IsVisible: new(true),
+			}},
+		},
+	}
+	legacyShotgun := domain.ItemSnapshot{
+		ItemHash: shotgunHash,
+		Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{Name: "Matador", ItemTypeDisplayName: "Shotgun", TierType: domain.LegendaryTierType},
+		},
+	}
+	manifest := libraryManifestReaderFunc(func(ids []int64) (map[int64]domain.ItemManifest, error) {
+		if slices.Equal(ids, []int64{shotgunHash}) {
+			return map[int64]domain.ItemManifest{
+				shotgunHash: {ItemTypeDisplayName: "Shotgun", TierType: domain.LegendaryTierType, IntrinsicSocketPlugHashes: []int64{shotgunPlugHash}},
+			}, nil
+		}
+		return nil, readErr
+	})
+	svc := NewService(nil, nil, &fakeSnapshotService{all: []domain.CharacterSnapshot{
+		{ID: "hc-with-legacy-shotgun", Loadout: domain.Loadout{
+			inventory.KineticKey: inlineAggressiveHC,
+			inventory.EnergyKey:  legacyShotgun,
+		}},
+	}}, nil, manifest)
+
+	result, err := svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		CharacterID: "hunter",
+		Gear:        SnapshotGearFilters{WeaponType: "Hand Cannon", WeaponFrame: "Aggressive Frame"},
+	})
+	if err != nil || result.TotalCount != 1 || result.Items[0].ID != "hc-with-legacy-shotgun" {
+		t.Fatalf("expected inline Hand Cannon match to succeed when Shotgun frame lookup fails, got %+v / %v", result, err)
+	}
+
+	// When the only possible match is a legacy Hand Cannon whose plug lookup fails, error is retryable.
+	legacyHC := domain.ItemSnapshot{
+		ItemHash: hcHash,
+		Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{Name: "Crimil's Dagger", ItemTypeDisplayName: "Hand Cannon", TierType: domain.LegendaryTierType},
+		},
+	}
+	hcManifest := libraryManifestReaderFunc(func(ids []int64) (map[int64]domain.ItemManifest, error) {
+		if slices.Equal(ids, []int64{hcHash}) {
+			return map[int64]domain.ItemManifest{
+				hcHash: {ItemTypeDisplayName: "Hand Cannon", TierType: domain.LegendaryTierType, IntrinsicSocketPlugHashes: []int64{aggressiveHash}},
+			}, nil
+		}
+		return nil, readErr
+	})
+	svc = NewService(nil, nil, &fakeSnapshotService{all: []domain.CharacterSnapshot{
+		{ID: "only-legacy-hc", Loadout: domain.Loadout{inventory.KineticKey: legacyHC}},
+	}}, nil, hcManifest)
+	_, err = svc.GetSnapshotsWithMetrics(t.Context(), SnapshotsWithMetricsParams{
+		CharacterID: "hunter",
+		Gear:        SnapshotGearFilters{WeaponType: "Hand Cannon", WeaponFrame: "Aggressive Frame"},
+	})
+	if !errors.Is(err, ErrLibraryManifestUnavailable) || !errors.Is(err, readErr) {
+		t.Fatalf("expected retryable manifest error when only matching Hand Cannon plug fails, got %v", err)
 	}
 }
