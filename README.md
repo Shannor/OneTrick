@@ -6,7 +6,7 @@ This server powers the One Trick Destiny 2 Application. It provides a RESTful AP
 
 The project follows Pragmatic Hexagonal Architecture (Ports & Adapters):
 
-- **`core/`**: Pure domain models (`core/domain`, `core/gamemode`, `core/inventory`) plus flat peer domain services and cross-domain workflows (`activity`, `aggregate`, `auth`, `baseline`, `fireteam`, `goal`, `session`, `sessionstart`, `snapshot`, `stats`, `telemetry`, `ticker`, `user`). Zero imports of OpenAPI DTOs, HTTP/Firestore SDKs, or adapters.
+- **`core/`**: Pure domain models (`core/domain`, `core/gamemode`, `core/inventory`) plus flat peer domain services and cross-domain workflows (`activity`, `aggregate`, `auth`, `baseline`, `fireteam`, `goal`, `session`, `sessionstart`, `snapshot`, `stats`, `telemetry`, `ticker`, `user`). Zero imports of OpenAPI DTOs, HTTP/Firestore SDKs, or adapters. (The former `services/` directory has been removed and its responsibilities migrated into `core/` and `adapters/`.)
 - **`adapters/`**:
   - `adapters/driven/{bungie,cache,firestore}`: Permanent I/O and anti-corruption adapters implementing consumer-defined `core/` ports.
   - `adapters/driving/http`: Request/response DTO converters between `api.*` and `core/*`.
@@ -23,8 +23,9 @@ The project follows Pragmatic Hexagonal Architecture (Ports & Adapters):
 
 ### Prerequisites
 
-- Go 1.26+
+- Go 1.26.4+
 - Make
+- Node.js and npm (used by `make generate` to run Redocly via `npx`)
 - Access to the Google Cloud Firestore project (credentials required)
 
 ### Setup
