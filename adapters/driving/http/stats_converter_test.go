@@ -86,12 +86,42 @@ func TestToAPISimilarSnapshotsResponse(t *testing.T) {
 		}
 		countsMap := map[string]int{"snap-1": 4}
 
-		got := ToAPISimilarSnapshotsResponse(target, []stats.SimilarSnapshot{}, statsMap, countsMap)
+		got := ToAPISimilarSnapshotsResponse(target, []stats.SimilarSnapshot{
+			{
+				Snapshot: domain.CharacterSnapshot{ID: "snap-2"},
+				Tier:     stats.SimilarityBase,
+				WeaponTraits: stats.WeaponTraitComparison{
+					Kinetic: stats.SlotComparison{
+						Available: true,
+						Match:     false,
+						Added:     []stats.PerkDiff{{Hash: 99, Name: "Keep Away", Icon: "https://www.bungie.net/k.png"}},
+					},
+				},
+				ArmorSets: stats.ArmorSetComparison{
+					Available:  true,
+					BonusMatch: true,
+					PieceMatch: false,
+					TargetSets: []stats.ArmorSetBonusSummary{{SetHash: 1000, SetName: "Set A", PieceCount: 2}},
+				},
+				Subclass: stats.SubclassComparison{
+					Super: stats.SlotComparison{Available: true, Match: true},
+				},
+			},
+		}, statsMap, countsMap)
 		if got.Stats == nil || *(*got.Stats)["snap-1"].Kd.Value != 1.75 {
 			t.Fatalf("unexpected Stats pointer: %+v", got.Stats)
 		}
 		if got.Count == nil || (*got.Count)["snap-1"] != 4 {
 			t.Fatalf("unexpected Count pointer: %+v", got.Count)
+		}
+		if len(got.Items) != 1 || got.Items[0].WeaponTraits == nil || got.Items[0].ArmorSets == nil || got.Items[0].Subclass == nil {
+			t.Fatalf("expected structured v2 comparisons on item, got %+v", got.Items)
+		}
+		if got.Items[0].WeaponTraits.Kinetic.Added == nil || (*got.Items[0].WeaponTraits.Kinetic.Added)[0].Hash != 99 {
+			t.Fatalf("unexpected kinetic added trait: %+v", got.Items[0].WeaponTraits.Kinetic.Added)
+		}
+		if !got.Items[0].ArmorSets.BonusMatch || got.Items[0].ArmorSets.PieceMatch {
+			t.Fatalf("unexpected armor set comparison: %+v", got.Items[0].ArmorSets)
 		}
 	})
 }

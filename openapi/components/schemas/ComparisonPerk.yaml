@@ -1,0 +1,13 @@
+type: object
+description: A weapon trait or subclass plug included in a similarity comparison
+required:
+  - hash
+  - name
+properties:
+  hash:
+    type: integer
+    format: int64
+  name:
+    type: string
+  icon:
+    type: string

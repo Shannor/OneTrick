@@ -21,6 +21,7 @@ const (
 	SnapshotMetricsReads = "SNAPSHOT_METRICS_READS"
 	SnapshotMetricsEpoch = "SNAPSHOT_METRICS_EPOCH"
 	TelemetryCacheTTL    = "TELEMETRY_CACHE_TTL"
+	EnableSimilarityV2   = "ENABLE_SIMILARITY_V2"
 
 	DefaultGCPProjectID        = "gruntt-destiny"
 	DefaultFirestoreDatabaseID = "(default)"
@@ -40,6 +41,7 @@ type Env struct {
 	PreviewFixtures     bool
 	SnapshotMetrics     SnapshotMetrics
 	TelemetryCacheTTL   time.Duration
+	EnableSimilarityV2  bool
 }
 
 type SnapshotMetrics struct {
@@ -112,6 +114,7 @@ func GetEvn() Env {
 			DisableReads: reads != "true" && (hosted || reads != ""),
 		},
 		TelemetryCacheTTL: parseTelemetryCacheTTL(os.Getenv(TelemetryCacheTTL)),
+		EnableSimilarityV2: strings.TrimSpace(os.Getenv(EnableSimilarityV2)) == "true",
 	}
 }
 

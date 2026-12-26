@@ -69,27 +69,31 @@ func ToAPICharacterSnapshot(snap domain.CharacterSnapshot) api.CharacterSnapshot
 	if len(snap.ArmorSetBonuses) > 0 {
 		bonuses := make([]api.ArmorSetBonus, 0, len(snap.ArmorSetBonuses))
 		for _, b := range snap.ArmorSetBonuses {
-			perks := make([]api.ArmorSetBonusPerk, 0, len(b.ActivePerks))
-			for _, p := range b.ActivePerks {
-				perks = append(perks, api.ArmorSetBonusPerk{
-					RequiredSetCount: p.RequiredSetCount,
-					Hash:             p.Hash,
-					Name:             p.Name,
-					Description:      ptr.NonEmpty(p.Description),
-					IconPath:         ptr.NonEmpty(p.IconPath),
-				})
-			}
 			bonuses = append(bonuses, api.ArmorSetBonus{
 				SetHash:     b.SetHash,
 				SetName:     b.SetName,
 				ActiveCount: b.ActiveCount,
-				ActivePerks: perks,
+				ActivePerks: toAPIArmorSetBonusPerks(b.ActivePerks),
 			})
 		}
 		out.ArmorSetBonuses = &bonuses
 	}
 
 	return out
+}
+
+func toAPIArmorSetBonusPerks(activePerks []domain.ArmorSetBonusPerk) []api.ArmorSetBonusPerk {
+	perks := make([]api.ArmorSetBonusPerk, 0, len(activePerks))
+	for _, p := range activePerks {
+		perks = append(perks, api.ArmorSetBonusPerk{
+			RequiredSetCount: p.RequiredSetCount,
+			Hash:             p.Hash,
+			Name:             p.Name,
+			Description:      ptr.NonEmpty(p.Description),
+			IconPath:         ptr.NonEmpty(p.IconPath),
+		})
+	}
+	return perks
 }
 
 func ToAPIItemProperties(p domain.ItemProperties) api.ItemProperties {

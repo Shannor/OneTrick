@@ -1,0 +1,24 @@
+type: object
+description: Comparison of active armor set bonuses and equipped armor-set piece counts
+required:
+  - available
+  - bonusMatch
+  - pieceMatch
+properties:
+  available:
+    type: boolean
+    description: True when both target and candidate snapshots had sufficient armor set data
+  bonusMatch:
+    type: boolean
+    description: True when available and both snapshots have identical unlocked armor set bonuses
+  pieceMatch:
+    type: boolean
+    description: True when available and both snapshots have identical equipped armor-set piece counts
+  targetSets:
+    type: array
+    items:
+      $ref: ./ArmorSetBonusSummary.yaml
+  candidateSets:
+    type: array
+    items:
+      $ref: ./ArmorSetBonusSummary.yaml

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
+	"oneTrick/utils"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,6 +75,14 @@ type ItemManifestReader interface {
 	GetItemsByIDs(ctx context.Context, ids []int64) (map[int64]domain.ItemManifest, error)
 }
 
+type EquipableItemSetReader interface {
+	GetEquipableItemSets(ctx context.Context) (map[int64]domain.EquipableItemSetManifest, error)
+}
+
+type PerkManifestReader interface {
+	GetPerksByIDs(ctx context.Context, ids []int64) (map[int64]domain.PerkManifest, error)
+}
+
 type AggregateReader interface {
 	ListByGameMode(ctx context.Context, gameMode string, limit int) ([]domain.Aggregate, error)
 }
@@ -90,13 +99,16 @@ type UserReader interface {
 }
 
 type Service struct {
-	store          Store
-	aggregates     AggregateReader
-	snapshots      SnapshotReader
-	users          UserReader
-	itemManifest   ItemManifestReader
-	sessionMatches SnapshotSessionMatchReader
-	sessions       SessionBatchReader
+	store              Store
+	aggregates         AggregateReader
+	snapshots          SnapshotReader
+	users              UserReader
+	itemManifest       ItemManifestReader
+	equipableItemSets  EquipableItemSetReader
+	perkManifest       PerkManifestReader
+	sessionMatches     SnapshotSessionMatchReader
+	sessions           SessionBatchReader
+	enableSimilarityV2 bool
 }
 
 func NewService(store Store, aggregates AggregateReader, snapshots SnapshotReader, users UserReader, itemManifest ItemManifestReader) *Service {
@@ -107,6 +119,17 @@ func NewService(store Store, aggregates AggregateReader, snapshots SnapshotReade
 		users:        users,
 		itemManifest: itemManifest,
 	}
+}
+
+func (s *Service) WithSimilarityV2(enabled bool) *Service {
+	s.enableSimilarityV2 = enabled
+	return s
+}
+
+func (s *Service) WithArmorSetManifest(sets EquipableItemSetReader, perks PerkManifestReader) *Service {
+	s.equipableItemSets = sets
+	s.perkManifest = perks
+	return s
 }
 
 type aggStatSummary struct {
@@ -470,17 +493,25 @@ func (s *Service) GetSimilarSnapshots(
 		candidates = append(candidates, *cand)
 	}
 
-	tierByHash := s.batchResolveItemTiers(ctx, &target, candidates)
+	itemDefs := s.batchResolveItemDefs(ctx, &target, candidates)
 	var tierLookup func(int64) int32
-	if len(tierByHash) > 0 {
+	if len(itemDefs) > 0 {
 		tierLookup = func(itemHash int64) int32 {
-			return tierByHash[itemHash]
+			return itemDefs[itemHash].TierType
 		}
+	}
+	setIdx, perkDefs := s.batchResolveArmorSetManifest(ctx, &target, candidates)
+	simOpts := SimilarityOptions{
+		EnableV2:     s.enableSimilarityV2,
+		TierLookup:   tierLookup,
+		ItemDefs:     itemDefs,
+		ItemSetIndex: setIdx,
+		PerkDefs:     perkDefs,
 	}
 
 	items := make([]SimilarSnapshot, 0, len(candidates))
 	for i := range candidates {
-		item := CompareSimilarLoadout(&target, &candidates[i], tierLookup)
+		item := CompareSimilarLoadoutWithOptions(&target, &candidates[i], simOpts)
 		if tier == SimilarTierHigh && item.Tier != SimilarityHigh {
 			continue
 		}
@@ -531,15 +562,15 @@ func (s *Service) GetSimilarSnapshots(
 	return target, items, psMap, cMap, nil
 }
 
-func (s *Service) batchResolveItemTiers(
+func (s *Service) batchResolveItemDefs(
 	ctx context.Context,
 	target *domain.CharacterSnapshot,
 	candidates []domain.CharacterSnapshot,
-) map[int64]int32 {
+) map[int64]domain.ItemManifest {
 	if len(candidates) == 0 || s.itemManifest == nil {
 		return nil
 	}
-	missingHashes := collectMissingArmorTierHashes(target, candidates)
+	missingHashes := collectSimilarityItemHashes(target, candidates)
 	if len(missingHashes) == 0 {
 		return nil
 	}
@@ -548,11 +579,44 @@ func (s *Service) batchResolveItemTiers(
 		clog.Group(ctx, "statsService.getSimilarSnapshots").Set("manifestLookupError", err.Error())
 		return nil
 	}
-	tiers := make(map[int64]int32, len(defs))
-	for hash, def := range defs {
-		tiers[hash] = def.TierType
+	return defs
+}
+
+func (s *Service) batchResolveArmorSetManifest(
+	ctx context.Context,
+	target *domain.CharacterSnapshot,
+	candidates []domain.CharacterSnapshot,
+) (domain.ItemSetIndex, map[int64]domain.PerkManifest) {
+	if len(candidates) == 0 || s.equipableItemSets == nil || !anyNeedsArmorSetFallback(target, candidates) {
+		return domain.ItemSetIndex{}, nil
 	}
-	return tiers
+	sets, err := s.equipableItemSets.GetEquipableItemSets(ctx)
+	if err != nil {
+		clog.Group(ctx, "statsService.getSimilarSnapshots").Set("armorSetManifestError", err.Error())
+		return domain.ItemSetIndex{}, nil
+	}
+	setIdx := domain.NewItemSetIndex(sets)
+	if s.perkManifest == nil || len(sets) == 0 {
+		return setIdx, nil
+	}
+	var perkIDs []int64
+	for _, setDef := range sets {
+		for _, sp := range setDef.SetPerks {
+			if sp.SandboxPerkHash != 0 {
+				perkIDs = append(perkIDs, sp.SandboxPerkHash)
+			}
+		}
+	}
+	perkIDs = utils.UniqueNonZero(perkIDs)
+	if len(perkIDs) == 0 {
+		return setIdx, nil
+	}
+	perkDefs, err := s.perkManifest.GetPerksByIDs(ctx, perkIDs)
+	if err != nil {
+		clog.Group(ctx, "statsService.getSimilarSnapshots").Set("armorSetPerkManifestError", err.Error())
+		return setIdx, nil
+	}
+	return setIdx, perkDefs
 }
 
 func (s *Service) GetBestPerformingLoadouts(ctx context.Context, characterID string, gameMode string, limit int, minimumGames int) ([]domain.CharacterSnapshot, map[string]domain.PlayerStats, map[string]int, error) {

@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"cmp"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
 	"oneTrick/set"
@@ -78,6 +79,55 @@ const (
 	SimilarityHigh SimilarityTier = "high"
 )
 
+type PerkDiff struct {
+	Hash int64
+	Name string
+	Icon string
+}
+
+type SlotComparison struct {
+	Available bool
+	Match     bool
+	Target    []PerkDiff
+	Candidate []PerkDiff
+	Added     []PerkDiff
+	Removed   []PerkDiff
+}
+
+type WeaponTraitComparison struct {
+	Kinetic SlotComparison
+	Energy  SlotComparison
+}
+
+type SubclassComparison struct {
+	Super     SlotComparison
+	Aspects   SlotComparison
+	Fragments SlotComparison
+}
+
+type ArmorSetBonusSummary struct {
+	SetHash     int64
+	SetName     string
+	PieceCount  int
+	ActivePerks []domain.ArmorSetBonusPerk
+}
+
+type ArmorSetComparison struct {
+	Available     bool
+	BonusMatch    bool
+	PieceMatch    bool
+	TargetSets    []ArmorSetBonusSummary
+	CandidateSets []ArmorSetBonusSummary
+}
+
+type SimilarityOptions struct {
+	EnableV2     bool
+	TierLookup   func(int64) int32
+	ItemDefs     map[int64]domain.ItemManifest
+	ItemSetIndex domain.ItemSetIndex
+	PerkDefs     map[int64]domain.PerkManifest
+}
+
 type SimilarSnapshot struct {
 	Snapshot           domain.CharacterSnapshot
 	Tier               SimilarityTier
@@ -85,12 +135,23 @@ type SimilarSnapshot struct {
 	PowerWeaponMatch   bool
 	ArmorSetBonusMatch bool
 	StatDiffs          map[string]int
+	WeaponTraits       WeaponTraitComparison
+	ArmorSets          ArmorSetComparison
+	Subclass           SubclassComparison
 }
 
 // CompareSimilarLoadout classifies a candidate snapshot against a target snapshot ('high' vs 'base')
-// and computes Exotic armor match, Power weapon match, and non-zero ClassStat deltas (candidate - target).
-// Individual Legendary armor buckets are intentionally ignored.
+// using legacy v1 rules (Exotic armor match only).
 func CompareSimilarLoadout(target, candidate *domain.CharacterSnapshot, tierLookup func(int64) int32) SimilarSnapshot {
+	return CompareSimilarLoadoutWithOptions(target, candidate, SimilarityOptions{
+		TierLookup: tierLookup,
+	})
+}
+
+// CompareSimilarLoadoutWithOptions classifies a candidate snapshot against a target snapshot and
+// computes structured diffs for Kinetic/Energy active weapon traits, armor sets/bonuses, and
+// Subclass Super/Aspects/Fragments.
+func CompareSimilarLoadoutWithOptions(target, candidate *domain.CharacterSnapshot, opts SimilarityOptions) SimilarSnapshot {
 	var targetLoadout, candLoadout domain.Loadout
 	if target != nil {
 		targetLoadout = target.Loadout
@@ -99,13 +160,33 @@ func CompareSimilarLoadout(target, candidate *domain.CharacterSnapshot, tierLook
 		candLoadout = candidate.Loadout
 	}
 
-	exoticMatch := exoticArmorMatches(targetLoadout, candLoadout, tierLookup)
+	exoticMatch := exoticArmorMatches(targetLoadout, candLoadout, opts.TierLookup)
 	powerMatch := powerWeaponMatches(targetLoadout, candLoadout)
 	armorSetBonusMatch := armorSetBonusesMatch(target, candidate)
 	statDiffs := computeStatDiffs(target, candidate)
 
+	weaponTraits := WeaponTraitComparison{
+		Kinetic: compareWeaponTraits(targetLoadout[inventory.KineticKey], candLoadout[inventory.KineticKey], opts.ItemDefs),
+		Energy:  compareWeaponTraits(targetLoadout[inventory.EnergyKey], candLoadout[inventory.EnergyKey], opts.ItemDefs),
+	}
+	armorSets := compareArmorSets(target, candidate, opts.ItemSetIndex, opts.ItemDefs, opts.PerkDefs)
+	if armorSets.Available {
+		armorSetBonusMatch = armorSets.BonusMatch
+	}
+	subclass := compareSubclass(targetLoadout[inventory.SubClassKey], candLoadout[inventory.SubClassKey], opts.ItemDefs)
+
 	tier := SimilarityBase
-	if exoticMatch {
+	if opts.EnableV2 {
+		if exoticMatch &&
+			weaponTraits.Kinetic.Available && weaponTraits.Kinetic.Match &&
+			weaponTraits.Energy.Available && weaponTraits.Energy.Match &&
+			armorSets.Available && armorSets.BonusMatch &&
+			subclass.Super.Available && subclass.Super.Match &&
+			subclass.Aspects.Available && subclass.Aspects.Match &&
+			subclass.Fragments.Available && subclass.Fragments.Match {
+			tier = SimilarityHigh
+		}
+	} else if exoticMatch {
 		tier = SimilarityHigh
 	}
 
@@ -121,6 +202,9 @@ func CompareSimilarLoadout(target, candidate *domain.CharacterSnapshot, tierLook
 		PowerWeaponMatch:   powerMatch,
 		ArmorSetBonusMatch: armorSetBonusMatch,
 		StatDiffs:          statDiffs,
+		WeaponTraits:       weaponTraits,
+		ArmorSets:          armorSets,
+		Subclass:           subclass,
 	}
 }
 
@@ -349,4 +433,254 @@ func armorSetBonusesMatch(target, candidate *domain.CharacterSnapshot) bool {
 		}
 	}
 	return true
+}
+
+func compareWeaponTraits(targetItem, candidateItem domain.ItemSnapshot, defs map[int64]domain.ItemManifest) SlotComparison {
+	tTraits, tAvail := targetItem.ResolveWeaponTraitPerks(defs)
+	cTraits, cAvail := candidateItem.ResolveWeaponTraitPerks(defs)
+	return comparePerkLists(toPerkDiffsFromTraits(tTraits), tAvail, toPerkDiffsFromTraits(cTraits), cAvail)
+}
+
+func compareSubclass(targetSub, candidateSub domain.ItemSnapshot, defs map[int64]domain.ItemManifest) SubclassComparison {
+	tChoices := targetSub.SubclassChoices(defs)
+	cChoices := candidateSub.SubclassChoices(defs)
+	return SubclassComparison{
+		Super:     comparePerkLists(toPerkDiffsFromSubclass(tChoices.Super), tChoices.Available, toPerkDiffsFromSubclass(cChoices.Super), cChoices.Available),
+		Aspects:   comparePerkLists(toPerkDiffsFromSubclass(tChoices.Aspects), tChoices.Available, toPerkDiffsFromSubclass(cChoices.Aspects), cChoices.Available),
+		Fragments: comparePerkLists(toPerkDiffsFromSubclass(tChoices.Fragments), tChoices.Available, toPerkDiffsFromSubclass(cChoices.Fragments), cChoices.Available),
+	}
+}
+
+func toPerkDiffsFromTraits(traits []domain.WeaponTraitPerk) []PerkDiff {
+	if len(traits) == 0 {
+		return nil
+	}
+	out := make([]PerkDiff, len(traits))
+	for i, trait := range traits {
+		out[i] = PerkDiff{
+			Hash: trait.Hash,
+			Name: trait.Name,
+			Icon: trait.Icon,
+		}
+	}
+	slices.SortFunc(out, sortPerkDiff)
+	return out
+}
+
+func toPerkDiffsFromSubclass(plugs []domain.SubclassPlug) []PerkDiff {
+	if len(plugs) == 0 {
+		return nil
+	}
+	out := make([]PerkDiff, len(plugs))
+	for i, plug := range plugs {
+		out[i] = PerkDiff{
+			Hash: plug.Hash,
+			Name: plug.Name,
+			Icon: plug.Icon,
+		}
+	}
+	slices.SortFunc(out, sortPerkDiff)
+	return out
+}
+
+func sortPerkDiff(a, b PerkDiff) int {
+	return cmp.Compare(a.Hash, b.Hash)
+}
+
+func comparePerkLists(target []PerkDiff, targetAvail bool, candidate []PerkDiff, candidateAvail bool) SlotComparison {
+	if !targetAvail || !candidateAvail {
+		return SlotComparison{
+			Available: false,
+			Target:    target,
+			Candidate: candidate,
+		}
+	}
+
+	targetSet := make(map[int64]PerkDiff, len(target))
+	for _, p := range target {
+		targetSet[p.Hash] = p
+	}
+	candSet := make(map[int64]PerkDiff, len(candidate))
+	for _, p := range candidate {
+		candSet[p.Hash] = p
+	}
+
+	var added, removed []PerkDiff
+	for hash, p := range candSet {
+		if _, ok := targetSet[hash]; !ok {
+			added = append(added, p)
+		}
+	}
+	for hash, p := range targetSet {
+		if _, ok := candSet[hash]; !ok {
+			removed = append(removed, p)
+		}
+	}
+	slices.SortFunc(added, sortPerkDiff)
+	slices.SortFunc(removed, sortPerkDiff)
+
+	return SlotComparison{
+		Available: true,
+		Match:     len(added) == 0 && len(removed) == 0,
+		Target:    target,
+		Candidate: candidate,
+		Added:     added,
+		Removed:   removed,
+	}
+}
+
+func compareArmorSets(
+	target, candidate *domain.CharacterSnapshot,
+	setIdx domain.ItemSetIndex,
+	itemDefs map[int64]domain.ItemManifest,
+	perkDefs map[int64]domain.PerkManifest,
+) ArmorSetComparison {
+	var (
+		tSets  []domain.ArmorSetCount
+		tAvail bool
+		cSets  []domain.ArmorSetCount
+		cAvail bool
+	)
+	if target != nil {
+		tSets, tAvail = target.ResolveArmorSets(setIdx, itemDefs, perkDefs)
+	}
+	if candidate != nil {
+		cSets, cAvail = candidate.ResolveArmorSets(setIdx, itemDefs, perkDefs)
+	}
+
+	targetSummaries := toArmorSetBonusSummaries(tSets)
+	candSummaries := toArmorSetBonusSummaries(cSets)
+	if !tAvail || !cAvail {
+		return ArmorSetComparison{
+			Available:     false,
+			TargetSets:    targetSummaries,
+			CandidateSets: candSummaries,
+		}
+	}
+
+	return ArmorSetComparison{
+		Available:     true,
+		BonusMatch:    armorSetCountsBonusesEqual(tSets, cSets),
+		PieceMatch:    armorSetCountsPiecesEqual(tSets, cSets),
+		TargetSets:    targetSummaries,
+		CandidateSets: candSummaries,
+	}
+}
+
+func toArmorSetBonusSummaries(sets []domain.ArmorSetCount) []ArmorSetBonusSummary {
+	if len(sets) == 0 {
+		return nil
+	}
+	out := make([]ArmorSetBonusSummary, len(sets))
+	for i, s := range sets {
+		out[i] = ArmorSetBonusSummary{
+			SetHash:     s.SetHash,
+			SetName:     s.SetName,
+			PieceCount:  s.PieceCount,
+			ActivePerks: slices.Clone(s.ActivePerks),
+		}
+	}
+	return out
+}
+
+func armorSetCountsBonusesEqual(a, b []domain.ArmorSetCount) bool {
+	aUnlocked := set.New[unlockedSetPerkKey]()
+	for _, s := range a {
+		for _, p := range s.ActivePerks {
+			aUnlocked.Add(unlockedSetPerkKey{setHash: s.SetHash, perkHash: p.Hash})
+		}
+	}
+	bUnlocked := set.New[unlockedSetPerkKey]()
+	for _, s := range b {
+		for _, p := range s.ActivePerks {
+			bUnlocked.Add(unlockedSetPerkKey{setHash: s.SetHash, perkHash: p.Hash})
+		}
+	}
+	if aUnlocked.Size() != bUnlocked.Size() {
+		return false
+	}
+	for key := range aUnlocked.All() {
+		if !bUnlocked.Contains(key) {
+			return false
+		}
+	}
+	return true
+}
+
+func armorSetCountsPiecesEqual(a, b []domain.ArmorSetCount) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].SetHash != b[i].SetHash || a[i].PieceCount != b[i].PieceCount {
+			return false
+		}
+	}
+	return true
+}
+
+func hasAllArmorSlots(snap *domain.CharacterSnapshot) bool {
+	if snap == nil || len(snap.Loadout) == 0 {
+		return false
+	}
+	for _, bucketKey := range inventory.ArmorBucketKeys() {
+		item, ok := snap.Loadout[bucketKey]
+		if !ok || item.EffectiveItemHash() == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func needsArmorSetFallback(snap *domain.CharacterSnapshot) bool {
+	return snap != nil && len(snap.ArmorSetBonuses) == 0 && hasAllArmorSlots(snap)
+}
+
+func collectSimilarityItemHashes(target *domain.CharacterSnapshot, candidates []domain.CharacterSnapshot) []int64 {
+	hashes := set.NewOrdered[int64]()
+	for _, h := range collectMissingArmorTierHashes(target, candidates) {
+		hashes.Add(h)
+	}
+	collectFromSnap := func(snap *domain.CharacterSnapshot) {
+		if snap == nil || len(snap.Loadout) == 0 {
+			return
+		}
+		for _, bucketKey := range [...]string{inventory.KineticKey, inventory.EnergyKey, inventory.SubClassKey} {
+			item, ok := snap.Loadout[bucketKey]
+			if !ok {
+				continue
+			}
+			for _, plugHash := range item.UntypedVisibleSocketPlugHashes() {
+				hashes.Add(plugHash)
+			}
+		}
+		if needsArmorSetFallback(snap) {
+			for _, bucketKey := range inventory.ArmorBucketKeys() {
+				item := snap.Loadout[bucketKey]
+				if item.Details.BaseInfo.EquipableItemSetHash == nil {
+					hashes.Add(item.EffectiveItemHash())
+				}
+			}
+		}
+	}
+	collectFromSnap(target)
+	for i := range candidates {
+		collectFromSnap(&candidates[i])
+	}
+	if hashes.Size() == 0 {
+		return nil
+	}
+	return hashes.ToSlice()
+}
+
+func anyNeedsArmorSetFallback(target *domain.CharacterSnapshot, candidates []domain.CharacterSnapshot) bool {
+	if needsArmorSetFallback(target) {
+		return true
+	}
+	for i := range candidates {
+		if needsArmorSetFallback(&candidates[i]) {
+			return true
+		}
+	}
+	return false
 }
