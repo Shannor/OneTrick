@@ -752,8 +752,11 @@ func TestSaveAutoForwardsArchivedHashAndDeletedTargetFallback(t *testing.T) {
 	if saved.ID != "snap-b" {
 		t.Fatalf("expected Save to auto-forward to snap-b, got %q", saved.ID)
 	}
-	if len(store.histories["snap-b"]) != 1 || len(store.histories["snap-a"]) != 0 {
-		t.Fatalf("expected history recorded under snap-b (1) and not snap-a (0), got %+v", store.histories)
+	if len(store.histories["snap-a"]) != 1 || len(store.histories["snap-b"]) != 0 {
+		t.Fatalf("expected history recorded under snap-a (1) and not snap-b (0), got %+v", store.histories)
+	}
+	if gotPower := store.histories["snap-a"][0].Meta.PowerID; gotPower != "401" {
+		t.Fatalf("expected snap-a history meta PowerID=401, got %q", gotPower)
 	}
 
 	delete(store.docs, "snap-b")
@@ -890,8 +893,8 @@ func TestFindBestFitAndAutoForward(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if snapHit == nil || snapHit.ID != "snap-target" {
-			t.Fatalf("expected snap-target, got %+v", snapHit)
+		if snapHit == nil || snapHit.ID != "snap-archived" {
+			t.Fatalf("expected archived snap-archived returned for enrichment, got %+v", snapHit)
 		}
 		if linkHit.SnapshotID != "snap-target" || linkHit.OriginalSnapshotID != "snap-archived" || linkHit.ConfidenceLevel != domain.ConfidenceHigh {
 			t.Fatalf("unexpected forwarded link: %+v", linkHit)
@@ -1660,4 +1663,77 @@ func TestSaveSessionCheckIn_PreloadedLiveProfileRejectsNilMintedAtBeforeHydratin
 	if liveFake.hydrateCalls != 0 {
 		t.Fatalf("expected 0 HydrateLiveLoadout calls when MintedAt is nil, got %d", liveFake.hydrateCalls)
 	}
+}
+
+func TestSaveSessionCheckInArchivedSnapshotPreservesHistoryAndThrottlesByHash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		loadoutA := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401)
+		hashA, err := loadoutA.Hash()
+		if err != nil {
+			t.Fatalf("loadoutA.Hash: %v", err)
+		}
+		loadoutB := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-b", 402)
+		hashB, err := loadoutB.Hash()
+		if err != nil {
+			t.Fatalf("loadoutB.Hash: %v", err)
+		}
+
+		snapA := domain.CharacterSnapshot{
+			ID:           "snap-a",
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			Hash:         hashA,
+			Loadout:      loadoutA,
+			MergedIntoID: "snap-b",
+			MergedAt:     &now,
+		}
+		snapB := domain.CharacterSnapshot{
+			ID:            "snap-b",
+			UserID:        "user-1",
+			CharacterID:   "char-1",
+			Hash:          hashB,
+			Loadout:       loadoutB,
+			MergedFromIDs: []string{"snap-a"},
+		}
+
+		store := newMemSnapshotStore(snapA, snapB)
+		live := &fakeLiveLoadoutReader{loadout: loadoutA, ts: &now}
+		svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, newMockAggregateLinkUpdater(), nil)
+
+		opts := snapshot.SessionCheckInOptions{
+			MembershipType:    3,
+			HeartbeatInterval: 30 * time.Minute,
+		}
+		first, err := svc.SaveSessionCheckIn(t.Context(), "user-1", "4611686018467484863", "char-1", opts)
+		if err != nil {
+			t.Fatalf("first SaveSessionCheckIn failed: %v", err)
+		}
+		if !first.HistoryRecorded || first.SnapshotID != "snap-b" || first.SnapshotHash != hashA {
+			t.Fatalf("unexpected first check-in result: %+v (want SnapshotID=snap-b Hash=%s)", first, hashA)
+		}
+		if len(store.histories["snap-a"]) != 1 || len(store.histories["snap-b"]) != 0 {
+			t.Fatalf("expected history recorded under snap-a only, got %+v", store.histories)
+		}
+		if gotPower := store.histories["snap-a"][0].Meta.PowerID; gotPower != "401" {
+			t.Fatalf("expected snap-a history meta PowerID=401, got %q", gotPower)
+		}
+
+		time.Sleep(5 * time.Minute)
+		now = time.Now()
+		opts.LastSnapshotID = first.SnapshotID
+		opts.LastSnapshotHash = first.SnapshotHash
+		opts.LastSnapshotRecordedAt = first.RecordedAt
+
+		second, err := svc.SaveSessionCheckIn(t.Context(), "user-1", "4611686018467484863", "char-1", opts)
+		if err != nil {
+			t.Fatalf("second SaveSessionCheckIn failed: %v", err)
+		}
+		if second.HistoryRecorded || second.SnapshotID != "snap-b" || second.SnapshotHash != hashA {
+			t.Fatalf("expected throttled check-in pointing at snap-b with hashA, got %+v", second)
+		}
+		if len(store.histories["snap-a"]) != 1 || len(store.histories["snap-b"]) != 0 {
+			t.Fatalf("expected throttled check-in to skip history write, got %+v", store.histories)
+		}
+	})
 }

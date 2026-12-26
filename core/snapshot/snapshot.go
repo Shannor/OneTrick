@@ -112,7 +112,10 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 					"autoForwardedFrom": existingSnapshot.ID,
 					"isExisting":        true,
 				})
-				return s.createHistoryEntry(ctx, *targetSnap)
+				if _, err := s.createHistoryEntry(ctx, *existingSnapshot); err != nil {
+					return domain.CharacterSnapshot{}, err
+				}
+				return *targetSnap, nil
 			}
 		}
 
@@ -686,7 +689,6 @@ func (s *service) FindBestFit(
 		if targetSnap != nil {
 			clog.Group(ctx, "snapshotService.findBestFit").Set("autoForwardedFromId", snap.ID)
 			originalSnapshotID = bestFit.ParentID
-			snap = *targetSnap
 			resolvedID = targetSnap.ID
 		}
 	}

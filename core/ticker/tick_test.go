@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"oneTrick/core/domain"
+	"oneTrick/core/inventory"
 	coresession "oneTrick/core/session"
 	"oneTrick/utils"
 	"slices"
@@ -3799,5 +3800,109 @@ func TestRunTick_AutoCompTracking(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestTickEnrichesFromArchivedSnapshotWhileCreditingPrimary(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+
+	store := newMemorySessionStore()
+	store.docs["ses-1"] = &domain.Session{
+		ID:          "ses-1",
+		UserID:      "user-1",
+		CharacterID: "char-1",
+		Status:      domain.SessionStatusPending,
+		StartedAt:   now.Add(-10 * time.Minute),
+	}
+	uSvc := &fakeSessionUserService{
+		u: &domain.User{
+			ID:                  "user-1",
+			PrimaryMembershipID: "4611686018467484863",
+			Memberships:         []domain.Membership{{ID: "4611686018467484863", Type: 3}},
+		},
+	}
+	d2Svc := &fakeSessionD2Service{
+		activitiesByChr: map[string][]domain.ActivityInfo{
+			"char-1": {{InstanceID: "act-archived", Period: now}},
+		},
+		perfsByAct: map[string]map[string]domain.Performance{
+			"act-archived": {
+				"char-1": {
+					HasWeaponStats: true,
+					PlayerStats: domain.PlayerStats{
+						Standing: statVal(0),
+						Kills:    statVal(10),
+						Deaths:   statVal(5),
+					},
+					Weapons: map[string]domain.WeaponMetrics{
+						"401": {ReferenceID: 401},
+					},
+				},
+			},
+		},
+	}
+
+	archivedSnap := &domain.CharacterSnapshot{
+		ID:           "snap-a",
+		UserID:       "user-1",
+		CharacterID:  "char-1",
+		MergedIntoID: "snap-b",
+		Loadout: domain.Loadout{
+			inventory.PowerKey: {
+				ItemHash: 401,
+				Details: domain.ItemProperties{
+					BaseInfo: domain.BaseItemInfo{
+						Name:       "Archived Power Weapon",
+						InstanceID: "pow-inst-a",
+					},
+				},
+			},
+		},
+	}
+
+	snapSvc := &fakeSessionSnapshotService{
+		findBestFitFn: func(_, characterID string, _ time.Time, _ map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error) {
+			return archivedSnap, domain.SnapshotLink{
+				CharacterID:        characterID,
+				SnapshotID:         "snap-b",
+				OriginalSnapshotID: "snap-a",
+				ConfidenceLevel:    domain.ConfidenceHigh,
+				ConfidenceSource:   domain.ConfidenceSourceSystem,
+				CreatedAt:          now,
+			}, nil
+		},
+	}
+	aggSvc := newFakeSessionAggregateService()
+
+	svc := &service{
+		store:            store,
+		aggregateService: aggSvc,
+		userService:      uSvc,
+		compRanks:        d2Svc,
+		activityHistory:  d2Svc,
+		performances:     d2Svc,
+		snapshotService:  snapSvc,
+		manifestService:  &fakeSessionManifestService{},
+	}
+
+	resp, err := svc.Run(clog.NewContext(t.Context()), Options{})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if resp.AggregatesAddedTotal != 1 || resp.ErrorsTotal != 0 {
+		t.Fatalf("unexpected tick response: %+v", resp)
+	}
+
+	agg := aggSvc.byActivity["act-archived"]
+	if agg == nil {
+		t.Fatal("expected aggregate saved for act-archived")
+	}
+	link := agg.SnapshotLinks["char-1"]
+	if link.SnapshotID != "snap-b" || link.OriginalSnapshotID != "snap-a" {
+		t.Fatalf("expected link snapshotId=snap-b originalSnapshotId=snap-a, got %+v", link)
+	}
+	weapon, ok := agg.Performance["char-1"].Weapons["401"]
+	if !ok || weapon.Properties == nil || weapon.Properties.BaseInfo.Name != "Archived Power Weapon" || weapon.Properties.BaseInfo.InstanceID != "pow-inst-a" {
+		t.Fatalf("expected performance.Weapons[401] enriched from archived snap-a, got %+v", weapon)
 	}
 }
