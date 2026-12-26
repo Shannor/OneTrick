@@ -1,16 +1,21 @@
 # One Trick Golang Backend
 
-This server powers the One Trick Destiny 2 Application. It provides a RESTful API for the frontend application, interacting with the Bungie Destiny 2 API and storing data in Firebase.
+This server powers the One Trick Destiny 2 Application. It provides a RESTful API for the frontend application, interacting with the Bungie Destiny 2 API and storing data in Google Cloud Firestore.
 
 ## Project Layout
 
-The project follows a clean architecture approach with a focus on separation of concerns:
+The project follows Pragmatic Hexagonal Architecture (Ports & Adapters):
 
-- **`api/`**: Contains the OpenAPI specification (`openapi.json`) and generated server code (`api.gen.go`).
-- **`clients/`**: Contains generated clients for external services, specifically the Bungie Destiny 2 API (`clients/bungie/`).
-- **`services/`**: Contains the business logic of the application. Each service (e.g., `user`, `session`, `snapshot`) has its own directory.
-- **`main.go`**: The entry point of the application.
-- **`impl.go` and `handlers_*.go`** hold the server dependencies and resource-specific HTTP handlers.
+- **`core/`**: Pure domain models (`core/domain`, `core/gamemode`, `core/inventory`) plus flat peer domain services and cross-domain workflows (`activity`, `aggregate`, `auth`, `baseline`, `fireteam`, `goal`, `session`, `sessionstart`, `snapshot`, `stats`, `telemetry`, `ticker`, `user`). Zero imports of OpenAPI DTOs, HTTP/Firestore SDKs, or adapters. (The former `services/` directory has been removed and its responsibilities migrated into `core/` and `adapters/`.)
+- **`adapters/`**:
+  - `adapters/driven/{bungie,cache,firestore}`: Permanent I/O and anti-corruption adapters implementing consumer-defined `core/` ports.
+  - `adapters/driving/http`: Request/response DTO converters between `api.*` and `core/*`.
+- **`openapi/`**: Split One Trick OpenAPI source spec (`openapi.yaml`, `paths/`, `components/schemas/`), bundled into root `openapi.yaml` by `make generate`.
+- **`api/`**: Generated OpenAPI server and client code (`api.gen.go`, `client.gen.go`) plus `oapi-codegen` configuration.
+- **`clients/`**: Generated clients for external services, specifically the Bungie Destiny 2 API (`clients/bungie/`).
+- **`logger/`**: Canonical wide-event logging middleware and helpers built on `canonical-logger` (`clog`).
+- **`main.go`**: Composition root wiring driven adapters, core services/workflows, and HTTP server.
+- **`impl.go` and `handlers_*.go`**: Thin HTTP driving adapter handlers implementing the generated OpenAPI server interface.
 - **`generator/`**: Tools for code generation.
 - **`validator/`**: Validation logic.
 
@@ -18,9 +23,10 @@ The project follows a clean architecture approach with a focus on separation of 
 
 ### Prerequisites
 
-- Go 1.21+
+- Go 1.26.4+
 - Make
-- Access to the Firebase project (credentials required)
+- Node.js and npm (used by `make generate` to run Redocly via `npx`)
+- Access to the Google Cloud Firestore project (credentials required)
 
 ### Setup
 
@@ -31,11 +37,13 @@ The project follows a clean architecture approach with a focus on separation of 
     ```
 
 2. **Generate API code:**
-    If you make changes to `api/openapi.json` or `clients/bungie/overlay.yaml`, run:
+    If you make changes under `openapi/` or in `clients/bungie/overlay.yaml`, run:
 
     ```bash
     make generate
     ```
+
+    This bundles `openapi/` into root `openapi.yaml` and regenerates `api/api.gen.go`, `api/client.gen.go`, and the Bungie client.
 
     To pull a newer upstream Bungie OpenAPI specification without overwriting local customizations, run:
 
@@ -59,16 +67,16 @@ The project follows a clean architecture approach with a focus on separation of 
 
 ### General Instructions
 
-- The project uses **Firebase** as the main Database (Firestore).
-- **Architecture**: API Layer -> Service Layer -> Data/DB Layer.
+- The project uses **Google Cloud Firestore** as the main database.
+- **Architecture**: Driving HTTP adapters (`impl.go`, `adapters/driving/http`) -> Core services/workflows (`core/*`) -> Driven adapters (`adapters/driven/{firestore,bungie,cache}`).
 - **OpenAPI**:
-  - One Trick API: `api/openapi.json` (Main API definition)
-  - Bungie API: `clients/bungie/openapi.json` (Unmodified upstream vendor spec — **do not edit directly**; put all Bungie customizations in `clients/bungie/overlay.yaml`, and update the upstream spec with `make sync-bungie-spec`)
-  - **Note**: Most API changes should happen in `api/openapi.json`.
+  - One Trick API: Split source specs live in `openapi/` (`openapi.yaml`, `openapi/paths/`, `openapi/components/schemas/`), bundled into root `openapi.yaml` by `make generate`. Never hand-edit root `openapi.yaml`, `api/api.gen.go`, or `api/client.gen.go`.
+  - Bungie API: `clients/bungie/openapi.json` (unmodified upstream vendor spec — **do not edit directly**; put all Bungie customizations in `clients/bungie/overlay.yaml`, and update the upstream spec with `make sync-bungie-spec`).
+  - **Note**: Most API changes should happen under `openapi/`.
 
 ### Specific Instructions
 
-- **New Endpoints**: When adding a new endpoint in `api/openapi.json`, ensure you define all basic response types (200, 400, 401, 404, 500).
+- **New Endpoints**: When adding a new endpoint in `openapi/paths/*.yaml` (and referencing it in `openapi/openapi.yaml`), define all standard response types (`200`/`201`/`204`, `400`, `401`, `404`, `500`), then run `make generate`.
 - **Naming Conventions**: For schema fields like `id`, `url`, etc., add the `x-go-name` property to specify the Go struct field name (e.g., `ID`, `URL`).
 
 ## Cloud Run previews
