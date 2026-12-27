@@ -47,6 +47,7 @@ func TestFirestoreEmulatorArchivedLoadoutAttribution(t *testing.T) {
 	charID := prefix + "-char"
 	snapAID := prefix + "-snap-a"
 	snapBID := prefix + "-snap-b"
+	actBaselineID := prefix + "-act-baseline"
 	actID := prefix + "-act-1"
 	sesID := prefix + "-ses-1"
 
@@ -59,9 +60,11 @@ func TestFirestoreEmulatorArchivedLoadoutAttribution(t *testing.T) {
 			}
 			_, _ = db.Collection(snapshotsCollection).Doc(snapID).Delete(cleanupCtx)
 		}
-		aggDocs, _ := db.Collection(aggregatesCollection).Where("activityId", "==", actID).Documents(cleanupCtx).GetAll()
-		for _, ad := range aggDocs {
-			_, _ = ad.Ref.Delete(cleanupCtx)
+		for _, id := range []string{actBaselineID, actID} {
+			aggDocs, _ := db.Collection(aggregatesCollection).Where("activityId", "==", id).Documents(cleanupCtx).GetAll()
+			for _, ad := range aggDocs {
+				_, _ = ad.Ref.Delete(cleanupCtx)
+			}
 		}
 		_, _ = snapshotMetricsRef(db, charID).Delete(cleanupCtx)
 	})
@@ -217,10 +220,45 @@ func TestFirestoreEmulatorArchivedLoadoutAttribution(t *testing.T) {
 		t.Fatalf("expected performance.Weapons[401] enriched from A, got %+v", got)
 	}
 
+	// Seed a baseline match on B and warm the persisted characterSnapshotMetrics document
+	// so the post-upsert assertion proves an incremental delta was applied (not a cold rebuild).
+	if _, err := aggSvc.UpsertSessionActivity(ctx, charID, domain.ActivityInfo{
+		InstanceID: actBaselineID,
+		Mode:       "Iron Banner",
+		Period:     now.Add(-90 * time.Minute),
+	}, domain.SnapshotLink{
+		CharacterID:      charID,
+		SessionID:        sesID,
+		SnapshotID:       snapBID,
+		ConfidenceLevel:  domain.ConfidenceHigh,
+		ConfidenceSource: domain.ConfidenceSourceSystem,
+		CreatedAt:        now.Add(-90 * time.Minute),
+	}, domain.Performance{
+		PlayerStats: domain.PlayerStats{
+			Kills:    domain.StatValuePair{Value: 7, Present: true},
+			Deaths:   domain.StatValuePair{Value: 3, Present: true},
+			Assists:  domain.StatValuePair{Value: 2, Present: true},
+			Standing: domain.StatValuePair{Value: 0, Present: true},
+		},
+	}); err != nil {
+		t.Fatalf("seed baseline aggregate failed: %v", err)
+	}
 	if initialTotals, err := statsStore.GetSnapshotMatchTotals(ctx, charID, ""); err != nil {
-		t.Fatalf("priming GetSnapshotMatchTotals failed: %v", err)
-	} else if len(initialTotals) != 0 {
-		t.Fatalf("expected empty initial totals for %s, got %+v", charID, initialTotals)
+		t.Fatalf("warming GetSnapshotMatchTotals failed: %v", err)
+	} else if gotB := initialTotals[snapBID]; gotB.Games != 1 || gotB.Kills != 7 {
+		t.Fatalf("expected warmed baseline totals for B (games=1 kills=7), got %+v", gotB)
+	}
+	warmSnap, err := snapshotMetricsRef(db, charID).Get(ctx)
+	if err != nil {
+		t.Fatalf("expected warmed characterSnapshotMetrics doc before upsert: %v", err)
+	}
+	warmDoc, err := readSnapshotMetricsDoc(warmSnap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warmTotals, err := warmDoc.decodeTotals()
+	if err != nil || warmTotals[""][snapBID].Games != 1 || warmTotals[""][snapBID].Kills != 7 {
+		t.Fatalf("expected persisted warm metrics doc for B before upsert, got %+v err=%v", warmTotals, err)
 	}
 
 	link.SessionID = sesID
@@ -245,14 +283,41 @@ func TestFirestoreEmulatorArchivedLoadoutAttribution(t *testing.T) {
 		t.Fatalf("expected persisted performance.Weapons[401] from A, got %+v", got)
 	}
 
-	totals, err := statsStore.GetSnapshotMatchTotals(ctx, charID, "")
+	afterSnap, err := snapshotMetricsRef(db, charID).Get(ctx)
 	if err != nil {
-		t.Fatalf("GetSnapshotMatchTotals failed: %v", err)
+		t.Fatalf("expected persisted characterSnapshotMetrics doc after upsert: %v", err)
 	}
-	if gotB := totals[snapBID]; gotB.Games != 1 || gotB.Kills != 11 {
-		t.Fatalf("expected metrics B incremented to games=1 kills=11, got %+v (all=%+v)", gotB, totals)
+	afterDoc, err := readSnapshotMetricsDoc(afterSnap)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if gotA, exists := totals[snapAID]; exists {
+	afterTotals, err := afterDoc.decodeTotals()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotB := afterTotals[""][snapBID]; gotB.Games != 2 || gotB.Kills != 18 {
+		t.Fatalf("expected persisted metrics B incremented to games=2 kills=18, got %+v (all=%+v)", gotB, afterTotals[""])
+	}
+	if gotA, exists := afterTotals[""][snapAID]; exists {
 		t.Fatalf("expected no characterSnapshotMetrics entry for archived A (%s), got %+v", snapAID, gotA)
+	}
+
+	// Verify deleting archived A preserves its history under B for pending tick matching.
+	if err := snapSvc.Delete(ctx, snapAID, userID); err != nil {
+		t.Fatalf("Delete(snapA) failed: %v", err)
+	}
+	reparentedHistB, err := db.Collection(snapshotsCollection).Doc(snapBID).Collection(historiesCollection).Documents(ctx).GetAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reparentedHistB) != 1 {
+		t.Fatalf("expected 1 preserved history doc copied under B after deleting A, got %d", len(reparentedHistB))
+	}
+	var preservedRaw historyDoc
+	if err := reparentedHistB[0].DataTo(&preservedRaw); err != nil {
+		t.Fatal(err)
+	}
+	if preservedRaw.ParentID != snapBID || preservedRaw.Meta.PowerID != "401" {
+		t.Fatalf("expected preserved history parentId=%s powerId=401, got parentId=%s powerId=%s", snapBID, preservedRaw.ParentID, preservedRaw.Meta.PowerID)
 	}
 }

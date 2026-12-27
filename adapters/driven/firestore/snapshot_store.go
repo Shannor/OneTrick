@@ -334,6 +334,133 @@ func (s *SnapshotStore) CreateHistory(ctx context.Context, history domain.Histor
 	return history.ID, nil
 }
 
+func (s *SnapshotStore) CreateHistoryForArchived(ctx context.Context, history domain.HistoryEntry, expectedTargetID string, updatedAt time.Time) (string, error) {
+	parentRef := s.db.Collection(snapshotsCollection).Doc(history.ParentID)
+	targetRef := s.db.Collection(snapshotsCollection).Doc(expectedTargetID)
+	ref := parentRef.Collection(historiesCollection).NewDoc()
+	history.ID = ref.ID
+	historyDoc := toHistoryDoc(history)
+
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		parentSnap, err := tx.Get(parentRef)
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return domain.ErrSnapshotNotFound
+			}
+			return err
+		}
+		var parentRaw snapshotDoc
+		if err := parentSnap.DataTo(&parentRaw); err != nil {
+			return err
+		}
+		parentTarget := ptr.Deref(parentRaw.MergedIntoID)
+		if parentTarget == "" {
+			return domain.ErrSnapshotRevisionConflict
+		}
+		if parentTarget != expectedTargetID {
+			// Allow an unflattened one-hop chain: A -> mid -> expectedTargetID.
+			midSnap, err := tx.Get(s.db.Collection(snapshotsCollection).Doc(parentTarget))
+			if err != nil {
+				return domain.ErrSnapshotRevisionConflict
+			}
+			var midRaw snapshotDoc
+			if err := midSnap.DataTo(&midRaw); err != nil {
+				return err
+			}
+			if ptr.Deref(midRaw.MergedIntoID) != expectedTargetID {
+				return domain.ErrSnapshotRevisionConflict
+			}
+		}
+
+		targetSnap, err := tx.Get(targetRef)
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return domain.ErrSnapshotRevisionConflict
+			}
+			return err
+		}
+		var targetRaw snapshotDoc
+		if err := targetSnap.DataTo(&targetRaw); err != nil {
+			return err
+		}
+		if ptr.Deref(targetRaw.MergedIntoID) != "" {
+			return domain.ErrSnapshotRevisionConflict
+		}
+
+		if err := tx.Update(parentRef, []firestore.Update{
+			{Path: "updatedAt", Value: updatedAt},
+		}); err != nil {
+			if status.Code(err) == codes.NotFound {
+				return domain.ErrSnapshotNotFound
+			}
+			return err
+		}
+		return tx.Set(ref, historyDoc)
+	})
+	if err != nil {
+		return "", err
+	}
+	return history.ID, nil
+}
+
+func (s *SnapshotStore) CopyHistoryToTarget(ctx context.Context, sourceID, targetID string) (int, error) {
+	if sourceID == "" || targetID == "" || sourceID == targetID {
+		return 0, nil
+	}
+	sourceRef := s.db.Collection(snapshotsCollection).Doc(sourceID)
+	targetRef := s.db.Collection(snapshotsCollection).Doc(targetID)
+
+	targetSnap, err := targetRef.Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return 0, nil
+		}
+		return 0, err
+	}
+	var targetRaw snapshotDoc
+	if err := targetSnap.DataTo(&targetRaw); err != nil {
+		return 0, err
+	}
+	if ptr.Deref(targetRaw.MergedIntoID) != "" {
+		return 0, nil
+	}
+
+	historyDocs, err := sourceRef.Collection(historiesCollection).Documents(ctx).GetAll()
+	if err != nil {
+		return 0, fmt.Errorf("failed to read source histories: %w", err)
+	}
+	if len(historyDocs) == 0 {
+		return 0, nil
+	}
+
+	bw := s.db.BulkWriter(ctx)
+	jobs := make([]*firestore.BulkWriterJob, 0, len(historyDocs))
+	for _, hDoc := range historyDocs {
+		if !hDoc.Exists() {
+			continue
+		}
+		var raw historyDoc
+		if err := hDoc.DataTo(&raw); err != nil {
+			bw.End()
+			return 0, fmt.Errorf("failed to decode source history %s: %w", hDoc.Ref.ID, err)
+		}
+		raw.ParentID = targetID
+		job, err := bw.Set(targetRef.Collection(historiesCollection).Doc(hDoc.Ref.ID), raw)
+		if err != nil {
+			bw.End()
+			return 0, fmt.Errorf("failed to enqueue copied history %s: %w", hDoc.Ref.ID, err)
+		}
+		jobs = append(jobs, job)
+	}
+	bw.End()
+	for _, job := range jobs {
+		if _, err := job.Results(); err != nil {
+			return 0, fmt.Errorf("failed to copy history to target %s: %w", targetID, err)
+		}
+	}
+	return len(jobs), nil
+}
+
 func (s *SnapshotStore) ListHistoriesInWindow(ctx context.Context, userID, characterID string, minTime, maxTime time.Time) ([]domain.HistoryEntry, error) {
 	docs, err := s.db.CollectionGroup(historiesCollection).
 		Where("userId", "==", userID).
