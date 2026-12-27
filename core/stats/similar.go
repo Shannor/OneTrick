@@ -265,25 +265,17 @@ func isExoticArmorResolved(loadout domain.Loadout, found bool, tierLookup func(i
 	if found {
 		return true
 	}
-	if len(loadout) == 0 {
+	if !loadout.HasAllArmorSlots() {
 		return false
 	}
-	hasArmorSlot := false
 	for _, bucketKey := range inventory.ArmorBucketKeys() {
-		item, ok := loadout[bucketKey]
-		if !ok {
-			continue
-		}
+		item := loadout[bucketKey]
 		hash := item.EffectiveItemHash()
-		if hash == 0 {
-			return false
-		}
-		hasArmorSlot = true
 		if item.InlineTierType() == 0 && (tierLookup == nil || tierLookup(hash) == 0) {
 			return false
 		}
 	}
-	return hasArmorSlot
+	return true
 }
 
 func exoticArmorMatchesWithStatus(target, candidate domain.Loadout, tierLookup func(int64) int32) (bool, bool) {

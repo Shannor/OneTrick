@@ -78,7 +78,11 @@ func (s CharacterSnapshot) ResolveArmorSets(
 	itemDefs map[int64]ItemManifest,
 	perkDefs map[int64]PerkManifest,
 ) ([]ArmorSetCount, bool) {
-	if len(setIdx.Sets) > 0 && s.Loadout.HasAllArmorSlots() {
+	if !s.Loadout.HasAllArmorSlots() {
+		return nil, false
+	}
+
+	if len(setIdx.Sets) > 0 {
 		setCounts := make(map[int64]int)
 		for _, bucketKey := range inventory.ArmorBucketKeys() {
 			item := s.Loadout[bucketKey]
@@ -92,7 +96,7 @@ func (s CharacterSnapshot) ResolveArmorSets(
 		}
 
 		if len(s.ArmorSetBonuses) > 0 {
-			return mergeStoredBonusesWithCounts(s.ArmorSetBonuses, setCounts, setIdx.Sets), true
+			return mergeStoredBonusesWithCounts(s.ArmorSetBonuses, setCounts, setIdx.Sets)
 		}
 
 		if len(setCounts) == 0 {
@@ -145,7 +149,7 @@ func mergeStoredBonusesWithCounts(
 	bonuses []ArmorSetBonus,
 	setCounts map[int64]int,
 	sets map[int64]EquipableItemSetManifest,
-) []ArmorSetCount {
+) ([]ArmorSetCount, bool) {
 	storedBySet := make(map[int64]ArmorSetBonus, len(bonuses))
 	for _, b := range bonuses {
 		storedBySet[b.SetHash] = b
@@ -153,12 +157,16 @@ func mergeStoredBonusesWithCounts(
 
 	results := make([]ArmorSetCount, 0, max(len(setCounts), len(storedBySet)))
 	for setHash, equippedCount := range setCounts {
+		setDef := sets[setHash]
 		if stored, ok := storedBySet[setHash]; ok {
+			if !hasCompleteSavedTiers(stored, setDef, equippedCount) {
+				return nil, false
+			}
 			perks := slices.Clone(stored.ActivePerks)
 			slices.SortFunc(perks, sortArmorSetBonusPerk)
 			setName := stored.SetName
 			if setName == "" {
-				setName = sets[setHash].Name
+				setName = setDef.Name
 			}
 			results = append(results, ArmorSetCount{
 				SetHash:     setHash,
@@ -169,9 +177,12 @@ func mergeStoredBonusesWithCounts(
 			delete(storedBySet, setHash)
 			continue
 		}
+		if hasUnlockedSetTier(setDef, equippedCount) {
+			return nil, false
+		}
 		results = append(results, ArmorSetCount{
 			SetHash:    setHash,
-			SetName:    sets[setHash].Name,
+			SetName:    setDef.Name,
 			PieceCount: equippedCount,
 		})
 	}
@@ -188,7 +199,29 @@ func mergeStoredBonusesWithCounts(
 	slices.SortFunc(results, func(a, b ArmorSetCount) int {
 		return cmp.Compare(a.SetHash, b.SetHash)
 	})
-	return results
+	return results, true
+}
+
+func hasCompleteSavedTiers(stored ArmorSetBonus, setDef EquipableItemSetManifest, equippedCount int) bool {
+	savedCounts := make(map[int]bool, len(stored.ActivePerks))
+	for _, p := range stored.ActivePerks {
+		savedCounts[p.RequiredSetCount] = true
+	}
+	for _, sp := range setDef.SetPerks {
+		if sp.RequiredSetCount > 0 && equippedCount >= sp.RequiredSetCount && !savedCounts[sp.RequiredSetCount] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasUnlockedSetTier(setDef EquipableItemSetManifest, equippedCount int) bool {
+	for _, sp := range setDef.SetPerks {
+		if sp.RequiredSetCount > 0 && equippedCount >= sp.RequiredSetCount {
+			return true
+		}
+	}
+	return false
 }
 
 func armorSetsFromStored(bonuses []ArmorSetBonus) []ArmorSetCount {

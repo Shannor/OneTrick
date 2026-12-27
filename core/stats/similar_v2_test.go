@@ -5,6 +5,7 @@ import (
 	"errors"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
+	"slices"
 	"testing"
 )
 
@@ -46,6 +47,10 @@ func makeFullV2Snapshot(
 		ItemHash:   exoticHelmHash,
 		Details:    domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.ExoticTierType}},
 	}
+	lo[inventory.GauntletsArmorKey] = domain.ItemSnapshot{ItemHash: 10, Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.LegendaryTierType}}}
+	lo[inventory.ChestArmorKey] = domain.ItemSnapshot{ItemHash: 20, Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.LegendaryTierType}}}
+	lo[inventory.LegArmorKey] = domain.ItemSnapshot{ItemHash: 30, Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.LegendaryTierType}}}
+	lo[inventory.ClassArmorKey] = domain.ItemSnapshot{ItemHash: 40, Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.LegendaryTierType}}}
 	return &domain.CharacterSnapshot{
 		ID:              id,
 		UserID:          "u1",
@@ -222,6 +227,22 @@ func TestCompareSimilarLoadoutV2Rules(t *testing.T) {
 			t.Fatalf("expected resolved armorSets.BonusMatch=true via manifest fallback, got %+v", res.ArmorSets)
 		}
 	})
+
+	t.Run("incomplete legendary-only armor slots cannot confirm no-exotic match in v2", func(t *testing.T) {
+		target := makeFullV2Snapshot("t", 555, 11, 22, 101, 201, 301, setA2pc)
+		cand := makeFullV2Snapshot("c", 555, 11, 22, 101, 201, 301, setA2pc)
+		target.Loadout[inventory.HelmetArmorKey] = domain.ItemSnapshot{ItemHash: 100, Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.LegendaryTierType}}}
+		cand.Loadout[inventory.HelmetArmorKey] = domain.ItemSnapshot{ItemHash: 100, Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.LegendaryTierType}}}
+		delete(cand.Loadout, inventory.ClassArmorKey)
+
+		v2 := CompareSimilarLoadoutWithOptions(target, cand, SimilarityOptions{EnableV2: true})
+		if v2.Tier != SimilarityBase {
+			t.Fatalf("expected base tier when candidate is missing an armor slot, got %s", v2.Tier)
+		}
+		if v2.ArmorSets.Available {
+			t.Fatalf("expected armorSets unavailable when candidate is missing an armor slot, got %+v", v2.ArmorSets)
+		}
+	})
 }
 
 type fakeV2SnapshotReader struct {
@@ -258,14 +279,14 @@ func (f *fakeV2SnapshotReader) ListRecent(_ context.Context, _ int) ([]domain.Ch
 }
 
 type fakeV2ItemManifestReader struct {
-	items   map[int64]domain.ItemManifest
-	failLen int
-	calls   int
+	items    map[int64]domain.ItemManifest
+	failHash int64
+	calls    int
 }
 
 func (f *fakeV2ItemManifestReader) GetItemsByIDs(_ context.Context, ids []int64) (map[int64]domain.ItemManifest, error) {
 	f.calls++
-	if f.failLen > 0 && len(ids) == f.failLen {
+	if f.failHash != 0 && slices.Contains(ids, f.failHash) {
 		return nil, errors.New("decode failure on expanded batch")
 	}
 	out := make(map[int64]domain.ItemManifest, len(ids))
@@ -369,8 +390,8 @@ func TestGetSimilarSnapshotsManifestFallbackAndFlag(t *testing.T) {
 func TestGetSimilarSnapshotsExpandedManifestFailureFallsBackToLegacyArmorTiers(t *testing.T) {
 	target := makeFullV2Snapshot("target", 555, 11, 22, 101, 201, 301, nil)
 	target.Loadout[inventory.HelmetArmorKey] = domain.ItemSnapshot{ItemHash: 555}
-	cand := makeFullV2Snapshot("cand", 555, 11, 22, 101, 201, 301, nil)
-	cand.Loadout[inventory.HelmetArmorKey] = domain.ItemSnapshot{ItemHash: 555}
+	cand := makeFullV2Snapshot("cand", 777, 11, 22, 101, 201, 301, nil)
+	cand.Loadout[inventory.HelmetArmorKey] = domain.ItemSnapshot{ItemHash: 777}
 
 	// Add an untyped kinetic plug so the expanded batch differs from the armor-tier-only batch.
 	kin := target.Loadout[inventory.KineticKey]
@@ -381,8 +402,9 @@ func TestGetSimilarSnapshotsExpandedManifestFailureFallsBackToLegacyArmorTiers(t
 	itemReader := &fakeV2ItemManifestReader{
 		items: map[int64]domain.ItemManifest{
 			555: {Hash: 555, TierType: domain.ExoticTierType},
+			777: {Hash: 777, TierType: domain.ExoticTierType},
 		},
-		failLen: 2, // expanded batch has [555, 99]
+		failHash: 99,
 	}
 
 	svc := NewService(nil, nil, snapReader, nil, itemReader).WithSimilarityV2(false)
@@ -393,8 +415,8 @@ func TestGetSimilarSnapshotsExpandedManifestFailureFallsBackToLegacyArmorTiers(t
 	if err != nil {
 		t.Fatalf("GetSimilarSnapshots failed: %v", err)
 	}
-	if len(items) != 1 || items[0].Tier != SimilarityHigh {
-		t.Fatalf("expected legacy armor-tier fallback to preserve high tier, got %+v", items)
+	if len(items) != 1 || items[0].Tier != SimilarityBase || items[0].ExoticArmorMatch {
+		t.Fatalf("expected legacy armor-tier fallback to detect exotic mismatch (base tier), got %+v", items)
 	}
 	if itemReader.calls != 2 {
 		t.Fatalf("expected expanded batch followed by armor-tier fallback (2 calls), got %d", itemReader.calls)
@@ -417,29 +439,30 @@ func TestGetSimilarSnapshotsRequestsPerksOnlyForEquippedSetsMissingSavedBonuses(
 	setIdx := domain.NewItemSetIndex(map[int64]domain.EquipableItemSetManifest{
 		7000: {
 			Hash:     7000,
-			Name:     "Equipped Set",
+			Name:     "Fallback Set",
 			SetItems: []int64{10, 20},
 			SetPerks: []domain.ItemSetPerk{{RequiredSetCount: 2, SandboxPerkHash: 7002}},
 		},
 		8000: {
 			Hash:     8000,
-			Name:     "Unequipped Set",
+			Name:     "Saved Set",
 			SetItems: []int64{80, 81},
 			SetPerks: []domain.ItemSetPerk{{RequiredSetCount: 2, SandboxPerkHash: 8002}},
 		},
 	})
-	armorSet := func(lo domain.Loadout) {
-		lo[inventory.HelmetArmorKey] = domain.ItemSnapshot{ItemHash: 555, Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.ExoticTierType}}}
-		lo[inventory.GauntletsArmorKey] = domain.ItemSnapshot{ItemHash: 10}
-		lo[inventory.ChestArmorKey] = domain.ItemSnapshot{ItemHash: 20}
-		lo[inventory.LegArmorKey] = domain.ItemSnapshot{ItemHash: 30}
-		lo[inventory.ClassArmorKey] = domain.ItemSnapshot{ItemHash: 40}
-	}
 
-	target := makeFullV2Snapshot("target", 555, 11, 22, 101, 201, 301, nil)
-	armorSet(target.Loadout)
+	target := makeFullV2Snapshot("target", 555, 11, 22, 101, 201, 301, []domain.ArmorSetBonus{{
+		SetHash:     8000,
+		SetName:     "Saved Set",
+		ActiveCount: 2,
+		ActivePerks: []domain.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 8002, Name: "Saved 2pc"}},
+	}})
+	target.Loadout[inventory.GauntletsArmorKey] = domain.ItemSnapshot{ItemHash: 80}
+	target.Loadout[inventory.ChestArmorKey] = domain.ItemSnapshot{ItemHash: 81}
+
 	cand := makeFullV2Snapshot("cand", 555, 11, 22, 101, 201, 301, nil)
-	armorSet(cand.Loadout)
+	cand.Loadout[inventory.GauntletsArmorKey] = domain.ItemSnapshot{ItemHash: 10}
+	cand.Loadout[inventory.ChestArmorKey] = domain.ItemSnapshot{ItemHash: 20}
 
 	snapReader := &fakeV2SnapshotReader{all: []domain.CharacterSnapshot{*target, *cand}}
 	itemReader := &fakeV2ItemManifestReader{
@@ -451,17 +474,23 @@ func TestGetSimilarSnapshotsRequestsPerksOnlyForEquippedSetsMissingSavedBonuses(
 	}
 	setReader := &fakeEquipableSetReader{sets: setIdx.Sets}
 	perkReader := &recordingPerkManifestReader{
-		perks: map[int64]domain.PerkManifest{7002: {Hash: 7002, Name: "Equipped 2pc"}},
+		perks: map[int64]domain.PerkManifest{7002: {Hash: 7002, Name: "Fallback 2pc"}},
 	}
 
 	svc := NewService(nil, nil, snapReader, nil, itemReader).
 		WithArmorSetManifest(setReader, perkReader).
 		WithSimilarityV2(true)
 
-	if _, _, _, _, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{SnapshotID: "target"}); err != nil {
+	_, items, _, _, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{SnapshotID: "target"})
+	if err != nil {
 		t.Fatalf("GetSimilarSnapshots failed: %v", err)
 	}
 	if perkReader.calls != 1 || len(perkReader.lastIDs) != 1 || perkReader.lastIDs[0] != 7002 {
 		t.Fatalf("expected GetPerksByIDs called only for [7002], got calls=%d ids=%v", perkReader.calls, perkReader.lastIDs)
+	}
+	if len(items) != 1 || len(items[0].ArmorSets.CandidateSets) != 1 ||
+		len(items[0].ArmorSets.CandidateSets[0].ActivePerks) != 1 ||
+		items[0].ArmorSets.CandidateSets[0].ActivePerks[0].Name != "Fallback 2pc" {
+		t.Fatalf("expected hydrated fallback perk metadata on candidate, got %+v", items)
 	}
 }

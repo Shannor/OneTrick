@@ -324,4 +324,39 @@ func TestCharacterSnapshotResolveArmorSets(t *testing.T) {
 			t.Fatalf("expected saved perk 2002 preserved over manifest 9999, got %+v", sets[0].ActivePerks[0])
 		}
 	})
+
+	t.Run("missing armor slot returns unavailable even when saved ArmorSetBonuses is non-empty", func(t *testing.T) {
+		snap := CharacterSnapshot{
+			Loadout: Loadout{
+				inventory.HelmetArmorKey: {ItemHash: 10},
+			},
+			ArmorSetBonuses: []ArmorSetBonus{{
+				SetHash:     setHash,
+				SetName:     "Techsec",
+				ActiveCount: 2,
+				ActivePerks: []ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 2002, Name: "Techsec 2pc"}},
+			}},
+		}
+		if _, avail := snap.ResolveArmorSets(setIdx, nil, perkDefs); avail {
+			t.Fatalf("expected unavailable when armor slots are missing even with saved bonuses")
+		}
+	})
+
+	t.Run("partial saved ArmorSetBonuses missing an unlocked tier marks unavailable", func(t *testing.T) {
+		snap := CharacterSnapshot{
+			Loadout: fullArmor(10, 20, 30, 40, 100),
+			ArmorSetBonuses: []ArmorSetBonus{{
+				SetHash:     setHash,
+				SetName:     "Techsec",
+				ActiveCount: 4,
+				ActivePerks: []ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 2002, Name: "Techsec 2pc"}},
+			}},
+		}
+		itemDefs := map[int64]ItemManifest{
+			100: {Hash: 100, Name: "Other Cloak"},
+		}
+		if _, avail := snap.ResolveArmorSets(setIdx, itemDefs, perkDefs); avail {
+			t.Fatalf("expected unavailable when 4pc saved bonuses are missing the 4pc tier")
+		}
+	})
 }
