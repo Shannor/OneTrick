@@ -292,4 +292,36 @@ func TestCharacterSnapshotResolveArmorSets(t *testing.T) {
 			t.Fatalf("expected 1pc sub-threshold set B with no active perks, got %+v", sets[1])
 		}
 	})
+
+	t.Run("keeps saved ArmorSetBonuses authoritative when manifest perk hash or threshold changes", func(t *testing.T) {
+		changedSetIdx := NewItemSetIndex(map[int64]EquipableItemSetManifest{
+			setHash: {
+				Hash:     setHash,
+				Name:     "Techsec",
+				SetItems: []int64{10, 20},
+				SetPerks: []ItemSetPerk{{RequiredSetCount: 2, SandboxPerkHash: 9999}},
+			},
+		})
+		snap := CharacterSnapshot{
+			Loadout: fullArmor(10, 20, 30, 99, 100),
+			ArmorSetBonuses: []ArmorSetBonus{{
+				SetHash:     setHash,
+				SetName:     "Techsec",
+				ActiveCount: 2,
+				ActivePerks: []ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 2002, Name: "Original 2pc"}},
+			}},
+		}
+		itemDefs := map[int64]ItemManifest{
+			30:  {Hash: 30, Name: "Other Chest"},
+			99:  {Hash: 99, Name: "Other Boots"},
+			100: {Hash: 100, Name: "Other Cloak"},
+		}
+		sets, avail := snap.ResolveArmorSets(changedSetIdx, itemDefs, map[int64]PerkManifest{9999: {Hash: 9999, Name: "New 2pc"}})
+		if !avail || len(sets) != 1 || len(sets[0].ActivePerks) != 1 {
+			t.Fatalf("expected 1 saved perk, got avail=%v sets=%+v", avail, sets)
+		}
+		if sets[0].ActivePerks[0].Hash != 2002 || sets[0].ActivePerks[0].Name != "Original 2pc" {
+			t.Fatalf("expected saved perk 2002 preserved over manifest 9999, got %+v", sets[0].ActivePerks[0])
+		}
+	})
 }

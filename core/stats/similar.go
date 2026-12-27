@@ -650,21 +650,45 @@ func armorSetCountsPiecesEqual(a, b []domain.ArmorSetCount) bool {
 	return true
 }
 
-func hasAllArmorSlots(snap *domain.CharacterSnapshot) bool {
-	if snap == nil || len(snap.Loadout) == 0 {
-		return false
-	}
-	for _, bucketKey := range inventory.ArmorBucketKeys() {
-		item, ok := snap.Loadout[bucketKey]
-		if !ok || item.EffectiveItemHash() == 0 {
-			return false
-		}
-	}
-	return true
+func needsArmorSetFallback(snap *domain.CharacterSnapshot) bool {
+	return snap != nil && snap.Loadout.HasAllArmorSlots()
 }
 
-func needsArmorSetFallback(snap *domain.CharacterSnapshot) bool {
-	return snap != nil && hasAllArmorSlots(snap)
+func collectEquippedArmorSetPerkIDs(
+	target *domain.CharacterSnapshot,
+	candidates []domain.CharacterSnapshot,
+	setIdx domain.ItemSetIndex,
+	itemDefs map[int64]domain.ItemManifest,
+) []int64 {
+	if len(setIdx.Sets) == 0 {
+		return nil
+	}
+	perkIDs := set.NewOrdered[int64]()
+	collectFromSnap := func(snap *domain.CharacterSnapshot) {
+		if snap == nil || len(snap.ArmorSetBonuses) > 0 || !snap.Loadout.HasAllArmorSlots() {
+			return
+		}
+		for _, bucketKey := range inventory.ArmorBucketKeys() {
+			item := snap.Loadout[bucketKey]
+			setHash, resolved := setIdx.ResolveItemSetHash(item, itemDefs)
+			if !resolved || setHash == 0 {
+				continue
+			}
+			for _, sp := range setIdx.Sets[setHash].SetPerks {
+				if sp.SandboxPerkHash != 0 {
+					perkIDs.Add(sp.SandboxPerkHash)
+				}
+			}
+		}
+	}
+	collectFromSnap(target)
+	for i := range candidates {
+		collectFromSnap(&candidates[i])
+	}
+	if perkIDs.Size() == 0 {
+		return nil
+	}
+	return perkIDs.ToSlice()
 }
 
 func collectSimilarityItemHashes(target *domain.CharacterSnapshot, candidates []domain.CharacterSnapshot) []int64 {

@@ -54,17 +54,31 @@ func (idx ItemSetIndex) ResolveItemSetHash(item ItemSnapshot, itemDefs map[int64
 	return 0, false
 }
 
+// HasAllArmorSlots reports whether all five armor buckets are populated with non-zero item hashes.
+func (l Loadout) HasAllArmorSlots() bool {
+	if len(l) == 0 {
+		return false
+	}
+	for _, bucketKey := range inventory.ArmorBucketKeys() {
+		item, ok := l[bucketKey]
+		if !ok || item.EffectiveItemHash() == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // ResolveArmorSets returns equipped armor-set piece counts and active set bonuses sorted by SetHash.
 // When the equipable item set manifest is loaded and all five armor slots are present, piece counts
-// are resolved across every equipped armor slot (including sub-threshold 1-piece sets) while reusing
-// stored perk metadata if perk definitions are unavailable. Otherwise, stored ArmorSetBonuses are
-// used as a fallback.
+// are resolved across every equipped armor slot (including sub-threshold 1-piece sets). Saved
+// ArmorSetBonuses remain authoritative for active perks when present; active bonuses are derived
+// from the manifest only for snapshots without saved bonuses.
 func (s CharacterSnapshot) ResolveArmorSets(
 	setIdx ItemSetIndex,
 	itemDefs map[int64]ItemManifest,
 	perkDefs map[int64]PerkManifest,
 ) ([]ArmorSetCount, bool) {
-	if len(setIdx.Sets) > 0 && hasAllArmorSlots(s.Loadout) {
+	if len(setIdx.Sets) > 0 && s.Loadout.HasAllArmorSlots() {
 		setCounts := make(map[int64]int)
 		for _, bucketKey := range inventory.ArmorBucketKeys() {
 			item := s.Loadout[bucketKey]
@@ -77,11 +91,14 @@ func (s CharacterSnapshot) ResolveArmorSets(
 			}
 		}
 
+		if len(s.ArmorSetBonuses) > 0 {
+			return mergeStoredBonusesWithCounts(s.ArmorSetBonuses, setCounts, setIdx.Sets), true
+		}
+
 		if len(setCounts) == 0 {
 			return nil, true
 		}
 
-		storedPerks := indexStoredArmorSetPerks(s.ArmorSetBonuses)
 		results := make([]ArmorSetCount, 0, len(setCounts))
 		for setHash, equippedCount := range setCounts {
 			setDef, ok := setIdx.Sets[setHash]
@@ -101,10 +118,6 @@ func (s CharacterSnapshot) ResolveArmorSets(
 					perk.Name = perkDef.Name
 					perk.Description = perkDef.Description
 					perk.IconPath = NormalizeBungieIconURL(perkDef.IconURL)
-				} else if stored, found := storedPerks[storedSetPerkKey{setHash: setHash, perkHash: setPerk.SandboxPerkHash}]; found {
-					perk.Name = stored.Name
-					perk.Description = stored.Description
-					perk.IconPath = stored.IconPath
 				}
 				activePerks = append(activePerks, perk)
 			}
@@ -128,35 +141,54 @@ func (s CharacterSnapshot) ResolveArmorSets(
 	return nil, false
 }
 
-type storedSetPerkKey struct {
-	setHash  int64
-	perkHash int64
-}
-
-func indexStoredArmorSetPerks(bonuses []ArmorSetBonus) map[storedSetPerkKey]ArmorSetBonusPerk {
-	if len(bonuses) == 0 {
-		return nil
-	}
-	out := make(map[storedSetPerkKey]ArmorSetBonusPerk)
+func mergeStoredBonusesWithCounts(
+	bonuses []ArmorSetBonus,
+	setCounts map[int64]int,
+	sets map[int64]EquipableItemSetManifest,
+) []ArmorSetCount {
+	storedBySet := make(map[int64]ArmorSetBonus, len(bonuses))
 	for _, b := range bonuses {
-		for _, p := range b.ActivePerks {
-			out[storedSetPerkKey{setHash: b.SetHash, perkHash: p.Hash}] = p
-		}
+		storedBySet[b.SetHash] = b
 	}
-	return out
-}
 
-func hasAllArmorSlots(loadout Loadout) bool {
-	if len(loadout) == 0 {
-		return false
-	}
-	for _, bucketKey := range inventory.ArmorBucketKeys() {
-		item, ok := loadout[bucketKey]
-		if !ok || item.EffectiveItemHash() == 0 {
-			return false
+	results := make([]ArmorSetCount, 0, max(len(setCounts), len(storedBySet)))
+	for setHash, equippedCount := range setCounts {
+		if stored, ok := storedBySet[setHash]; ok {
+			perks := slices.Clone(stored.ActivePerks)
+			slices.SortFunc(perks, sortArmorSetBonusPerk)
+			setName := stored.SetName
+			if setName == "" {
+				setName = sets[setHash].Name
+			}
+			results = append(results, ArmorSetCount{
+				SetHash:     setHash,
+				SetName:     setName,
+				PieceCount:  equippedCount,
+				ActivePerks: perks,
+			})
+			delete(storedBySet, setHash)
+			continue
 		}
+		results = append(results, ArmorSetCount{
+			SetHash:    setHash,
+			SetName:    sets[setHash].Name,
+			PieceCount: equippedCount,
+		})
 	}
-	return true
+	for _, stored := range storedBySet {
+		perks := slices.Clone(stored.ActivePerks)
+		slices.SortFunc(perks, sortArmorSetBonusPerk)
+		results = append(results, ArmorSetCount{
+			SetHash:     stored.SetHash,
+			SetName:     stored.SetName,
+			PieceCount:  stored.ActiveCount,
+			ActivePerks: perks,
+		})
+	}
+	slices.SortFunc(results, func(a, b ArmorSetCount) int {
+		return cmp.Compare(a.SetHash, b.SetHash)
+	})
+	return results
 }
 
 func armorSetsFromStored(bonuses []ArmorSetBonus) []ArmorSetCount {

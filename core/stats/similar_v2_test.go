@@ -400,3 +400,68 @@ func TestGetSimilarSnapshotsExpandedManifestFailureFallsBackToLegacyArmorTiers(t
 		t.Fatalf("expected expanded batch followed by armor-tier fallback (2 calls), got %d", itemReader.calls)
 	}
 }
+
+type recordingPerkManifestReader struct {
+	perks    map[int64]domain.PerkManifest
+	calls    int
+	lastIDs  []int64
+}
+
+func (f *recordingPerkManifestReader) GetPerksByIDs(_ context.Context, ids []int64) (map[int64]domain.PerkManifest, error) {
+	f.calls++
+	f.lastIDs = append([]int64(nil), ids...)
+	return f.perks, nil
+}
+
+func TestGetSimilarSnapshotsRequestsPerksOnlyForEquippedSetsMissingSavedBonuses(t *testing.T) {
+	setIdx := domain.NewItemSetIndex(map[int64]domain.EquipableItemSetManifest{
+		7000: {
+			Hash:     7000,
+			Name:     "Equipped Set",
+			SetItems: []int64{10, 20},
+			SetPerks: []domain.ItemSetPerk{{RequiredSetCount: 2, SandboxPerkHash: 7002}},
+		},
+		8000: {
+			Hash:     8000,
+			Name:     "Unequipped Set",
+			SetItems: []int64{80, 81},
+			SetPerks: []domain.ItemSetPerk{{RequiredSetCount: 2, SandboxPerkHash: 8002}},
+		},
+	})
+	armorSet := func(lo domain.Loadout) {
+		lo[inventory.HelmetArmorKey] = domain.ItemSnapshot{ItemHash: 555, Details: domain.ItemProperties{BaseInfo: domain.BaseItemInfo{TierType: domain.ExoticTierType}}}
+		lo[inventory.GauntletsArmorKey] = domain.ItemSnapshot{ItemHash: 10}
+		lo[inventory.ChestArmorKey] = domain.ItemSnapshot{ItemHash: 20}
+		lo[inventory.LegArmorKey] = domain.ItemSnapshot{ItemHash: 30}
+		lo[inventory.ClassArmorKey] = domain.ItemSnapshot{ItemHash: 40}
+	}
+
+	target := makeFullV2Snapshot("target", 555, 11, 22, 101, 201, 301, nil)
+	armorSet(target.Loadout)
+	cand := makeFullV2Snapshot("cand", 555, 11, 22, 101, 201, 301, nil)
+	armorSet(cand.Loadout)
+
+	snapReader := &fakeV2SnapshotReader{all: []domain.CharacterSnapshot{*target, *cand}}
+	itemReader := &fakeV2ItemManifestReader{
+		items: map[int64]domain.ItemManifest{
+			30:  {Hash: 30},
+			40:  {Hash: 40},
+			555: {Hash: 555, TierType: domain.ExoticTierType},
+		},
+	}
+	setReader := &fakeEquipableSetReader{sets: setIdx.Sets}
+	perkReader := &recordingPerkManifestReader{
+		perks: map[int64]domain.PerkManifest{7002: {Hash: 7002, Name: "Equipped 2pc"}},
+	}
+
+	svc := NewService(nil, nil, snapReader, nil, itemReader).
+		WithArmorSetManifest(setReader, perkReader).
+		WithSimilarityV2(true)
+
+	if _, _, _, _, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{SnapshotID: "target"}); err != nil {
+		t.Fatalf("GetSimilarSnapshots failed: %v", err)
+	}
+	if perkReader.calls != 1 || len(perkReader.lastIDs) != 1 || perkReader.lastIDs[0] != 7002 {
+		t.Fatalf("expected GetPerksByIDs called only for [7002], got calls=%d ids=%v", perkReader.calls, perkReader.lastIDs)
+	}
+}

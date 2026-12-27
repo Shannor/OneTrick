@@ -6,7 +6,6 @@ import (
 	"errors"
 	"oneTrick/core/domain"
 	"oneTrick/core/gamemode"
-	"oneTrick/utils"
 	"slices"
 	"strconv"
 	"strings"
@@ -500,7 +499,7 @@ func (s *Service) GetSimilarSnapshots(
 			return itemDefs[itemHash].TierType
 		}
 	}
-	setIdx, perkDefs := s.batchResolveArmorSetManifest(ctx, &target, candidates)
+	setIdx, perkDefs := s.batchResolveArmorSetManifest(ctx, &target, candidates, itemDefs)
 	simOpts := SimilarityOptions{
 		EnableV2:     s.enableSimilarityV2,
 		TierLookup:   tierLookup,
@@ -576,14 +575,18 @@ func (s *Service) batchResolveItemDefs(
 	}
 	defs, err := s.itemManifest.GetItemsByIDs(ctx, missingHashes)
 	if err != nil {
-		clog.Group(ctx, "statsService.getSimilarSnapshots").Set("manifestLookupError", err.Error())
+		clog.Group(ctx, "statsService.getSimilarSnapshots").Warning("manifestLookupFailed", clog.Fields{
+			"err": err.Error(),
+		})
 		tierHashes := collectMissingArmorTierHashes(target, candidates)
 		if len(tierHashes) == 0 || slices.Equal(tierHashes, missingHashes) {
 			return nil
 		}
 		fallbackDefs, fallbackErr := s.itemManifest.GetItemsByIDs(ctx, tierHashes)
 		if fallbackErr != nil {
-			clog.Group(ctx, "statsService.getSimilarSnapshots").Set("manifestTierFallbackError", fallbackErr.Error())
+			clog.Group(ctx, "statsService.getSimilarSnapshots").Warning("manifestTierFallbackFailed", clog.Fields{
+				"err": fallbackErr.Error(),
+			})
 			return nil
 		}
 		return fallbackDefs
@@ -595,34 +598,31 @@ func (s *Service) batchResolveArmorSetManifest(
 	ctx context.Context,
 	target *domain.CharacterSnapshot,
 	candidates []domain.CharacterSnapshot,
+	itemDefs map[int64]domain.ItemManifest,
 ) (domain.ItemSetIndex, map[int64]domain.PerkManifest) {
 	if len(candidates) == 0 || s.equipableItemSets == nil || !anyNeedsArmorSetFallback(target, candidates) {
 		return domain.ItemSetIndex{}, nil
 	}
 	sets, err := s.equipableItemSets.GetEquipableItemSets(ctx)
 	if err != nil {
-		clog.Group(ctx, "statsService.getSimilarSnapshots").Set("armorSetManifestError", err.Error())
+		clog.Group(ctx, "statsService.getSimilarSnapshots").Warning("armorSetManifestFailed", clog.Fields{
+			"err": err.Error(),
+		})
 		return domain.ItemSetIndex{}, nil
 	}
 	setIdx := domain.NewItemSetIndex(sets)
 	if s.perkManifest == nil || len(sets) == 0 {
 		return setIdx, nil
 	}
-	var perkIDs []int64
-	for _, setDef := range sets {
-		for _, sp := range setDef.SetPerks {
-			if sp.SandboxPerkHash != 0 {
-				perkIDs = append(perkIDs, sp.SandboxPerkHash)
-			}
-		}
-	}
-	perkIDs = utils.UniqueNonZero(perkIDs)
+	perkIDs := collectEquippedArmorSetPerkIDs(target, candidates, setIdx, itemDefs)
 	if len(perkIDs) == 0 {
 		return setIdx, nil
 	}
 	perkDefs, err := s.perkManifest.GetPerksByIDs(ctx, perkIDs)
 	if err != nil {
-		clog.Group(ctx, "statsService.getSimilarSnapshots").Set("armorSetPerkManifestError", err.Error())
+		clog.Group(ctx, "statsService.getSimilarSnapshots").Warning("armorSetPerkManifestFailed", clog.Fields{
+			"err": err.Error(),
+		})
 		return setIdx, nil
 	}
 	return setIdx, perkDefs
