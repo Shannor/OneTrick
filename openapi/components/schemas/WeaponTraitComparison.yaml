@@ -1,0 +1,10 @@
+type: object
+description: Comparison of active Kinetic and Energy weapon trait perks
+required:
+  - kinetic
+  - energy
+properties:
+  kinetic:
+    $ref: ./SlotComparison.yaml
+  energy:
+    $ref: ./SlotComparison.yaml

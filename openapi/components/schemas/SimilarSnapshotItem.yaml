@@ -27,3 +27,9 @@ properties:
       keyed by stat name or hash
     additionalProperties:
       type: integer
+  weaponTraits:
+    $ref: ./WeaponTraitComparison.yaml
+  armorSets:
+    $ref: ./ArmorSetComparison.yaml
+  subclass:
+    $ref: ./SubclassComparison.yaml

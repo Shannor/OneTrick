@@ -54,6 +54,7 @@ type appConfig struct {
 	openAPIFilePath    string
 	snapshotMetrics    envvars.SnapshotMetrics
 	telemetryCacheTTL  time.Duration
+	enableSimilarityV2 bool
 }
 
 func buildRouter(cfg appConfig) (*gin.Engine, error) {
@@ -182,7 +183,9 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		compRankGateway,
 	)
 	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userStore, manifestCache).
-		WithSnapshotSessions(statsStore, sessionStore)
+		WithSnapshotSessions(statsStore, sessionStore).
+		WithSimilarityV2(cfg.enableSimilarityV2).
+		WithArmorSetManifest(manifestCache, manifestCache)
 	var activityReports activity.CarnageReportGateway = carnageGateway
 	if cfg.previewFixtures {
 		activityReports = firestoredriven.NewPreviewCarnageGateway(appDB, carnageGateway)
@@ -315,6 +318,7 @@ func main() {
 		internalAPIKey:     env.InternalAPIKey,
 		snapshotMetrics:    env.SnapshotMetrics,
 		telemetryCacheTTL:  env.TelemetryCacheTTL,
+		enableSimilarityV2: env.EnableSimilarityV2,
 	})
 	if err != nil {
 		slog.Error("failed to initialize HTTP router", "error", err)

@@ -165,6 +165,31 @@ func TestTelemetryCacheTTLSettings(t *testing.T) {
 	}
 }
 
+func TestEnableSimilarityV2Settings(t *testing.T) {
+	t.Setenv(D2ApiKey, "test")
+	t.Setenv(D2ClientID, "test")
+	t.Setenv(D2ClientSecret, "test")
+
+	for _, tt := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "unset defaults to false", raw: "", want: false},
+		{name: "false stays false", raw: "false", want: false},
+		{name: "true enables v2", raw: "true", want: true},
+		{name: "trimmed true enables v2", raw: " true ", want: true},
+		{name: "non-true stays false", raw: "1", want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(EnableSimilarityV2, tt.raw)
+			if got := GetEvn().EnableSimilarityV2; got != tt.want {
+				t.Fatalf("EnableSimilarityV2 = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestIsProd(t *testing.T) {
 	tests := []struct {
 		name string

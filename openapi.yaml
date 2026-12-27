@@ -4184,6 +4184,118 @@ components:
       x-enum-varnames:
         - SimilarityTierHigh
         - SimilarityTierBase
+    ComparisonPerk:
+      type: object
+      description: A weapon trait or subclass plug included in a similarity comparison
+      required:
+        - hash
+        - name
+      properties:
+        hash:
+          type: integer
+          format: int64
+        name:
+          type: string
+        icon:
+          type: string
+    SlotComparison:
+      type: object
+      description: Comparison result for a single perk or subclass choice slot
+      required:
+        - available
+        - match
+      properties:
+        available:
+          type: boolean
+          description: True when both target and candidate snapshots had sufficient metadata to compare this slot
+        match:
+          type: boolean
+          description: True when available and both snapshots have identical active plugs in this slot
+        target:
+          type: array
+          items:
+            $ref: '#/components/schemas/ComparisonPerk'
+        candidate:
+          type: array
+          items:
+            $ref: '#/components/schemas/ComparisonPerk'
+        added:
+          type: array
+          items:
+            $ref: '#/components/schemas/ComparisonPerk'
+        removed:
+          type: array
+          items:
+            $ref: '#/components/schemas/ComparisonPerk'
+    WeaponTraitComparison:
+      type: object
+      description: Comparison of active Kinetic and Energy weapon trait perks
+      required:
+        - kinetic
+        - energy
+      properties:
+        kinetic:
+          $ref: '#/components/schemas/SlotComparison'
+        energy:
+          $ref: '#/components/schemas/SlotComparison'
+    ArmorSetBonusSummary:
+      type: object
+      description: Equipped piece count and active set bonuses for an armor set
+      required:
+        - setHash
+        - setName
+        - pieceCount
+      properties:
+        setHash:
+          type: integer
+          format: int64
+        setName:
+          type: string
+        pieceCount:
+          type: integer
+        activePerks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArmorSetBonusPerk'
+    ArmorSetComparison:
+      type: object
+      description: Comparison of active armor set bonuses and equipped armor-set piece counts
+      required:
+        - available
+        - bonusMatch
+        - pieceMatch
+      properties:
+        available:
+          type: boolean
+          description: True when both target and candidate snapshots had sufficient armor set data
+        bonusMatch:
+          type: boolean
+          description: True when available and both snapshots have identical unlocked armor set bonuses
+        pieceMatch:
+          type: boolean
+          description: True when available and both snapshots have identical equipped armor-set piece counts
+        targetSets:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArmorSetBonusSummary'
+        candidateSets:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArmorSetBonusSummary'
+    SubclassComparison:
+      type: object
+      description: Comparison of Subclass Super, Aspects, and Fragments
+      required:
+        - super
+        - aspects
+        - fragments
+      properties:
+        super:
+          $ref: '#/components/schemas/SlotComparison'
+        aspects:
+          $ref: '#/components/schemas/SlotComparison'
+        fragments:
+          $ref: '#/components/schemas/SlotComparison'
     SimilarSnapshotItem:
       type: object
       description: A candidate similar snapshot with diff metadata relative to a target snapshot
@@ -4212,6 +4324,12 @@ components:
           description: Non-zero class stat differences (candidate value minus target value) keyed by stat name or hash
           additionalProperties:
             type: integer
+        weaponTraits:
+          $ref: '#/components/schemas/WeaponTraitComparison'
+        armorSets:
+          $ref: '#/components/schemas/ArmorSetComparison'
+        subclass:
+          $ref: '#/components/schemas/SubclassComparison'
     ActivityMode:
       type: string
       enum:

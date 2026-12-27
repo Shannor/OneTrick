@@ -24,6 +24,8 @@ const (
 
 	ornamentSocketType  = "ornament"
 	superSocketType     = "super"
+	aspectSocketType    = "aspect"
+	fragmentSocketType  = "fragment"
 	traitSocketType     = "trait"
 	intrinsicSocketType = "intrinsic"
 	emptySocketKeyword  = "empty"
@@ -184,11 +186,211 @@ func normalizePlugHash(raw int) int64 {
 }
 
 func IsIntrinsicItemType(itemTypeDisplayName, itemTypeAndTierDisplayName string) bool {
+	return matchesSocketItemType(itemTypeDisplayName, itemTypeAndTierDisplayName, intrinsicSocketType)
+}
+
+func IsWeaponTraitItemType(itemTypeDisplayName, itemTypeAndTierDisplayName string) bool {
+	return matchesSocketItemType(itemTypeDisplayName, itemTypeAndTierDisplayName, traitSocketType)
+}
+
+func IsSuperItemType(itemTypeDisplayName, itemTypeAndTierDisplayName string) bool {
+	return matchesSocketItemType(itemTypeDisplayName, itemTypeAndTierDisplayName, superSocketType)
+}
+
+func IsAspectItemType(itemTypeDisplayName, itemTypeAndTierDisplayName string) bool {
+	return matchesSocketItemType(itemTypeDisplayName, itemTypeAndTierDisplayName, aspectSocketType)
+}
+
+func IsFragmentItemType(itemTypeDisplayName, itemTypeAndTierDisplayName string) bool {
+	return matchesSocketItemType(itemTypeDisplayName, itemTypeAndTierDisplayName, fragmentSocketType)
+}
+
+func matchesSocketItemType(itemTypeDisplayName, itemTypeAndTierDisplayName, keyword string) bool {
 	kind := strings.ToLower(strings.TrimSpace(cmp.Or(itemTypeDisplayName, itemTypeAndTierDisplayName)))
 	if kind == "" || strings.Contains(kind, emptySocketKeyword) {
 		return false
 	}
-	return strings.Contains(kind, intrinsicSocketType)
+	return strings.Contains(kind, keyword)
+}
+
+type SubclassPlug struct {
+	Hash int64
+	Name string
+	Icon string
+}
+
+type SubclassChoices struct {
+	Available          bool
+	SuperAvailable     bool
+	AspectsAvailable   bool
+	FragmentsAvailable bool
+	Super              []SubclassPlug
+	Aspects            []SubclassPlug
+	Fragments          []SubclassPlug
+}
+
+// ResolveWeaponTraitPerks extracts active gameplay trait perks for a weapon from visible,
+// enabled sockets, falling back to manifest plug definitions for legacy untyped sockets.
+// The boolean reports whether socket metadata was sufficient to classify all active traits.
+func (i ItemSnapshot) ResolveWeaponTraitPerks(defs map[int64]ItemManifest) ([]WeaponTraitPerk, bool) {
+	if len(i.Details.Sockets) == 0 {
+		return nil, false
+	}
+	var (
+		out                   []WeaponTraitPerk
+		seen                  *set.Set[int64]
+		hasVisibleEnabledPlug bool
+	)
+	for _, socket := range i.Details.Sockets {
+		if !socket.IsVisibleAndEnabled() || socket.PlugHash == 0 {
+			continue
+		}
+		hasVisibleEnabledPlug = true
+		hash := normalizePlugHash(socket.PlugHash)
+		var (
+			name string
+			icon string
+		)
+		if socket.hasTypeMetadata() {
+			if !socket.IsWeaponTrait() {
+				continue
+			}
+			name = strings.TrimSpace(socket.Name)
+			icon = NormalizeBungieIconURL(socket.Icon)
+		} else {
+			def, ok := defs[hash]
+			if !ok {
+				return nil, false
+			}
+			if !def.IsWeaponTraitPlug() {
+				continue
+			}
+			name = cmp.Or(strings.TrimSpace(socket.Name), strings.TrimSpace(def.Name))
+			if name == "" || strings.HasPrefix(strings.ToLower(name), emptySocketPrefix) {
+				continue
+			}
+			icon = NormalizeBungieIconURL(cmp.Or(socket.IconPath(), def.IconURL))
+		}
+		if seen == nil {
+			seen = set.New[int64]()
+		}
+		if seen.Contains(hash) {
+			continue
+		}
+		seen.Add(hash)
+		if out == nil {
+			out = make([]WeaponTraitPerk, 0, 3)
+		}
+		out = append(out, WeaponTraitPerk{
+			Hash: hash,
+			Name: name,
+			Icon: icon,
+		})
+	}
+	if !hasVisibleEnabledPlug {
+		return nil, false
+	}
+	return out, true
+}
+
+// SubclassChoices extracts equipped Super, Aspect, and Fragment plugs from visible,
+// enabled subclass sockets, falling back to manifest plug definitions for legacy untyped sockets.
+func (i ItemSnapshot) SubclassChoices(defs map[int64]ItemManifest) SubclassChoices {
+	if len(i.Details.Sockets) == 0 {
+		return SubclassChoices{}
+	}
+	var (
+		super         []SubclassPlug
+		aspects       []SubclassPlug
+		fragments     []SubclassPlug
+		seenSuper     *set.Set[int64]
+		seenAspects   *set.Set[int64]
+		seenFragments *set.Set[int64]
+	)
+	appendUnique := func(dst []SubclassPlug, seen **set.Set[int64], plug SubclassPlug) []SubclassPlug {
+		if *seen == nil {
+			*seen = set.New[int64]()
+		}
+		if (*seen).Contains(plug.Hash) {
+			return dst
+		}
+		(*seen).Add(plug.Hash)
+		return append(dst, plug)
+	}
+	for _, socket := range i.Details.Sockets {
+		if !socket.IsVisibleAndEnabled() || socket.PlugHash == 0 {
+			continue
+		}
+		hash := normalizePlugHash(socket.PlugHash)
+		var (
+			kind string
+			name string
+			icon string
+		)
+		if socket.hasTypeMetadata() {
+			switch {
+			case socket.IsSuper():
+				kind = superSocketType
+			case socket.IsAspect():
+				kind = aspectSocketType
+			case socket.IsFragment():
+				kind = fragmentSocketType
+			default:
+				continue
+			}
+			name = strings.TrimSpace(socket.Name)
+			icon = NormalizeBungieIconURL(socket.Icon)
+		} else {
+			def, ok := defs[hash]
+			if !ok {
+				return SubclassChoices{}
+			}
+			switch {
+			case def.IsSuperPlug():
+				kind = superSocketType
+			case def.IsAspectPlug():
+				kind = aspectSocketType
+			case def.IsFragmentPlug():
+				kind = fragmentSocketType
+			default:
+				continue
+			}
+			name = cmp.Or(strings.TrimSpace(socket.Name), strings.TrimSpace(def.Name))
+			icon = NormalizeBungieIconURL(cmp.Or(socket.IconPath(), def.IconURL))
+		}
+		lowerName := strings.ToLower(name)
+		if name == "" || strings.HasPrefix(lowerName, emptySocketPrefix) {
+			continue
+		}
+		plug := SubclassPlug{Hash: hash, Name: name, Icon: icon}
+		switch kind {
+		case superSocketType:
+			super = appendUnique(super, &seenSuper, plug)
+		case aspectSocketType:
+			aspects = appendUnique(aspects, &seenAspects, plug)
+		case fragmentSocketType:
+			fragments = appendUnique(fragments, &seenFragments, plug)
+		}
+	}
+	if len(super) == 0 && len(aspects) == 0 && len(fragments) == 0 {
+		return SubclassChoices{}
+	}
+	sortPlug := func(a, b SubclassPlug) int {
+		return cmp.Compare(a.Hash, b.Hash)
+	}
+	slices.SortFunc(super, sortPlug)
+	slices.SortFunc(aspects, sortPlug)
+	slices.SortFunc(fragments, sortPlug)
+	superAvail := len(super) > 0
+	return SubclassChoices{
+		Available:          superAvail,
+		SuperAvailable:     superAvail,
+		AspectsAvailable:   true,
+		FragmentsAvailable: true,
+		Super:              super,
+		Aspects:            aspects,
+		Fragments:          fragments,
+	}
 }
 
 // WeaponTraitPerks extracts active gameplay trait perks for an equipped weapon
@@ -414,8 +616,20 @@ func (socket Socket) IsOrnamentFor(base BaseItemInfo) bool {
 		(kind != "" && kind == base.ItemTypeDisplayName)
 }
 
+func (socket Socket) hasTypeMetadata() bool {
+	return strings.TrimSpace(socket.ItemTypeDisplayName) != "" || strings.TrimSpace(socket.ItemTypeTieredDisplayName) != ""
+}
+
 func (socket Socket) IsSuper() bool {
-	return strings.Contains(strings.ToLower(socket.ItemTypeDisplayName), superSocketType)
+	return IsSuperItemType(socket.ItemTypeDisplayName, socket.ItemTypeTieredDisplayName)
+}
+
+func (socket Socket) IsAspect() bool {
+	return IsAspectItemType(socket.ItemTypeDisplayName, socket.ItemTypeTieredDisplayName)
+}
+
+func (socket Socket) IsFragment() bool {
+	return IsFragmentItemType(socket.ItemTypeDisplayName, socket.ItemTypeTieredDisplayName)
 }
 
 func (socket Socket) IsWeaponTrait() bool {
@@ -426,11 +640,7 @@ func (socket Socket) IsWeaponTrait() bool {
 	if name == "" || strings.HasPrefix(name, emptySocketPrefix) {
 		return false
 	}
-	kind := strings.ToLower(strings.TrimSpace(cmp.Or(socket.ItemTypeDisplayName, socket.ItemTypeTieredDisplayName)))
-	if kind == "" || strings.Contains(kind, emptySocketKeyword) {
-		return false
-	}
-	return strings.Contains(kind, traitSocketType)
+	return IsWeaponTraitItemType(socket.ItemTypeDisplayName, socket.ItemTypeTieredDisplayName)
 }
 
 func (socket Socket) IsWeaponIntrinsic() bool {

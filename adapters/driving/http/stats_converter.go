@@ -196,6 +196,16 @@ func ToAPISimilarSnapshotsResponse(
 			ExoticArmorMatch:   item.ExoticArmorMatch,
 			PowerWeaponMatch:   item.PowerWeaponMatch,
 			StatDiffs:          optionalMap(item.StatDiffs),
+			WeaponTraits: &api.WeaponTraitComparison{
+				Kinetic: toAPISlotComparison(item.WeaponTraits.Kinetic),
+				Energy:  toAPISlotComparison(item.WeaponTraits.Energy),
+			},
+			ArmorSets: toAPIArmorSetComparison(item.ArmorSets),
+			Subclass: &api.SubclassComparison{
+				Super:     toAPISlotComparison(item.Subclass.Super),
+				Aspects:   toAPISlotComparison(item.Subclass.Aspects),
+				Fragments: toAPISlotComparison(item.Subclass.Fragments),
+			},
 		}
 	}
 	return api.GetSimilarSnapshots200JSONResponse{
@@ -204,6 +214,63 @@ func ToAPISimilarSnapshotsResponse(
 		Stats:  optionalMap(toAPIStatsMap(statsMap)),
 		Count:  optionalMap(countsMap),
 	}
+}
+
+func toAPISlotComparison(slot stats.SlotComparison) api.SlotComparison {
+	return api.SlotComparison{
+		Available: slot.Available,
+		Match:     slot.Match,
+		Target:    toAPIComparisonPerks(slot.Target),
+		Candidate: toAPIComparisonPerks(slot.Candidate),
+		Added:     toAPIComparisonPerks(slot.Added),
+		Removed:   toAPIComparisonPerks(slot.Removed),
+	}
+}
+
+func toAPIComparisonPerks(perks []stats.PerkDiff) *[]api.ComparisonPerk {
+	if len(perks) == 0 {
+		return nil
+	}
+	out := make([]api.ComparisonPerk, len(perks))
+	for i, p := range perks {
+		out[i] = api.ComparisonPerk{
+			Hash: p.Hash,
+			Name: p.Name,
+			Icon: ptr.NonEmpty(p.Icon),
+		}
+	}
+	return &out
+}
+
+func toAPIArmorSetComparison(cmp stats.ArmorSetComparison) *api.ArmorSetComparison {
+	return &api.ArmorSetComparison{
+		Available:     cmp.Available,
+		BonusMatch:    cmp.BonusMatch,
+		PieceMatch:    cmp.PieceMatch,
+		TargetSets:    toAPIArmorSetBonusSummaries(cmp.TargetSets),
+		CandidateSets: toAPIArmorSetBonusSummaries(cmp.CandidateSets),
+	}
+}
+
+func toAPIArmorSetBonusSummaries(sets []stats.ArmorSetBonusSummary) *[]api.ArmorSetBonusSummary {
+	if len(sets) == 0 {
+		return nil
+	}
+	out := make([]api.ArmorSetBonusSummary, len(sets))
+	for i, s := range sets {
+		var perks *[]api.ArmorSetBonusPerk
+		if len(s.ActivePerks) > 0 {
+			converted := toAPIArmorSetBonusPerks(s.ActivePerks)
+			perks = &converted
+		}
+		out[i] = api.ArmorSetBonusSummary{
+			SetHash:     s.SetHash,
+			SetName:     s.SetName,
+			PieceCount:  s.PieceCount,
+			ActivePerks: perks,
+		}
+	}
+	return &out
 }
 
 func ToAPIGetSnapshotSessionsError(ctx context.Context, err error) api.GetSnapshotSessionsResponseObject {

@@ -115,11 +115,31 @@ func (m ItemManifest) ToWeaponDisplay() WeaponDisplay {
 }
 
 func (m ItemManifest) IsIntrinsicPlug() bool {
+	return m.matchesPlugType(IsIntrinsicItemType)
+}
+
+func (m ItemManifest) IsWeaponTraitPlug() bool {
+	return m.matchesPlugType(IsWeaponTraitItemType)
+}
+
+func (m ItemManifest) IsSuperPlug() bool {
+	return m.matchesPlugType(IsSuperItemType)
+}
+
+func (m ItemManifest) IsAspectPlug() bool {
+	return m.matchesPlugType(IsAspectItemType)
+}
+
+func (m ItemManifest) IsFragmentPlug() bool {
+	return m.matchesPlugType(IsFragmentItemType)
+}
+
+func (m ItemManifest) matchesPlugType(match func(string, string) bool) bool {
 	name := strings.ToLower(strings.TrimSpace(m.Name))
 	if name == "" || strings.HasPrefix(name, emptySocketPrefix) {
 		return false
 	}
-	return IsIntrinsicItemType(m.ItemTypeDisplayName, m.ItemTypeAndTierDisplayName)
+	return match(m.ItemTypeDisplayName, m.ItemTypeAndTierDisplayName)
 }
 
 func (m ItemManifest) ToWeaponIntrinsicFrame() (WeaponIntrinsicFrame, bool) {

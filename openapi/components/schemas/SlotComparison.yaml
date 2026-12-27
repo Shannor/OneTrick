@@ -1,0 +1,28 @@
+type: object
+description: Comparison result for a single perk or subclass choice slot
+required:
+  - available
+  - match
+properties:
+  available:
+    type: boolean
+    description: True when both target and candidate snapshots had sufficient metadata to compare this slot
+  match:
+    type: boolean
+    description: True when available and both snapshots have identical active plugs in this slot
+  target:
+    type: array
+    items:
+      $ref: ./ComparisonPerk.yaml
+  candidate:
+    type: array
+    items:
+      $ref: ./ComparisonPerk.yaml
+  added:
+    type: array
+    items:
+      $ref: ./ComparisonPerk.yaml
+  removed:
+    type: array
+    items:
+      $ref: ./ComparisonPerk.yaml

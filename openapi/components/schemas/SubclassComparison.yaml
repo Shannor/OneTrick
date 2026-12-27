@@ -1,0 +1,13 @@
+type: object
+description: Comparison of Subclass Super, Aspects, and Fragments
+required:
+  - super
+  - aspects
+  - fragments
+properties:
+  super:
+    $ref: ./SlotComparison.yaml
+  aspects:
+    $ref: ./SlotComparison.yaml
+  fragments:
+    $ref: ./SlotComparison.yaml

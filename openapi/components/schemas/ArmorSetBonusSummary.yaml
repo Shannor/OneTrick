@@ -1,0 +1,18 @@
+type: object
+description: Equipped piece count and active set bonuses for an armor set
+required:
+  - setHash
+  - setName
+  - pieceCount
+properties:
+  setHash:
+    type: integer
+    format: int64
+  setName:
+    type: string
+  pieceCount:
+    type: integer
+  activePerks:
+    type: array
+    items:
+      $ref: ./ArmorSetBonusPerk.yaml
