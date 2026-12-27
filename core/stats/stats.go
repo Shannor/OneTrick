@@ -577,7 +577,16 @@ func (s *Service) batchResolveItemDefs(
 	defs, err := s.itemManifest.GetItemsByIDs(ctx, missingHashes)
 	if err != nil {
 		clog.Group(ctx, "statsService.getSimilarSnapshots").Set("manifestLookupError", err.Error())
-		return nil
+		tierHashes := collectMissingArmorTierHashes(target, candidates)
+		if len(tierHashes) == 0 || slices.Equal(tierHashes, missingHashes) {
+			return nil
+		}
+		fallbackDefs, fallbackErr := s.itemManifest.GetItemsByIDs(ctx, tierHashes)
+		if fallbackErr != nil {
+			clog.Group(ctx, "statsService.getSimilarSnapshots").Set("manifestTierFallbackError", fallbackErr.Error())
+			return nil
+		}
+		return fallbackDefs
 	}
 	return defs
 }

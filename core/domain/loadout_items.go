@@ -220,10 +220,13 @@ type SubclassPlug struct {
 }
 
 type SubclassChoices struct {
-	Available bool
-	Super     []SubclassPlug
-	Aspects   []SubclassPlug
-	Fragments []SubclassPlug
+	Available          bool
+	SuperAvailable     bool
+	AspectsAvailable   bool
+	FragmentsAvailable bool
+	Super              []SubclassPlug
+	Aspects            []SubclassPlug
+	Fragments          []SubclassPlug
 }
 
 // ResolveWeaponTraitPerks extracts active gameplay trait perks for a weapon from visible,
@@ -234,13 +237,15 @@ func (i ItemSnapshot) ResolveWeaponTraitPerks(defs map[int64]ItemManifest) ([]We
 		return nil, false
 	}
 	var (
-		out  []WeaponTraitPerk
-		seen *set.Set[int64]
+		out                   []WeaponTraitPerk
+		seen                  *set.Set[int64]
+		hasVisibleEnabledPlug bool
 	)
 	for _, socket := range i.Details.Sockets {
 		if !socket.IsVisibleAndEnabled() || socket.PlugHash == 0 {
 			continue
 		}
+		hasVisibleEnabledPlug = true
 		hash := normalizePlugHash(socket.PlugHash)
 		var (
 			name string
@@ -281,6 +286,9 @@ func (i ItemSnapshot) ResolveWeaponTraitPerks(defs map[int64]ItemManifest) ([]We
 			Name: name,
 			Icon: icon,
 		})
+	}
+	if !hasVisibleEnabledPlug {
+		return nil, false
 	}
 	return out, true
 }
@@ -373,11 +381,15 @@ func (i ItemSnapshot) SubclassChoices(defs map[int64]ItemManifest) SubclassChoic
 	slices.SortFunc(super, sortPlug)
 	slices.SortFunc(aspects, sortPlug)
 	slices.SortFunc(fragments, sortPlug)
+	superAvail := len(super) > 0
 	return SubclassChoices{
-		Available: true,
-		Super:     super,
-		Aspects:   aspects,
-		Fragments: fragments,
+		Available:          superAvail,
+		SuperAvailable:     superAvail,
+		AspectsAvailable:   true,
+		FragmentsAvailable: true,
+		Super:              super,
+		Aspects:            aspects,
+		Fragments:          fragments,
 	}
 }
 

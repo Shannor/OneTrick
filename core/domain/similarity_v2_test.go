@@ -72,6 +72,22 @@ func TestResolveWeaponTraitPerks(t *testing.T) {
 			t.Fatalf("expected unavailable when untyped plug is missing from manifest")
 		}
 	})
+
+	t.Run("non-empty sockets with none visible and enabled marks unavailable", func(t *testing.T) {
+		item := ItemSnapshot{
+			ItemHash: 100,
+			Details: ItemProperties{
+				Sockets: []Socket{
+					{PlugHash: 11, Name: "Opening Shot", ItemTypeDisplayName: "Trait", IsEnabled: boolPtr(true)},
+					{PlugHash: 0, Name: "Empty", ItemTypeDisplayName: "Trait", IsEnabled: boolPtr(true), IsVisible: boolPtr(true)},
+				},
+			},
+		}
+		_, avail := item.ResolveWeaponTraitPerks(nil)
+		if avail {
+			t.Fatalf("expected unavailable when no socket is visible and enabled with non-zero plug hash")
+		}
+	})
 }
 
 func TestSubclassChoices(t *testing.T) {
@@ -128,8 +144,27 @@ func TestSubclassChoices(t *testing.T) {
 			333: {Hash: 333, Name: "Ember of Singeing", ItemTypeDisplayName: "Solar Fragment"},
 		}
 		got := sub.SubclassChoices(defs)
-		if !got.Available || len(got.Super) != 1 || len(got.Aspects) != 1 || len(got.Fragments) != 1 {
+		if !got.Available || !got.SuperAvailable || len(got.Super) != 1 || len(got.Aspects) != 1 || len(got.Fragments) != 1 {
 			t.Fatalf("unexpected manifest fallback subclass choices: %+v", got)
+		}
+	})
+
+	t.Run("aspects without super keeps super unavailable while aspects and fragments remain available", func(t *testing.T) {
+		sub := ItemSnapshot{
+			ItemHash: 3001,
+			Details: ItemProperties{
+				Sockets: []Socket{
+					{PlugHash: 201, Name: "On Your Mark", ItemTypeDisplayName: "Solar Aspect", IsEnabled: boolPtr(true), IsVisible: boolPtr(true)},
+					{PlugHash: 301, Name: "Ember of Torches", ItemTypeDisplayName: "Solar Fragment", IsEnabled: boolPtr(true), IsVisible: boolPtr(true)},
+				},
+			},
+		}
+		got := sub.SubclassChoices(nil)
+		if got.Available || got.SuperAvailable {
+			t.Fatalf("expected super unavailable when super socket is missing, got %+v", got)
+		}
+		if !got.AspectsAvailable || !got.FragmentsAvailable {
+			t.Fatalf("expected aspects and fragments available, got %+v", got)
 		}
 	})
 }
@@ -214,6 +249,47 @@ func TestCharacterSnapshotResolveArmorSets(t *testing.T) {
 		sets, avail := snap.ResolveArmorSets(setIdx, nil, perkDefs)
 		if !avail || len(sets) != 1 || sets[0].PieceCount != 2 || len(sets[0].ActivePerks) != 1 {
 			t.Fatalf("expected inline 2pc set, got avail=%v sets=%+v", avail, sets)
+		}
+	})
+
+	t.Run("resolves 1pc sub-threshold armor set even when stored ArmorSetBonuses is populated", func(t *testing.T) {
+		setBHash := int64(600001)
+		twoSetIdx := NewItemSetIndex(map[int64]EquipableItemSetManifest{
+			setHash: {
+				Hash:     setHash,
+				Name:     "Techsec",
+				SetItems: []int64{10, 20},
+				SetPerks: []ItemSetPerk{{RequiredSetCount: 2, SandboxPerkHash: 2002}},
+			},
+			setBHash: {
+				Hash:     setBHash,
+				Name:     "Secondary Set",
+				SetItems: []int64{30},
+				SetPerks: []ItemSetPerk{{RequiredSetCount: 2, SandboxPerkHash: 6002}},
+			},
+		})
+		snap := CharacterSnapshot{
+			Loadout: fullArmor(10, 20, 30, 99, 100),
+			ArmorSetBonuses: []ArmorSetBonus{{
+				SetHash:     setHash,
+				SetName:     "Techsec",
+				ActiveCount: 2,
+				ActivePerks: []ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 2002, Name: "Stored 2pc"}},
+			}},
+		}
+		itemDefs := map[int64]ItemManifest{
+			99:  {Hash: 99, Name: "Other Boots"},
+			100: {Hash: 100, Name: "Other Cloak"},
+		}
+		sets, avail := snap.ResolveArmorSets(twoSetIdx, itemDefs, nil)
+		if !avail || len(sets) != 2 {
+			t.Fatalf("expected 2 armor sets including 1pc set B, got avail=%v sets=%+v", avail, sets)
+		}
+		if sets[0].SetHash != setHash || sets[0].PieceCount != 2 || sets[0].ActivePerks[0].Name != "Stored 2pc" {
+			t.Fatalf("expected stored perk metadata reused for set A, got %+v", sets[0])
+		}
+		if sets[1].SetHash != setBHash || sets[1].PieceCount != 1 || len(sets[1].ActivePerks) != 0 {
+			t.Fatalf("expected 1pc sub-threshold set B with no active perks, got %+v", sets[1])
 		}
 	})
 }

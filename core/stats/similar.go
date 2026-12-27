@@ -160,7 +160,7 @@ func CompareSimilarLoadoutWithOptions(target, candidate *domain.CharacterSnapsho
 		candLoadout = candidate.Loadout
 	}
 
-	exoticMatch := exoticArmorMatches(targetLoadout, candLoadout, opts.TierLookup)
+	exoticMatch, exoticResolved := exoticArmorMatchesWithStatus(targetLoadout, candLoadout, opts.TierLookup)
 	powerMatch := powerWeaponMatches(targetLoadout, candLoadout)
 	armorSetBonusMatch := armorSetBonusesMatch(target, candidate)
 	statDiffs := computeStatDiffs(target, candidate)
@@ -170,14 +170,11 @@ func CompareSimilarLoadoutWithOptions(target, candidate *domain.CharacterSnapsho
 		Energy:  compareWeaponTraits(targetLoadout[inventory.EnergyKey], candLoadout[inventory.EnergyKey], opts.ItemDefs),
 	}
 	armorSets := compareArmorSets(target, candidate, opts.ItemSetIndex, opts.ItemDefs, opts.PerkDefs)
-	if armorSets.Available {
-		armorSetBonusMatch = armorSets.BonusMatch
-	}
 	subclass := compareSubclass(targetLoadout[inventory.SubClassKey], candLoadout[inventory.SubClassKey], opts.ItemDefs)
 
 	tier := SimilarityBase
 	if opts.EnableV2 {
-		if exoticMatch &&
+		if exoticResolved && exoticMatch &&
 			weaponTraits.Kinetic.Available && weaponTraits.Kinetic.Match &&
 			weaponTraits.Energy.Available && weaponTraits.Energy.Match &&
 			armorSets.Available && armorSets.BonusMatch &&
@@ -260,14 +257,48 @@ func findEquippedExoticArmor(loadout domain.Loadout, tierLookup func(int64) int3
 }
 
 func exoticArmorMatches(target, candidate domain.Loadout, tierLookup func(int64) int32) bool {
+	match, _ := exoticArmorMatchesWithStatus(target, candidate, tierLookup)
+	return match
+}
+
+func isExoticArmorResolved(loadout domain.Loadout, found bool, tierLookup func(int64) int32) bool {
+	if found {
+		return true
+	}
+	if len(loadout) == 0 {
+		return false
+	}
+	hasArmorSlot := false
+	for _, bucketKey := range inventory.ArmorBucketKeys() {
+		item, ok := loadout[bucketKey]
+		if !ok {
+			continue
+		}
+		hash := item.EffectiveItemHash()
+		if hash == 0 {
+			return false
+		}
+		hasArmorSlot = true
+		if item.InlineTierType() == 0 && (tierLookup == nil || tierLookup(hash) == 0) {
+			return false
+		}
+	}
+	return hasArmorSlot
+}
+
+func exoticArmorMatchesWithStatus(target, candidate domain.Loadout, tierLookup func(int64) int32) (bool, bool) {
 	tBucket, tItem, tFound := findEquippedExoticArmor(target, tierLookup)
 	cBucket, cItem, cFound := findEquippedExoticArmor(candidate, tierLookup)
 
+	tResolved := isExoticArmorResolved(target, tFound, tierLookup)
+	cResolved := isExoticArmorResolved(candidate, cFound, tierLookup)
+	resolved := tResolved && cResolved
+
 	if !tFound && !cFound {
-		return true
+		return true, resolved
 	}
 	if tFound != cFound || tBucket != cBucket {
-		return false
+		return false, resolved
 	}
 
 	tHash := tItem.EffectiveItemHash()
@@ -277,7 +308,7 @@ func exoticArmorMatches(target, candidate domain.Loadout, tierLookup func(int64)
 	// while rolling random pairs of exotic perks, so require matching instance ID (or active perks fallback).
 	if tBucket == inventory.ClassArmorKey {
 		if tHash != 0 && cHash != 0 && tHash != cHash {
-			return false
+			return false, resolved
 		}
 		tInst := tItem.EffectiveInstanceID()
 		cInst := cItem.EffectiveInstanceID()
@@ -285,12 +316,12 @@ func exoticArmorMatches(target, candidate domain.Loadout, tierLookup func(int64)
 		cHashStr := strconv.FormatInt(cHash, 10)
 
 		if tInst != "" && cInst != "" && tInst != tHashStr && cInst != cHashStr {
-			return tInst == cInst
+			return tInst == cInst, resolved
 		}
-		return tHash != 0 && tHash == cHash && equalPerkHashes(tItem.Details.Perks, cItem.Details.Perks)
+		return tHash != 0 && tHash == cHash && equalPerkHashes(tItem.Details.Perks, cItem.Details.Perks), resolved
 	}
 
-	return tHash != 0 && tHash == cHash
+	return tHash != 0 && tHash == cHash, resolved
 }
 
 func equalPerkHashes(a, b []domain.Perk) bool {
@@ -445,9 +476,9 @@ func compareSubclass(targetSub, candidateSub domain.ItemSnapshot, defs map[int64
 	tChoices := targetSub.SubclassChoices(defs)
 	cChoices := candidateSub.SubclassChoices(defs)
 	return SubclassComparison{
-		Super:     comparePerkLists(toPerkDiffsFromSubclass(tChoices.Super), tChoices.Available, toPerkDiffsFromSubclass(cChoices.Super), cChoices.Available),
-		Aspects:   comparePerkLists(toPerkDiffsFromSubclass(tChoices.Aspects), tChoices.Available, toPerkDiffsFromSubclass(cChoices.Aspects), cChoices.Available),
-		Fragments: comparePerkLists(toPerkDiffsFromSubclass(tChoices.Fragments), tChoices.Available, toPerkDiffsFromSubclass(cChoices.Fragments), cChoices.Available),
+		Super:     comparePerkLists(toPerkDiffsFromSubclass(tChoices.Super), tChoices.SuperAvailable, toPerkDiffsFromSubclass(cChoices.Super), cChoices.SuperAvailable),
+		Aspects:   comparePerkLists(toPerkDiffsFromSubclass(tChoices.Aspects), tChoices.AspectsAvailable, toPerkDiffsFromSubclass(cChoices.Aspects), cChoices.AspectsAvailable),
+		Fragments: comparePerkLists(toPerkDiffsFromSubclass(tChoices.Fragments), tChoices.FragmentsAvailable, toPerkDiffsFromSubclass(cChoices.Fragments), cChoices.FragmentsAvailable),
 	}
 }
 
@@ -633,7 +664,7 @@ func hasAllArmorSlots(snap *domain.CharacterSnapshot) bool {
 }
 
 func needsArmorSetFallback(snap *domain.CharacterSnapshot) bool {
-	return snap != nil && len(snap.ArmorSetBonuses) == 0 && hasAllArmorSlots(snap)
+	return snap != nil && hasAllArmorSlots(snap)
 }
 
 func collectSimilarityItemHashes(target *domain.CharacterSnapshot, candidates []domain.CharacterSnapshot) []int64 {

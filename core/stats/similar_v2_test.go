@@ -2,6 +2,7 @@ package stats
 
 import (
 	"context"
+	"errors"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
 	"testing"
@@ -162,6 +163,65 @@ func TestCompareSimilarLoadoutV2Rules(t *testing.T) {
 			t.Fatalf("expected unavailable subclass slots, got %+v", v2.Subclass)
 		}
 	})
+
+	t.Run("unresolved exotic armor tier lands in base tier when v2 is enabled", func(t *testing.T) {
+		target := makeFullV2Snapshot("t", 555, 11, 22, 101, 201, 301, setA2pc)
+		cand := makeFullV2Snapshot("c", 777, 11, 22, 101, 201, 301, setA2pc)
+		target.Loadout[inventory.HelmetArmorKey] = domain.ItemSnapshot{ItemHash: 555}
+		cand.Loadout[inventory.HelmetArmorKey] = domain.ItemSnapshot{ItemHash: 777}
+
+		v1 := CompareSimilarLoadoutWithOptions(target, cand, SimilarityOptions{EnableV2: false})
+		if v1.Tier != SimilarityHigh {
+			t.Fatalf("expected legacy v1 behavior unchanged, got %s", v1.Tier)
+		}
+
+		v2 := CompareSimilarLoadoutWithOptions(target, cand, SimilarityOptions{EnableV2: true})
+		if v2.Tier != SimilarityBase {
+			t.Fatalf("expected v2 base tier when exotic armor tier is unresolved, got %s", v2.Tier)
+		}
+	})
+
+	t.Run("top-level armorSetBonusMatch keeps stored-data semantics when flag is off", func(t *testing.T) {
+		setHash := int64(7000)
+		setIdx := domain.NewItemSetIndex(map[int64]domain.EquipableItemSetManifest{
+			setHash: {
+				Hash:     setHash,
+				Name:     "Set",
+				SetItems: []int64{10, 20},
+				SetPerks: []domain.ItemSetPerk{{RequiredSetCount: 2, SandboxPerkHash: 7002}},
+			},
+		})
+		itemDefs := map[int64]domain.ItemManifest{
+			555: {Hash: 555, TierType: domain.ExoticTierType},
+			30:  {Hash: 30},
+			40:  {Hash: 40},
+		}
+		target := makeFullV2Snapshot("t", 555, 11, 22, 101, 201, 301, nil)
+		cand := makeFullV2Snapshot("c", 555, 11, 22, 101, 201, 301, []domain.ArmorSetBonus{{
+			SetHash:     setHash,
+			SetName:     "Set",
+			ActiveCount: 2,
+			ActivePerks: []domain.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 7002, Name: "Set 2pc"}},
+		}})
+		for _, snap := range []*domain.CharacterSnapshot{target, cand} {
+			snap.Loadout[inventory.GauntletsArmorKey] = domain.ItemSnapshot{ItemHash: 10}
+			snap.Loadout[inventory.ChestArmorKey] = domain.ItemSnapshot{ItemHash: 20}
+			snap.Loadout[inventory.LegArmorKey] = domain.ItemSnapshot{ItemHash: 30}
+			snap.Loadout[inventory.ClassArmorKey] = domain.ItemSnapshot{ItemHash: 40}
+		}
+
+		res := CompareSimilarLoadoutWithOptions(target, cand, SimilarityOptions{
+			EnableV2:     false,
+			ItemDefs:     itemDefs,
+			ItemSetIndex: setIdx,
+		})
+		if res.ArmorSetBonusMatch {
+			t.Fatalf("expected legacy top-level ArmorSetBonusMatch=false when target has no stored bonuses")
+		}
+		if !res.ArmorSets.Available || !res.ArmorSets.BonusMatch {
+			t.Fatalf("expected resolved armorSets.BonusMatch=true via manifest fallback, got %+v", res.ArmorSets)
+		}
+	})
 }
 
 type fakeV2SnapshotReader struct {
@@ -198,10 +258,16 @@ func (f *fakeV2SnapshotReader) ListRecent(_ context.Context, _ int) ([]domain.Ch
 }
 
 type fakeV2ItemManifestReader struct {
-	items map[int64]domain.ItemManifest
+	items   map[int64]domain.ItemManifest
+	failLen int
+	calls   int
 }
 
 func (f *fakeV2ItemManifestReader) GetItemsByIDs(_ context.Context, ids []int64) (map[int64]domain.ItemManifest, error) {
+	f.calls++
+	if f.failLen > 0 && len(ids) == f.failLen {
+		return nil, errors.New("decode failure on expanded batch")
+	}
 	out := make(map[int64]domain.ItemManifest, len(ids))
 	for _, id := range ids {
 		if def, ok := f.items[id]; ok {
@@ -297,5 +363,40 @@ func TestGetSimilarSnapshotsManifestFallbackAndFlag(t *testing.T) {
 	}
 	if setReader.calls != 1 || perkReader.calls != 1 {
 		t.Fatalf("expected 1 set and 1 perk manifest call, got sets=%d perks=%d", setReader.calls, perkReader.calls)
+	}
+}
+
+func TestGetSimilarSnapshotsExpandedManifestFailureFallsBackToLegacyArmorTiers(t *testing.T) {
+	target := makeFullV2Snapshot("target", 555, 11, 22, 101, 201, 301, nil)
+	target.Loadout[inventory.HelmetArmorKey] = domain.ItemSnapshot{ItemHash: 555}
+	cand := makeFullV2Snapshot("cand", 555, 11, 22, 101, 201, 301, nil)
+	cand.Loadout[inventory.HelmetArmorKey] = domain.ItemSnapshot{ItemHash: 555}
+
+	// Add an untyped kinetic plug so the expanded batch differs from the armor-tier-only batch.
+	kin := target.Loadout[inventory.KineticKey]
+	kin.Details.Sockets = []domain.Socket{{PlugHash: 99, IsEnabled: boolPtr(true), IsVisible: boolPtr(true)}}
+	target.Loadout[inventory.KineticKey] = kin
+
+	snapReader := &fakeV2SnapshotReader{all: []domain.CharacterSnapshot{*target, *cand}}
+	itemReader := &fakeV2ItemManifestReader{
+		items: map[int64]domain.ItemManifest{
+			555: {Hash: 555, TierType: domain.ExoticTierType},
+		},
+		failLen: 2, // expanded batch has [555, 99]
+	}
+
+	svc := NewService(nil, nil, snapReader, nil, itemReader).WithSimilarityV2(false)
+	_, items, _, _, err := svc.GetSimilarSnapshots(context.Background(), SimilarSnapshotsParams{
+		SnapshotID:   "target",
+		IncludeStats: false,
+	})
+	if err != nil {
+		t.Fatalf("GetSimilarSnapshots failed: %v", err)
+	}
+	if len(items) != 1 || items[0].Tier != SimilarityHigh {
+		t.Fatalf("expected legacy armor-tier fallback to preserve high tier, got %+v", items)
+	}
+	if itemReader.calls != 2 {
+		t.Fatalf("expected expanded batch followed by armor-tier fallback (2 calls), got %d", itemReader.calls)
 	}
 }
