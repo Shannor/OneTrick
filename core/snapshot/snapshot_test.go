@@ -21,6 +21,7 @@ type memSnapshotStore struct {
 	docs                      map[string]domain.CharacterSnapshot
 	revisions                 map[string]time.Time
 	histories                 map[string][]domain.HistoryEntry
+	deleting                  map[string]bool
 	nextSeq                   int
 	revClock                  time.Time
 	lookupDelay               time.Duration
@@ -237,7 +238,7 @@ func (m *memSnapshotStore) CreateHistoryForArchived(_ context.Context, history d
 		m.mu.Lock()
 	}
 	parent, ok := m.docs[history.ParentID]
-	if !ok {
+	if !ok || m.deleting[history.ParentID] {
 		return "", snapshot.ErrNotFound
 	}
 	if parent.MergedIntoID == "" {
@@ -261,18 +262,28 @@ func (m *memSnapshotStore) CreateHistoryForArchived(_ context.Context, history d
 	return history.ID, nil
 }
 
-func (m *memSnapshotStore) CopyHistoryToTarget(_ context.Context, sourceID, targetID string) (int, error) {
+func (m *memSnapshotStore) CopyHistoryToTarget(_ context.Context, sourceID, targetID string, since time.Time) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if sourceID == "" || targetID == "" || sourceID == targetID {
 		return 0, nil
 	}
+	if _, ok := m.docs[sourceID]; !ok {
+		return 0, nil
+	}
+	if m.deleting == nil {
+		m.deleting = make(map[string]bool)
+	}
+	m.deleting[sourceID] = true
 	target, ok := m.docs[targetID]
 	if !ok || target.IsArchived() {
 		return 0, nil
 	}
 	copied := 0
 	for _, h := range m.histories[sourceID] {
+		if !since.IsZero() && h.Timestamp.Before(since) {
+			continue
+		}
 		h.ParentID = targetID
 		m.histories[targetID] = append(m.histories[targetID], h)
 		copied++

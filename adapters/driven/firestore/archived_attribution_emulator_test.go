@@ -302,7 +302,20 @@ func TestFirestoreEmulatorArchivedLoadoutAttribution(t *testing.T) {
 		t.Fatalf("expected no characterSnapshotMetrics entry for archived A (%s), got %+v", snapAID, gotA)
 	}
 
-	// Verify deleting archived A preserves its history under B for pending tick matching.
+	// Add a stale history entry (>24h old) on A to verify CopyHistoryToTarget bounds
+	// copies by the pending-tick window and fences concurrent check-ins on A.
+	staleTime := now.Add(-48 * time.Hour)
+	if _, err := snapStore.CreateHistory(ctx, domain.HistoryEntry{
+		ParentID:    snapAID,
+		UserID:      userID,
+		CharacterID: charID,
+		Timestamp:   staleTime,
+		Meta:        loadoutA.HistoryMeta(),
+	}, staleTime); err != nil {
+		t.Fatalf("seed stale history failed: %v", err)
+	}
+
+	// Verify deleting archived A preserves only recent history under B.
 	if err := snapSvc.Delete(ctx, snapAID, userID); err != nil {
 		t.Fatalf("Delete(snapA) failed: %v", err)
 	}
@@ -311,7 +324,7 @@ func TestFirestoreEmulatorArchivedLoadoutAttribution(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(reparentedHistB) != 1 {
-		t.Fatalf("expected 1 preserved history doc copied under B after deleting A, got %d", len(reparentedHistB))
+		t.Fatalf("expected 1 recent history doc copied under B after deleting A, got %d", len(reparentedHistB))
 	}
 	var preservedRaw historyDoc
 	if err := reparentedHistB[0].DataTo(&preservedRaw); err != nil {
@@ -319,5 +332,36 @@ func TestFirestoreEmulatorArchivedLoadoutAttribution(t *testing.T) {
 	}
 	if preservedRaw.ParentID != snapBID || preservedRaw.Meta.PowerID != "401" {
 		t.Fatalf("expected preserved history parentId=%s powerId=401, got parentId=%s powerId=%s", snapBID, preservedRaw.ParentID, preservedRaw.Meta.PowerID)
+	}
+
+	// Verify CopyHistoryToTarget fences concurrent writes on a deleting snapshot.
+	snapCID := prefix + "-snap-c"
+	t.Cleanup(func() {
+		_, _ = db.Collection(snapshotsCollection).Doc(snapCID).Delete(context.Background())
+	})
+	if _, err := db.Collection(snapshotsCollection).Doc(snapCID).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+		ID:           snapCID,
+		UserID:       userID,
+		CharacterID:  charID,
+		Hash:         hashA + "-c",
+		Loadout:      loadoutA,
+		MergedIntoID: snapBID,
+		MergedAt:     &mergedAt,
+		CreatedAt:    now.Add(-3 * time.Hour),
+		UpdatedAt:    now.Add(-1 * time.Hour),
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapStore.CopyHistoryToTarget(ctx, snapCID, snapBID, now.Add(-24*time.Hour)); err != nil {
+		t.Fatalf("CopyHistoryToTarget(snapC) failed: %v", err)
+	}
+	if _, err := snapStore.CreateHistoryForArchived(ctx, domain.HistoryEntry{
+		ParentID:    snapCID,
+		UserID:      userID,
+		CharacterID: charID,
+		Timestamp:   now,
+		Meta:        loadoutA.HistoryMeta(),
+	}, snapBID, now); err != domain.ErrSnapshotNotFound {
+		t.Fatalf("expected ErrSnapshotNotFound for check-in on deleting snapshot, got %v", err)
 	}
 }

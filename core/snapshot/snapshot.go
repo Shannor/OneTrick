@@ -102,13 +102,14 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 			clog.Group(ctx, "snapshotService.create").Set("matchedLegacyHash", true)
 		}
 		if existingSnapshot.IsArchived() {
-			targetSnap, recorded, err := s.recordArchivedCheckIn(ctx, existingSnapshot)
+			resolvedSnap, recorded, err := s.recordArchivedCheckIn(ctx, *existingSnapshot)
 			if err != nil {
 				return domain.CharacterSnapshot{}, err
 			}
 			if recorded {
-				return targetSnap, nil
+				return resolvedSnap, nil
 			}
+			*existingSnapshot = resolvedSnap
 		}
 
 		if len(existingSnapshot.ArmorSetBonuses) == 0 && len(snap.ArmorSetBonuses) > 0 {
@@ -192,14 +193,16 @@ func (s *service) readMergeTarget(ctx context.Context, targetID string) (domain.
 	return target, err
 }
 
-func (s *service) recordArchivedCheckIn(ctx context.Context, existingSnapshot *domain.CharacterSnapshot) (domain.CharacterSnapshot, bool, error) {
+const archivedHistoryPreservationWindow = 24 * time.Hour
+
+func (s *service) recordArchivedCheckIn(ctx context.Context, existingSnapshot domain.CharacterSnapshot) (domain.CharacterSnapshot, bool, error) {
 	for range maxSnapshotCASAttempts {
-		targetSnap, err := s.resolveAutoForwardTarget(ctx, "snapshotService.create", existingSnapshot)
+		targetSnap, err := s.resolveAutoForwardTarget(ctx, "snapshotService.create", &existingSnapshot)
 		if err != nil {
 			return domain.CharacterSnapshot{}, false, err
 		}
 		if targetSnap == nil {
-			return domain.CharacterSnapshot{}, false, nil
+			return existingSnapshot, false, nil
 		}
 
 		now := time.Now()
@@ -231,9 +234,9 @@ func (s *service) recordArchivedCheckIn(ctx context.Context, existingSnapshot *d
 		if getErr != nil {
 			return domain.CharacterSnapshot{}, false, getErr
 		}
-		*existingSnapshot = latest
+		existingSnapshot = latest
 		if !existingSnapshot.IsArchived() {
-			return domain.CharacterSnapshot{}, false, nil
+			return existingSnapshot, false, nil
 		}
 	}
 	return domain.CharacterSnapshot{}, false, ErrRevisionConflict
@@ -1105,7 +1108,8 @@ func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
 
 	if snap.IsArchived() {
 		if targetSnap, err := s.readMergeTarget(ctx, snap.MergedIntoID); err == nil && !targetSnap.IsArchived() {
-			if copied, copyErr := s.store.CopyHistoryToTarget(ctx, snapshotID, targetSnap.ID); copyErr != nil {
+			since := now.Add(-archivedHistoryPreservationWindow)
+			if copied, copyErr := s.store.CopyHistoryToTarget(ctx, snapshotID, targetSnap.ID, since); copyErr != nil {
 				return fmt.Errorf("failed to preserve archived snapshot history: %w", copyErr)
 			} else if copied > 0 {
 				clog.Group(ctx, "snapshotService.delete").Fields(clog.Fields{
