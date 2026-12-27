@@ -86,6 +86,8 @@ type Store interface {
 	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
 	GetByIDsWithMeta(ctx context.Context, snapshotIDs []string) ([]domain.SnapshotWithMeta, error)
 	CreateHistory(ctx context.Context, history domain.HistoryEntry, updatedAt time.Time) (string, error)
+	CreateHistoryForArchived(ctx context.Context, history domain.HistoryEntry, expectedTargetID string, updatedAt time.Time) (string, error)
+	CopyHistoryToTarget(ctx context.Context, sourceID, targetID string, since time.Time) (int, error)
 	ListHistoriesInWindow(ctx context.Context, userID, characterID string, minTime, maxTime time.Time) ([]domain.HistoryEntry, error)
 	UpdateMetadata(ctx context.Context, snapshotID, name, description string, updatedAt time.Time) error
 	UpdateFocusIfUnchanged(ctx context.Context, write FocusWrite, guard *CharacterSnapshotSetGuard) error

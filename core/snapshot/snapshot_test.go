@@ -17,20 +17,23 @@ import (
 )
 
 type memSnapshotStore struct {
-	mu                 sync.Mutex
-	docs               map[string]domain.CharacterSnapshot
-	revisions          map[string]time.Time
-	histories          map[string][]domain.HistoryEntry
-	nextSeq            int
-	revClock           time.Time
-	lookupDelay        time.Duration
-	characterLookupErr error
-	applyMergeErr      error
-	updateFocusErr     error
-	beforeFocusWrite   func(attempt int)
-	beforeMergeWrite   func(attempt int)
-	focusWriteAttempts int
-	mergeWriteAttempts int
+	mu                        sync.Mutex
+	docs                      map[string]domain.CharacterSnapshot
+	revisions                 map[string]time.Time
+	histories                 map[string][]domain.HistoryEntry
+	deleting                  map[string]bool
+	nextSeq                   int
+	revClock                  time.Time
+	lookupDelay               time.Duration
+	characterLookupErr        error
+	applyMergeErr             error
+	updateFocusErr            error
+	beforeFocusWrite          func(attempt int)
+	beforeMergeWrite          func(attempt int)
+	beforeArchiveHistoryWrite func()
+	beforeCopyHistory         func(sourceID, targetID string)
+	focusWriteAttempts        int
+	mergeWriteAttempts        int
 }
 
 func newMemSnapshotStore(initial ...domain.CharacterSnapshot) *memSnapshotStore {
@@ -214,6 +217,8 @@ func (m *memSnapshotStore) GetByIDsWithMeta(_ context.Context, snapshotIDs []str
 }
 
 func (m *memSnapshotStore) CreateHistory(_ context.Context, history domain.HistoryEntry, updatedAt time.Time) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.nextSeq++
 	history.ID = fmt.Sprintf("hist-%d", m.nextSeq)
 	m.histories[history.ParentID] = append(m.histories[history.ParentID], history)
@@ -222,6 +227,79 @@ func (m *memSnapshotStore) CreateHistory(_ context.Context, history domain.Histo
 		m.docs[history.ParentID] = doc
 	}
 	return history.ID, nil
+}
+
+func (m *memSnapshotStore) CreateHistoryForArchived(_ context.Context, history domain.HistoryEntry, expectedTargetID string, updatedAt time.Time) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if hook := m.beforeArchiveHistoryWrite; hook != nil {
+		m.beforeArchiveHistoryWrite = nil
+		m.mu.Unlock()
+		hook()
+		m.mu.Lock()
+	}
+	parent, ok := m.docs[history.ParentID]
+	if !ok || m.deleting[history.ParentID] {
+		return "", snapshot.ErrNotFound
+	}
+	if parent.MergedIntoID == "" {
+		return "", snapshot.ErrRevisionConflict
+	}
+	if parent.MergedIntoID != expectedTargetID {
+		mid, ok := m.docs[parent.MergedIntoID]
+		if !ok || mid.MergedIntoID != expectedTargetID {
+			return "", snapshot.ErrRevisionConflict
+		}
+	}
+	target, ok := m.docs[expectedTargetID]
+	if !ok || target.IsArchived() {
+		return "", snapshot.ErrRevisionConflict
+	}
+	m.nextSeq++
+	history.ID = fmt.Sprintf("hist-%d", m.nextSeq)
+	m.histories[history.ParentID] = append(m.histories[history.ParentID], history)
+	parent.UpdatedAt = updatedAt
+	m.docs[history.ParentID] = parent
+	return history.ID, nil
+}
+
+func (m *memSnapshotStore) CopyHistoryToTarget(_ context.Context, sourceID, targetID string, since time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if hook := m.beforeCopyHistory; hook != nil {
+		m.beforeCopyHistory = nil
+		m.mu.Unlock()
+		hook(sourceID, targetID)
+		m.mu.Lock()
+	}
+	if sourceID == "" || targetID == "" || sourceID == targetID {
+		return 0, nil
+	}
+	if _, ok := m.docs[sourceID]; !ok {
+		return 0, nil
+	}
+	if m.deleting == nil {
+		m.deleting = make(map[string]bool)
+	}
+	m.deleting[sourceID] = true
+	target, ok := m.docs[targetID]
+	if !ok {
+		return 0, nil
+	}
+	if target.IsArchived() {
+		delete(m.deleting, sourceID)
+		return 0, snapshot.ErrRevisionConflict
+	}
+	copied := 0
+	for _, h := range m.histories[sourceID] {
+		if !since.IsZero() && h.Timestamp.Before(since) {
+			continue
+		}
+		h.ParentID = targetID
+		m.histories[targetID] = append(m.histories[targetID], h)
+		copied++
+	}
+	return copied, nil
 }
 
 func (m *memSnapshotStore) ListHistoriesInWindow(_ context.Context, userID, characterID string, minTime, maxTime time.Time) ([]domain.HistoryEntry, error) {
@@ -752,8 +830,11 @@ func TestSaveAutoForwardsArchivedHashAndDeletedTargetFallback(t *testing.T) {
 	if saved.ID != "snap-b" {
 		t.Fatalf("expected Save to auto-forward to snap-b, got %q", saved.ID)
 	}
-	if len(store.histories["snap-b"]) != 1 || len(store.histories["snap-a"]) != 0 {
-		t.Fatalf("expected history recorded under snap-b (1) and not snap-a (0), got %+v", store.histories)
+	if len(store.histories["snap-a"]) != 1 || len(store.histories["snap-b"]) != 0 {
+		t.Fatalf("expected history recorded under snap-a (1) and not snap-b (0), got %+v", store.histories)
+	}
+	if gotPower := store.histories["snap-a"][0].Meta.PowerID; gotPower != "401" {
+		t.Fatalf("expected snap-a history meta PowerID=401, got %q", gotPower)
 	}
 
 	delete(store.docs, "snap-b")
@@ -890,8 +971,8 @@ func TestFindBestFitAndAutoForward(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if snapHit == nil || snapHit.ID != "snap-target" {
-			t.Fatalf("expected snap-target, got %+v", snapHit)
+		if snapHit == nil || snapHit.ID != "snap-archived" {
+			t.Fatalf("expected archived snap-archived returned for enrichment, got %+v", snapHit)
 		}
 		if linkHit.SnapshotID != "snap-target" || linkHit.OriginalSnapshotID != "snap-archived" || linkHit.ConfidenceLevel != domain.ConfidenceHigh {
 			t.Fatalf("unexpected forwarded link: %+v", linkHit)
@@ -1659,5 +1740,239 @@ func TestSaveSessionCheckIn_PreloadedLiveProfileRejectsNilMintedAtBeforeHydratin
 	}
 	if liveFake.hydrateCalls != 0 {
 		t.Fatalf("expected 0 HydrateLiveLoadout calls when MintedAt is nil, got %d", liveFake.hydrateCalls)
+	}
+}
+
+func TestSaveSessionCheckInArchivedSnapshotPreservesHistoryAndThrottlesByHash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		loadoutA := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401)
+		hashA, err := loadoutA.Hash()
+		if err != nil {
+			t.Fatalf("loadoutA.Hash: %v", err)
+		}
+		loadoutB := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-b", 402)
+		hashB, err := loadoutB.Hash()
+		if err != nil {
+			t.Fatalf("loadoutB.Hash: %v", err)
+		}
+
+		snapA := domain.CharacterSnapshot{
+			ID:           "snap-a",
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			Hash:         hashA,
+			Loadout:      loadoutA,
+			MergedIntoID: "snap-b",
+			MergedAt:     &now,
+		}
+		snapB := domain.CharacterSnapshot{
+			ID:            "snap-b",
+			UserID:        "user-1",
+			CharacterID:   "char-1",
+			Hash:          hashB,
+			Loadout:       loadoutB,
+			MergedFromIDs: []string{"snap-a"},
+		}
+
+		store := newMemSnapshotStore(snapA, snapB)
+		live := &fakeLiveLoadoutReader{loadout: loadoutA, ts: &now}
+		svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, newMockAggregateLinkUpdater(), nil)
+
+		opts := snapshot.SessionCheckInOptions{
+			MembershipType:    3,
+			HeartbeatInterval: 30 * time.Minute,
+		}
+		first, err := svc.SaveSessionCheckIn(t.Context(), "user-1", "4611686018467484863", "char-1", opts)
+		if err != nil {
+			t.Fatalf("first SaveSessionCheckIn failed: %v", err)
+		}
+		if !first.HistoryRecorded || first.SnapshotID != "snap-b" || first.SnapshotHash != hashA {
+			t.Fatalf("unexpected first check-in result: %+v (want SnapshotID=snap-b Hash=%s)", first, hashA)
+		}
+		if len(store.histories["snap-a"]) != 1 || len(store.histories["snap-b"]) != 0 {
+			t.Fatalf("expected history recorded under snap-a only, got %+v", store.histories)
+		}
+		if gotPower := store.histories["snap-a"][0].Meta.PowerID; gotPower != "401" {
+			t.Fatalf("expected snap-a history meta PowerID=401, got %q", gotPower)
+		}
+
+		time.Sleep(5 * time.Minute)
+		now = time.Now()
+		opts.LastSnapshotID = first.SnapshotID
+		opts.LastSnapshotHash = first.SnapshotHash
+		opts.LastSnapshotRecordedAt = first.RecordedAt
+
+		second, err := svc.SaveSessionCheckIn(t.Context(), "user-1", "4611686018467484863", "char-1", opts)
+		if err != nil {
+			t.Fatalf("second SaveSessionCheckIn failed: %v", err)
+		}
+		if second.HistoryRecorded || second.SnapshotID != "snap-b" || second.SnapshotHash != hashA {
+			t.Fatalf("expected throttled check-in pointing at snap-b with hashA, got %+v", second)
+		}
+		if len(store.histories["snap-a"]) != 1 || len(store.histories["snap-b"]) != 0 {
+			t.Fatalf("expected throttled check-in to skip history write, got %+v", store.histories)
+		}
+	})
+}
+
+func TestSaveArchivedReResolvesWhenTargetDeletedBeforeHistoryWrite(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	loadoutA := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401)
+	hashA, _ := loadoutA.Hash()
+	loadoutB := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-b", 402)
+	hashB, _ := loadoutB.Hash()
+
+	snapA := domain.CharacterSnapshot{
+		ID:           "snap-a",
+		UserID:       "user-1",
+		CharacterID:  "char-1",
+		Hash:         hashA,
+		Loadout:      loadoutA,
+		MergedIntoID: "snap-b",
+		MergedAt:     &now,
+	}
+	snapB := domain.CharacterSnapshot{
+		ID:            "snap-b",
+		UserID:        "user-1",
+		CharacterID:   "char-1",
+		Hash:          hashB,
+		Loadout:       loadoutB,
+		MergedFromIDs: []string{"snap-a"},
+	}
+
+	store := newMemSnapshotStore(snapA, snapB)
+	store.beforeArchiveHistoryWrite = func() {
+		delete(store.docs, "snap-b")
+	}
+	live := &fakeLiveLoadoutReader{loadout: loadoutA, ts: &now}
+	svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, newMockAggregateLinkUpdater(), nil)
+
+	saved, err := svc.Save(ctx, "user-1", "4611686018467484863", "char-1")
+	if err != nil {
+		t.Fatalf("expected Save to recover after concurrent delete of snap-b, got %v", err)
+	}
+	if saved.ID != "snap-a" || saved.IsArchived() {
+		t.Fatalf("expected Save to fall back to restored snap-a, got %+v", saved)
+	}
+	if len(store.histories["snap-a"]) != 1 || store.histories["snap-a"][0].Meta.PowerID != "401" {
+		t.Fatalf("expected history recorded under restored snap-a with PowerID=401, got %+v", store.histories["snap-a"])
+	}
+}
+
+func TestDeleteArchivedPreservesHistoryForPrimary(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	loadoutA := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401)
+	hashA, _ := loadoutA.Hash()
+	loadoutB := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-b", 402)
+	hashB, _ := loadoutB.Hash()
+
+	snapA := domain.CharacterSnapshot{
+		ID:           "snap-a",
+		UserID:       "user-1",
+		CharacterID:  "char-1",
+		Hash:         hashA,
+		Loadout:      loadoutA,
+		MergedIntoID: "snap-b",
+		MergedAt:     &now,
+	}
+	snapB := domain.CharacterSnapshot{
+		ID:            "snap-b",
+		UserID:        "user-1",
+		CharacterID:   "char-1",
+		Hash:          hashB,
+		Loadout:       loadoutB,
+		MergedFromIDs: []string{"snap-a"},
+	}
+
+	store := newMemSnapshotStore(snapA, snapB)
+	live := &fakeLiveLoadoutReader{loadout: loadoutA, ts: &now}
+	svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, newMockAggregateLinkUpdater(), nil)
+
+	if _, err := svc.Save(ctx, "user-1", "4611686018467484863", "char-1"); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	if err := svc.Delete(ctx, "snap-a", "user-1"); err != nil {
+		t.Fatalf("Delete(snap-a) failed: %v", err)
+	}
+
+	matched, link, err := svc.FindBestFit(ctx, "user-1", "char-1", time.Now().UTC(), makeWeaponsMap(111, 222, 401))
+	if err != nil {
+		t.Fatalf("FindBestFit failed: %v", err)
+	}
+	if matched == nil || matched.ID != "snap-b" {
+		t.Fatalf("expected preserved history to match snap-b after deleting snap-a, got %+v", matched)
+	}
+	if link.SnapshotID != "snap-b" || link.ConfidenceLevel != domain.ConfidenceHigh {
+		t.Fatalf("expected link crediting snap-b with high confidence, got %+v", link)
+	}
+}
+
+func TestDeleteArchivedRetriesWhenTargetMergesIntoNewPrimary(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	loadoutA := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401)
+	hashA, _ := loadoutA.Hash()
+	loadoutB := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-b", 402)
+	hashB, _ := loadoutB.Hash()
+	loadoutC := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-c", 403)
+	hashC, _ := loadoutC.Hash()
+
+	snapA := domain.CharacterSnapshot{
+		ID:           "snap-a",
+		UserID:       "user-1",
+		CharacterID:  "char-1",
+		Hash:         hashA,
+		Loadout:      loadoutA,
+		MergedIntoID: "snap-b",
+		MergedAt:     &now,
+	}
+	snapB := domain.CharacterSnapshot{
+		ID:            "snap-b",
+		UserID:        "user-1",
+		CharacterID:   "char-1",
+		Hash:          hashB,
+		Loadout:       loadoutB,
+		MergedFromIDs: []string{"snap-a"},
+	}
+	snapC := domain.CharacterSnapshot{
+		ID:          "snap-c",
+		UserID:      "user-1",
+		CharacterID: "char-1",
+		Hash:        hashC,
+		Loadout:     loadoutC,
+	}
+
+	store := newMemSnapshotStore(snapA, snapB, snapC)
+	live := &fakeLiveLoadoutReader{loadout: loadoutA, ts: &now}
+	svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, newMockAggregateLinkUpdater(), nil)
+
+	if _, err := svc.Save(ctx, "user-1", "4611686018467484863", "char-1"); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	// Simulate B merging into C between Delete resolving B and CopyHistoryToTarget reading B.
+	store.beforeCopyHistory = func(_, _ string) {
+		b := store.docs["snap-b"]
+		b.MergedIntoID = "snap-c"
+		store.docs["snap-b"] = b
+		a := store.docs["snap-a"]
+		a.MergedIntoID = "snap-c"
+		store.docs["snap-a"] = a
+	}
+
+	if err := svc.Delete(ctx, "snap-a", "user-1"); err != nil {
+		t.Fatalf("Delete(snap-a) failed: %v", err)
+	}
+	if len(store.histories["snap-c"]) != 1 || store.histories["snap-c"][0].Meta.PowerID != "401" {
+		t.Fatalf("expected preserved history to reach snap-c, got snap-b=%v snap-c=%v", store.histories["snap-b"], store.histories["snap-c"])
+	}
+	if store.deleting["snap-a"] {
+		// snap-a is already deleted; verify it's gone from docs.
+		if _, exists := store.docs["snap-a"]; exists {
+			t.Fatal("expected snap-a deleted")
+		}
 	}
 }

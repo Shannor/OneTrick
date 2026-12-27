@@ -14,14 +14,17 @@ import (
 
 	"cloud.google.com/go/firestore"
 	clog "github.com/Shannor/canonical-logger"
+	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 const (
-	snapshotsCollection = "snapshots"
-	historiesCollection = "histories"
-	snapshotInBatchSize = 30
+	snapshotsCollection  = "snapshots"
+	historiesCollection  = "histories"
+	snapshotInBatchSize  = 30
+	historyCopyBatchSize = 100
+	deleteFenceTTL       = 2 * time.Minute
 )
 
 type SnapshotStore struct {
@@ -55,6 +58,11 @@ type snapshotDoc struct {
 	ArmorSetBonuses *[]armorSetBonusDoc        `firestore:"armorSetBonuses,omitempty"`
 	IsFocused       bool                       `firestore:"isFocused,omitempty"`
 	FocusedAt       *time.Time                 `firestore:"focusedAt,omitempty"`
+	DeletingUntil   *time.Time                 `firestore:"deletingUntil,omitempty"`
+}
+
+func (d snapshotDoc) isDeleteFenced(now time.Time) bool {
+	return d.DeletingUntil != nil && d.DeletingUntil.After(now)
 }
 
 type itemSnapshotDoc struct {
@@ -306,32 +314,227 @@ func (s *SnapshotStore) GetByIDsWithMeta(ctx context.Context, snapshotIDs []stri
 	return results, nil
 }
 
+func getSnapshotDocTx(tx *firestore.Transaction, ref *firestore.DocumentRef, notFoundErr error) (snapshotDoc, error) {
+	snap, err := tx.Get(ref)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return snapshotDoc{}, notFoundErr
+		}
+		return snapshotDoc{}, err
+	}
+	var raw snapshotDoc
+	if err := snap.DataTo(&raw); err != nil {
+		return snapshotDoc{}, err
+	}
+	return raw, nil
+}
+
+func writeHistoryTx(tx *firestore.Transaction, parentRef, historyRef *firestore.DocumentRef, raw historyDoc, updatedAt time.Time) error {
+	if err := tx.Update(parentRef, []firestore.Update{
+		{Path: "updatedAt", Value: updatedAt},
+	}); err != nil {
+		if status.Code(err) == codes.NotFound {
+			return domain.ErrSnapshotNotFound
+		}
+		return err
+	}
+	return tx.Set(historyRef, raw)
+}
+
+func (s *SnapshotStore) verifyArchivedForwardingTx(tx *firestore.Transaction, parentRaw snapshotDoc, expectedTargetID string) error {
+	parentTarget := ptr.Deref(parentRaw.MergedIntoID)
+	if parentTarget == "" {
+		return domain.ErrSnapshotRevisionConflict
+	}
+	if parentTarget != expectedTargetID {
+		// Allow an unflattened one-hop chain: A -> mid -> expectedTargetID.
+		midRaw, err := getSnapshotDocTx(tx, s.db.Collection(snapshotsCollection).Doc(parentTarget), domain.ErrSnapshotRevisionConflict)
+		if err != nil {
+			return err
+		}
+		if ptr.Deref(midRaw.MergedIntoID) != expectedTargetID {
+			return domain.ErrSnapshotRevisionConflict
+		}
+	}
+
+	targetRaw, err := getSnapshotDocTx(tx, s.db.Collection(snapshotsCollection).Doc(expectedTargetID), domain.ErrSnapshotRevisionConflict)
+	if err != nil {
+		return err
+	}
+	if ptr.Deref(targetRaw.MergedIntoID) != "" {
+		return domain.ErrSnapshotRevisionConflict
+	}
+	return nil
+}
+
+func (s *SnapshotStore) acquireDeleteFence(ctx context.Context, sourceRef *firestore.DocumentRef, now time.Time) (bool, error) {
+	sourceMissing := false
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		if _, err := tx.Get(sourceRef); err != nil {
+			if status.Code(err) == codes.NotFound {
+				sourceMissing = true
+				return nil
+			}
+			return err
+		}
+		return tx.Update(sourceRef, []firestore.Update{
+			{Path: "deletingUntil", Value: now.Add(deleteFenceTTL)},
+		})
+	})
+	if err != nil {
+		return false, fmt.Errorf("failed to mark source snapshot deleting: %w", err)
+	}
+	return sourceMissing, nil
+}
+
 func (s *SnapshotStore) CreateHistory(ctx context.Context, history domain.HistoryEntry, updatedAt time.Time) (string, error) {
 	parentRef := s.db.Collection(snapshotsCollection).Doc(history.ParentID)
 	ref := parentRef.Collection(historiesCollection).NewDoc()
 	history.ID = ref.ID
 	historyDoc := toHistoryDoc(history)
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		if _, err := tx.Get(parentRef); err != nil {
-			if status.Code(err) == codes.NotFound {
-				return domain.ErrSnapshotNotFound
-			}
+		parentRaw, err := getSnapshotDocTx(tx, parentRef, domain.ErrSnapshotNotFound)
+		if err != nil {
 			return err
 		}
-		if err := tx.Update(parentRef, []firestore.Update{
-			{Path: "updatedAt", Value: updatedAt},
-		}); err != nil {
-			if status.Code(err) == codes.NotFound {
-				return domain.ErrSnapshotNotFound
-			}
-			return err
+		if parentRaw.isDeleteFenced(updatedAt) {
+			return domain.ErrSnapshotNotFound
 		}
-		return tx.Set(ref, historyDoc)
+		return writeHistoryTx(tx, parentRef, ref, historyDoc, updatedAt)
 	})
 	if err != nil {
 		return "", err
 	}
 	return history.ID, nil
+}
+
+func (s *SnapshotStore) CreateHistoryForArchived(ctx context.Context, history domain.HistoryEntry, expectedTargetID string, updatedAt time.Time) (string, error) {
+	parentRef := s.db.Collection(snapshotsCollection).Doc(history.ParentID)
+	ref := parentRef.Collection(historiesCollection).NewDoc()
+	history.ID = ref.ID
+	historyDoc := toHistoryDoc(history)
+
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		parentRaw, err := getSnapshotDocTx(tx, parentRef, domain.ErrSnapshotNotFound)
+		if err != nil {
+			return err
+		}
+		if parentRaw.isDeleteFenced(updatedAt) {
+			return domain.ErrSnapshotNotFound
+		}
+		if err := s.verifyArchivedForwardingTx(tx, parentRaw, expectedTargetID); err != nil {
+			return err
+		}
+		return writeHistoryTx(tx, parentRef, ref, historyDoc, updatedAt)
+	})
+	if err != nil {
+		return "", err
+	}
+	return history.ID, nil
+}
+
+func (s *SnapshotStore) CopyHistoryToTarget(ctx context.Context, sourceID, targetID string, since time.Time) (copied int, retErr error) {
+	if sourceID == "" || targetID == "" || sourceID == targetID {
+		return 0, nil
+	}
+	sourceRef := s.db.Collection(snapshotsCollection).Doc(sourceID)
+	targetRef := s.db.Collection(snapshotsCollection).Doc(targetID)
+
+	now := time.Now().UTC()
+	sourceMissing, err := s.acquireDeleteFence(ctx, sourceRef, now)
+	if err != nil {
+		return 0, err
+	}
+	if sourceMissing {
+		return 0, nil
+	}
+	defer func() {
+		if retErr != nil {
+			releaseCtx := context.WithoutCancel(ctx)
+			_, _ = sourceRef.Update(releaseCtx, []firestore.Update{
+				{Path: "deletingUntil", Value: firestore.Delete},
+			})
+		}
+	}()
+
+	targetSnap, err := targetRef.Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return 0, nil
+		}
+		return 0, err
+	}
+	var targetRaw snapshotDoc
+	if err := targetSnap.DataTo(&targetRaw); err != nil {
+		return 0, err
+	}
+	if ptr.Deref(targetRaw.MergedIntoID) != "" || targetRaw.isDeleteFenced(now) {
+		return 0, domain.ErrSnapshotRevisionConflict
+	}
+
+	query := sourceRef.Collection(historiesCollection).Query
+	if !since.IsZero() {
+		query = query.Where("timestamp", ">=", since)
+	}
+	iter := query.Documents(ctx)
+	defer iter.Stop()
+
+	totalCopied := 0
+	var bw *firestore.BulkWriter
+	jobs := make([]*firestore.BulkWriterJob, 0, historyCopyBatchSize)
+	flush := func() error {
+		if bw == nil {
+			return nil
+		}
+		bw.End()
+		for _, job := range jobs {
+			if _, err := job.Results(); err != nil {
+				return fmt.Errorf("failed to copy history to target %s: %w", targetID, err)
+			}
+		}
+		totalCopied += len(jobs)
+		bw = nil
+		jobs = jobs[:0]
+		return nil
+	}
+
+	for {
+		hDoc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			_ = flush()
+			return 0, fmt.Errorf("failed to read source histories: %w", err)
+		}
+		if !hDoc.Exists() {
+			continue
+		}
+		var raw historyDoc
+		if err := hDoc.DataTo(&raw); err != nil {
+			_ = flush()
+			return 0, fmt.Errorf("failed to decode source history %s: %w", hDoc.Ref.ID, err)
+		}
+		raw.ParentID = targetID
+		if bw == nil {
+			bw = s.db.BulkWriter(ctx)
+		}
+		job, err := bw.Set(targetRef.Collection(historiesCollection).Doc(hDoc.Ref.ID), raw)
+		if err != nil {
+			_ = flush()
+			return 0, fmt.Errorf("failed to enqueue copied history %s: %w", hDoc.Ref.ID, err)
+		}
+		jobs = append(jobs, job)
+		if len(jobs) >= historyCopyBatchSize {
+			if err := flush(); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return 0, err
+	}
+	return totalCopied, nil
 }
 
 func (s *SnapshotStore) ListHistoriesInWindow(ctx context.Context, userID, characterID string, minTime, maxTime time.Time) ([]domain.HistoryEntry, error) {
