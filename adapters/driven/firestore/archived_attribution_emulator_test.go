@@ -334,10 +334,19 @@ func TestFirestoreEmulatorArchivedLoadoutAttribution(t *testing.T) {
 		t.Fatalf("expected preserved history parentId=%s powerId=401, got parentId=%s powerId=%s", snapBID, preservedRaw.ParentID, preservedRaw.Meta.PowerID)
 	}
 
-	// Verify CopyHistoryToTarget fences concurrent writes on a deleting snapshot.
+	// Verify CopyHistoryToTarget fences concurrent writes on a deleting snapshot
+	// through both CreateHistoryForArchived and CreateHistory without writing any docs.
 	snapCID := prefix + "-snap-c"
+	snapDID := prefix + "-snap-d"
 	t.Cleanup(func() {
-		_, _ = db.Collection(snapshotsCollection).Doc(snapCID).Delete(context.Background())
+		cleanupCtx := context.Background()
+		for _, id := range []string{snapCID, snapDID} {
+			histDocs, _ := db.Collection(snapshotsCollection).Doc(id).Collection(historiesCollection).Documents(cleanupCtx).GetAll()
+			for _, hd := range histDocs {
+				_, _ = hd.Ref.Delete(cleanupCtx)
+			}
+			_, _ = db.Collection(snapshotsCollection).Doc(id).Delete(cleanupCtx)
+		}
 	})
 	if _, err := db.Collection(snapshotsCollection).Doc(snapCID).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
 		ID:           snapCID,
@@ -362,6 +371,63 @@ func TestFirestoreEmulatorArchivedLoadoutAttribution(t *testing.T) {
 		Timestamp:   now,
 		Meta:        loadoutA.HistoryMeta(),
 	}, snapBID, now); err != domain.ErrSnapshotNotFound {
-		t.Fatalf("expected ErrSnapshotNotFound for check-in on deleting snapshot, got %v", err)
+		t.Fatalf("expected ErrSnapshotNotFound from CreateHistoryForArchived on deleting snapshot, got %v", err)
+	}
+	if _, err := snapStore.CreateHistory(ctx, domain.HistoryEntry{
+		ParentID:    snapCID,
+		UserID:      userID,
+		CharacterID: charID,
+		Timestamp:   now,
+		Meta:        loadoutA.HistoryMeta(),
+	}, now); err != domain.ErrSnapshotNotFound {
+		t.Fatalf("expected ErrSnapshotNotFound from CreateHistory on deleting snapshot, got %v", err)
+	}
+	if histC, err := db.Collection(snapshotsCollection).Doc(snapCID).Collection(historiesCollection).Documents(ctx).GetAll(); err != nil || len(histC) != 0 {
+		t.Fatalf("expected 0 histories written to fenced snapC, got %d err=%v", len(histC), err)
+	}
+
+	// Verify CopyHistoryToTarget returns ErrSnapshotRevisionConflict and releases the fence
+	// when the destination snapshot has been archived concurrently.
+	if _, err := db.Collection(snapshotsCollection).Doc(snapCID).Update(ctx, []firestore.Update{
+		{Path: "deletingUntil", Value: firestore.Delete},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Collection(snapshotsCollection).Doc(snapDID).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+		ID:           snapDID,
+		UserID:       userID,
+		CharacterID:  charID,
+		Hash:         hashA + "-d",
+		Loadout:      loadoutA,
+		MergedIntoID: prefix + "-missing-mid",
+		MergedAt:     &mergedAt,
+		CreatedAt:    now.Add(-3 * time.Hour),
+		UpdatedAt:    now.Add(-1 * time.Hour),
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapStore.CopyHistoryToTarget(ctx, snapCID, snapDID, now.Add(-24*time.Hour)); err != domain.ErrSnapshotRevisionConflict {
+		t.Fatalf("expected ErrSnapshotRevisionConflict when target is archived, got %v", err)
+	}
+	// Fence should have been released so check-in on snapC succeeds immediately.
+	if _, err := snapStore.CreateHistoryForArchived(ctx, domain.HistoryEntry{
+		ParentID:    snapCID,
+		UserID:      userID,
+		CharacterID: charID,
+		Timestamp:   now,
+		Meta:        loadoutA.HistoryMeta(),
+	}, snapBID, now); err != nil {
+		t.Fatalf("expected fence released after failed CopyHistoryToTarget, got %v", err)
+	}
+
+	// Verify CreateHistoryForArchived returns ErrSnapshotRevisionConflict when A points to a missing intermediate snapshot.
+	if _, err := snapStore.CreateHistoryForArchived(ctx, domain.HistoryEntry{
+		ParentID:    snapDID,
+		UserID:      userID,
+		CharacterID: charID,
+		Timestamp:   now,
+		Meta:        loadoutA.HistoryMeta(),
+	}, snapBID, now); err != domain.ErrSnapshotRevisionConflict {
+		t.Fatalf("expected ErrSnapshotRevisionConflict for missing intermediate snapshot, got %v", err)
 	}
 }

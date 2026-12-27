@@ -1106,27 +1106,17 @@ func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
 		_ = s.store.ClearMergeArchiveFields(ctx, srcID, now)
 	}
 
-	if snap.IsArchived() {
-		if targetSnap, err := s.readMergeTarget(ctx, snap.MergedIntoID); err == nil && !targetSnap.IsArchived() {
-			since := now.Add(-archivedHistoryPreservationWindow)
-			if copied, copyErr := s.store.CopyHistoryToTarget(ctx, snapshotID, targetSnap.ID, since); copyErr != nil {
-				return fmt.Errorf("failed to preserve archived snapshot history: %w", copyErr)
-			} else if copied > 0 {
-				clog.Group(ctx, "snapshotService.delete").Fields(clog.Fields{
-					"reparentedHistoryCount": copied,
-					"reparentedToSnapshotId": targetSnap.ID,
-				})
-			}
-		} else if err != nil && !errors.Is(err, ErrNotFound) {
-			return fmt.Errorf("failed to read merge target for history preservation: %w", err)
-		}
-		_ = s.store.RemoveMergedFromID(ctx, snap.MergedIntoID, snapshotID)
-	}
-
 	if s.aggregates != nil {
 		if err := s.aggregates.RemoveSnapshotLinks(ctx, snapshotID); err != nil {
 			return fmt.Errorf("failed to clean up snapshot aggregates: %w", err)
 		}
+	}
+
+	if snap.IsArchived() {
+		if err := s.preserveArchivedHistoryForDelete(ctx, snap, now); err != nil {
+			return err
+		}
+		_ = s.store.RemoveMergedFromID(ctx, snap.MergedIntoID, snapshotID)
 	}
 
 	if err := s.store.DeleteSnapshotAndHistory(ctx, snapshotID); err != nil {
@@ -1135,4 +1125,42 @@ func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
 
 	clog.Group(ctx, "snapshotService.delete").Set("deleted", true)
 	return nil
+}
+
+func (s *service) preserveArchivedHistoryForDelete(ctx context.Context, snap domain.CharacterSnapshot, now time.Time) error {
+	since := now.Add(-archivedHistoryPreservationWindow)
+	for range maxSnapshotCASAttempts {
+		if !snap.IsArchived() {
+			return nil
+		}
+		targetSnap, err := s.readMergeTarget(ctx, snap.MergedIntoID)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("failed to read merge target for history preservation: %w", err)
+		}
+		if targetSnap.IsArchived() {
+			return fmt.Errorf("merge target %s is archived: %w", targetSnap.ID, ErrRevisionConflict)
+		}
+		copied, copyErr := s.store.CopyHistoryToTarget(ctx, snap.ID, targetSnap.ID, since)
+		if copyErr == nil {
+			if copied > 0 {
+				clog.Group(ctx, "snapshotService.delete").Fields(clog.Fields{
+					"reparentedHistoryCount": copied,
+					"reparentedToSnapshotId": targetSnap.ID,
+				})
+			}
+			return nil
+		}
+		if !errors.Is(copyErr, ErrRevisionConflict) {
+			return fmt.Errorf("failed to preserve archived snapshot history: %w", copyErr)
+		}
+		latest, getErr := s.store.Get(ctx, snap.ID)
+		if getErr != nil {
+			return getErr
+		}
+		snap = latest
+	}
+	return fmt.Errorf("failed to preserve archived snapshot history: %w", ErrRevisionConflict)
 }

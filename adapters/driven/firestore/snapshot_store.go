@@ -24,6 +24,7 @@ const (
 	historiesCollection  = "histories"
 	snapshotInBatchSize  = 30
 	historyCopyBatchSize = 100
+	deleteFenceTTL       = 2 * time.Minute
 )
 
 type SnapshotStore struct {
@@ -57,7 +58,11 @@ type snapshotDoc struct {
 	ArmorSetBonuses *[]armorSetBonusDoc        `firestore:"armorSetBonuses,omitempty"`
 	IsFocused       bool                       `firestore:"isFocused,omitempty"`
 	FocusedAt       *time.Time                 `firestore:"focusedAt,omitempty"`
-	Deleting        bool                       `firestore:"deleting,omitempty"`
+	DeletingUntil   *time.Time                 `firestore:"deletingUntil,omitempty"`
+}
+
+func (d snapshotDoc) isDeleteFenced(now time.Time) bool {
+	return d.DeletingUntil != nil && d.DeletingUntil.After(now)
 }
 
 type itemSnapshotDoc struct {
@@ -326,7 +331,7 @@ func (s *SnapshotStore) CreateHistory(ctx context.Context, history domain.Histor
 		if err := parentSnap.DataTo(&parentRaw); err != nil {
 			return err
 		}
-		if parentRaw.Deleting {
+		if parentRaw.isDeleteFenced(updatedAt) {
 			return domain.ErrSnapshotNotFound
 		}
 		if err := tx.Update(parentRef, []firestore.Update{
@@ -364,7 +369,7 @@ func (s *SnapshotStore) CreateHistoryForArchived(ctx context.Context, history do
 		if err := parentSnap.DataTo(&parentRaw); err != nil {
 			return err
 		}
-		if parentRaw.Deleting {
+		if parentRaw.isDeleteFenced(updatedAt) {
 			return domain.ErrSnapshotNotFound
 		}
 		parentTarget := ptr.Deref(parentRaw.MergedIntoID)
@@ -420,14 +425,15 @@ func (s *SnapshotStore) CreateHistoryForArchived(ctx context.Context, history do
 	return history.ID, nil
 }
 
-func (s *SnapshotStore) CopyHistoryToTarget(ctx context.Context, sourceID, targetID string, since time.Time) (int, error) {
+func (s *SnapshotStore) CopyHistoryToTarget(ctx context.Context, sourceID, targetID string, since time.Time) (copied int, retErr error) {
 	if sourceID == "" || targetID == "" || sourceID == targetID {
 		return 0, nil
 	}
 	sourceRef := s.db.Collection(snapshotsCollection).Doc(sourceID)
 	targetRef := s.db.Collection(snapshotsCollection).Doc(targetID)
 
-	// Fence concurrent check-in writes on sourceID before scanning its histories.
+	// Fence concurrent check-in writes on sourceID with a bounded lease before scanning histories.
+	now := time.Now().UTC()
 	sourceMissing := false
 	if err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		if _, err := tx.Get(sourceRef); err != nil {
@@ -438,7 +444,7 @@ func (s *SnapshotStore) CopyHistoryToTarget(ctx context.Context, sourceID, targe
 			return err
 		}
 		return tx.Update(sourceRef, []firestore.Update{
-			{Path: "deleting", Value: true},
+			{Path: "deletingUntil", Value: now.Add(deleteFenceTTL)},
 		})
 	}); err != nil {
 		return 0, fmt.Errorf("failed to mark source snapshot deleting: %w", err)
@@ -446,6 +452,15 @@ func (s *SnapshotStore) CopyHistoryToTarget(ctx context.Context, sourceID, targe
 	if sourceMissing {
 		return 0, nil
 	}
+	// Guarded release on failure so check-ins recover immediately without waiting for lease expiry.
+	defer func() {
+		if retErr != nil {
+			releaseCtx := context.WithoutCancel(ctx)
+			_, _ = sourceRef.Update(releaseCtx, []firestore.Update{
+				{Path: "deletingUntil", Value: firestore.Delete},
+			})
+		}
+	}()
 
 	targetSnap, err := targetRef.Get(ctx)
 	if err != nil {
@@ -458,8 +473,8 @@ func (s *SnapshotStore) CopyHistoryToTarget(ctx context.Context, sourceID, targe
 	if err := targetSnap.DataTo(&targetRaw); err != nil {
 		return 0, err
 	}
-	if ptr.Deref(targetRaw.MergedIntoID) != "" || targetRaw.Deleting {
-		return 0, nil
+	if ptr.Deref(targetRaw.MergedIntoID) != "" || targetRaw.isDeleteFenced(now) {
+		return 0, domain.ErrSnapshotRevisionConflict
 	}
 
 	query := sourceRef.Collection(historiesCollection).Query
