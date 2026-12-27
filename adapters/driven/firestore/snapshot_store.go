@@ -314,35 +314,93 @@ func (s *SnapshotStore) GetByIDsWithMeta(ctx context.Context, snapshotIDs []stri
 	return results, nil
 }
 
+func getSnapshotDocTx(tx *firestore.Transaction, ref *firestore.DocumentRef, notFoundErr error) (snapshotDoc, error) {
+	snap, err := tx.Get(ref)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return snapshotDoc{}, notFoundErr
+		}
+		return snapshotDoc{}, err
+	}
+	var raw snapshotDoc
+	if err := snap.DataTo(&raw); err != nil {
+		return snapshotDoc{}, err
+	}
+	return raw, nil
+}
+
+func writeHistoryTx(tx *firestore.Transaction, parentRef, historyRef *firestore.DocumentRef, raw historyDoc, updatedAt time.Time) error {
+	if err := tx.Update(parentRef, []firestore.Update{
+		{Path: "updatedAt", Value: updatedAt},
+	}); err != nil {
+		if status.Code(err) == codes.NotFound {
+			return domain.ErrSnapshotNotFound
+		}
+		return err
+	}
+	return tx.Set(historyRef, raw)
+}
+
+func (s *SnapshotStore) verifyArchivedForwardingTx(tx *firestore.Transaction, parentRaw snapshotDoc, expectedTargetID string) error {
+	parentTarget := ptr.Deref(parentRaw.MergedIntoID)
+	if parentTarget == "" {
+		return domain.ErrSnapshotRevisionConflict
+	}
+	if parentTarget != expectedTargetID {
+		// Allow an unflattened one-hop chain: A -> mid -> expectedTargetID.
+		midRaw, err := getSnapshotDocTx(tx, s.db.Collection(snapshotsCollection).Doc(parentTarget), domain.ErrSnapshotRevisionConflict)
+		if err != nil {
+			return err
+		}
+		if ptr.Deref(midRaw.MergedIntoID) != expectedTargetID {
+			return domain.ErrSnapshotRevisionConflict
+		}
+	}
+
+	targetRaw, err := getSnapshotDocTx(tx, s.db.Collection(snapshotsCollection).Doc(expectedTargetID), domain.ErrSnapshotRevisionConflict)
+	if err != nil {
+		return err
+	}
+	if ptr.Deref(targetRaw.MergedIntoID) != "" {
+		return domain.ErrSnapshotRevisionConflict
+	}
+	return nil
+}
+
+func (s *SnapshotStore) acquireDeleteFence(ctx context.Context, sourceRef *firestore.DocumentRef, now time.Time) (bool, error) {
+	sourceMissing := false
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		if _, err := tx.Get(sourceRef); err != nil {
+			if status.Code(err) == codes.NotFound {
+				sourceMissing = true
+				return nil
+			}
+			return err
+		}
+		return tx.Update(sourceRef, []firestore.Update{
+			{Path: "deletingUntil", Value: now.Add(deleteFenceTTL)},
+		})
+	})
+	if err != nil {
+		return false, fmt.Errorf("failed to mark source snapshot deleting: %w", err)
+	}
+	return sourceMissing, nil
+}
+
 func (s *SnapshotStore) CreateHistory(ctx context.Context, history domain.HistoryEntry, updatedAt time.Time) (string, error) {
 	parentRef := s.db.Collection(snapshotsCollection).Doc(history.ParentID)
 	ref := parentRef.Collection(historiesCollection).NewDoc()
 	history.ID = ref.ID
 	historyDoc := toHistoryDoc(history)
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		parentSnap, err := tx.Get(parentRef)
+		parentRaw, err := getSnapshotDocTx(tx, parentRef, domain.ErrSnapshotNotFound)
 		if err != nil {
-			if status.Code(err) == codes.NotFound {
-				return domain.ErrSnapshotNotFound
-			}
-			return err
-		}
-		var parentRaw snapshotDoc
-		if err := parentSnap.DataTo(&parentRaw); err != nil {
 			return err
 		}
 		if parentRaw.isDeleteFenced(updatedAt) {
 			return domain.ErrSnapshotNotFound
 		}
-		if err := tx.Update(parentRef, []firestore.Update{
-			{Path: "updatedAt", Value: updatedAt},
-		}); err != nil {
-			if status.Code(err) == codes.NotFound {
-				return domain.ErrSnapshotNotFound
-			}
-			return err
-		}
-		return tx.Set(ref, historyDoc)
+		return writeHistoryTx(tx, parentRef, ref, historyDoc, updatedAt)
 	})
 	if err != nil {
 		return "", err
@@ -352,72 +410,22 @@ func (s *SnapshotStore) CreateHistory(ctx context.Context, history domain.Histor
 
 func (s *SnapshotStore) CreateHistoryForArchived(ctx context.Context, history domain.HistoryEntry, expectedTargetID string, updatedAt time.Time) (string, error) {
 	parentRef := s.db.Collection(snapshotsCollection).Doc(history.ParentID)
-	targetRef := s.db.Collection(snapshotsCollection).Doc(expectedTargetID)
 	ref := parentRef.Collection(historiesCollection).NewDoc()
 	history.ID = ref.ID
 	historyDoc := toHistoryDoc(history)
 
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		parentSnap, err := tx.Get(parentRef)
+		parentRaw, err := getSnapshotDocTx(tx, parentRef, domain.ErrSnapshotNotFound)
 		if err != nil {
-			if status.Code(err) == codes.NotFound {
-				return domain.ErrSnapshotNotFound
-			}
-			return err
-		}
-		var parentRaw snapshotDoc
-		if err := parentSnap.DataTo(&parentRaw); err != nil {
 			return err
 		}
 		if parentRaw.isDeleteFenced(updatedAt) {
 			return domain.ErrSnapshotNotFound
 		}
-		parentTarget := ptr.Deref(parentRaw.MergedIntoID)
-		if parentTarget == "" {
-			return domain.ErrSnapshotRevisionConflict
-		}
-		if parentTarget != expectedTargetID {
-			// Allow an unflattened one-hop chain: A -> mid -> expectedTargetID.
-			midSnap, err := tx.Get(s.db.Collection(snapshotsCollection).Doc(parentTarget))
-			if err != nil {
-				if status.Code(err) == codes.NotFound {
-					return domain.ErrSnapshotRevisionConflict
-				}
-				return err
-			}
-			var midRaw snapshotDoc
-			if err := midSnap.DataTo(&midRaw); err != nil {
-				return err
-			}
-			if ptr.Deref(midRaw.MergedIntoID) != expectedTargetID {
-				return domain.ErrSnapshotRevisionConflict
-			}
-		}
-
-		targetSnap, err := tx.Get(targetRef)
-		if err != nil {
-			if status.Code(err) == codes.NotFound {
-				return domain.ErrSnapshotRevisionConflict
-			}
+		if err := s.verifyArchivedForwardingTx(tx, parentRaw, expectedTargetID); err != nil {
 			return err
 		}
-		var targetRaw snapshotDoc
-		if err := targetSnap.DataTo(&targetRaw); err != nil {
-			return err
-		}
-		if ptr.Deref(targetRaw.MergedIntoID) != "" {
-			return domain.ErrSnapshotRevisionConflict
-		}
-
-		if err := tx.Update(parentRef, []firestore.Update{
-			{Path: "updatedAt", Value: updatedAt},
-		}); err != nil {
-			if status.Code(err) == codes.NotFound {
-				return domain.ErrSnapshotNotFound
-			}
-			return err
-		}
-		return tx.Set(ref, historyDoc)
+		return writeHistoryTx(tx, parentRef, ref, historyDoc, updatedAt)
 	})
 	if err != nil {
 		return "", err
@@ -432,27 +440,14 @@ func (s *SnapshotStore) CopyHistoryToTarget(ctx context.Context, sourceID, targe
 	sourceRef := s.db.Collection(snapshotsCollection).Doc(sourceID)
 	targetRef := s.db.Collection(snapshotsCollection).Doc(targetID)
 
-	// Fence concurrent check-in writes on sourceID with a bounded lease before scanning histories.
 	now := time.Now().UTC()
-	sourceMissing := false
-	if err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		if _, err := tx.Get(sourceRef); err != nil {
-			if status.Code(err) == codes.NotFound {
-				sourceMissing = true
-				return nil
-			}
-			return err
-		}
-		return tx.Update(sourceRef, []firestore.Update{
-			{Path: "deletingUntil", Value: now.Add(deleteFenceTTL)},
-		})
-	}); err != nil {
-		return 0, fmt.Errorf("failed to mark source snapshot deleting: %w", err)
+	sourceMissing, err := s.acquireDeleteFence(ctx, sourceRef, now)
+	if err != nil {
+		return 0, err
 	}
 	if sourceMissing {
 		return 0, nil
 	}
-	// Guarded release on failure so check-ins recover immediately without waiting for lease expiry.
 	defer func() {
 		if retErr != nil {
 			releaseCtx := context.WithoutCancel(ctx)
