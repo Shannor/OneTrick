@@ -849,8 +849,22 @@ func (s *SnapshotStore) ApplyRestoreBatch(
 
 	col := s.db.Collection(snapshotsCollection)
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		if err := txVerifyExpectedRevision(tx, col, nil, batch.SourceID, batch.SourceRevision, domain.ErrSnapshotNotFound); err != nil {
+		srcSnap, err := tx.Get(col.Doc(batch.SourceID))
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return domain.ErrSnapshotNotFound
+			}
 			return err
+		}
+		if !srcSnap.UpdateTime.Equal(batch.SourceRevision) {
+			return domain.ErrSnapshotRevisionConflict
+		}
+		var srcRaw snapshotDoc
+		if err := srcSnap.DataTo(&srcRaw); err != nil {
+			return err
+		}
+		if srcRaw.isDeleteFenced(batch.UpdatedAt) {
+			return domain.ErrSnapshotNotFound
 		}
 		for _, target := range batch.Targets {
 			if err := txVerifyExpectedRevision(tx, col, nil, target.ID, target.Revision, domain.ErrSnapshotRevisionConflict); err != nil {

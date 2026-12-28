@@ -417,7 +417,7 @@ func TestFirestoreEmulatorRestoreMergedLoadout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	movedRestoredCount, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapBID, snapAID)
+	movedRestoredCount, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapAID)
 	if err != nil || movedRestoredCount != 1 {
 		t.Fatalf("expected RestoreSnapshotLinks to move A match from C back to A, got count=%d err=%v", movedRestoredCount, err)
 	}
@@ -476,7 +476,7 @@ func TestFirestoreEmulatorRestoreMergedLoadout(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	staleRestoreCount, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapBID, snapAID)
+	staleRestoreCount, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapAID)
 	if err != nil || staleRestoreCount != 0 {
 		t.Fatalf("expected stale RestoreSnapshotLinks on re-merged A to be no-op, got count=%d err=%v", staleRestoreCount, err)
 	}
@@ -612,5 +612,90 @@ func TestFirestoreEmulatorRestoreLegacyChain(t *testing.T) {
 	wantA := stats.SnapshotMatchTotals{Games: 2, Kills: 24, Deaths: 4, Assists: 2, Wins: 2}
 	if totals[snapA] != wantA || totals[snapB].Games != 0 || totals[snapC].Games != 0 {
 		t.Fatalf("unexpected totals after chain restore: %+v", totals)
+	}
+}
+
+func TestFirestoreEmulatorRestoreRejectsDeleteFencedSource(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is required")
+	}
+	ctx := t.Context()
+	db, err := firestore.NewClient(ctx, "gruntt-destiny-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	prefix := "ot201-fence-" + db.Collection(snapshotsCollection).NewDoc().ID
+	userID := prefix + "-user"
+	charID := prefix + "-char"
+	snapA := prefix + "-a"
+	snapB := prefix + "-b"
+	aggID := prefix + "-agg"
+	now := time.Now().UTC().Truncate(time.Second)
+
+	t.Cleanup(func() {
+		cleanupCtx := context.Background()
+		_, _ = db.Collection(snapshotsCollection).Doc(snapA).Delete(cleanupCtx)
+		_, _ = db.Collection(snapshotsCollection).Doc(snapB).Delete(cleanupCtx)
+		_, _ = db.Collection(aggregatesCollection).Doc(aggID).Delete(cleanupCtx)
+		_, _ = snapshotMetricsRef(db, charID).Delete(cleanupCtx)
+	})
+
+	snapStore := NewSnapshotStore(db)
+	aggStore := NewAggregateStore(db)
+	if _, err := db.Collection(snapshotsCollection).Doc(snapB).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+		ID: snapB, UserID: userID, CharacterID: charID, MergedFromIDs: []string{snapA},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Collection(snapshotsCollection).Doc(snapA).Set(ctx, snapshotDoc{
+		ID:            snapA,
+		UserID:        userID,
+		CharacterID:   charID,
+		MergedIntoID:  new(snapB),
+		MergedAt:      new(now),
+		DeletingUntil: new(now.Add(2 * time.Minute)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	metaA, err := snapStore.GetWithMeta(ctx, snapA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaB, err := snapStore.GetWithMeta(ctx, snapB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := snapStore.ApplyRestoreBatch(ctx, snapshot.RestoreBatchWrite{
+		SourceID:       snapA,
+		SourceRevision: metaA.Revision,
+		Targets:        []snapshot.RestoreTargetWrite{{ID: snapB, Revision: metaB.Revision}},
+		UpdatedAt:      now,
+	}); err != domain.ErrSnapshotNotFound {
+		t.Fatalf("expected ErrSnapshotNotFound for delete-fenced ApplyRestoreBatch, got %v", err)
+	}
+
+	if _, err := db.Collection(snapshotsCollection).Doc(snapA).Update(ctx, []firestore.Update{
+		{Path: "mergedIntoId", Value: firestore.Delete},
+		{Path: "mergedAt", Value: firestore.Delete},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Collection(aggregatesCollection).Doc(aggID).Set(ctx, toAggregateDoc(domain.Aggregate{
+		ID:              aggID,
+		ActivityID:      aggID,
+		ActivityDetails: domain.ActivityInfo{InstanceID: aggID, Period: now},
+		CharacterIDs:    []string{charID},
+		SnapshotIDs:     []string{snapB},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {CharacterID: charID, SnapshotID: snapB, OriginalSnapshotID: snapA, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceUser},
+		},
+		Performance: map[string]domain.Performance{charID: {}},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if updated, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapA); err != nil || updated != 0 {
+		t.Fatalf("expected delete-fenced RestoreSnapshotLinks to skip, got updated=%d err=%v", updated, err)
 	}
 }

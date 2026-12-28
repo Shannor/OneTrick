@@ -66,11 +66,11 @@ type stubAggregateLinkUpdater struct {
 	err error
 }
 
-func (s *stubAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, _, _, _ string) (int, error) {
+func (s *stubAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, _ string, _ []string, _ string) (int, error) {
 	return 1, s.err
 }
 
-func (s *stubAggregateLinkUpdater) RestoreSnapshotLinks(_ context.Context, _, _, _ string) (int, error) {
+func (s *stubAggregateLinkUpdater) RestoreSnapshotLinks(_ context.Context, _, _ string) (int, error) {
 	return 1, s.err
 }
 
@@ -170,7 +170,7 @@ func TestSnapshotTelemetryInvalidationWrappers(t *testing.T) {
 	// RestoreSnapshotLinks invalidates the restored character's cache entries.
 	seedTelemetryCache(t, cache, "c1", "c2")
 	aggs.err = nil
-	if _, err := bundle.Aggregates.RestoreSnapshotLinks(t.Context(), "c1", "snap-b", "snap-a"); err != nil {
+	if _, err := bundle.Aggregates.RestoreSnapshotLinks(t.Context(), "c1", "snap-a"); err != nil {
 		t.Fatalf("RestoreSnapshotLinks failed: %v", err)
 	}
 	if cache.Len() != 1 {

@@ -140,12 +140,12 @@ func (m *memStore) MergeSessionActivity(
 	perf domain.Performance,
 	sessionIDs, snapshotIDs, characterIDs []string,
 	estimatedGameMode string,
-) error {
+) (domain.SnapshotLink, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	doc, ok := m.docs[aggregateID]
 	if !ok {
-		return ErrNotFound
+		return domain.SnapshotLink{}, nil, ErrNotFound
 	}
 	if doc.SnapshotLinks == nil {
 		doc.SnapshotLinks = make(map[string]domain.SnapshotLink)
@@ -162,7 +162,7 @@ func (m *memStore) MergeSessionActivity(
 		doc.ActivityDetails.EstimatedGameMode = estimatedGameMode
 	}
 	m.docs[aggregateID] = doc
-	return nil
+	return link, doc.SnapshotIDs, nil
 }
 
 func (m *memStore) DetachSession(

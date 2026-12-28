@@ -913,24 +913,23 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	mergedTarget, focusTransferred, err := s.commitMergeWithRetry(ctx, userID, targetSnapshotID, uniqueSources, targetMeta, sourceMetas, now)
+	mergedTarget, focusTransferred, repointedChildIDs, err := s.commitMergeWithRetry(ctx, userID, targetSnapshotID, uniqueSources, targetMeta, sourceMetas, now)
 	if err != nil {
 		return domain.CharacterSnapshot{}, err
 	}
 
 	totalUpdatedAggregates := 0
 	if s.aggregates != nil {
-		for _, srcID := range uniqueSources {
-			updated, err := s.aggregates.RebindSnapshotLinks(ctx, mergedTarget.CharacterID, srcID, targetSnapshotID)
-			if err != nil {
-				clog.Group(ctx, "snapshotService.merge").Warning("aggregateLinksRebindFailed", clog.Fields{
-					"targetSnapshotId": targetSnapshotID,
-					"sourceSnapshotId": srcID,
-				})
-				return domain.CharacterSnapshot{}, err
-			}
-			totalUpdatedAggregates += updated
+		rebindIDs := utils.UnionNonZero(uniqueSources, repointedChildIDs)
+		updated, err := s.aggregates.RebindSnapshotLinks(ctx, mergedTarget.CharacterID, rebindIDs, targetSnapshotID)
+		if err != nil {
+			clog.Group(ctx, "snapshotService.merge").Warning("aggregateLinksRebindFailed", clog.Fields{
+				"targetSnapshotId":  targetSnapshotID,
+				"sourceSnapshotIds": rebindIDs,
+			})
+			return domain.CharacterSnapshot{}, err
 		}
+		totalUpdatedAggregates = updated
 	}
 
 	clog.Group(ctx, "snapshotService.merge").Fields(clog.Fields{
@@ -986,13 +985,13 @@ func (s *service) commitMergeWithRetry(
 	targetMeta domain.SnapshotWithMeta,
 	sourceMetas []domain.SnapshotWithMeta,
 	mergedAt time.Time,
-) (domain.CharacterSnapshot, bool, error) {
+) (domain.CharacterSnapshot, bool, []string, error) {
 	for attempt := range maxSnapshotCASAttempts {
 		if attempt > 0 {
 			var err error
 			targetMeta, sourceMetas, err = s.loadAndValidateMergeInputs(ctx, userID, targetSnapshotID, sourceSnapshotIDs)
 			if err != nil {
-				return domain.CharacterSnapshot{}, false, err
+				return domain.CharacterSnapshot{}, false, nil, err
 			}
 		}
 
@@ -1022,7 +1021,7 @@ func (s *service) commitMergeWithRetry(
 		if uniqueChildren := utils.UniqueNonZero(candidateChildren); len(uniqueChildren) > 0 {
 			childMetas, err := s.store.GetByIDsWithMeta(ctx, uniqueChildren)
 			if err != nil {
-				return domain.CharacterSnapshot{}, false, err
+				return domain.CharacterSnapshot{}, false, nil, err
 			}
 			repointChildren = make([]SnapshotRevision, 0, len(childMetas))
 			for _, cm := range childMetas {
@@ -1040,7 +1039,7 @@ func (s *service) commitMergeWithRetry(
 		if anySourceFocused && !targetMeta.Snapshot.IsFocused && targetMeta.Snapshot.UserID == userID && !targetMeta.Snapshot.IsArchived() {
 			peerMetas, err := s.store.ListByCharacterWithMeta(ctx, userID, targetMeta.Snapshot.CharacterID)
 			if err != nil {
-				return domain.CharacterSnapshot{}, false, err
+				return domain.CharacterSnapshot{}, false, nil, err
 			}
 			peers, guard = buildCharacterSnapshotGuard(userID, targetMeta.Snapshot.CharacterID, peerMetas)
 		}
@@ -1051,7 +1050,7 @@ func (s *service) commitMergeWithRetry(
 			maxFocused: MaxFocusedSnapshotsPerCharacter,
 		})
 		if err != nil {
-			return domain.CharacterSnapshot{}, false, err
+			return domain.CharacterSnapshot{}, false, nil, err
 		}
 
 		err = s.store.ApplyMergeBatch(ctx, MergeBatchWrite{
@@ -1065,14 +1064,18 @@ func (s *service) commitMergeWithRetry(
 			MergedAt:            mergedAt,
 		}, guard)
 		if err == nil {
-			return plan.target, plan.transferFocus, nil
+			repointedChildIDs := make([]string, 0, len(repointChildren))
+			for _, child := range repointChildren {
+				repointedChildIDs = append(repointedChildIDs, child.ID)
+			}
+			return plan.target, plan.transferFocus, repointedChildIDs, nil
 		}
 		if errors.Is(err, ErrRevisionConflict) {
 			continue
 		}
-		return domain.CharacterSnapshot{}, false, err
+		return domain.CharacterSnapshot{}, false, nil, err
 	}
-	return domain.CharacterSnapshot{}, false, ErrRevisionConflict
+	return domain.CharacterSnapshot{}, false, nil, ErrRevisionConflict
 }
 
 func (s *service) Restore(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error) {
@@ -1097,17 +1100,17 @@ func (s *service) Restore(ctx context.Context, userID, snapshotID string) (domai
 
 	restoredAggregates := 0
 	if s.aggregates != nil {
-		for _, targetID := range targetIDs {
-			updated, err := s.aggregates.RestoreSnapshotLinks(ctx, restored.CharacterID, targetID, snapshotID)
-			if err != nil {
-				clog.Group(ctx, "snapshotService.restore").Warning("aggregateLinksRestoreFailed", clog.Fields{
-					"snapshotId":   snapshotID,
-					"mergedIntoId": targetID,
-				})
-				return domain.CharacterSnapshot{}, err
-			}
-			restoredAggregates += updated
+		// Rebind once by (characterID, restoredSnapshotID) regardless of which target
+		// documents still exist so orphaned or concurrently moved links are recovered.
+		updated, err := s.aggregates.RestoreSnapshotLinks(ctx, restored.CharacterID, snapshotID)
+		if err != nil {
+			clog.Group(ctx, "snapshotService.restore").Warning("aggregateLinksRestoreFailed", clog.Fields{
+				"snapshotId":   snapshotID,
+				"mergedIntoId": strings.Join(targetIDs, ","),
+			})
+			return domain.CharacterSnapshot{}, err
 		}
+		restoredAggregates = updated
 	}
 
 	clog.Group(ctx, "snapshotService.restore").Fields(clog.Fields{
@@ -1118,8 +1121,9 @@ func (s *service) Restore(ctx context.Context, userID, snapshotID string) (domai
 }
 
 type restoreInputs struct {
-	source  domain.SnapshotWithMeta
-	targets []domain.SnapshotWithMeta
+	source               domain.SnapshotWithMeta
+	targets              []domain.SnapshotWithMeta
+	reconcileDescendants []string
 }
 
 func (s *service) loadRestoreInputs(ctx context.Context, userID, snapshotID string) (restoreInputs, error) {
@@ -1169,23 +1173,37 @@ func (s *service) loadRestoreInputs(ctx context.Context, userID, snapshotID stri
 			}
 			return restoreInputs{}, err
 		}
-		if nextMeta.Snapshot.IsArchived() {
-			return restoreInputs{}, fmt.Errorf("%w: merge target %s is archived", ErrInvalidRestore, nextMeta.Snapshot.ID)
-		}
 		if nextMeta.Snapshot.UserID != userID {
 			return restoreInputs{}, ErrUnauthorized
 		}
+		if nextMeta.Snapshot.IsArchived() {
+			return restoreInputs{}, fmt.Errorf("%w: merge target %s is archived", ErrInvalidRestore, nextMeta.Snapshot.ID)
+		}
 		targets = append(targets, nextMeta)
 	}
+	var reconcileDescendants []string
+	if len(sourceMeta.Snapshot.MergedFromIDs) > 0 && len(targets) > 0 {
+		childMetas, err := s.store.GetByIDsWithMeta(ctx, sourceMeta.Snapshot.MergedFromIDs)
+		if err != nil {
+			return restoreInputs{}, err
+		}
+		for _, cm := range childMetas {
+			if cm.Snapshot.MergedIntoID == sourceMeta.Snapshot.ID {
+				reconcileDescendants = append(reconcileDescendants, cm.Snapshot.ID)
+			}
+		}
+	}
 	return restoreInputs{
-		source:  sourceMeta,
-		targets: targets,
+		source:               sourceMeta,
+		targets:              targets,
+		reconcileDescendants: reconcileDescendants,
 	}, nil
 }
 
 func resolveRestoreCommit(
 	source domain.CharacterSnapshot,
 	targets []domain.SnapshotWithMeta,
+	reconcileDescendants []string,
 	updatedAt time.Time,
 ) (domain.CharacterSnapshot, []RestoreTargetWrite) {
 	restored := source
@@ -1196,11 +1214,13 @@ func resolveRestoreCommit(
 	if len(targets) == 0 {
 		return restored, nil
 	}
+	removeIDs := set.FromSlice(reconcileDescendants)
+	removeIDs.Add(source.ID)
 	writes := make([]RestoreTargetWrite, 0, len(targets))
 	for _, targetMeta := range targets {
 		remaining := make([]string, 0, len(targetMeta.Snapshot.MergedFromIDs))
 		for _, id := range targetMeta.Snapshot.MergedFromIDs {
-			if id == "" || id == source.ID {
+			if id == "" || removeIDs.Contains(id) {
 				continue
 			}
 			remaining = append(remaining, id)
@@ -1228,6 +1248,7 @@ func (s *service) commitRestoreWithRetry(
 		restored, targetWrites := resolveRestoreCommit(
 			inputs.source.Snapshot,
 			inputs.targets,
+			inputs.reconcileDescendants,
 			updatedAt,
 		)
 		batch := RestoreBatchWrite{
