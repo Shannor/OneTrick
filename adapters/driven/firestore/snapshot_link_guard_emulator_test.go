@@ -287,4 +287,247 @@ func TestFirestoreEmulatorAggregateSnapshotStateGuards(t *testing.T) {
 	if link := createdDirect.SnapshotLinks[charID]; link.SnapshotID != snapD || link.OriginalSnapshotID != snapA || !slices.Equal(createdDirect.SnapshotIDs, []string{snapD}) {
 		t.Fatalf("expected direct link on archived A forwarded to D with orig=A, got ids=%v link=%+v", createdDirect.SnapshotIDs, link)
 	}
+
+	// Verify MergeSessionActivity direct-link race updates stored link/index on existing aggregate.
+	directMergeAgg := prefix + "-agg-direct-merge-race"
+	t.Cleanup(func() {
+		_, _ = db.Collection(aggregatesCollection).Doc(directMergeAgg).Delete(context.Background())
+	})
+	if _, err := db.Collection(aggregatesCollection).Doc(directMergeAgg).Set(ctx, toAggregateDoc(domain.Aggregate{
+		ID:              directMergeAgg,
+		ActivityID:      directMergeAgg,
+		ActivityDetails: domain.ActivityInfo{InstanceID: directMergeAgg, EstimatedGameMode: gamemode.IronBanner, Period: now},
+		CharacterIDs:    []string{charID},
+		SnapshotIDs:     []string{snapA},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {CharacterID: charID, SnapshotID: snapA, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now},
+		},
+		Performance: map[string]domain.Performance{charID: makePerf(2)},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	directMergeLink, directMergeIDs, err := aggStore.MergeSessionActivity(ctx, directMergeAgg, charID, domain.SnapshotLink{
+		CharacterID: charID, SnapshotID: snapA, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now,
+	}, makePerf(2), []string{sesID}, []string{snapA}, []string{charID}, gamemode.IronBanner)
+	if err != nil {
+		t.Fatalf("MergeSessionActivity direct-link race failed: %v", err)
+	}
+	if directMergeLink.SnapshotID != snapD || directMergeLink.OriginalSnapshotID != snapA || !slices.Equal(directMergeIDs, []string{snapD}) {
+		t.Fatalf("expected direct-link merge race to return D orig=A, got ids=%v link=%+v", directMergeIDs, directMergeLink)
+	}
+	directMergeDoc, err := db.Collection(aggregatesCollection).Doc(directMergeAgg).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directMergeAfter, err := decodeAggregateDoc(directMergeDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link := directMergeAfter.SnapshotLinks[charID]; link.SnapshotID != snapD || link.OriginalSnapshotID != snapA || !slices.Equal(directMergeAfter.SnapshotIDs, []string{snapD}) {
+		t.Fatalf("expected persisted direct-link merge race to point to D orig=A, got ids=%v link=%+v", directMergeAfter.SnapshotIDs, link)
+	}
+
+	// Verify linkChanged == false merge race replaces stored snapshotIds (C -> D) cleanly.
+	alreadyResolvedMergeAgg := prefix + "-agg-already-resolved-merge"
+	t.Cleanup(func() {
+		_, _ = db.Collection(aggregatesCollection).Doc(alreadyResolvedMergeAgg).Delete(context.Background())
+	})
+	if _, err := db.Collection(aggregatesCollection).Doc(alreadyResolvedMergeAgg).Set(ctx, toAggregateDoc(domain.Aggregate{
+		ID:              alreadyResolvedMergeAgg,
+		ActivityID:      alreadyResolvedMergeAgg,
+		ActivityDetails: domain.ActivityInfo{InstanceID: alreadyResolvedMergeAgg, EstimatedGameMode: gamemode.IronBanner, Period: now},
+		CharacterIDs:    []string{charID},
+		SnapshotIDs:     []string{snapC},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {CharacterID: charID, SnapshotID: snapC, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now, DisplayName: "RaceKeep#1234"},
+		},
+		Performance: map[string]domain.Performance{charID: makePerf(5)},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	resolvedMergeLink, resolvedMergeIDs, err := aggStore.MergeSessionActivity(ctx, alreadyResolvedMergeAgg, charID, domain.SnapshotLink{
+		CharacterID: charID, SnapshotID: snapD, OriginalSnapshotID: snapA, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now,
+	}, makePerf(5), []string{sesID}, []string{snapD}, []string{charID}, gamemode.IronBanner)
+	if err != nil {
+		t.Fatalf("MergeSessionActivity already-resolved merge race failed: %v", err)
+	}
+	if resolvedMergeLink.SnapshotID != snapD || !slices.Equal(resolvedMergeIDs, []string{snapD}) {
+		t.Fatalf("expected already-resolved merge race to return [D], got ids=%v link=%+v", resolvedMergeIDs, resolvedMergeLink)
+	}
+	resolvedMergeDoc, err := db.Collection(aggregatesCollection).Doc(alreadyResolvedMergeAgg).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedMergeAfter, err := decodeAggregateDoc(resolvedMergeDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(resolvedMergeAfter.SnapshotIDs, []string{snapD}) || resolvedMergeAfter.SnapshotLinks[charID].DisplayName != "RaceKeep#1234" {
+		t.Fatalf("expected stored C dropped and DisplayName preserved, got ids=%v link=%+v", resolvedMergeAfter.SnapshotIDs, resolvedMergeAfter.SnapshotLinks[charID])
+	}
+
+	// Verify linkChanged == false restore race replaces stored snapshotIds (B -> A), deletes
+	// stale originalSnapshotId, and preserves stamped metadata.
+	snapRestored := prefix + "-snap-restored"
+	restoreRaceAgg := prefix + "-agg-restore-race"
+	t.Cleanup(func() {
+		_, _ = db.Collection(snapshotsCollection).Doc(snapRestored).Delete(context.Background())
+		_, _ = db.Collection(aggregatesCollection).Doc(restoreRaceAgg).Delete(context.Background())
+	})
+	if _, err := db.Collection(snapshotsCollection).Doc(snapRestored).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+		ID: snapRestored, UserID: userID, CharacterID: charID,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Collection(aggregatesCollection).Doc(restoreRaceAgg).Set(ctx, toAggregateDoc(domain.Aggregate{
+		ID:              restoreRaceAgg,
+		ActivityID:      restoreRaceAgg,
+		ActivityDetails: domain.ActivityInfo{InstanceID: restoreRaceAgg, EstimatedGameMode: gamemode.IronBanner, Period: now},
+		CharacterIDs:    []string{charID},
+		SnapshotIDs:     []string{snapB},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {CharacterID: charID, SnapshotID: snapB, OriginalSnapshotID: snapRestored, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now, DisplayName: "RestoreKeep#4321"},
+		},
+		Performance: map[string]domain.Performance{charID: makePerf(6)},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	restoreRaceLink, restoreRaceIDs, err := aggStore.MergeSessionActivity(ctx, restoreRaceAgg, charID, domain.SnapshotLink{
+		CharacterID: charID, SnapshotID: snapRestored, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now,
+	}, makePerf(6), []string{sesID}, []string{snapRestored}, []string{charID}, gamemode.IronBanner)
+	if err != nil {
+		t.Fatalf("MergeSessionActivity restore race failed: %v", err)
+	}
+	if restoreRaceLink.SnapshotID != snapRestored || restoreRaceLink.OriginalSnapshotID != "" || !slices.Equal(restoreRaceIDs, []string{snapRestored}) {
+		t.Fatalf("expected restore race to return [restored] with empty orig, got ids=%v link=%+v", restoreRaceIDs, restoreRaceLink)
+	}
+	restoreRaceDoc, err := db.Collection(aggregatesCollection).Doc(restoreRaceAgg).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreRaceAfter, err := decodeAggregateDoc(restoreRaceDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link := restoreRaceAfter.SnapshotLinks[charID]; !slices.Equal(restoreRaceAfter.SnapshotIDs, []string{snapRestored}) || link.SnapshotID != snapRestored || link.OriginalSnapshotID != "" || link.DisplayName != "RestoreKeep#4321" {
+		t.Fatalf("expected restore race to drop B, delete originalSnapshotId, and keep metadata, got ids=%v link=%+v", restoreRaceAfter.SnapshotIDs, link)
+	}
+
+	// Verify unmatched participant refresh (empty snapshotIDs) still returns other participants' snapshotIds.
+	unmatchedAgg := prefix + "-agg-unmatched-keeps-ids"
+	t.Cleanup(func() {
+		_, _ = db.Collection(aggregatesCollection).Doc(unmatchedAgg).Delete(context.Background())
+	})
+	if _, err := db.Collection(aggregatesCollection).Doc(unmatchedAgg).Set(ctx, toAggregateDoc(domain.Aggregate{
+		ID:              unmatchedAgg,
+		ActivityID:      unmatchedAgg,
+		ActivityDetails: domain.ActivityInfo{InstanceID: unmatchedAgg, EstimatedGameMode: gamemode.IronBanner, Period: now},
+		CharacterIDs:    []string{charID, otherCharID},
+		SnapshotIDs:     []string{snapRestored},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			otherCharID: {CharacterID: otherCharID, SnapshotID: snapRestored, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now},
+		},
+		Performance: map[string]domain.Performance{otherCharID: makePerf(1)},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	_, unmatchedIDs, err := aggStore.MergeSessionActivity(ctx, unmatchedAgg, charID, domain.SnapshotLink{
+		CharacterID: charID, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now,
+	}, makePerf(2), []string{sesID}, nil, []string{charID}, gamemode.IronBanner)
+	if err != nil {
+		t.Fatalf("MergeSessionActivity unmatched participant failed: %v", err)
+	}
+	if !slices.Equal(unmatchedIDs, []string{snapRestored}) {
+		t.Fatalf("expected unmatched refresh to return existing snapshotIds [%s], got %v", snapRestored, unmatchedIDs)
+	}
+
+	// Verify direct link on archived snapshot whose merge target is missing preserves origin attribution and metrics.
+	snapOrphanSrc := prefix + "-snap-orphan-src"
+	snapMissingDst := prefix + "-snap-missing-dst"
+	orphanAgg := prefix + "-agg-missing-dst"
+	t.Cleanup(func() {
+		_, _ = db.Collection(snapshotsCollection).Doc(snapOrphanSrc).Delete(context.Background())
+		_, _ = db.Collection(aggregatesCollection).Doc(orphanAgg).Delete(context.Background())
+	})
+	if _, err := db.Collection(snapshotsCollection).Doc(snapOrphanSrc).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+		ID: snapOrphanSrc, UserID: userID, CharacterID: charID, MergedIntoID: snapMissingDst,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	createdOrphan, err := aggStore.Create(ctx, domain.Aggregate{
+		ID:              orphanAgg,
+		ActivityID:      orphanAgg,
+		ActivityDetails: domain.ActivityInfo{InstanceID: orphanAgg, EstimatedGameMode: gamemode.IronBanner, Period: now},
+		CharacterIDs:    []string{charID},
+		SnapshotIDs:     []string{snapOrphanSrc},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {CharacterID: charID, SnapshotID: snapOrphanSrc, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now},
+		},
+		Performance: map[string]domain.Performance{charID: makePerf(8)},
+	})
+	if err != nil {
+		t.Fatalf("orphan Create failed: %v", err)
+	}
+	if link := createdOrphan.SnapshotLinks[charID]; link.SnapshotID != snapOrphanSrc || link.OriginalSnapshotID != "" || !slices.Equal(createdOrphan.SnapshotIDs, []string{snapOrphanSrc}) {
+		t.Fatalf("expected direct link preserved on orphan source when target missing, got ids=%v link=%+v", createdOrphan.SnapshotIDs, link)
+	}
+	statsStore := NewStatsStore(db)
+	orphanTotals, err := statsStore.GetSnapshotMatchTotals(ctx, charID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if orphanTotals[snapMissingDst].Games != 0 || orphanTotals[snapOrphanSrc].Games != 1 {
+		t.Fatalf("expected metrics credited to orphan source (not missing target), got %+v", orphanTotals)
+	}
+
+	// Verify batched RebindSnapshotLinks with mixed rejected (active) and valid (merged) sources
+	// continues past the rejected source and rebinds the valid source.
+	snapMixedValid := prefix + "-snap-mixed-valid"
+	aggMixedRejected := prefix + "-agg-00-mixed-rejected"
+	aggMixedValid := prefix + "-agg-zz-mixed-valid"
+	t.Cleanup(func() {
+		_, _ = db.Collection(snapshotsCollection).Doc(snapMixedValid).Delete(context.Background())
+		_, _ = db.Collection(aggregatesCollection).Doc(aggMixedRejected).Delete(context.Background())
+		_, _ = db.Collection(aggregatesCollection).Doc(aggMixedValid).Delete(context.Background())
+	})
+	if _, err := db.Collection(snapshotsCollection).Doc(snapMixedValid).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+		ID: snapMixedValid, UserID: userID, CharacterID: charID, MergedIntoID: snapD,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		aggID  string
+		snapID string
+	}{
+		{aggMixedRejected, snapRestored},
+		{aggMixedValid, snapMixedValid},
+	} {
+		if _, err := db.Collection(aggregatesCollection).Doc(tc.aggID).Set(ctx, toAggregateDoc(domain.Aggregate{
+			ID:              tc.aggID,
+			ActivityID:      tc.aggID,
+			ActivityDetails: domain.ActivityInfo{InstanceID: tc.aggID, EstimatedGameMode: gamemode.IronBanner, Period: now},
+			CharacterIDs:    []string{charID},
+			SnapshotIDs:     []string{tc.snapID},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				charID: {CharacterID: charID, SnapshotID: tc.snapID, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now},
+			},
+			Performance: map[string]domain.Performance{charID: makePerf(3)},
+		})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	movedMixed, err := aggStore.RebindSnapshotLinks(ctx, charID, []string{snapRestored, snapMixedValid}, snapD)
+	if err != nil || movedMixed != 1 {
+		t.Fatalf("expected mixed batch to rebind only valid source (1), got moved=%d err=%v", movedMixed, err)
+	}
+	rejectedDoc, _ := db.Collection(aggregatesCollection).Doc(aggMixedRejected).Get(ctx)
+	rejectedAfter, _ := decodeAggregateDoc(rejectedDoc)
+	if rejectedAfter.SnapshotLinks[charID].SnapshotID != snapRestored {
+		t.Fatalf("expected rejected active source unchanged, got %+v", rejectedAfter.SnapshotLinks[charID])
+	}
+	validDoc, _ := db.Collection(aggregatesCollection).Doc(aggMixedValid).Get(ctx)
+	validAfter, _ := decodeAggregateDoc(validDoc)
+	if validAfter.SnapshotLinks[charID].SnapshotID != snapD || validAfter.SnapshotLinks[charID].OriginalSnapshotID != snapMixedValid {
+		t.Fatalf("expected valid merged source rebound to D orig=%s, got %+v", snapMixedValid, validAfter.SnapshotLinks[charID])
+	}
 }
