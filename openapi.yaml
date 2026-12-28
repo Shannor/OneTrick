@@ -1679,7 +1679,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
         '500':
-          description: Internal Server Error
+          description: Internal Server Error. Note that snapshot archive fields are committed before aggregate rebinding, so a 500 can occur after the snapshot is already active with only some match links moved; callers should refresh snapshot state rather than assuming a retry will return 200 (retrying once active returns 400).
           content:
             application/json:
               schema:
