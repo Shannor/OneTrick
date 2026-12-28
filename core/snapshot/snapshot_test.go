@@ -30,6 +30,7 @@ type memSnapshotStore struct {
 	updateFocusErr            error
 	beforeFocusWrite          func(attempt int)
 	beforeMergeWrite          func(attempt int)
+	beforeApplyRestore        func()
 	beforeArchiveHistoryWrite func()
 	beforeCopyHistory         func(sourceID, targetID string)
 	focusWriteAttempts        int
@@ -507,6 +508,38 @@ func (m *memSnapshotStore) ApplyMergeBatch(
 	return nil
 }
 
+func (m *memSnapshotStore) ApplyRestoreBatch(_ context.Context, batch snapshot.RestoreBatchWrite) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.beforeApplyRestore != nil {
+		m.beforeApplyRestore()
+	}
+	if err := m.verifyRevisionLocked(batch.SourceID, batch.SourceRevision, snapshot.ErrNotFound); err != nil {
+		return err
+	}
+	for _, target := range batch.Targets {
+		if err := m.verifyRevisionLocked(target.ID, target.Revision, snapshot.ErrRevisionConflict); err != nil {
+			return err
+		}
+	}
+
+	src := m.docs[batch.SourceID]
+	src.MergedIntoID = ""
+	src.MergedAt = nil
+	src.UpdatedAt = batch.UpdatedAt
+	m.docs[batch.SourceID] = src
+	m.bumpRevisionLocked(batch.SourceID)
+
+	for _, targetWrite := range batch.Targets {
+		target := m.docs[targetWrite.ID]
+		target.MergedFromIDs = slices.Clone(targetWrite.MergedFromIDs)
+		target.UpdatedAt = batch.UpdatedAt
+		m.docs[targetWrite.ID] = target
+		m.bumpRevisionLocked(targetWrite.ID)
+	}
+	return nil
+}
+
 func (m *memSnapshotStore) ClearMergeArchiveFields(_ context.Context, snapshotID string, updatedAt time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -606,6 +639,7 @@ type mockAggregateLinkUpdater struct {
 	aggs            map[string]domain.Aggregate
 	removedSnapshot string
 	rebindCalls     int
+	restoreCalls    int
 }
 
 func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
@@ -622,6 +656,28 @@ func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, charac
 			continue
 		}
 		plan := agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
+		if !plan.Changed {
+			continue
+		}
+		agg.SnapshotIDs = plan.SnapshotIDs
+		if agg.SnapshotLinks == nil {
+			agg.SnapshotLinks = make(map[string]domain.SnapshotLink)
+		}
+		agg.SnapshotLinks[characterID] = plan.UpdatedLink
+		m.aggs[id] = agg
+		updated++
+	}
+	return updated, nil
+}
+
+func (m *mockAggregateLinkUpdater) RestoreSnapshotLinks(_ context.Context, characterID, mergedIntoID, restoredSnapshotID string) (int, error) {
+	m.restoreCalls++
+	updated := 0
+	for id, agg := range m.aggs {
+		if !slices.Contains(agg.SnapshotIDs, mergedIntoID) {
+			continue
+		}
+		plan := agg.RestoreSnapshot(characterID, mergedIntoID, restoredSnapshotID)
 		if !plan.Changed {
 			continue
 		}
@@ -1975,4 +2031,273 @@ func TestDeleteArchivedRetriesWhenTargetMergesIntoNewPrimary(t *testing.T) {
 			t.Fatal("expected snap-a deleted")
 		}
 	}
+}
+
+func TestSnapshotRestore(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+
+	t.Run("restores archived source while keeping sibling merged and rebinding pre- and post-merge matches", func(t *testing.T) {
+		loadoutA := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401)
+		loadoutA2 := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a2", 402)
+		loadoutB := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-b", 403)
+		hashA, _ := loadoutA.Hash()
+		hashA2, _ := loadoutA2.Hash()
+		hashB, _ := loadoutB.Hash()
+
+		snapA := domain.CharacterSnapshot{
+			ID:           "snap-a",
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			Hash:         hashA,
+			Loadout:      loadoutA,
+			MergedIntoID: "snap-b",
+			MergedAt:     new(now.Add(-time.Hour)),
+		}
+		snapA2 := domain.CharacterSnapshot{
+			ID:           "snap-a2",
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			Hash:         hashA2,
+			Loadout:      loadoutA2,
+			MergedIntoID: "snap-b",
+			MergedAt:     new(now.Add(-time.Hour)),
+		}
+		snapB := domain.CharacterSnapshot{
+			ID:            "snap-b",
+			UserID:        "user-1",
+			CharacterID:   "char-1",
+			Hash:          hashB,
+			Loadout:       loadoutB,
+			MergedFromIDs: []string{"snap-a", "snap-a2"},
+		}
+
+		store := newMemSnapshotStore(snapA, snapA2, snapB)
+		aggs := newMockAggregateLinkUpdater()
+		aggs.aggs["agg-pre-a"] = domain.Aggregate{
+			ID:          "agg-pre-a",
+			SnapshotIDs: []string{"snap-b"},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a", ConfidenceSource: domain.ConfidenceSourceUser},
+			},
+		}
+		aggs.aggs["agg-post-a"] = domain.Aggregate{
+			ID:          "agg-post-a",
+			SnapshotIDs: []string{"snap-b"},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a", ConfidenceSource: domain.ConfidenceSourceSystem},
+			},
+		}
+		aggs.aggs["agg-own-b"] = domain.Aggregate{
+			ID:          "agg-own-b",
+			SnapshotIDs: []string{"snap-b"},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", ConfidenceSource: domain.ConfidenceSourceSystem},
+			},
+		}
+		aggs.aggs["agg-sib-a2"] = domain.Aggregate{
+			ID:          "agg-sib-a2",
+			SnapshotIDs: []string{"snap-b"},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a2", ConfidenceSource: domain.ConfidenceSourceUser},
+			},
+		}
+
+		live := &fakeLiveLoadoutReader{loadout: loadoutA, ts: new(now)}
+		svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, aggs, nil)
+
+		restored, err := svc.Restore(ctx, "user-1", "snap-a")
+		if err != nil {
+			t.Fatalf("Restore failed: %v", err)
+		}
+		if restored.IsArchived() || restored.MergedAt != nil {
+			t.Fatalf("expected restored snapshot active with cleared archive fields, got %+v", restored)
+		}
+		if got := store.docs["snap-b"].MergedFromIDs; !slices.Equal(got, []string{"snap-a2"}) {
+			t.Fatalf("expected B.MergedFromIDs=[snap-a2], got %v", got)
+		}
+		if !store.docs["snap-a2"].IsArchived() || store.docs["snap-a2"].MergedIntoID != "snap-b" {
+			t.Fatalf("expected sibling snap-a2 still merged into snap-b, got %+v", store.docs["snap-a2"])
+		}
+		for _, id := range []string{"agg-pre-a", "agg-post-a"} {
+			agg := aggs.aggs[id]
+			link := agg.SnapshotLinks["char-1"]
+			if !slices.Equal(agg.SnapshotIDs, []string{"snap-a"}) || link.SnapshotID != "snap-a" || link.OriginalSnapshotID != "" {
+				t.Fatalf("%s: expected rebound to snap-a with cleared originalSnapshotId, got ids=%v link=%+v", id, agg.SnapshotIDs, link)
+			}
+		}
+		if aggs.aggs["agg-own-b"].SnapshotLinks["char-1"].SnapshotID != "snap-b" {
+			t.Fatalf("expected B's own match untouched on snap-b, got %+v", aggs.aggs["agg-own-b"])
+		}
+		if link := aggs.aggs["agg-sib-a2"].SnapshotLinks["char-1"]; link.SnapshotID != "snap-b" || link.OriginalSnapshotID != "snap-a2" {
+			t.Fatalf("expected sibling A2 match untouched on snap-b, got %+v", link)
+		}
+
+		// Subsequent check-in wearing A attributes directly to A.
+		checkIn, err := svc.SaveSessionCheckIn(ctx, "user-1", "4611686018467484863", "char-1", snapshot.SessionCheckInOptions{MembershipType: 3})
+		if err != nil {
+			t.Fatalf("SaveSessionCheckIn after restore failed: %v", err)
+		}
+		if checkIn.SnapshotID != "snap-a" {
+			t.Fatalf("expected subsequent check-in to link directly to snap-a, got %s", checkIn.SnapshotID)
+		}
+	})
+
+	t.Run("allows restoring legacy merged group with empty or incompatible gear", func(t *testing.T) {
+		snapA := domain.CharacterSnapshot{
+			ID:           "legacy-a",
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			MergedIntoID: "legacy-b",
+			MergedAt:     new(now.Add(-24 * time.Hour)),
+		}
+		snapB := domain.CharacterSnapshot{
+			ID:            "legacy-b",
+			UserID:        "user-1",
+			CharacterID:   "char-1",
+			Loadout:       makeLoadout("kin-diff", 999, "en-diff", 888, 777, "pow-diff", 666),
+			MergedFromIDs: []string{"legacy-a"},
+		}
+		store := newMemSnapshotStore(snapA, snapB)
+		svc := snapshot.NewService(store, nil, nil, newMockAggregateLinkUpdater(), nil)
+
+		restored, err := svc.Restore(ctx, "user-1", "legacy-a")
+		if err != nil {
+			t.Fatalf("expected legacy restore to succeed, got %v", err)
+		}
+		if restored.IsArchived() || len(store.docs["legacy-b"].MergedFromIDs) != 0 {
+			t.Fatalf("unexpected legacy restore state: restored=%+v target=%+v", restored, store.docs["legacy-b"])
+		}
+	})
+
+	t.Run("retries on transient CAS revision conflict", func(t *testing.T) {
+		snapA := domain.CharacterSnapshot{
+			ID:           "cas-a",
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			MergedIntoID: "cas-b",
+			MergedAt:     new(now),
+		}
+		snapB := domain.CharacterSnapshot{
+			ID:            "cas-b",
+			UserID:        "user-1",
+			CharacterID:   "char-1",
+			MergedFromIDs: []string{"cas-a"},
+		}
+		store := newMemSnapshotStore(snapA, snapB)
+		conflicts := 0
+		store.beforeApplyRestore = func() {
+			if conflicts == 0 {
+				conflicts++
+				store.bumpRevisionLocked("cas-b")
+			}
+		}
+		svc := snapshot.NewService(store, nil, nil, newMockAggregateLinkUpdater(), nil)
+
+		restored, err := svc.Restore(ctx, "user-1", "cas-a")
+		if err != nil {
+			t.Fatalf("expected retry to succeed after CAS conflict, got %v", err)
+		}
+		if conflicts != 1 || restored.IsArchived() {
+			t.Fatalf("expected 1 conflict and active snapshot, conflicts=%d restored=%+v", conflicts, restored)
+		}
+	})
+
+	t.Run("heals orphaned archived snapshot when merge target is missing", func(t *testing.T) {
+		snapA := domain.CharacterSnapshot{
+			ID:           "orphan-a",
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			MergedIntoID: "missing-b",
+			MergedAt:     new(now),
+		}
+		store := newMemSnapshotStore(snapA)
+		aggs := newMockAggregateLinkUpdater()
+		svc := snapshot.NewService(store, nil, nil, aggs, nil)
+
+		restored, err := svc.Restore(ctx, "user-1", "orphan-a")
+		if err != nil {
+			t.Fatalf("expected orphan restore to succeed, got %v", err)
+		}
+		if restored.IsArchived() || restored.MergedAt != nil || aggs.restoreCalls != 0 {
+			t.Fatalf("unexpected orphan restore result: restored=%+v restoreCalls=%d", restored, aggs.restoreCalls)
+		}
+	})
+
+	t.Run("restores unflattened legacy one-hop chain across both B and C", func(t *testing.T) {
+		snapA := domain.CharacterSnapshot{
+			ID:           "chain-a",
+			UserID:       "user-1",
+			CharacterID:  "char-1",
+			MergedIntoID: "chain-b",
+			MergedAt:     new(now),
+		}
+		snapB := domain.CharacterSnapshot{
+			ID:            "chain-b",
+			UserID:        "user-1",
+			CharacterID:   "char-1",
+			MergedIntoID:  "chain-c",
+			MergedFromIDs: []string{"chain-a"},
+			MergedAt:      new(now),
+		}
+		snapC := domain.CharacterSnapshot{
+			ID:            "chain-c",
+			UserID:        "user-1",
+			CharacterID:   "char-1",
+			MergedFromIDs: []string{"chain-b", "chain-a"},
+		}
+		store := newMemSnapshotStore(snapA, snapB, snapC)
+		aggs := newMockAggregateLinkUpdater()
+		aggs.aggs["agg-chain-b"] = domain.Aggregate{
+			ID:          "agg-chain-b",
+			SnapshotIDs: []string{"chain-b"},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "chain-b", OriginalSnapshotID: "chain-a"},
+			},
+		}
+		aggs.aggs["agg-chain-c"] = domain.Aggregate{
+			ID:          "agg-chain-c",
+			SnapshotIDs: []string{"chain-c"},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "chain-c", OriginalSnapshotID: "chain-a"},
+			},
+		}
+		svc := snapshot.NewService(store, nil, nil, aggs, nil)
+
+		restored, err := svc.Restore(ctx, "user-1", "chain-a")
+		if err != nil {
+			t.Fatalf("expected unflattened chain restore to succeed, got %v", err)
+		}
+		if restored.IsArchived() || len(store.docs["chain-b"].MergedFromIDs) != 0 || !slices.Equal(store.docs["chain-c"].MergedFromIDs, []string{"chain-b"}) {
+			t.Fatalf("unexpected chain state: restored=%+v b=%+v c=%+v", restored, store.docs["chain-b"], store.docs["chain-c"])
+		}
+		for _, aggID := range []string{"agg-chain-b", "agg-chain-c"} {
+			if link := aggs.aggs[aggID].SnapshotLinks["char-1"]; link.SnapshotID != "chain-a" || link.OriginalSnapshotID != "" {
+				t.Fatalf("%s: expected aggregate rebound to chain-a, got %+v", aggID, link)
+			}
+		}
+	})
+
+	t.Run("rejects unauthorized, non-archived, missing, and empty inputs", func(t *testing.T) {
+		active := domain.CharacterSnapshot{ID: "active-1", UserID: "user-1", CharacterID: "char-1"}
+		archived := domain.CharacterSnapshot{ID: "arch-1", UserID: "user-1", CharacterID: "char-1", MergedIntoID: "active-1"}
+		store := newMemSnapshotStore(active, archived)
+		svc := snapshot.NewService(store, nil, nil, newMockAggregateLinkUpdater(), nil)
+
+		if _, err := svc.Restore(ctx, "", "arch-1"); !errors.Is(err, snapshot.ErrUnauthorized) {
+			t.Fatalf("expected ErrUnauthorized for empty user, got %v", err)
+		}
+		if _, err := svc.Restore(ctx, "user-1", ""); !errors.Is(err, snapshot.ErrInvalidRestore) {
+			t.Fatalf("expected ErrInvalidRestore for empty snapshotID, got %v", err)
+		}
+		if _, err := svc.Restore(ctx, "other-user", "arch-1"); !errors.Is(err, snapshot.ErrUnauthorized) {
+			t.Fatalf("expected ErrUnauthorized for non-owner, got %v", err)
+		}
+		if _, err := svc.Restore(ctx, "user-1", "active-1"); !errors.Is(err, snapshot.ErrInvalidRestore) {
+			t.Fatalf("expected ErrInvalidRestore for non-archived snapshot, got %v", err)
+		}
+		if _, err := svc.Restore(ctx, "user-1", "missing"); !errors.Is(err, snapshot.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound for missing snapshot, got %v", err)
+		}
+	})
 }

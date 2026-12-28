@@ -208,6 +208,17 @@ func (s *invalidatingSnapshotStore) ApplyMergeBatch(ctx context.Context, batch s
 	return err
 }
 
+func (s *invalidatingSnapshotStore) ApplyRestoreBatch(ctx context.Context, batch snapshot.RestoreBatchWrite) error {
+	err := s.Store.ApplyRestoreBatch(ctx, batch)
+	if err == nil {
+		invalidateEntityOrAll(s.cache, s.index, batch.SourceID)
+		for _, target := range batch.Targets {
+			invalidateEntityOrAll(s.cache, s.index, target.ID)
+		}
+	}
+	return err
+}
+
 func (s *invalidatingSnapshotStore) DeleteSnapshotAndHistory(ctx context.Context, snapshotID string) error {
 	defer func() {
 		invalidateEntityOrAll(s.cache, s.index, snapshotID)
@@ -233,6 +244,17 @@ func (a *invalidatingAggregateLinkUpdater) RebindSnapshotLinks(ctx context.Conte
 		}
 	}()
 	return a.AggregateLinkUpdater.RebindSnapshotLinks(ctx, characterID, sourceSnapshotID, targetSnapshotID)
+}
+
+func (a *invalidatingAggregateLinkUpdater) RestoreSnapshotLinks(ctx context.Context, characterID, mergedIntoID, restoredSnapshotID string) (int, error) {
+	defer func() {
+		if characterID != "" {
+			a.cache.InvalidateCharacter(characterID)
+		} else {
+			invalidateEntityOrAll(a.cache, a.index, mergedIntoID)
+		}
+	}()
+	return a.AggregateLinkUpdater.RestoreSnapshotLinks(ctx, characterID, mergedIntoID, restoredSnapshotID)
 }
 
 func (a *invalidatingAggregateLinkUpdater) RemoveSnapshotLinks(ctx context.Context, snapshotID string) error {

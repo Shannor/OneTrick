@@ -317,39 +317,6 @@ func (a Aggregate) RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotI
 		return SnapshotRebindPlan{}
 	}
 
-	sourceStillLinkedElsewhere := false
-	for cid, link := range a.SnapshotLinks {
-		if cid != characterID && link.SnapshotID == sourceSnapshotID {
-			sourceStillLinkedElsewhere = true
-			break
-		}
-	}
-
-	dedup := make([]string, 0, len(a.SnapshotIDs)+1)
-	seenTarget := false
-	seenSource := false
-	for _, id := range a.SnapshotIDs {
-		if id == "" {
-			continue
-		}
-		if id == sourceSnapshotID {
-			if !sourceStillLinkedElsewhere || seenSource {
-				continue
-			}
-			seenSource = true
-		}
-		if id == targetSnapshotID {
-			if seenTarget {
-				continue
-			}
-			seenTarget = true
-		}
-		dedup = append(dedup, id)
-	}
-	if !seenTarget {
-		dedup = append(dedup, targetSnapshotID)
-	}
-
 	updatedLink := existingLink
 	if updatedLink.CharacterID == "" {
 		updatedLink.CharacterID = characterID
@@ -361,8 +328,67 @@ func (a Aggregate) RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotI
 	}
 
 	return SnapshotRebindPlan{
-		SnapshotIDs: dedup,
+		SnapshotIDs: replaceSnapshotIDInSlice(a.SnapshotIDs, a.SnapshotLinks, characterID, sourceSnapshotID, targetSnapshotID),
 		UpdatedLink: updatedLink,
 		Changed:     true,
 	}
+}
+
+func (a Aggregate) RestoreSnapshot(characterID, mergedIntoID, restoredSnapshotID string) SnapshotRebindPlan {
+	if characterID == "" || mergedIntoID == "" || restoredSnapshotID == "" || mergedIntoID == restoredSnapshotID {
+		return SnapshotRebindPlan{}
+	}
+	existingLink, exists := a.SnapshotLinks[characterID]
+	if !exists || existingLink.SnapshotID != mergedIntoID || existingLink.OriginalSnapshotID != restoredSnapshotID {
+		return SnapshotRebindPlan{}
+	}
+
+	updatedLink := existingLink
+	if updatedLink.CharacterID == "" {
+		updatedLink.CharacterID = characterID
+	}
+	updatedLink.SnapshotID = restoredSnapshotID
+	updatedLink.OriginalSnapshotID = ""
+
+	return SnapshotRebindPlan{
+		SnapshotIDs: replaceSnapshotIDInSlice(a.SnapshotIDs, a.SnapshotLinks, characterID, mergedIntoID, restoredSnapshotID),
+		UpdatedLink: updatedLink,
+		Changed:     true,
+	}
+}
+
+func replaceSnapshotIDInSlice(ids []string, links map[string]SnapshotLink, characterID, fromSnapshotID, toSnapshotID string) []string {
+	fromStillLinkedElsewhere := false
+	for cid, link := range links {
+		if cid != characterID && link.SnapshotID == fromSnapshotID {
+			fromStillLinkedElsewhere = true
+			break
+		}
+	}
+
+	dedup := make([]string, 0, len(ids)+1)
+	seenTo := false
+	seenFrom := false
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if id == fromSnapshotID {
+			if !fromStillLinkedElsewhere || seenFrom {
+				continue
+			}
+			seenFrom = true
+		}
+		if id == toSnapshotID {
+			if seenTo {
+				continue
+			}
+			seenTo = true
+		}
+		dedup = append(dedup, id)
+	}
+	if !seenTo {
+		dedup = append(dedup, toSnapshotID)
+	}
+	return dedup
 }
