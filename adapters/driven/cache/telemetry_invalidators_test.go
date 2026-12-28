@@ -54,6 +54,10 @@ func (s *stubSnapshotStore) ApplyMergeBatch(_ context.Context, _ snapshot.MergeB
 	return s.writeErr
 }
 
+func (s *stubSnapshotStore) ApplyRestoreBatch(_ context.Context, _ snapshot.RestoreBatchWrite) error {
+	return s.writeErr
+}
+
 func (s *stubSnapshotStore) DeleteSnapshotAndHistory(_ context.Context, _ string) error {
 	return s.writeErr
 }
@@ -63,6 +67,10 @@ type stubAggregateLinkUpdater struct {
 }
 
 func (s *stubAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, _, _, _ string) (int, error) {
+	return 1, s.err
+}
+
+func (s *stubAggregateLinkUpdater) RestoreSnapshotLinks(_ context.Context, _, _, _ string) (int, error) {
 	return 1, s.err
 }
 
@@ -157,6 +165,16 @@ func TestSnapshotTelemetryInvalidationWrappers(t *testing.T) {
 	}
 	if cache.Len() != 0 {
 		t.Fatalf("expected InvalidateAll on unknown snapshotID, len=%d", cache.Len())
+	}
+
+	// RestoreSnapshotLinks invalidates the restored character's cache entries.
+	seedTelemetryCache(t, cache, "c1", "c2")
+	aggs.err = nil
+	if _, err := bundle.Aggregates.RestoreSnapshotLinks(t.Context(), "c1", "snap-b", "snap-a"); err != nil {
+		t.Fatalf("RestoreSnapshotLinks failed: %v", err)
+	}
+	if cache.Len() != 1 {
+		t.Fatalf("expected only c2 cached after RestoreSnapshotLinks(c1), len=%d", cache.Len())
 	}
 }
 

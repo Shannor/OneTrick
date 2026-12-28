@@ -13,6 +13,7 @@ var (
 	ErrNotFound              = domain.ErrSnapshotNotFound
 	ErrUnauthorized          = domain.ErrSnapshotUnauthorized
 	ErrInvalidMerge          = domain.ErrInvalidSnapshotMerge
+	ErrInvalidRestore        = domain.ErrInvalidSnapshotRestore
 	ErrInvalidFocus          = domain.ErrInvalidSnapshotFocus
 	ErrRevisionConflict      = domain.ErrSnapshotRevisionConflict
 	ErrSnapshotArchived      = errors.New("cannot focus an archived or merged snapshot")
@@ -73,6 +74,15 @@ type MergeBatchWrite struct {
 	MergedAt            time.Time
 }
 
+type RestoreBatchWrite struct {
+	SourceID            string
+	SourceRevision      time.Time
+	TargetID            string
+	TargetRevision      time.Time
+	TargetMergedFromIDs []string
+	UpdatedAt           time.Time
+}
+
 type Store interface {
 	Create(ctx context.Context, snap domain.CharacterSnapshot) (domain.CharacterSnapshot, error)
 	GetByHashes(ctx context.Context, hashes []string) (*domain.CharacterSnapshot, error)
@@ -94,6 +104,7 @@ type Store interface {
 	UpdateLoadout(ctx context.Context, snapshotID string, loadout domain.Loadout, updatedAt time.Time) error
 	UpdateArmorSetBonuses(ctx context.Context, snapshotID string, bonuses []domain.ArmorSetBonus, updatedAt time.Time) error
 	ApplyMergeBatch(ctx context.Context, batch MergeBatchWrite, guard *CharacterSnapshotSetGuard) error
+	ApplyRestoreBatch(ctx context.Context, batch RestoreBatchWrite) error
 	ClearMergeArchiveFields(ctx context.Context, snapshotID string, updatedAt time.Time) error
 	RemoveMergedFromID(ctx context.Context, targetID, sourceID string) error
 	DeleteSnapshotAndHistory(ctx context.Context, snapshotID string) error
@@ -111,6 +122,7 @@ type LiveLoadoutReader interface {
 
 type AggregateLinkUpdater interface {
 	RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error)
+	RestoreSnapshotLinks(ctx context.Context, characterID, mergedIntoID, restoredSnapshotID string) (int, error)
 	RemoveSnapshotLinks(ctx context.Context, snapshotID string) error
 }
 

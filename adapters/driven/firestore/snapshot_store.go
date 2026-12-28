@@ -831,6 +831,60 @@ func txApplyMergeBatch(
 	return tx.Update(col.Doc(batch.TargetID), targetUpdates)
 }
 
+func (s *SnapshotStore) ApplyRestoreBatch(
+	ctx context.Context,
+	batch coresnapshot.RestoreBatchWrite,
+) error {
+	if s.db == nil || batch.SourceID == "" {
+		return domain.ErrSnapshotNotFound
+	}
+	if batch.SourceRevision.IsZero() {
+		return domain.ErrSnapshotRevisionConflict
+	}
+	if batch.TargetID != "" && batch.TargetRevision.IsZero() {
+		return domain.ErrSnapshotRevisionConflict
+	}
+
+	col := s.db.Collection(snapshotsCollection)
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		if err := txVerifyExpectedRevision(tx, col, nil, batch.SourceID, batch.SourceRevision, domain.ErrSnapshotNotFound); err != nil {
+			return err
+		}
+		if batch.TargetID != "" {
+			if err := txVerifyExpectedRevision(tx, col, nil, batch.TargetID, batch.TargetRevision, domain.ErrSnapshotRevisionConflict); err != nil {
+				return err
+			}
+		}
+		return txApplyRestoreBatch(tx, col, batch)
+	})
+	return mapSnapshotWriteError(err)
+}
+
+func txApplyRestoreBatch(
+	tx *firestore.Transaction,
+	col *firestore.CollectionRef,
+	batch coresnapshot.RestoreBatchWrite,
+) error {
+	if err := tx.Update(col.Doc(batch.SourceID), []firestore.Update{
+		{Path: "mergedIntoId", Value: firestore.Delete},
+		{Path: "mergedAt", Value: firestore.Delete},
+		{Path: "updatedAt", Value: batch.UpdatedAt},
+	}); err != nil {
+		return err
+	}
+	if batch.TargetID == "" {
+		return nil
+	}
+	mergedFromVal := any(firestore.Delete)
+	if len(batch.TargetMergedFromIDs) > 0 {
+		mergedFromVal = batch.TargetMergedFromIDs
+	}
+	return tx.Update(col.Doc(batch.TargetID), []firestore.Update{
+		{Path: "mergedFromIds", Value: mergedFromVal},
+		{Path: "updatedAt", Value: batch.UpdatedAt},
+	})
+}
+
 func (s *SnapshotStore) ClearMergeArchiveFields(ctx context.Context, snapshotID string, updatedAt time.Time) error {
 	_, err := s.db.Collection(snapshotsCollection).Doc(snapshotID).Update(ctx, []firestore.Update{
 		{Path: "mergedIntoId", Value: firestore.Delete},

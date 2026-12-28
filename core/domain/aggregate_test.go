@@ -249,6 +249,91 @@ func TestAggregateMembershipIDsFromLinks(t *testing.T) {
 	}
 }
 
+func TestAggregateRestoreSnapshot(t *testing.T) {
+	t.Run("restores pre-merge and post-merge links back to source and clears originalSnapshotId", func(t *testing.T) {
+		for _, source := range []ConfidenceSource{ConfidenceSourceUser, ConfidenceSourceSystem} {
+			agg := Aggregate{
+				ID:          "agg-1",
+				SnapshotIDs: []string{"snap-b"},
+				SnapshotLinks: map[string]SnapshotLink{
+					"char-1": {
+						CharacterID:        "char-1",
+						SnapshotID:         "snap-b",
+						OriginalSnapshotID: "snap-a",
+						SessionID:          "ses-1",
+						ConfidenceLevel:    ConfidenceHigh,
+						ConfidenceSource:   source,
+						UserID:             "user-1",
+					},
+				},
+			}
+
+			plan := agg.RestoreSnapshot("char-1", "snap-b", "snap-a")
+			if !plan.Changed {
+				t.Fatalf("source=%s: expected Changed=true", source)
+			}
+			if !slices.Equal(plan.SnapshotIDs, []string{"snap-a"}) {
+				t.Fatalf("source=%s: SnapshotIDs = %v, want [snap-a]", source, plan.SnapshotIDs)
+			}
+			if plan.UpdatedLink.SnapshotID != "snap-a" ||
+				plan.UpdatedLink.OriginalSnapshotID != "" ||
+				plan.UpdatedLink.ConfidenceSource != source ||
+				plan.UpdatedLink.SessionID != "ses-1" ||
+				plan.UpdatedLink.UserID != "user-1" {
+				t.Fatalf("source=%s: unexpected UpdatedLink: %+v", source, plan.UpdatedLink)
+			}
+			if agg.SnapshotLinks["char-1"].SnapshotID != "snap-b" || agg.SnapshotLinks["char-1"].OriginalSnapshotID != "snap-a" {
+				t.Fatalf("source=%s: original aggregate mutated: %+v", source, agg)
+			}
+		}
+	})
+
+	t.Run("retains primary snapshotId when another character still links to it", func(t *testing.T) {
+		agg := Aggregate{
+			ID:          "agg-shared",
+			SnapshotIDs: []string{"snap-b"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a"},
+				"char-2": {CharacterID: "char-2", SnapshotID: "snap-b", OriginalSnapshotID: ""},
+			},
+		}
+
+		plan := agg.RestoreSnapshot("char-1", "snap-b", "snap-a")
+		if !plan.Changed {
+			t.Fatal("expected Changed=true")
+		}
+		if !slices.Equal(plan.SnapshotIDs, []string{"snap-b", "snap-a"}) {
+			t.Fatalf("SnapshotIDs = %v, want [snap-b snap-a]", plan.SnapshotIDs)
+		}
+	})
+
+	t.Run("ignores primary own matches, sibling source matches, and invalid args", func(t *testing.T) {
+		agg := Aggregate{
+			ID:          "agg-skip",
+			SnapshotIDs: []string{"snap-b"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-own":     {CharacterID: "char-own", SnapshotID: "snap-b", OriginalSnapshotID: ""},
+				"char-sibling": {CharacterID: "char-sibling", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a2"},
+			},
+		}
+		for _, tc := range []struct {
+			charID, mergedInto, restored string
+		}{
+			{"char-own", "snap-b", "snap-a"},
+			{"char-sibling", "snap-b", "snap-a"},
+			{"char-missing", "snap-b", "snap-a"},
+			{"", "snap-b", "snap-a"},
+			{"char-own", "", "snap-a"},
+			{"char-own", "snap-b", ""},
+			{"char-own", "snap-b", "snap-b"},
+		} {
+			if plan := agg.RestoreSnapshot(tc.charID, tc.mergedInto, tc.restored); plan.Changed {
+				t.Fatalf("RestoreSnapshot(%+v) expected Changed=false, got %+v", tc, plan)
+			}
+		}
+	})
+}
+
 func TestSnapshotLinkValidityAndSessionID(t *testing.T) {
 	cases := []struct {
 		name       string

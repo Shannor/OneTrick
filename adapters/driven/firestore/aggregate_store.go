@@ -457,16 +457,12 @@ func (s *AggregateStore) MergeSessionActivity(
 	})
 }
 
-func (s *AggregateStore) RebindSnapshotLink(
+func (s *AggregateStore) applySnapshotLinkPlan(
 	ctx context.Context,
 	aggregateID string,
 	characterID string,
-	sourceSnapshotID string,
-	targetSnapshotID string,
+	planFn func(domain.Aggregate) domain.SnapshotRebindPlan,
 ) (bool, error) {
-	if s.db == nil || aggregateID == "" || characterID == "" || sourceSnapshotID == "" || targetSnapshotID == "" || sourceSnapshotID == targetSnapshotID {
-		return false, nil
-	}
 	docRef := s.db.Collection(aggregatesCollection).Doc(aggregateID)
 	var changed bool
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
@@ -482,7 +478,7 @@ func (s *AggregateStore) RebindSnapshotLink(
 		if err != nil {
 			return err
 		}
-		plan := agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
+		plan := planFn(agg)
 		if !plan.Changed {
 			return nil
 		}
@@ -501,6 +497,9 @@ func (s *AggregateStore) RebindSnapshotLink(
 			},
 		}
 		if err := s.changeSnapshotMetrics(tx, doc, func(p *projectedStatsAggregateDoc) {
+			if p.SnapshotLinks == nil {
+				p.SnapshotLinks = make(map[string]projectedStatsLinkDoc)
+			}
 			p.SnapshotLinks[characterID] = projectedStatsLinkDoc{SnapshotID: plan.UpdatedLink.SnapshotID}
 		}); err != nil {
 			return err
@@ -515,6 +514,36 @@ func (s *AggregateStore) RebindSnapshotLink(
 		return false, err
 	}
 	return changed, nil
+}
+
+func (s *AggregateStore) RebindSnapshotLink(
+	ctx context.Context,
+	aggregateID string,
+	characterID string,
+	sourceSnapshotID string,
+	targetSnapshotID string,
+) (bool, error) {
+	if s.db == nil || aggregateID == "" || characterID == "" || sourceSnapshotID == "" || targetSnapshotID == "" || sourceSnapshotID == targetSnapshotID {
+		return false, nil
+	}
+	return s.applySnapshotLinkPlan(ctx, aggregateID, characterID, func(agg domain.Aggregate) domain.SnapshotRebindPlan {
+		return agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
+	})
+}
+
+func (s *AggregateStore) RestoreSnapshotLink(
+	ctx context.Context,
+	aggregateID string,
+	characterID string,
+	mergedIntoID string,
+	restoredSnapshotID string,
+) (bool, error) {
+	if s.db == nil || aggregateID == "" || characterID == "" || mergedIntoID == "" || restoredSnapshotID == "" || mergedIntoID == restoredSnapshotID {
+		return false, nil
+	}
+	return s.applySnapshotLinkPlan(ctx, aggregateID, characterID, func(agg domain.Aggregate) domain.SnapshotRebindPlan {
+		return agg.RestoreSnapshot(characterID, mergedIntoID, restoredSnapshotID)
+	})
 }
 
 func buildDetachSnapshotUpdates(snapshotID string, clearSnapshotCharIDs, clearOriginalSnapshotCharIDs []string) []firestore.Update {
@@ -772,6 +801,39 @@ func (s *AggregateStore) RebindSnapshotLinks(ctx context.Context, characterID, s
 		"sourceSnapshotId":  sourceSnapshotID,
 		"targetSnapshotId":  targetSnapshotID,
 		"updatedAggregates": updated,
+	})
+	return updated, nil
+}
+
+func (s *AggregateStore) RestoreSnapshotLinks(ctx context.Context, characterID, mergedIntoID, restoredSnapshotID string) (int, error) {
+	if s.db == nil || characterID == "" || mergedIntoID == "" || restoredSnapshotID == "" || mergedIntoID == restoredSnapshotID {
+		return 0, nil
+	}
+	aggs, err := s.ListBySnapshotID(ctx, mergedIntoID, "")
+	if err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, agg := range aggs {
+		if !agg.RestoreSnapshot(characterID, mergedIntoID, restoredSnapshotID).Changed {
+			continue
+		}
+		changed, err := s.RestoreSnapshotLink(ctx, agg.ID, characterID, mergedIntoID, restoredSnapshotID)
+		if err != nil {
+			if errors.Is(err, domain.ErrAggregateNotFound) {
+				continue
+			}
+			return updated, fmt.Errorf("failed to restore snapshot link on aggregate %s: %w", agg.ID, err)
+		}
+		if changed {
+			updated++
+		}
+	}
+	clog.Group(ctx, "aggregateStore.restoreSnapshotLinks").Fields(clog.Fields{
+		"characterId":        characterID,
+		"mergedIntoId":       mergedIntoID,
+		"restoredSnapshotId": restoredSnapshotID,
+		"updatedAggregates":  updated,
 	})
 	return updated, nil
 }

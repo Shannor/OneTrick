@@ -26,6 +26,7 @@ type Service interface {
 	ListRecent(ctx context.Context, limit int) ([]domain.CharacterSnapshot, error)
 	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
 	Merge(ctx context.Context, userID, targetSnapshotID string, sourceSnapshotIDs []string) (domain.CharacterSnapshot, error)
+	Restore(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error)
 	FindBestFit(ctx context.Context, userID, characterID string, activityPeriod time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error)
 	Update(ctx context.Context, userID, snapshotID string, input UpdateInput) (domain.CharacterSnapshot, error)
 	SetFocus(ctx context.Context, userID, snapshotID string, isFocused bool) (domain.CharacterSnapshot, error)
@@ -1072,6 +1073,172 @@ func (s *service) commitMergeWithRetry(
 		return domain.CharacterSnapshot{}, false, err
 	}
 	return domain.CharacterSnapshot{}, false, ErrRevisionConflict
+}
+
+func (s *service) Restore(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error) {
+	userID = strings.TrimSpace(userID)
+	snapshotID = strings.TrimSpace(snapshotID)
+	clog.Group(ctx, "snapshotService.restore").Fields(clog.Fields{
+		"userId":     userID,
+		"snapshotId": snapshotID,
+	})
+	if userID == "" {
+		return domain.CharacterSnapshot{}, ErrUnauthorized
+	}
+	if snapshotID == "" {
+		return domain.CharacterSnapshot{}, fmt.Errorf("%w: snapshot id is required", ErrInvalidRestore)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	restored, targetID, err := s.commitRestoreWithRetry(ctx, userID, snapshotID, now)
+	if err != nil {
+		return domain.CharacterSnapshot{}, err
+	}
+
+	restoredAggregates := 0
+	if s.aggregates != nil && targetID != "" {
+		updated, err := s.aggregates.RestoreSnapshotLinks(ctx, restored.CharacterID, targetID, snapshotID)
+		if err != nil {
+			clog.Group(ctx, "snapshotService.restore").Warning("aggregateLinksRestoreFailed", clog.Fields{
+				"snapshotId":   snapshotID,
+				"mergedIntoId": targetID,
+			})
+			return domain.CharacterSnapshot{}, err
+		}
+		restoredAggregates = updated
+	}
+
+	clog.Group(ctx, "snapshotService.restore").Fields(clog.Fields{
+		"restoredFromTargetId": targetID,
+		"restoredAggregates":   restoredAggregates,
+	})
+	return restored, nil
+}
+
+type restoreInputs struct {
+	source    domain.SnapshotWithMeta
+	target    domain.SnapshotWithMeta
+	hasTarget bool
+}
+
+func (s *service) loadRestoreInputs(ctx context.Context, userID, snapshotID string) (restoreInputs, error) {
+	sourceMeta, err := s.store.GetWithMeta(ctx, snapshotID)
+	if err != nil {
+		return restoreInputs{}, err
+	}
+	if sourceMeta.Snapshot.UserID != userID {
+		return restoreInputs{}, ErrUnauthorized
+	}
+	if !sourceMeta.Snapshot.IsArchived() {
+		return restoreInputs{}, fmt.Errorf("%w: snapshot is not merged", ErrInvalidRestore)
+	}
+
+	targetID := sourceMeta.Snapshot.MergedIntoID
+	targetMeta, err := s.store.GetWithMeta(ctx, targetID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			clog.Group(ctx, "snapshotService.restore").Warning("restoreMergeTargetMissing", clog.Fields{
+				"snapshotId":      snapshotID,
+				"missingTargetId": targetID,
+			})
+			return restoreInputs{source: sourceMeta}, nil
+		}
+		return restoreInputs{}, err
+	}
+	if targetMeta.Snapshot.IsArchived() {
+		// Follow one hop in case a legacy merge chain was not flattened.
+		nextID := targetMeta.Snapshot.MergedIntoID
+		if nextID == snapshotID || nextID == targetMeta.Snapshot.ID {
+			return restoreInputs{}, fmt.Errorf("%w: merge target chain contains a cycle", ErrInvalidRestore)
+		}
+		nextMeta, err := s.store.GetWithMeta(ctx, nextID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				clog.Group(ctx, "snapshotService.restore").Warning("restoreMergeTargetMissing", clog.Fields{
+					"snapshotId":      snapshotID,
+					"missingTargetId": nextID,
+				})
+				return restoreInputs{source: sourceMeta}, nil
+			}
+			return restoreInputs{}, err
+		}
+		if nextMeta.Snapshot.IsArchived() {
+			return restoreInputs{}, fmt.Errorf("%w: merge target %s is archived", ErrInvalidRestore, nextMeta.Snapshot.ID)
+		}
+		targetMeta = nextMeta
+	}
+	if targetMeta.Snapshot.UserID != userID {
+		return restoreInputs{}, ErrUnauthorized
+	}
+	return restoreInputs{
+		source:    sourceMeta,
+		target:    targetMeta,
+		hasTarget: true,
+	}, nil
+}
+
+func resolveRestoreCommit(
+	source domain.CharacterSnapshot,
+	target domain.CharacterSnapshot,
+	hasTarget bool,
+	updatedAt time.Time,
+) (domain.CharacterSnapshot, []string) {
+	restored := source
+	restored.MergedIntoID = ""
+	restored.MergedAt = nil
+	restored.UpdatedAt = updatedAt
+
+	if !hasTarget {
+		return restored, nil
+	}
+	remainingMergedFrom := make([]string, 0, len(target.MergedFromIDs))
+	for _, id := range target.MergedFromIDs {
+		if id == "" || id == source.ID {
+			continue
+		}
+		remainingMergedFrom = append(remainingMergedFrom, id)
+	}
+	return restored, remainingMergedFrom
+}
+
+func (s *service) commitRestoreWithRetry(
+	ctx context.Context,
+	userID, snapshotID string,
+	updatedAt time.Time,
+) (domain.CharacterSnapshot, string, error) {
+	for range maxSnapshotCASAttempts {
+		inputs, err := s.loadRestoreInputs(ctx, userID, snapshotID)
+		if err != nil {
+			return domain.CharacterSnapshot{}, "", err
+		}
+
+		restored, remainingMergedFrom := resolveRestoreCommit(
+			inputs.source.Snapshot,
+			inputs.target.Snapshot,
+			inputs.hasTarget,
+			updatedAt,
+		)
+		batch := RestoreBatchWrite{
+			SourceID:       inputs.source.Snapshot.ID,
+			SourceRevision: inputs.source.Revision,
+			UpdatedAt:      updatedAt,
+		}
+		if inputs.hasTarget {
+			batch.TargetID = inputs.target.Snapshot.ID
+			batch.TargetRevision = inputs.target.Revision
+			batch.TargetMergedFromIDs = remainingMergedFrom
+		}
+
+		err = s.store.ApplyRestoreBatch(ctx, batch)
+		if err == nil {
+			return restored, batch.TargetID, nil
+		}
+		if errors.Is(err, ErrRevisionConflict) {
+			continue
+		}
+		return domain.CharacterSnapshot{}, "", err
+	}
+	return domain.CharacterSnapshot{}, "", ErrRevisionConflict
 }
 
 func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {

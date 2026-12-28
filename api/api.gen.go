@@ -1948,6 +1948,9 @@ type ServerInterface interface {
 	// (POST /snapshots/{snapshotId}/merge)
 	MergeSnapshots(c *gin.Context, snapshotID string, params MergeSnapshotsParams)
 
+	// (POST /snapshots/{snapshotId}/restore)
+	RestoreSnapshot(c *gin.Context, snapshotID string)
+
 	// (GET /snapshots/{snapshotId}/sessions)
 	GetSnapshotSessions(c *gin.Context, snapshotID string, params GetSnapshotSessionsParams)
 
@@ -3568,6 +3571,32 @@ func (siw *ServerInterfaceWrapper) MergeSnapshots(c *gin.Context) {
 	siw.Handler.MergeSnapshots(c, snapshotID, params)
 }
 
+// RestoreSnapshot operation middleware
+func (siw *ServerInterfaceWrapper) RestoreSnapshot(c *gin.Context) {
+
+	var err error
+
+	// ------------- Path parameter "snapshotId" -------------
+	var snapshotID string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "snapshotId", c.Param("snapshotId"), &snapshotID, runtime.BindStyledParameterOptions{Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter snapshotId: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	c.Set(BearerAuthScopes, []string{})
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.RestoreSnapshot(c, snapshotID)
+}
+
 // GetSnapshotSessions operation middleware
 func (siw *ServerInterfaceWrapper) GetSnapshotSessions(c *gin.Context) {
 
@@ -4281,6 +4310,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.PUT(options.BaseURL+"/snapshots/:snapshotId", wrapper.UpdateSnapshot)
 	router.PUT(options.BaseURL+"/snapshots/:snapshotId/focus", wrapper.SetSnapshotFocus)
 	router.POST(options.BaseURL+"/snapshots/:snapshotId/merge", wrapper.MergeSnapshots)
+	router.POST(options.BaseURL+"/snapshots/:snapshotId/restore", wrapper.RestoreSnapshot)
 	router.GET(options.BaseURL+"/snapshots/:snapshotId/sessions", wrapper.GetSnapshotSessions)
 	router.GET(options.BaseURL+"/snapshots/:snapshotId/similar", wrapper.GetSimilarSnapshots)
 	router.GET(options.BaseURL+"/users/:userId", wrapper.GetUser)
@@ -5856,6 +5886,68 @@ func (response MergeSnapshots500JSONResponse) VisitMergeSnapshotsResponse(w http
 	return json.NewEncoder(w).Encode(response)
 }
 
+type RestoreSnapshotRequestObject struct {
+	SnapshotID string `json:"snapshotId"`
+}
+
+type RestoreSnapshotResponseObject interface {
+	VisitRestoreSnapshotResponse(w http.ResponseWriter) error
+}
+
+type RestoreSnapshot200JSONResponse CharacterSnapshot
+
+func (response RestoreSnapshot200JSONResponse) VisitRestoreSnapshotResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type RestoreSnapshot400JSONResponse OneTrickError
+
+func (response RestoreSnapshot400JSONResponse) VisitRestoreSnapshotResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type RestoreSnapshot401JSONResponse OneTrickError
+
+func (response RestoreSnapshot401JSONResponse) VisitRestoreSnapshotResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type RestoreSnapshot403JSONResponse OneTrickError
+
+func (response RestoreSnapshot403JSONResponse) VisitRestoreSnapshotResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type RestoreSnapshot404JSONResponse OneTrickError
+
+func (response RestoreSnapshot404JSONResponse) VisitRestoreSnapshotResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
+type RestoreSnapshot500JSONResponse OneTrickError
+
+func (response RestoreSnapshot500JSONResponse) VisitRestoreSnapshotResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+
+	return json.NewEncoder(w).Encode(response)
+}
+
 type GetSnapshotSessionsRequestObject struct {
 	SnapshotID string `json:"snapshotId"`
 	Params     GetSnapshotSessionsParams
@@ -6779,6 +6871,9 @@ type StrictServerInterface interface {
 
 	// (POST /snapshots/{snapshotId}/merge)
 	MergeSnapshots(ctx context.Context, request MergeSnapshotsRequestObject) (MergeSnapshotsResponseObject, error)
+
+	// (POST /snapshots/{snapshotId}/restore)
+	RestoreSnapshot(ctx context.Context, request RestoreSnapshotRequestObject) (RestoreSnapshotResponseObject, error)
 
 	// (GET /snapshots/{snapshotId}/sessions)
 	GetSnapshotSessions(ctx context.Context, request GetSnapshotSessionsRequestObject) (GetSnapshotSessionsResponseObject, error)
@@ -7767,6 +7862,33 @@ func (sh *strictHandler) MergeSnapshots(ctx *gin.Context, snapshotID string, par
 	}
 }
 
+// RestoreSnapshot operation middleware
+func (sh *strictHandler) RestoreSnapshot(ctx *gin.Context, snapshotID string) {
+	var request RestoreSnapshotRequestObject
+
+	request.SnapshotID = snapshotID
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.RestoreSnapshot(ctx, request.(RestoreSnapshotRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RestoreSnapshot")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		ctx.Error(err)
+		ctx.Status(http.StatusInternalServerError)
+	} else if validResponse, ok := response.(RestoreSnapshotResponseObject); ok {
+		if err := validResponse.VisitRestoreSnapshotResponse(ctx.Writer); err != nil {
+			ctx.Error(err)
+		}
+	} else if response != nil {
+		ctx.Error(fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetSnapshotSessions operation middleware
 func (sh *strictHandler) GetSnapshotSessions(ctx *gin.Context, snapshotID string, params GetSnapshotSessionsParams) {
 	var request GetSnapshotSessionsRequestObject
@@ -8424,44 +8546,45 @@ var swaggerSpec = []string{
 	"x8aTjKkjNoJH0AVLYurLo6DGJham3wyk5/6M8/fwc6PVIsBNDYc8dNcvKPbcGEmo684ZC3TNdwEnHcgu",
 	"uDdBvAUYiIK4fwT89yadW+xf1OB1jUJcLLrH5DyP9cZJvUXybEbzqxuqCn1UH/TzSTachNmEBM6lA11X",
 	"oZh8iKiqCyM2lp6BP+0oCeok27P7ZQtY3deZ7bDPYSfaoJe/aHs0T6RNGnYoi+98oycIQvqoukHUlOSP",
-	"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",
-	"frr9vwMAALhTYu3HAQA=",
+	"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",
 }
 
 // GetSwagger returns the content of the embedded swagger specification file
