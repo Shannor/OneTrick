@@ -141,7 +141,7 @@ func (s *service) UpsertSessionActivity(
 			backfillMode = history.EstimatedGameMode
 		}
 
-		if err := s.writer.MergeSessionActivity(
+		committedLink, committedSnapshotIDs, err := s.writer.MergeSessionActivity(
 			ctx,
 			existing.ID,
 			characterID,
@@ -151,7 +151,8 @@ func (s *service) UpsertSessionActivity(
 			snapshotIDs,
 			characterIDs,
 			backfillMode,
-		); err != nil {
+		)
+		if err != nil {
 			return domain.Aggregate{}, err
 		}
 
@@ -160,7 +161,7 @@ func (s *service) UpsertSessionActivity(
 		if updated.SnapshotLinks == nil {
 			updated.SnapshotLinks = make(map[string]domain.SnapshotLink, 1)
 		}
-		updated.SnapshotLinks[characterID] = link
+		updated.SnapshotLinks[characterID] = committedLink
 
 		updated.Performance = maps.Clone(existing.Performance)
 		if updated.Performance == nil {
@@ -169,7 +170,7 @@ func (s *service) UpsertSessionActivity(
 		updated.Performance[characterID] = perf
 
 		updated.SessionIDs = utils.UnionNonZero(existing.SessionIDs, sessionIDs)
-		updated.SnapshotIDs = utils.UnionNonZero(existing.SnapshotIDs, snapshotIDs)
+		updated.SnapshotIDs = committedSnapshotIDs
 		updated.CharacterIDs = utils.UnionNonZero(existing.CharacterIDs, characterIDs)
 		if backfillMode != "" {
 			updated.ActivityDetails.EstimatedGameMode = backfillMode

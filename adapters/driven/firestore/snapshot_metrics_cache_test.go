@@ -575,7 +575,7 @@ func TestFirestoreEmulatorSnapshotMetricsCache(t *testing.T) {
 	assertTotals(second, gamemode.Trials, secondTotals)
 
 	writer := NewAggregateStore(db)
-	if err := writer.MergeSessionActivity(ctx, ref.ID, first, domain.SnapshotLink{SnapshotID: "first-snapshot"}, perf(9), nil, nil, nil, gamemode.Competitive); err != nil {
+	if _, _, err := writer.MergeSessionActivity(ctx, ref.ID, first, domain.SnapshotLink{SnapshotID: "first-snapshot"}, perf(9), nil, nil, nil, gamemode.Competitive); err != nil {
 		t.Fatal(err)
 	}
 	assertTotals(first, gamemode.Trials, nil)

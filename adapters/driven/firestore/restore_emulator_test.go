@@ -417,7 +417,7 @@ func TestFirestoreEmulatorRestoreMergedLoadout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	movedRestoredCount, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapBID, snapAID)
+	movedRestoredCount, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapAID)
 	if err != nil || movedRestoredCount != 1 {
 		t.Fatalf("expected RestoreSnapshotLinks to move A match from C back to A, got count=%d err=%v", movedRestoredCount, err)
 	}
@@ -476,7 +476,7 @@ func TestFirestoreEmulatorRestoreMergedLoadout(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	staleRestoreCount, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapBID, snapAID)
+	staleRestoreCount, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapAID)
 	if err != nil || staleRestoreCount != 0 {
 		t.Fatalf("expected stale RestoreSnapshotLinks on re-merged A to be no-op, got count=%d err=%v", staleRestoreCount, err)
 	}
@@ -695,7 +695,7 @@ func TestFirestoreEmulatorRestoreRejectsDeleteFencedSource(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	if updated, err := aggStore.RestoreSnapshotLinks(ctx, charID, "", snapA); err != nil || updated != 0 {
+	if updated, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapA); err != nil || updated != 0 {
 		t.Fatalf("expected delete-fenced RestoreSnapshotLinks to skip, got updated=%d err=%v", updated, err)
 	}
 }

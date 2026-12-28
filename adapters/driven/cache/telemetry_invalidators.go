@@ -235,7 +235,7 @@ type invalidatingAggregateLinkUpdater struct {
 
 var _ snapshot.AggregateLinkUpdater = (*invalidatingAggregateLinkUpdater)(nil)
 
-func (a *invalidatingAggregateLinkUpdater) RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
+func (a *invalidatingAggregateLinkUpdater) RebindSnapshotLinks(ctx context.Context, characterID string, sourceSnapshotIDs []string, targetSnapshotID string) (int, error) {
 	defer func() {
 		if characterID != "" {
 			a.cache.InvalidateCharacter(characterID)
@@ -243,18 +243,18 @@ func (a *invalidatingAggregateLinkUpdater) RebindSnapshotLinks(ctx context.Conte
 			invalidateEntityOrAll(a.cache, a.index, targetSnapshotID)
 		}
 	}()
-	return a.AggregateLinkUpdater.RebindSnapshotLinks(ctx, characterID, sourceSnapshotID, targetSnapshotID)
+	return a.AggregateLinkUpdater.RebindSnapshotLinks(ctx, characterID, sourceSnapshotIDs, targetSnapshotID)
 }
 
-func (a *invalidatingAggregateLinkUpdater) RestoreSnapshotLinks(ctx context.Context, characterID, mergedIntoID, restoredSnapshotID string) (int, error) {
+func (a *invalidatingAggregateLinkUpdater) RestoreSnapshotLinks(ctx context.Context, characterID, restoredSnapshotID string) (int, error) {
 	defer func() {
 		if characterID != "" {
 			a.cache.InvalidateCharacter(characterID)
 		} else {
-			invalidateEntityOrAll(a.cache, a.index, mergedIntoID)
+			invalidateEntityOrAll(a.cache, a.index, restoredSnapshotID)
 		}
 	}()
-	return a.AggregateLinkUpdater.RestoreSnapshotLinks(ctx, characterID, mergedIntoID, restoredSnapshotID)
+	return a.AggregateLinkUpdater.RestoreSnapshotLinks(ctx, characterID, restoredSnapshotID)
 }
 
 func (a *invalidatingAggregateLinkUpdater) RemoveSnapshotLinks(ctx context.Context, snapshotID string) error {
