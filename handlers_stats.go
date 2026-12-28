@@ -40,6 +40,29 @@ func (s Server) GetLoadoutComparison(ctx context.Context, request api.GetLoadout
 	return httpadapter.ToAPILoadoutComparisonResponse(comparison), nil
 }
 
+func (s Server) GetMergedLoadouts(ctx context.Context, request api.GetMergedLoadoutsRequestObject) (api.GetMergedLoadoutsResponseObject, error) {
+	params := httpadapter.ToMergedLoadoutsParams(request)
+	clog.Group(ctx, "request").Fields(clog.Fields{
+		"userId":      params.UserID,
+		"characterId": params.CharacterID,
+	})
+	access, ok := validator.FromContext(ctx)
+	if !ok {
+		return httpadapter.ToAPIMergedLoadoutsError(ctx, domain.ErrInvalidCredentials), nil
+	}
+	owner, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
+	if err != nil {
+		return httpadapter.ToAPIMergedLoadoutsError(ctx, err), nil
+	}
+	clog.Group(ctx, "actor").Set("userId", owner.ID)
+
+	result, err := s.StatsService.GetMergedLoadouts(ctx, owner, params)
+	if err != nil {
+		return httpadapter.ToAPIMergedLoadoutsError(ctx, err), nil
+	}
+	return httpadapter.ToAPIMergedLoadoutsResponse(result), nil
+}
+
 func (s Server) GetBestPerformingLoadouts(ctx context.Context, request api.GetBestPerformingLoadoutsRequestObject) (api.GetBestPerformingLoadoutsResponseObject, error) {
 	characterID := request.Params.CharacterID
 	count := DefaultLoadoutCount
