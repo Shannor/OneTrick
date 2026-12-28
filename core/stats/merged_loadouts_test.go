@@ -353,12 +353,12 @@ func TestGetMergedLoadoutsMultiSourceDormantAndDiffs(t *testing.T) {
 		t.Fatalf("expected 2 surviving sources (excluding missing), got %d", len(activeGroup.Sources))
 	}
 
-	// A2 outpaces primary (2 vs 1) and must sort ahead of A1 (1 vs 2).
+	// A2 outpaces primary (2 vs 0; legacy self-link excluded from primary post-merge) and sorts ahead of A1 (1 vs 1).
 	gotA2 := activeGroup.Sources[0]
 	if gotA2.Snapshot.ID != "snap-a2" {
 		t.Fatalf("expected snap-a2 first, got %s", gotA2.Snapshot.ID)
 	}
-	if gotA2.SourcePostMergeMatches != 2 || gotA2.PrimaryPostMergeMatches != 1 || !gotA2.OutpacingPrimary {
+	if gotA2.SourcePostMergeMatches != 2 || gotA2.PrimaryPostMergeMatches != 0 || !gotA2.OutpacingPrimary {
 		t.Fatalf("unexpected A2 post-merge counts: %+v", gotA2)
 	}
 	if gotA2.SourceLifetimeMatches != 2 || gotA2.PrimaryLifetimeMatches != 2 {
@@ -367,8 +367,8 @@ func TestGetMergedLoadoutsMultiSourceDormantAndDiffs(t *testing.T) {
 	if gotA2.SourcePostMergeLastPlayedAt == nil || !gotA2.SourcePostMergeLastPlayedAt.Equal(t0.Add(8*time.Hour)) {
 		t.Fatalf("unexpected A2 source lastPlayedAt: %v", gotA2.SourcePostMergeLastPlayedAt)
 	}
-	if gotA2.PrimaryPostMergeLastPlayedAt == nil || !gotA2.PrimaryPostMergeLastPlayedAt.Equal(t0.Add(7*time.Hour)) {
-		t.Fatalf("unexpected A2 primary lastPlayedAt: %v", gotA2.PrimaryPostMergeLastPlayedAt)
+	if gotA2.PrimaryPostMergeLastPlayedAt != nil {
+		t.Fatalf("expected nil A2 primary lastPlayedAt (legacy self-link excluded), got %v", gotA2.PrimaryPostMergeLastPlayedAt)
 	}
 	if gotA2.ExoticArmorMatch || gotA2.PowerWeaponMatch {
 		t.Fatalf("expected exoticArmorMatch=false and powerWeaponMatch=false for A2, got exotic=%v power=%v", gotA2.ExoticArmorMatch, gotA2.PowerWeaponMatch)
@@ -381,8 +381,11 @@ func TestGetMergedLoadoutsMultiSourceDormantAndDiffs(t *testing.T) {
 	if gotA1.Snapshot.ID != "snap-a1" {
 		t.Fatalf("expected snap-a1 second, got %s", gotA1.Snapshot.ID)
 	}
-	if gotA1.SourcePostMergeMatches != 1 || gotA1.PrimaryPostMergeMatches != 2 || gotA1.OutpacingPrimary {
+	if gotA1.SourcePostMergeMatches != 1 || gotA1.PrimaryPostMergeMatches != 1 || gotA1.OutpacingPrimary {
 		t.Fatalf("unexpected A1 post-merge counts: %+v", gotA1)
+	}
+	if gotA1.PrimaryPostMergeLastPlayedAt == nil || !gotA1.PrimaryPostMergeLastPlayedAt.Equal(t0.Add(4*time.Hour)) {
+		t.Fatalf("unexpected A1 primary lastPlayedAt: %v", gotA1.PrimaryPostMergeLastPlayedAt)
 	}
 	// A1 lifetime: 1 pre-merge rebound + 1 post-merge rebound + 1 un-rebound legacy direct = 3.
 	if gotA1.SourceLifetimeMatches != 3 {
@@ -436,6 +439,8 @@ func TestGetMergedLoadoutsTieNotOutpacingAndChainAndCycleGuard(t *testing.T) {
 		matches: []MergedLoadoutMatch{
 			{SnapshotID: "root", OriginalSnapshotID: "mid", Period: mergedAt.Add(time.Minute)},
 			{SnapshotID: "root", OriginalSnapshotID: "", Period: mergedAt.Add(2 * time.Minute)},
+			// Partial chained rebind: match stayed on mid with originalSnapshotId=leaf.
+			{SnapshotID: "mid", OriginalSnapshotID: "leaf", Period: mergedAt.Add(3 * time.Minute)},
 		},
 	}
 	svc := NewService(&fakeStatsStore{}, nil, snaps, nil, nil).WithMergedLoadoutMatches(reader)
@@ -449,6 +454,16 @@ func TestGetMergedLoadoutsTieNotOutpacingAndChainAndCycleGuard(t *testing.T) {
 	}
 	if res.Groups[0].HasOutpacingSource {
 		t.Fatalf("expected 1-1 tie not to mark outpacing")
+	}
+	if res.Groups[0].TotalBoundMatches != 2 {
+		t.Fatalf("expected TotalBoundMatches=2 (excluding un-rebound chained match), got %d", res.Groups[0].TotalBoundMatches)
+	}
+	byID := make(map[string]MergedLoadoutSource, len(res.Groups[0].Sources))
+	for _, src := range res.Groups[0].Sources {
+		byID[src.Snapshot.ID] = src
+	}
+	if byID["leaf"].SourceLifetimeMatches != 1 || byID["leaf"].SourcePostMergeMatches != 0 || byID["mid"].SourceLifetimeMatches != 1 {
+		t.Fatalf("unexpected chained source attribution: leaf=%+v mid=%+v", byID["leaf"], byID["mid"])
 	}
 }
 

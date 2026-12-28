@@ -172,7 +172,8 @@ func (s *Service) GetMergedLoadouts(
 			origID := match.OriginalSnapshotID
 			if origID == "" || origID == group.Primary.ID {
 				group.PrimaryLifetimeMatches++
-				if !match.Period.IsZero() {
+				// Only matches with an empty originalSnapshotId count as direct post-merge primary plays.
+				if origID == "" && !match.Period.IsZero() {
 					for si := range group.Sources {
 						src := &group.Sources[si]
 						if src.MergedAt == nil || match.Period.Before(*src.MergedAt) {
@@ -202,6 +203,10 @@ func (s *Service) GetMergedLoadouts(
 			if match.OriginalSnapshotID == "" || match.OriginalSnapshotID == match.SnapshotID {
 				matchedCount++
 				groups[loc.groupIdx].Sources[loc.sourceIdx].SourceLifetimeMatches++
+			} else if origLoc, isOrigSource := sourceLocByID[match.OriginalSnapshotID]; isOrigSource && origLoc.groupIdx == loc.groupIdx {
+				// Partial chained rebind (A -> B -> C where B -> C rebind hasn't landed): credit A's lifetime total only.
+				matchedCount++
+				groups[origLoc.groupIdx].Sources[origLoc.sourceIdx].SourceLifetimeMatches++
 			}
 		}
 	})
