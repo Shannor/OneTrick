@@ -446,6 +446,66 @@ func TestFirestoreEmulatorRestoreMergedLoadout(t *testing.T) {
 		t.Fatalf("expected stale MergeSessionActivity rewritten directly to A, got ids=%v link=%+v", mergedAgg.SnapshotIDs, link)
 	}
 
+	// Verify stale MergeSessionActivity on an EXISTING B/A aggregate removes B from snapshotIds,
+	// clears originalSnapshotId, and preserves stamped participant metadata.
+	existingMergeActID := prefix + "-act-existing-merge"
+	t.Cleanup(func() {
+		_, _ = db.Collection(aggregatesCollection).Doc(existingMergeActID).Delete(context.Background())
+	})
+	if _, err := db.Collection(aggregatesCollection).Doc(existingMergeActID).Set(ctx, toAggregateDoc(domain.Aggregate{
+		ID:         existingMergeActID,
+		ActivityID: existingMergeActID,
+		ActivityDetails: domain.ActivityInfo{
+			InstanceID:        existingMergeActID,
+			EstimatedGameMode: gamemode.IronBanner,
+			Period:            now,
+		},
+		CharacterIDs: []string{charID},
+		SnapshotIDs:  []string{snapBID},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {
+				CharacterID:        charID,
+				SnapshotID:         snapBID,
+				OriginalSnapshotID: snapAID,
+				ConfidenceLevel:    domain.ConfidenceHigh,
+				ConfidenceSource:   domain.ConfidenceSourceSystem,
+				CreatedAt:          now,
+				DisplayName:        "Guardian#1234",
+			},
+		},
+		Performance: map[string]domain.Performance{charID: makePerf(5, 1, 1, 0)},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if err := aggStore.MergeSessionActivity(ctx, existingMergeActID, charID, domain.SnapshotLink{
+		CharacterID:        charID,
+		SnapshotID:         snapBID,
+		OriginalSnapshotID: snapAID,
+		ConfidenceLevel:    domain.ConfidenceHigh,
+		ConfidenceSource:   domain.ConfidenceSourceSystem,
+		CreatedAt:          now,
+	}, makePerf(5, 1, 1, 0), []string{sesID}, []string{snapBID}, []string{charID}, gamemode.IronBanner); err != nil {
+		t.Fatalf("stale MergeSessionActivity on existing doc failed: %v", err)
+	}
+	existingMergedDoc, err := db.Collection(aggregatesCollection).Doc(existingMergeActID).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	existingMergedAgg, err := decodeAggregateDoc(existingMergedDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link := existingMergedAgg.SnapshotLinks[charID]; link.SnapshotID != snapAID ||
+		link.OriginalSnapshotID != "" ||
+		link.DisplayName != "Guardian#1234" ||
+		!slices.Equal(existingMergedAgg.SnapshotIDs, []string{snapAID}) {
+		t.Fatalf("expected existing stale MergeSessionActivity rewritten to A without stale B or wiped metadata, got ids=%v link=%+v", existingMergedAgg.SnapshotIDs, link)
+	}
+	rawExistingLinks := existingMergedDoc.Data()["snapshotLinks"].(map[string]any)[charID].(map[string]any)
+	if _, hasOrig := rawExistingLinks["originalSnapshotId"]; hasOrig {
+		t.Fatalf("expected originalSnapshotId deleted on existing MergeSessionActivity doc, got %v", rawExistingLinks)
+	}
+
 	// Verify stale RestoreSnapshotLinks is a no-op if A has been re-merged into B.
 	remergeAt := now.Add(time.Minute)
 	if _, err := db.Collection(snapshotsCollection).Doc(snapAID).Update(ctx, []firestore.Update{
@@ -550,7 +610,7 @@ func TestFirestoreEmulatorRestoreLegacyChain(t *testing.T) {
 		{aggOnB, snapB, 10},
 		{aggOnC, snapC, 14},
 	} {
-		if _, err := aggStore.Create(ctx, domain.Aggregate{
+		if _, err := db.Collection(aggregatesCollection).Doc(item.aggID).Set(ctx, toAggregateDoc(domain.Aggregate{
 			ID:              item.aggID,
 			ActivityID:      item.aggID,
 			ActivityDetails: domain.ActivityInfo{InstanceID: item.aggID, Period: now},
@@ -560,8 +620,19 @@ func TestFirestoreEmulatorRestoreLegacyChain(t *testing.T) {
 				charID: {CharacterID: charID, SnapshotID: item.parentID, OriginalSnapshotID: snapA, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceUser},
 			},
 			Performance: map[string]domain.Performance{charID: perf(item.kills)},
-		}); err != nil {
+		})); err != nil {
 			t.Fatal(err)
+		}
+		seededDoc, err := db.Collection(aggregatesCollection).Doc(item.aggID).Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seededAgg, err := decodeAggregateDoc(seededDoc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seededAgg.SnapshotLinks[charID].SnapshotID != item.parentID {
+			t.Fatalf("expected seeded aggregate %s on %s before restore, got %+v", item.aggID, item.parentID, seededAgg.SnapshotLinks[charID])
 		}
 	}
 	if _, err := statsStore.GetSnapshotMatchTotals(ctx, charID, ""); err != nil {
