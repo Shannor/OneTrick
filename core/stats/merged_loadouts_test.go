@@ -439,6 +439,8 @@ func TestGetMergedLoadoutsTieNotOutpacingAndChainAndCycleGuard(t *testing.T) {
 		matches: []MergedLoadoutMatch{
 			{SnapshotID: "root", OriginalSnapshotID: "mid", Period: mergedAt.Add(time.Minute)},
 			{SnapshotID: "root", OriginalSnapshotID: "", Period: mergedAt.Add(2 * time.Minute)},
+			// Exact shared cutoff streamed after the later direct match to verify <= matching and max-period tracking.
+			{SnapshotID: "root", OriginalSnapshotID: "", Period: mergedAt},
 			// Partial chained rebind: match stayed on mid with originalSnapshotId=leaf.
 			{SnapshotID: "mid", OriginalSnapshotID: "leaf", Period: mergedAt.Add(3 * time.Minute)},
 		},
@@ -453,10 +455,10 @@ func TestGetMergedLoadoutsTieNotOutpacingAndChainAndCycleGuard(t *testing.T) {
 		t.Fatalf("expected 1 unflattened group with 2 sources, got %+v", res.Groups)
 	}
 	if res.Groups[0].HasOutpacingSource {
-		t.Fatalf("expected 1-1 tie not to mark outpacing")
+		t.Fatalf("expected mid (1 vs 2) and leaf (0 vs 2) not to mark outpacing")
 	}
-	if res.Groups[0].TotalBoundMatches != 2 {
-		t.Fatalf("expected TotalBoundMatches=2 (excluding un-rebound chained match), got %d", res.Groups[0].TotalBoundMatches)
+	if res.Groups[0].TotalBoundMatches != 3 {
+		t.Fatalf("expected TotalBoundMatches=3 (excluding un-rebound chained match), got %d", res.Groups[0].TotalBoundMatches)
 	}
 	byID := make(map[string]MergedLoadoutSource, len(res.Groups[0].Sources))
 	for _, src := range res.Groups[0].Sources {
@@ -467,8 +469,8 @@ func TestGetMergedLoadoutsTieNotOutpacingAndChainAndCycleGuard(t *testing.T) {
 	}
 	wantDirectAt := mergedAt.Add(2 * time.Minute)
 	for _, id := range []string{"mid", "leaf"} {
-		if byID[id].PrimaryPostMergeMatches != 1 || byID[id].PrimaryPostMergeLastPlayedAt == nil || !byID[id].PrimaryPostMergeLastPlayedAt.Equal(wantDirectAt) {
-			t.Fatalf("expected tied cutoff %s primary post-merge count=1 at %v, got %+v", id, wantDirectAt, byID[id])
+		if byID[id].PrimaryPostMergeMatches != 2 || byID[id].PrimaryPostMergeLastPlayedAt == nil || !byID[id].PrimaryPostMergeLastPlayedAt.Equal(wantDirectAt) {
+			t.Fatalf("expected tied cutoff %s primary post-merge count=2 at %v, got %+v", id, wantDirectAt, byID[id])
 		}
 	}
 }
