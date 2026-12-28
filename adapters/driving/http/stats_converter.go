@@ -163,6 +163,74 @@ func ToAPILoadoutComparisonError(ctx context.Context, err error) api.GetLoadoutC
 	}
 }
 
+func ToMergedLoadoutsParams(request api.GetMergedLoadoutsRequestObject) stats.MergedLoadoutsParams {
+	return stats.MergedLoadoutsParams{
+		UserID:      request.UserID,
+		CharacterID: request.CharacterID,
+	}
+}
+
+func ToAPIMergedLoadoutsResponse(result stats.MergedLoadoutsResult) api.GetMergedLoadouts200JSONResponse {
+	groups := make([]api.MergedLoadoutGroup, len(result.Groups))
+	for i, group := range result.Groups {
+		sources := make([]api.MergedLoadoutSource, len(group.Sources))
+		for j, src := range group.Sources {
+			sources[j] = api.MergedLoadoutSource{
+				Snapshot:                     ToAPICharacterSnapshot(src.Snapshot),
+				MergedAt:                     src.MergedAt,
+				SourcePostMergeMatches:       src.SourcePostMergeMatches,
+				SourcePostMergeLastPlayedAt:  src.SourcePostMergeLastPlayedAt,
+				PrimaryPostMergeMatches:      src.PrimaryPostMergeMatches,
+				PrimaryPostMergeLastPlayedAt: src.PrimaryPostMergeLastPlayedAt,
+				OutpacingPrimary:             src.OutpacingPrimary,
+				SourceLifetimeMatches:        src.SourceLifetimeMatches,
+				PrimaryLifetimeMatches:       src.PrimaryLifetimeMatches,
+				ExoticArmorMatch:             src.ExoticArmorMatch,
+				PowerWeaponMatch:             src.PowerWeaponMatch,
+				ArmorSetBonusMatch:           src.ArmorSetBonusMatch,
+				StatDiffs:                    optionalMap(src.StatDiffs),
+				WeaponTraits: &api.WeaponTraitComparison{
+					Kinetic: toAPISlotComparison(src.WeaponTraits.Kinetic),
+					Energy:  toAPISlotComparison(src.WeaponTraits.Energy),
+				},
+				ArmorSets: toAPIArmorSetComparison(src.ArmorSets),
+				Subclass: &api.SubclassComparison{
+					Super:     toAPISlotComparison(src.Subclass.Super),
+					Aspects:   toAPISlotComparison(src.Subclass.Aspects),
+					Fragments: toAPISlotComparison(src.Subclass.Fragments),
+				},
+			}
+		}
+		groups[i] = api.MergedLoadoutGroup{
+			Primary:                ToAPICharacterSnapshot(group.Primary),
+			PrimaryLifetimeMatches: group.PrimaryLifetimeMatches,
+			TotalBoundMatches:      group.TotalBoundMatches,
+			HasPostMergeActivity:   group.HasPostMergeActivity,
+			HasOutpacingSource:     group.HasOutpacingSource,
+			Sources:                sources,
+		}
+	}
+	return api.GetMergedLoadouts200JSONResponse{
+		Body:    api.MergedLoadoutsResponse{Groups: groups},
+		Headers: api.GetMergedLoadouts200ResponseHeaders{CacheControl: "private, no-store"},
+	}
+}
+
+func ToAPIMergedLoadoutsError(ctx context.Context, err error) api.GetMergedLoadoutsResponseObject {
+	switch {
+	case errors.Is(err, domain.ErrInvalidCredentials):
+		return api.GetMergedLoadouts401JSONResponse{Message: "Authentication required", Status: api.ErrUnknownError}
+	case errors.Is(err, stats.ErrMergedLoadoutsForbidden):
+		return api.GetMergedLoadouts403JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	case errors.Is(err, domain.ErrUserNotFound), errors.Is(err, domain.ErrDestinyCharacterNotFound):
+		return api.GetMergedLoadouts404JSONResponse{Message: "User or character not found", Status: api.ErrUnknownError}
+	case errors.Is(err, stats.ErrCharacterIDRequired):
+		return api.GetMergedLoadouts400JSONResponse{Message: "Invalid character ID", Status: api.ErrUnknownError}
+	default:
+		return api.GetMergedLoadouts500JSONResponse(ToAPIInternalError(ctx, err))
+	}
+}
+
 func toAPIStatsMap(values map[string]domain.PlayerStats) map[string]api.PlayerStats {
 	if values == nil {
 		return nil
@@ -375,6 +443,7 @@ func ToAPISnapshotsResponse(result stats.SnapshotsWithMetricsResult) api.GetSnap
 		SimilarCounts:        optionalMap(result.SimilarCounts),
 		TotalCount:           new(result.TotalCount),
 		UnfilteredTotalCount: new(result.UnfilteredTotalCount),
+		MergedGroupCount:     new(result.MergedGroupCount),
 		Facets: &api.SnapshotLibraryFacets{
 			Kinetic:        toAPIFacetOptions(facets.Kinetic),
 			KineticType:    toAPIFacetOptions(facets.KineticType),

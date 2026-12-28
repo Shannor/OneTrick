@@ -1,0 +1,62 @@
+type: object
+description: An archived source loadout merged into a primary loadout, with post-merge usage compared over the window starting at mergedAt.
+required:
+  - snapshot
+  - sourcePostMergeMatches
+  - primaryPostMergeMatches
+  - outpacingPrimary
+  - sourceLifetimeMatches
+  - primaryLifetimeMatches
+  - exoticArmorMatch
+  - powerWeaponMatch
+  - armorSetBonusMatch
+properties:
+  snapshot:
+    $ref: ./CharacterSnapshot.yaml
+  mergedAt:
+    type: string
+    format: date-time
+    description: Timestamp when this archived source was merged into the primary loadout.
+  sourcePostMergeMatches:
+    type: integer
+    description: Matches bound to the primary with originalSnapshotId matching this source and period >= mergedAt.
+  sourcePostMergeLastPlayedAt:
+    type: string
+    format: date-time
+    description: Most recent match period among sourcePostMergeMatches.
+  primaryPostMergeMatches:
+    type: integer
+    description: Direct matches on the primary (originalSnapshotId empty) with period >= this source's mergedAt.
+  primaryPostMergeLastPlayedAt:
+    type: string
+    format: date-time
+    description: Most recent match period among primaryPostMergeMatches.
+  outpacingPrimary:
+    type: boolean
+    description: True when sourcePostMergeMatches > primaryPostMergeMatches and sourcePostMergeMatches > 0.
+  sourceLifetimeMatches:
+    type: integer
+    description: Total attributable lifetime matches for this archived source.
+  primaryLifetimeMatches:
+    type: integer
+    description: Total direct attributable lifetime matches for the primary loadout.
+  exoticArmorMatch:
+    type: boolean
+    description: True when primary and archived source have the same Exotic armor equipped (or neither does).
+  powerWeaponMatch:
+    type: boolean
+    description: True when primary and archived source have the same Power weapon equipped.
+  armorSetBonusMatch:
+    type: boolean
+    description: True when primary and archived source have the same unlocked armor set bonuses.
+  statDiffs:
+    type: object
+    description: Non-zero class stat differences (archived source value minus primary value) keyed by stat name or hash.
+    additionalProperties:
+      type: integer
+  weaponTraits:
+    $ref: ./WeaponTraitComparison.yaml
+  armorSets:
+    $ref: ./ArmorSetComparison.yaml
+  subclass:
+    $ref: ./SubclassComparison.yaml

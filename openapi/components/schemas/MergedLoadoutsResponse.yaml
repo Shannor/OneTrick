@@ -1,0 +1,9 @@
+type: object
+description: Merged loadout groups for an owner's character.
+required:
+  - groups
+properties:
+  groups:
+    type: array
+    items:
+      $ref: ./MergedLoadoutGroup.yaml

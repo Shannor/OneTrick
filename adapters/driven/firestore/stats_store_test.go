@@ -433,4 +433,60 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	if len(streamed) != 2 {
 		t.Fatalf("expected 2 Trials comparison matches including legacy stale snapshotIds doc, got %d: %+v", len(streamed), streamed)
 	}
+
+	// 8. StreamMergedLoadoutMatches projects snapshotId, originalSnapshotId, and period (including legacy docs missing snapshotIds).
+	mergedDocID := runID + "-agg-merged-source"
+	mergedPeriod := now.Add(2 * time.Minute)
+	if _, err := db.Collection("aggregates").Doc(mergedDocID).Set(ctx, map[string]any{
+		"id":           mergedDocID,
+		"activityId":   "act-merged",
+		"characterIds": []string{charID},
+		"createdAt":    mergedPeriod,
+		"activityHistory": map[string]any{
+			"instanceId": "act-merged",
+			"period":     mergedPeriod,
+		},
+		"snapshotLinks": map[string]any{
+			charID: map[string]any{
+				"characterId":        charID,
+				"snapshotId":         snapGood,
+				"originalSnapshotId": snapPartial,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("failed seeding merged source aggregate: %v", err)
+	}
+	aggIDs = append(aggIDs, mergedDocID)
+
+	var mergedMatches []stats.MergedLoadoutMatch
+	queryIDs := make([]string, 0, snapshotInBatchSize+2)
+	// Place snapGood in both chunks to catch missing deduplication, and snapPartial only in chunk 2 to catch skipped batches.
+	queryIDs = append(queryIDs, snapGood)
+	for i := range snapshotInBatchSize - 1 {
+		queryIDs = append(queryIDs, fmt.Sprintf("unused-snap-%d", i))
+	}
+	queryIDs = append(queryIDs, snapGood, snapPartial)
+	if err := store.StreamMergedLoadoutMatches(ctx, charID, queryIDs, func(match stats.MergedLoadoutMatch) {
+		mergedMatches = append(mergedMatches, match)
+	}); err != nil {
+		t.Fatalf("StreamMergedLoadoutMatches failed: %v", err)
+	}
+	foundMergedCount := 0
+	foundGoodCount := 0
+	foundPartialCount := 0
+	for _, m := range mergedMatches {
+		switch m.SnapshotID {
+		case snapGood:
+			foundGoodCount++
+			if m.OriginalSnapshotID == snapPartial && m.Period.Equal(mergedPeriod) {
+				foundMergedCount++
+			}
+		case snapPartial:
+			foundPartialCount++
+		}
+	}
+	if foundMergedCount != 1 || foundGoodCount != 5 || foundPartialCount != 2 {
+		t.Fatalf("unexpected chunked match counts: merged=%d (want 1), good=%d (want 5), partial=%d (want 2); matches=%+v",
+			foundMergedCount, foundGoodCount, foundPartialCount, mergedMatches)
+	}
 }
