@@ -8,6 +8,7 @@ import (
 	"oneTrick/core/domain"
 	"oneTrick/set"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -151,13 +152,33 @@ func (s *Service) GetMergedLoadouts(
 		}
 	}
 
-	type sourceLastPlayed struct {
-		source time.Time
-		prim   time.Time
+	type mergeCutoff struct {
+		at        time.Time
+		sourceIdx int
 	}
-	lastPlayed := make([][]sourceLastPlayed, len(groups))
+	type groupDirectTracker struct {
+		cutoffs      []mergeCutoff
+		bucketCounts []int
+		latestDirect time.Time
+	}
+	sourceLastPlayed := make([][]time.Time, len(groups))
+	directTrackers := make([]groupDirectTracker, len(groups))
 	for gi := range groups {
-		lastPlayed[gi] = make([]sourceLastPlayed, len(groups[gi].Sources))
+		sources := groups[gi].Sources
+		sourceLastPlayed[gi] = make([]time.Time, len(sources))
+		cutoffs := make([]mergeCutoff, 0, len(sources))
+		for si := range sources {
+			if sources[si].MergedAt != nil {
+				cutoffs = append(cutoffs, mergeCutoff{at: *sources[si].MergedAt, sourceIdx: si})
+			}
+		}
+		slices.SortFunc(cutoffs, func(a, b mergeCutoff) int {
+			return a.at.Compare(b.at)
+		})
+		directTrackers[gi] = groupDirectTracker{
+			cutoffs:      cutoffs,
+			bucketCounts: make([]int, len(cutoffs)),
+		}
 	}
 
 	matchedCount := 0
@@ -174,15 +195,15 @@ func (s *Service) GetMergedLoadouts(
 				group.PrimaryLifetimeMatches++
 				// Only matches with an empty originalSnapshotId count as direct post-merge primary plays.
 				if origID == "" && !match.Period.IsZero() {
-					for si := range group.Sources {
-						src := &group.Sources[si]
-						if src.MergedAt == nil || match.Period.Before(*src.MergedAt) {
-							continue
-						}
-						src.PrimaryPostMergeMatches++
-						if match.Period.After(lastPlayed[gi][si].prim) {
-							lastPlayed[gi][si].prim = match.Period
-						}
+					tracker := &directTrackers[gi]
+					if match.Period.After(tracker.latestDirect) {
+						tracker.latestDirect = match.Period
+					}
+					idx := sort.Search(len(tracker.cutoffs), func(i int) bool {
+						return tracker.cutoffs[i].at.After(match.Period)
+					}) - 1
+					if idx >= 0 {
+						tracker.bucketCounts[idx]++
 					}
 				}
 				return
@@ -192,8 +213,8 @@ func (s *Service) GetMergedLoadouts(
 				src.SourceLifetimeMatches++
 				if src.MergedAt != nil && !match.Period.IsZero() && !match.Period.Before(*src.MergedAt) {
 					src.SourcePostMergeMatches++
-					if match.Period.After(lastPlayed[gi][loc.sourceIdx].source) {
-						lastPlayed[gi][loc.sourceIdx].source = match.Period
+					if match.Period.After(sourceLastPlayed[gi][loc.sourceIdx]) {
+						sourceLastPlayed[gi][loc.sourceIdx] = match.Period
 					}
 				}
 			}
@@ -219,15 +240,22 @@ func (s *Service) GetMergedLoadouts(
 	totalSources := 0
 	for gi := range groups {
 		group := &groups[gi]
+		tracker := directTrackers[gi]
+		running := 0
+		for k := len(tracker.cutoffs) - 1; k >= 0; k-- {
+			running += tracker.bucketCounts[k]
+			if running > 0 {
+				si := tracker.cutoffs[k].sourceIdx
+				group.Sources[si].PrimaryPostMergeMatches = running
+				group.Sources[si].PrimaryPostMergeLastPlayedAt = new(tracker.latestDirect)
+			}
+		}
 		for si := range group.Sources {
 			totalSources++
 			src := &group.Sources[si]
 			src.PrimaryLifetimeMatches = group.PrimaryLifetimeMatches
-			if !lastPlayed[gi][si].source.IsZero() {
-				src.SourcePostMergeLastPlayedAt = new(lastPlayed[gi][si].source)
-			}
-			if !lastPlayed[gi][si].prim.IsZero() {
-				src.PrimaryPostMergeLastPlayedAt = new(lastPlayed[gi][si].prim)
+			if !sourceLastPlayed[gi][si].IsZero() {
+				src.SourcePostMergeLastPlayedAt = new(sourceLastPlayed[gi][si])
 			}
 			src.OutpacingPrimary = src.SourcePostMergeMatches > src.PrimaryPostMergeMatches && src.SourcePostMergeMatches > 0
 			if src.SourcePostMergeMatches > 0 {

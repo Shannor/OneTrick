@@ -459,18 +459,23 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	aggIDs = append(aggIDs, mergedDocID)
 
 	var mergedMatches []stats.MergedLoadoutMatch
-	if err := store.StreamMergedLoadoutMatches(ctx, charID, []string{snapGood}, func(match stats.MergedLoadoutMatch) {
+	queryIDs := make([]string, 0, snapshotInBatchSize+5)
+	for i := range snapshotInBatchSize + 4 {
+		queryIDs = append(queryIDs, fmt.Sprintf("unused-snap-%d", i))
+	}
+	queryIDs = append(queryIDs, snapGood, snapGood) // place target in 2nd chunk with duplicate
+	if err := store.StreamMergedLoadoutMatches(ctx, charID, queryIDs, func(match stats.MergedLoadoutMatch) {
 		mergedMatches = append(mergedMatches, match)
 	}); err != nil {
 		t.Fatalf("StreamMergedLoadoutMatches failed: %v", err)
 	}
-	foundMerged := false
+	foundMergedCount := 0
 	for _, m := range mergedMatches {
 		if m.SnapshotID == snapGood && m.OriginalSnapshotID == snapPartial && m.Period.Equal(mergedPeriod) {
-			foundMerged = true
+			foundMergedCount++
 		}
 	}
-	if !foundMerged {
-		t.Fatalf("expected merged source match with originalSnapshotId=%s and period=%v, got %+v", snapPartial, mergedPeriod, mergedMatches)
+	if foundMergedCount != 1 {
+		t.Fatalf("expected exactly 1 merged source match with originalSnapshotId=%s and period=%v, got %d (%+v)", snapPartial, mergedPeriod, foundMergedCount, mergedMatches)
 	}
 }

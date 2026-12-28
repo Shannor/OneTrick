@@ -465,6 +465,12 @@ func TestGetMergedLoadoutsTieNotOutpacingAndChainAndCycleGuard(t *testing.T) {
 	if byID["leaf"].SourceLifetimeMatches != 1 || byID["leaf"].SourcePostMergeMatches != 0 || byID["mid"].SourceLifetimeMatches != 1 {
 		t.Fatalf("unexpected chained source attribution: leaf=%+v mid=%+v", byID["leaf"], byID["mid"])
 	}
+	wantDirectAt := mergedAt.Add(2 * time.Minute)
+	for _, id := range []string{"mid", "leaf"} {
+		if byID[id].PrimaryPostMergeMatches != 1 || byID[id].PrimaryPostMergeLastPlayedAt == nil || !byID[id].PrimaryPostMergeLastPlayedAt.Equal(wantDirectAt) {
+			t.Fatalf("expected tied cutoff %s primary post-merge count=1 at %v, got %+v", id, wantDirectAt, byID[id])
+		}
+	}
 }
 
 func TestGetSnapshotsWithMetricsMergedGroupCount(t *testing.T) {
