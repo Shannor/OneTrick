@@ -1,0 +1,28 @@
+type: object
+description: An active primary loadout and the archived sources merged into it.
+required:
+  - primary
+  - primaryLifetimeMatches
+  - totalBoundMatches
+  - hasPostMergeActivity
+  - hasOutpacingSource
+  - sources
+properties:
+  primary:
+    $ref: ./CharacterSnapshot.yaml
+  primaryLifetimeMatches:
+    type: integer
+    description: Total direct attributable lifetime matches for the primary loadout (excluding matches originally played on merged sources).
+  totalBoundMatches:
+    type: integer
+    description: Total matches currently bound to the primary loadout including merged sources.
+  hasPostMergeActivity:
+    type: boolean
+    description: True when at least one archived source has post-merge matches recorded after its merge timestamp.
+  hasOutpacingSource:
+    type: boolean
+    description: True when at least one archived source has outpacingPrimary set to true.
+  sources:
+    type: array
+    items:
+      $ref: ./MergedLoadoutSource.yaml

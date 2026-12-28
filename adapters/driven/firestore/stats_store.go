@@ -8,6 +8,7 @@ import (
 	"oneTrick/core/gamemode"
 	"oneTrick/core/stats"
 	"oneTrick/set"
+	"oneTrick/utils"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -23,6 +24,7 @@ type StatsStore struct {
 var (
 	_ stats.Store                      = (*StatsStore)(nil)
 	_ stats.SnapshotSessionMatchReader = (*StatsStore)(nil)
+	_ stats.MergedLoadoutMatchReader   = (*StatsStore)(nil)
 )
 
 func NewStatsStore(db *firestore.Client) *StatsStore {
@@ -45,9 +47,10 @@ type projectedStatsActivityDoc struct {
 }
 
 type projectedStatsLinkDoc struct {
-	SnapshotID      string `firestore:"snapshotId"`
-	SessionID       string `firestore:"sessionId"`
-	ConfidenceLevel string `firestore:"confidenceLevel"`
+	SnapshotID         string `firestore:"snapshotId"`
+	OriginalSnapshotID string `firestore:"originalSnapshotId"`
+	SessionID          string `firestore:"sessionId"`
+	ConfidenceLevel    string `firestore:"confidenceLevel"`
 }
 
 type projectedStatsPerfDoc struct {
@@ -227,6 +230,59 @@ func (f *StatsStore) StreamComparisonMatches(ctx context.Context, characterID, g
 			FireteamContext:    aggregate.Performance[characterID].FireteamContext,
 		})
 	}
+}
+
+func (f *StatsStore) StreamMergedLoadoutMatches(ctx context.Context, characterID string, snapshotIDs []string, visit func(stats.MergedLoadoutMatch)) error {
+	if characterID == "" {
+		return fmt.Errorf("characterID is required")
+	}
+	if f == nil || f.db == nil {
+		return fmt.Errorf("stats store is not configured")
+	}
+	uniqueIDs := utils.UniqueNonZero(snapshotIDs)
+	if len(uniqueIDs) == 0 {
+		return nil
+	}
+
+	col := f.db.Collection(aggregatesCollection)
+	// Nested snapshotLinks.<characterId>.snapshotId is auto-indexed (empty fieldOverrides)
+	// and still covers legacy docs missing the denormalized snapshotIds array.
+	for _, chunk := range utils.Chunk(uniqueIDs, snapshotInBatchSize) {
+		query := col.
+			WherePath(firestore.FieldPath{"snapshotLinks", characterID, "snapshotId"}, "in", chunk).
+			SelectPaths(
+				firestore.FieldPath{"snapshotLinks", characterID, "snapshotId"},
+				firestore.FieldPath{"snapshotLinks", characterID, "originalSnapshotId"},
+				firestore.FieldPath{"activityHistory", "period"},
+			)
+		iter := query.Documents(ctx)
+		for {
+			doc, err := iter.Next()
+			if errors.Is(err, iterator.Done) {
+				break
+			}
+			if err != nil {
+				iter.Stop()
+				return fmt.Errorf("scan merged loadout matches: %w", err)
+			}
+			var aggregate projectedStatsAggregateDoc
+			if err := doc.DataTo(&aggregate); err != nil {
+				iter.Stop()
+				return fmt.Errorf("decode merged loadout match %s: %w", doc.Ref.ID, err)
+			}
+			link, hasLink := aggregate.SnapshotLinks[characterID]
+			if !hasLink || link.SnapshotID == "" {
+				continue
+			}
+			visit(stats.MergedLoadoutMatch{
+				SnapshotID:         link.SnapshotID,
+				OriginalSnapshotID: link.OriginalSnapshotID,
+				Period:             aggregate.Activity.Period,
+			})
+		}
+		iter.Stop()
+	}
+	return nil
 }
 
 func (f *StatsStore) ListSnapshotSessionMatches(ctx context.Context, characterID, snapshotID, gameMode string) ([]stats.SnapshotSessionMatch, error) {

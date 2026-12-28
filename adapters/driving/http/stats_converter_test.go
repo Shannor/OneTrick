@@ -6,6 +6,7 @@ import (
 	"oneTrick/core/domain"
 	"oneTrick/core/stats"
 	"testing"
+	"time"
 )
 
 func TestToAPIGetSnapshotsManifestFailure(t *testing.T) {
@@ -154,5 +155,99 @@ func TestToAPIGetSnapshotSessionsResponseAndErrors(t *testing.T) {
 	}
 	if _, ok := ToAPIGetSnapshotSessionsError(t.Context(), errors.New("boom")).(api.GetSnapshotSessions500JSONResponse); !ok {
 		t.Fatalf("expected 500 response for unexpected error")
+	}
+}
+
+func TestToAPISnapshotsResponseIncludesMergedGroupCount(t *testing.T) {
+	got := ToAPISnapshotsResponse(stats.SnapshotsWithMetricsResult{
+		Items:                []domain.CharacterSnapshot{},
+		TotalCount:           2,
+		UnfilteredTotalCount: 2,
+		MergedGroupCount:     1,
+	})
+	if got.MergedGroupCount == nil || *got.MergedGroupCount != 1 {
+		t.Fatalf("MergedGroupCount = %v, want 1", got.MergedGroupCount)
+	}
+
+	zero := ToAPISnapshotsResponse(stats.SnapshotsWithMetricsResult{Items: []domain.CharacterSnapshot{}})
+	if zero.MergedGroupCount == nil || *zero.MergedGroupCount != 0 {
+		t.Fatalf("MergedGroupCount = %v, want 0", zero.MergedGroupCount)
+	}
+}
+
+func TestToAPIMergedLoadoutsResponseAndErrors(t *testing.T) {
+	params := ToMergedLoadoutsParams(api.GetMergedLoadoutsRequestObject{
+		UserID:      "user-1",
+		CharacterID: "12345",
+	})
+	if params.UserID != "user-1" || params.CharacterID != "12345" {
+		t.Fatalf("unexpected params: %+v", params)
+	}
+
+	mergedAt := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	lastPlayed := mergedAt.Add(time.Hour)
+	resp := ToAPIMergedLoadoutsResponse(stats.MergedLoadoutsResult{
+		Groups: []stats.MergedLoadoutGroup{
+			{
+				Primary:                domain.CharacterSnapshot{ID: "snap-b"},
+				PrimaryLifetimeMatches: 3,
+				TotalBoundMatches:      7,
+				HasPostMergeActivity:   true,
+				HasOutpacingSource:     true,
+				Sources: []stats.MergedLoadoutSource{
+					{
+						Snapshot:                     domain.CharacterSnapshot{ID: "snap-a"},
+						MergedAt:                     new(mergedAt),
+						SourcePostMergeMatches:       4,
+						SourcePostMergeLastPlayedAt:  new(lastPlayed),
+						PrimaryPostMergeMatches:      1,
+						PrimaryPostMergeLastPlayedAt: new(lastPlayed),
+						OutpacingPrimary:             true,
+						SourceLifetimeMatches:        4,
+						PrimaryLifetimeMatches:       3,
+						ExoticArmorMatch:             false,
+						PowerWeaponMatch:             true,
+						ArmorSetBonusMatch:           true,
+						StatDiffs:                    map[string]int{"Recovery": 10},
+						WeaponTraits: stats.WeaponTraitComparison{
+							Kinetic: stats.SlotComparison{Available: true, Match: false},
+						},
+						ArmorSets: stats.ArmorSetComparison{Available: true, BonusMatch: true, PieceMatch: true},
+						Subclass:  stats.SubclassComparison{Super: stats.SlotComparison{Available: true, Match: true}},
+					},
+				},
+			},
+		},
+	})
+	if resp.Headers.CacheControl != "private, no-store" {
+		t.Fatalf("Cache-Control = %q, want private, no-store", resp.Headers.CacheControl)
+	}
+	if len(resp.Body.Groups) != 1 || resp.Body.Groups[0].Primary.ID != "snap-b" || len(resp.Body.Groups[0].Sources) != 1 {
+		t.Fatalf("unexpected groups payload: %+v", resp.Body)
+	}
+	src := resp.Body.Groups[0].Sources[0]
+	if !src.OutpacingPrimary || src.SourcePostMergeMatches != 4 || src.PrimaryPostMergeMatches != 1 || src.WeaponTraits == nil || src.ArmorSets == nil || src.Subclass == nil {
+		t.Fatalf("unexpected source payload: %+v", src)
+	}
+
+	empty := ToAPIMergedLoadoutsResponse(stats.MergedLoadoutsResult{})
+	if empty.Body.Groups == nil || len(empty.Body.Groups) != 0 {
+		t.Fatalf("expected non-nil empty groups slice, got %+v", empty.Body.Groups)
+	}
+
+	if _, ok := ToAPIMergedLoadoutsError(t.Context(), domain.ErrInvalidCredentials).(api.GetMergedLoadouts401JSONResponse); !ok {
+		t.Fatalf("expected 401 for ErrInvalidCredentials")
+	}
+	if _, ok := ToAPIMergedLoadoutsError(t.Context(), stats.ErrMergedLoadoutsForbidden).(api.GetMergedLoadouts403JSONResponse); !ok {
+		t.Fatalf("expected 403 for ErrMergedLoadoutsForbidden")
+	}
+	if _, ok := ToAPIMergedLoadoutsError(t.Context(), domain.ErrDestinyCharacterNotFound).(api.GetMergedLoadouts404JSONResponse); !ok {
+		t.Fatalf("expected 404 for ErrDestinyCharacterNotFound")
+	}
+	if _, ok := ToAPIMergedLoadoutsError(t.Context(), stats.ErrCharacterIDRequired).(api.GetMergedLoadouts400JSONResponse); !ok {
+		t.Fatalf("expected 400 for ErrCharacterIDRequired")
+	}
+	if _, ok := ToAPIMergedLoadoutsError(t.Context(), errors.New("boom")).(api.GetMergedLoadouts500JSONResponse); !ok {
+		t.Fatalf("expected 500 for unexpected error")
 	}
 }
