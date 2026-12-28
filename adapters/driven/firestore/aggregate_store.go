@@ -560,14 +560,18 @@ func (s *AggregateStore) MergeSessionActivity(
 		}
 		linkDoc := toSnapshotLinkDoc(resolvedLink)
 		var linkValue any = linkDoc
-		if linkChanged && link.OriginalSnapshotID != "" && resolvedLink.OriginalSnapshotID == "" && doc != nil && doc.Exists() {
+		if linkChanged && doc != nil && doc.Exists() {
 			linkMap := map[string]any{
-				"characterId":        linkDoc.CharacterID,
-				"snapshotId":         linkDoc.SnapshotID,
-				"originalSnapshotId": firestore.Delete,
-				"confidenceLevel":    linkDoc.ConfidenceLevel,
-				"confidenceSource":   linkDoc.ConfidenceSource,
-				"createdAt":          linkDoc.CreatedAt,
+				"characterId":      linkDoc.CharacterID,
+				"snapshotId":       linkDoc.SnapshotID,
+				"confidenceLevel":  linkDoc.ConfidenceLevel,
+				"confidenceSource": linkDoc.ConfidenceSource,
+				"createdAt":        linkDoc.CreatedAt,
+			}
+			if linkDoc.OriginalSnapshotID != nil {
+				linkMap["originalSnapshotId"] = *linkDoc.OriginalSnapshotID
+			} else if link.OriginalSnapshotID != "" {
+				linkMap["originalSnapshotId"] = firestore.Delete
 			}
 			if linkDoc.SessionID != nil {
 				linkMap["sessionId"] = *linkDoc.SessionID
@@ -610,6 +614,7 @@ func (s *AggregateStore) MergeSessionActivity(
 			if err != nil {
 				return err
 			}
+			previousStoredTargetID := existingAgg.SnapshotLinks[characterID].SnapshotID
 			mergedLinks := make(map[string]domain.SnapshotLink, len(existingAgg.SnapshotLinks)+1)
 			for cid, existingLink := range existingAgg.SnapshotLinks {
 				mergedLinks[cid] = existingLink
@@ -621,15 +626,21 @@ func (s *AggregateStore) MergeSessionActivity(
 					rebuilt = append(rebuilt, id)
 				}
 			}
-			stillLinked := false
-			for _, ml := range mergedLinks {
-				if ml.SnapshotID == link.SnapshotID {
-					stillLinked = true
-					break
+			staleCandidates := utils.UniqueNonZero([]string{link.SnapshotID, previousStoredTargetID})
+			for _, staleID := range staleCandidates {
+				if staleID == resolvedLink.SnapshotID {
+					continue
 				}
-			}
-			if !stillLinked {
-				rebuilt = slices.DeleteFunc(rebuilt, func(id string) bool { return id == link.SnapshotID })
+				stillLinked := false
+				for _, ml := range mergedLinks {
+					if ml.SnapshotID == staleID {
+						stillLinked = true
+						break
+					}
+				}
+				if !stillLinked {
+					rebuilt = slices.DeleteFunc(rebuilt, func(id string) bool { return id == staleID })
+				}
 			}
 			transactionUpdates["snapshotIds"] = rebuilt
 		} else if len(resolvedSnapshotIDs) > 0 {

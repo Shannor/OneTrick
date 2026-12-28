@@ -912,14 +912,14 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	mergedTarget, focusTransferred, err := s.commitMergeWithRetry(ctx, userID, targetSnapshotID, uniqueSources, targetMeta, sourceMetas, now)
+	mergedTarget, focusTransferred, repointedChildIDs, err := s.commitMergeWithRetry(ctx, userID, targetSnapshotID, uniqueSources, targetMeta, sourceMetas, now)
 	if err != nil {
 		return domain.CharacterSnapshot{}, err
 	}
 
 	totalUpdatedAggregates := 0
 	if s.aggregates != nil {
-		for _, srcID := range uniqueSources {
+		for _, srcID := range utils.UnionNonZero(uniqueSources, repointedChildIDs) {
 			updated, err := s.aggregates.RebindSnapshotLinks(ctx, mergedTarget.CharacterID, srcID, targetSnapshotID)
 			if err != nil {
 				clog.Group(ctx, "snapshotService.merge").Warning("aggregateLinksRebindFailed", clog.Fields{
@@ -985,13 +985,13 @@ func (s *service) commitMergeWithRetry(
 	targetMeta domain.SnapshotWithMeta,
 	sourceMetas []domain.SnapshotWithMeta,
 	mergedAt time.Time,
-) (domain.CharacterSnapshot, bool, error) {
+) (domain.CharacterSnapshot, bool, []string, error) {
 	for attempt := range maxSnapshotCASAttempts {
 		if attempt > 0 {
 			var err error
 			targetMeta, sourceMetas, err = s.loadAndValidateMergeInputs(ctx, userID, targetSnapshotID, sourceSnapshotIDs)
 			if err != nil {
-				return domain.CharacterSnapshot{}, false, err
+				return domain.CharacterSnapshot{}, false, nil, err
 			}
 		}
 
@@ -1021,7 +1021,7 @@ func (s *service) commitMergeWithRetry(
 		if uniqueChildren := utils.UniqueNonZero(candidateChildren); len(uniqueChildren) > 0 {
 			childMetas, err := s.store.GetByIDsWithMeta(ctx, uniqueChildren)
 			if err != nil {
-				return domain.CharacterSnapshot{}, false, err
+				return domain.CharacterSnapshot{}, false, nil, err
 			}
 			repointChildren = make([]SnapshotRevision, 0, len(childMetas))
 			for _, cm := range childMetas {
@@ -1039,7 +1039,7 @@ func (s *service) commitMergeWithRetry(
 		if anySourceFocused && !targetMeta.Snapshot.IsFocused && targetMeta.Snapshot.UserID == userID && !targetMeta.Snapshot.IsArchived() {
 			peerMetas, err := s.store.ListByCharacterWithMeta(ctx, userID, targetMeta.Snapshot.CharacterID)
 			if err != nil {
-				return domain.CharacterSnapshot{}, false, err
+				return domain.CharacterSnapshot{}, false, nil, err
 			}
 			peers, guard = buildCharacterSnapshotGuard(userID, targetMeta.Snapshot.CharacterID, peerMetas)
 		}
@@ -1050,7 +1050,7 @@ func (s *service) commitMergeWithRetry(
 			maxFocused: MaxFocusedSnapshotsPerCharacter,
 		})
 		if err != nil {
-			return domain.CharacterSnapshot{}, false, err
+			return domain.CharacterSnapshot{}, false, nil, err
 		}
 
 		err = s.store.ApplyMergeBatch(ctx, MergeBatchWrite{
@@ -1064,14 +1064,18 @@ func (s *service) commitMergeWithRetry(
 			MergedAt:            mergedAt,
 		}, guard)
 		if err == nil {
-			return plan.target, plan.transferFocus, nil
+			repointedChildIDs := make([]string, 0, len(repointChildren))
+			for _, child := range repointChildren {
+				repointedChildIDs = append(repointedChildIDs, child.ID)
+			}
+			return plan.target, plan.transferFocus, repointedChildIDs, nil
 		}
 		if errors.Is(err, ErrRevisionConflict) {
 			continue
 		}
-		return domain.CharacterSnapshot{}, false, err
+		return domain.CharacterSnapshot{}, false, nil, err
 	}
-	return domain.CharacterSnapshot{}, false, ErrRevisionConflict
+	return domain.CharacterSnapshot{}, false, nil, ErrRevisionConflict
 }
 
 func (s *service) Delete(ctx context.Context, snapshotID, userID string) error {
