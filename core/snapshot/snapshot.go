@@ -1097,17 +1097,17 @@ func (s *service) Restore(ctx context.Context, userID, snapshotID string) (domai
 
 	restoredAggregates := 0
 	if s.aggregates != nil {
-		for _, targetID := range targetIDs {
-			updated, err := s.aggregates.RestoreSnapshotLinks(ctx, restored.CharacterID, targetID, snapshotID)
-			if err != nil {
-				clog.Group(ctx, "snapshotService.restore").Warning("aggregateLinksRestoreFailed", clog.Fields{
-					"snapshotId":   snapshotID,
-					"mergedIntoId": targetID,
-				})
-				return domain.CharacterSnapshot{}, err
-			}
-			restoredAggregates += updated
+		// Rebind once by (characterID, restoredSnapshotID) regardless of which target
+		// documents still exist so orphaned or concurrently moved links are recovered.
+		updated, err := s.aggregates.RestoreSnapshotLinks(ctx, restored.CharacterID, "", snapshotID)
+		if err != nil {
+			clog.Group(ctx, "snapshotService.restore").Warning("aggregateLinksRestoreFailed", clog.Fields{
+				"snapshotId":   snapshotID,
+				"mergedIntoId": strings.Join(targetIDs, ","),
+			})
+			return domain.CharacterSnapshot{}, err
 		}
+		restoredAggregates = updated
 	}
 
 	clog.Group(ctx, "snapshotService.restore").Fields(clog.Fields{
@@ -1118,8 +1118,9 @@ func (s *service) Restore(ctx context.Context, userID, snapshotID string) (domai
 }
 
 type restoreInputs struct {
-	source  domain.SnapshotWithMeta
-	targets []domain.SnapshotWithMeta
+	source               domain.SnapshotWithMeta
+	targets              []domain.SnapshotWithMeta
+	reconcileDescendants []string
 }
 
 func (s *service) loadRestoreInputs(ctx context.Context, userID, snapshotID string) (restoreInputs, error) {
@@ -1169,23 +1170,37 @@ func (s *service) loadRestoreInputs(ctx context.Context, userID, snapshotID stri
 			}
 			return restoreInputs{}, err
 		}
-		if nextMeta.Snapshot.IsArchived() {
-			return restoreInputs{}, fmt.Errorf("%w: merge target %s is archived", ErrInvalidRestore, nextMeta.Snapshot.ID)
-		}
 		if nextMeta.Snapshot.UserID != userID {
 			return restoreInputs{}, ErrUnauthorized
 		}
+		if nextMeta.Snapshot.IsArchived() {
+			return restoreInputs{}, fmt.Errorf("%w: merge target %s is archived", ErrInvalidRestore, nextMeta.Snapshot.ID)
+		}
 		targets = append(targets, nextMeta)
 	}
+	var reconcileDescendants []string
+	if len(sourceMeta.Snapshot.MergedFromIDs) > 0 && len(targets) > 0 {
+		childMetas, err := s.store.GetByIDsWithMeta(ctx, sourceMeta.Snapshot.MergedFromIDs)
+		if err != nil {
+			return restoreInputs{}, err
+		}
+		for _, cm := range childMetas {
+			if cm.Snapshot.MergedIntoID == sourceMeta.Snapshot.ID {
+				reconcileDescendants = append(reconcileDescendants, cm.Snapshot.ID)
+			}
+		}
+	}
 	return restoreInputs{
-		source:  sourceMeta,
-		targets: targets,
+		source:               sourceMeta,
+		targets:              targets,
+		reconcileDescendants: reconcileDescendants,
 	}, nil
 }
 
 func resolveRestoreCommit(
 	source domain.CharacterSnapshot,
 	targets []domain.SnapshotWithMeta,
+	reconcileDescendants []string,
 	updatedAt time.Time,
 ) (domain.CharacterSnapshot, []RestoreTargetWrite) {
 	restored := source
@@ -1196,11 +1211,13 @@ func resolveRestoreCommit(
 	if len(targets) == 0 {
 		return restored, nil
 	}
+	removeIDs := set.FromSlice(reconcileDescendants)
+	removeIDs.Add(source.ID)
 	writes := make([]RestoreTargetWrite, 0, len(targets))
 	for _, targetMeta := range targets {
 		remaining := make([]string, 0, len(targetMeta.Snapshot.MergedFromIDs))
 		for _, id := range targetMeta.Snapshot.MergedFromIDs {
-			if id == "" || id == source.ID {
+			if id == "" || removeIDs.Contains(id) {
 				continue
 			}
 			remaining = append(remaining, id)
@@ -1228,6 +1245,7 @@ func (s *service) commitRestoreWithRetry(
 		restored, targetWrites := resolveRestoreCommit(
 			inputs.source.Snapshot,
 			inputs.targets,
+			inputs.reconcileDescendants,
 			updatedAt,
 		)
 		batch := RestoreBatchWrite{

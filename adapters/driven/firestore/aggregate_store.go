@@ -777,6 +777,17 @@ func (s *AggregateStore) RebindSnapshotLink(
 	return outcome == snapshotLinkUpdated, err
 }
 
+func (s *AggregateStore) snapshotActiveForRestoreTx(tx *firestore.Transaction, snapshotID string, now time.Time) (bool, error) {
+	srcRaw, err := getSnapshotDocTx(tx, s.db.Collection(snapshotsCollection).Doc(snapshotID), domain.ErrSnapshotNotFound)
+	if errors.Is(err, domain.ErrSnapshotNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return ptr.Deref(srcRaw.MergedIntoID) == "" && !srcRaw.isDeleteFenced(now), nil
+}
+
 func (s *AggregateStore) RestoreSnapshotLink(
 	ctx context.Context,
 	aggregateID string,
@@ -792,14 +803,7 @@ func (s *AggregateStore) RestoreSnapshotLink(
 		aggregateID,
 		characterID,
 		func(tx *firestore.Transaction) (bool, error) {
-			srcRaw, err := getSnapshotDocTx(tx, s.db.Collection(snapshotsCollection).Doc(restoredSnapshotID), domain.ErrSnapshotNotFound)
-			if errors.Is(err, domain.ErrSnapshotNotFound) {
-				return false, nil
-			}
-			if err != nil {
-				return false, err
-			}
-			return ptr.Deref(srcRaw.MergedIntoID) == "", nil
+			return s.snapshotActiveForRestoreTx(tx, restoredSnapshotID, time.Now().UTC())
 		},
 		func(agg domain.Aggregate) domain.SnapshotRebindPlan {
 			return agg.RestoreSnapshot(characterID, mergedIntoID, restoredSnapshotID)
@@ -1081,7 +1085,7 @@ func (s *AggregateStore) RebindSnapshotLinks(ctx context.Context, characterID, s
 }
 
 func (s *AggregateStore) RestoreSnapshotLinks(ctx context.Context, characterID, mergedIntoID, restoredSnapshotID string) (int, error) {
-	if s.db == nil || characterID == "" || mergedIntoID == "" || restoredSnapshotID == "" || mergedIntoID == restoredSnapshotID {
+	if s.db == nil || characterID == "" || restoredSnapshotID == "" || (mergedIntoID != "" && mergedIntoID == restoredSnapshotID) {
 		return 0, nil
 	}
 	docs, err := s.db.Collection(aggregatesCollection).
@@ -1105,14 +1109,7 @@ func (s *AggregateStore) RestoreSnapshotLinks(ctx context.Context, characterID, 
 			agg.ID,
 			characterID,
 			func(tx *firestore.Transaction) (bool, error) {
-				srcRaw, err := getSnapshotDocTx(tx, s.db.Collection(snapshotsCollection).Doc(restoredSnapshotID), domain.ErrSnapshotNotFound)
-				if errors.Is(err, domain.ErrSnapshotNotFound) {
-					return false, nil
-				}
-				if err != nil {
-					return false, err
-				}
-				return ptr.Deref(srcRaw.MergedIntoID) == "", nil
+				return s.snapshotActiveForRestoreTx(tx, restoredSnapshotID, time.Now().UTC())
 			},
 			func(a domain.Aggregate) domain.SnapshotRebindPlan {
 				return a.RestoreSnapshot(characterID, a.SnapshotLinks[characterID].SnapshotID, restoredSnapshotID)
