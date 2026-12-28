@@ -446,11 +446,14 @@ func TestFirestoreEmulatorRestoreMergedLoadout(t *testing.T) {
 		t.Fatalf("expected stale MergeSessionActivity rewritten directly to A, got ids=%v link=%+v", mergedAgg.SnapshotIDs, link)
 	}
 
-	// Verify stale MergeSessionActivity on an EXISTING B/A aggregate removes B from snapshotIds,
+	// Verify stale MergeSessionActivity on an EXISTING B/A aggregate removes B from snapshotIds
+	// when no other character uses B, keeps B when another character still links to B,
 	// clears originalSnapshotId, and preserves stamped participant metadata.
 	existingMergeActID := prefix + "-act-existing-merge"
+	sharedMergeActID := prefix + "-act-existing-shared-merge"
 	t.Cleanup(func() {
 		_, _ = db.Collection(aggregatesCollection).Doc(existingMergeActID).Delete(context.Background())
+		_, _ = db.Collection(aggregatesCollection).Doc(sharedMergeActID).Delete(context.Background())
 	})
 	if _, err := db.Collection(aggregatesCollection).Doc(existingMergeActID).Set(ctx, toAggregateDoc(domain.Aggregate{
 		ID:         existingMergeActID,
@@ -504,6 +507,127 @@ func TestFirestoreEmulatorRestoreMergedLoadout(t *testing.T) {
 	rawExistingLinks := existingMergedDoc.Data()["snapshotLinks"].(map[string]any)[charID].(map[string]any)
 	if _, hasOrig := rawExistingLinks["originalSnapshotId"]; hasOrig {
 		t.Fatalf("expected originalSnapshotId deleted on existing MergeSessionActivity doc, got %v", rawExistingLinks)
+	}
+
+	if _, err := db.Collection(aggregatesCollection).Doc(sharedMergeActID).Set(ctx, toAggregateDoc(domain.Aggregate{
+		ID:         sharedMergeActID,
+		ActivityID: sharedMergeActID,
+		ActivityDetails: domain.ActivityInfo{
+			InstanceID:        sharedMergeActID,
+			EstimatedGameMode: gamemode.IronBanner,
+			Period:            now,
+		},
+		CharacterIDs: []string{charID, otherCharID},
+		SnapshotIDs:  []string{snapBID},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {
+				CharacterID:        charID,
+				SnapshotID:         snapBID,
+				OriginalSnapshotID: snapAID,
+				ConfidenceLevel:    domain.ConfidenceHigh,
+				ConfidenceSource:   domain.ConfidenceSourceSystem,
+				CreatedAt:          now,
+			},
+			otherCharID: {
+				CharacterID:      otherCharID,
+				SnapshotID:       snapBID,
+				ConfidenceLevel:  domain.ConfidenceHigh,
+				ConfidenceSource: domain.ConfidenceSourceSystem,
+				CreatedAt:        now,
+			},
+		},
+		Performance: map[string]domain.Performance{
+			charID:      makePerf(5, 1, 1, 0),
+			otherCharID: makePerf(4, 1, 0, 0),
+		},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if err := aggStore.MergeSessionActivity(ctx, sharedMergeActID, charID, domain.SnapshotLink{
+		CharacterID:        charID,
+		SnapshotID:         snapBID,
+		OriginalSnapshotID: snapAID,
+		ConfidenceLevel:    domain.ConfidenceHigh,
+		ConfidenceSource:   domain.ConfidenceSourceSystem,
+		CreatedAt:          now,
+	}, makePerf(5, 1, 1, 0), []string{sesID}, []string{snapBID}, []string{charID}, gamemode.IronBanner); err != nil {
+		t.Fatalf("stale MergeSessionActivity on shared doc failed: %v", err)
+	}
+	sharedMergedDoc, err := db.Collection(aggregatesCollection).Doc(sharedMergeActID).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedMergedAgg, err := decodeAggregateDoc(sharedMergedDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(sharedMergedAgg.SnapshotIDs, snapAID) || !slices.Contains(sharedMergedAgg.SnapshotIDs, snapBID) {
+		t.Fatalf("expected shared stale MergeSessionActivity to retain both A and B in snapshotIds, got %v", sharedMergedAgg.SnapshotIDs)
+	}
+
+	// Verify RestoreSnapshotLinks still moves A's match back to A if B concurrently merged into C.
+	snapCID := prefix + "-snap-c"
+	concurrentMovedAggID := prefix + "-act-b-merged-to-c"
+	t.Cleanup(func() {
+		_, _ = db.Collection(snapshotsCollection).Doc(snapCID).Delete(context.Background())
+		_, _ = db.Collection(aggregatesCollection).Doc(concurrentMovedAggID).Delete(context.Background())
+	})
+	if _, err := db.Collection(snapshotsCollection).Doc(snapCID).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+		ID:          snapCID,
+		UserID:      userID,
+		CharacterID: charID,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Collection(aggregatesCollection).Doc(concurrentMovedAggID).Set(ctx, toAggregateDoc(domain.Aggregate{
+		ID:         concurrentMovedAggID,
+		ActivityID: concurrentMovedAggID,
+		ActivityDetails: domain.ActivityInfo{
+			InstanceID:        concurrentMovedAggID,
+			EstimatedGameMode: gamemode.IronBanner,
+			Period:            now,
+		},
+		CharacterIDs: []string{charID},
+		SnapshotIDs:  []string{snapCID},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {
+				CharacterID:        charID,
+				SnapshotID:         snapCID,
+				OriginalSnapshotID: snapAID,
+				ConfidenceLevel:    domain.ConfidenceHigh,
+				ConfidenceSource:   domain.ConfidenceSourceUser,
+				CreatedAt:          now,
+			},
+		},
+		Performance: map[string]domain.Performance{charID: makePerf(9, 2, 3, 0)},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	beforeMovedTotals, err := statsStore.GetSnapshotMatchTotals(ctx, charID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	movedRestoredCount, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapBID, snapAID)
+	if err != nil || movedRestoredCount != 1 {
+		t.Fatalf("expected RestoreSnapshotLinks to move A match from C back to A, got count=%d err=%v", movedRestoredCount, err)
+	}
+	movedDoc, err := db.Collection(aggregatesCollection).Doc(concurrentMovedAggID).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	movedAgg, err := decodeAggregateDoc(movedDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(movedAgg.SnapshotIDs, []string{snapAID}) || movedAgg.SnapshotLinks[charID].SnapshotID != snapAID || movedAgg.SnapshotLinks[charID].OriginalSnapshotID != "" {
+		t.Fatalf("expected match moved from C back to A, got ids=%v link=%+v", movedAgg.SnapshotIDs, movedAgg.SnapshotLinks[charID])
+	}
+	afterMovedTotals, err := statsStore.GetSnapshotMatchTotals(ctx, charID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterMovedTotals[snapCID].Games != 0 || afterMovedTotals[snapAID].Games != beforeMovedTotals[snapAID].Games+1 || afterMovedTotals[snapAID].Kills != beforeMovedTotals[snapAID].Kills+9 {
+		t.Fatalf("expected metrics moved from C to A, before=%+v after=%+v", beforeMovedTotals, afterMovedTotals)
 	}
 
 	// Verify stale RestoreSnapshotLinks is a no-op if A has been re-merged into B.

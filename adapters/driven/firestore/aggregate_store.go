@@ -615,7 +615,7 @@ func (s *AggregateStore) MergeSessionActivity(
 				mergedLinks[cid] = existingLink
 			}
 			mergedLinks[characterID] = resolvedLink
-			rebuilt := replaceSnapshotIDs(existingAgg.SnapshotIDs, link.SnapshotID, resolvedLink.SnapshotID)
+			rebuilt := slices.Clone(existingAgg.SnapshotIDs)
 			for _, id := range resolvedSnapshotIDs {
 				if id != "" && !slices.Contains(rebuilt, id) {
 					rebuilt = append(rebuilt, id)
@@ -1096,7 +1096,8 @@ func (s *AggregateStore) RestoreSnapshotLinks(ctx context.Context, characterID, 
 	}
 	updated := 0
 	for _, agg := range aggs {
-		if !agg.RestoreSnapshot(characterID, mergedIntoID, restoredSnapshotID).Changed {
+		currentTargetID := agg.SnapshotLinks[characterID].SnapshotID
+		if !agg.RestoreSnapshot(characterID, currentTargetID, restoredSnapshotID).Changed {
 			continue
 		}
 		outcome, err := s.applySnapshotLinkPlan(
@@ -1114,7 +1115,7 @@ func (s *AggregateStore) RestoreSnapshotLinks(ctx context.Context, characterID, 
 				return ptr.Deref(srcRaw.MergedIntoID) == "", nil
 			},
 			func(a domain.Aggregate) domain.SnapshotRebindPlan {
-				return a.RestoreSnapshot(characterID, mergedIntoID, restoredSnapshotID)
+				return a.RestoreSnapshot(characterID, a.SnapshotLinks[characterID].SnapshotID, restoredSnapshotID)
 			},
 		)
 		if err != nil {
