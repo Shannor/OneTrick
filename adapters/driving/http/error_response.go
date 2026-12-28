@@ -34,6 +34,8 @@ func usesOwnerRouteUnauthorized(c *gin.Context) bool {
 		return c.Request.Method == http.MethodPatch || c.Request.Method == http.MethodDelete
 	case "/snapshots/:snapshotId/focus":
 		return c.Request.Method == http.MethodPut
+	case "/snapshots/:snapshotId/restore":
+		return c.Request.Method == http.MethodPost
 	default:
 		return false
 	}

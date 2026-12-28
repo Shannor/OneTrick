@@ -1080,6 +1080,8 @@ type mockSnapshotMergeAndGetService struct {
 	snap            domain.CharacterSnapshot
 	getErr          error
 	mergeErr        error
+	restoreErr      error
+	restoreResp     domain.CharacterSnapshot
 	focusErr        error
 	focusResp       domain.CharacterSnapshot
 	capturedUserID  string
@@ -1115,6 +1117,15 @@ func (m *mockSnapshotMergeAndGetService) SetFocus(ctx context.Context, userID, s
 	return m.focusResp, nil
 }
 
+func (m *mockSnapshotMergeAndGetService) Restore(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error) {
+	m.capturedUserID = userID
+	m.capturedTarget = snapshotID
+	if m.restoreErr != nil {
+		return domain.CharacterSnapshot{}, m.restoreErr
+	}
+	return m.restoreResp, nil
+}
+
 func TestOpenAPISpecLoadsAndValidates(t *testing.T) {
 	swagger, err := api.GetSwagger()
 	if err != nil {
@@ -1128,6 +1139,9 @@ func TestOpenAPISpecLoadsAndValidates(t *testing.T) {
 	}
 	if swagger.Paths.Find("/snapshots/{snapshotId}/focus") == nil {
 		t.Fatal("expected /snapshots/{snapshotId}/focus path in swagger spec")
+	}
+	if swagger.Paths.Find("/snapshots/{snapshotId}/restore") == nil {
+		t.Fatal("expected /snapshots/{snapshotId}/restore path in swagger spec")
 	}
 	if swagger.Paths.Find("/users/{userId}/characters/{characterId}/telemetry") == nil {
 		t.Fatal("expected /users/{userId}/characters/{characterId}/telemetry path in swagger spec")

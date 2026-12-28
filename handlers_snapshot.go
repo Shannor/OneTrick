@@ -162,3 +162,25 @@ func (s Server) MergeSnapshots(ctx context.Context, request api.MergeSnapshotsRe
 	}
 	return api.MergeSnapshots200JSONResponse(true), nil
 }
+
+func (s Server) RestoreSnapshot(ctx context.Context, request api.RestoreSnapshotRequestObject) (api.RestoreSnapshotResponseObject, error) {
+	clog.Group(ctx, "request").Set("snapshotId", request.SnapshotID)
+	access, ok := validator.FromContext(ctx)
+	if !ok {
+		return httpadapter.ToAPIRestoreSnapshotError(ctx, domain.ErrInvalidCredentials), nil
+	}
+	if s.AuthWorkflow == nil {
+		return httpadapter.ToAPIRestoreSnapshotError(ctx, errors.New("auth workflow not configured")), nil
+	}
+	owner, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
+	if err != nil {
+		return httpadapter.ToAPIRestoreSnapshotError(ctx, err), nil
+	}
+	clog.Group(ctx, "actor").Set("userId", owner.ID)
+
+	restored, err := s.SnapshotService.Restore(ctx, owner.ID, request.SnapshotID)
+	if err != nil {
+		return httpadapter.ToAPIRestoreSnapshotError(ctx, err), nil
+	}
+	return api.RestoreSnapshot200JSONResponse(httpadapter.ToAPICharacterSnapshot(restored)), nil
+}

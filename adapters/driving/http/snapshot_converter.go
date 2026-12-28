@@ -282,6 +282,21 @@ func ToAPISetSnapshotFocusError(ctx context.Context, err error) api.SetSnapshotF
 	}
 }
 
+func ToAPIRestoreSnapshotError(ctx context.Context, err error) api.RestoreSnapshotResponseObject {
+	switch {
+	case errors.Is(err, snapshot.ErrInvalidRestore):
+		return api.RestoreSnapshot400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	case errors.Is(err, domain.ErrInvalidCredentials):
+		return api.RestoreSnapshot401JSONResponse{Message: "Authentication required", Status: api.ErrUnknownError}
+	case errors.Is(err, snapshot.ErrUnauthorized):
+		return api.RestoreSnapshot403JSONResponse{Message: "Only the snapshot owner can restore a merged loadout", Status: api.ErrUnknownError}
+	case errors.Is(err, snapshot.ErrNotFound), errors.Is(err, domain.ErrUserNotFound):
+		return api.RestoreSnapshot404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
+	default:
+		return api.RestoreSnapshot500JSONResponse(ToAPIInternalError(ctx, err))
+	}
+}
+
 func ToAPIBackfillSnapshotInfoResponse(res snapshot.BackfillResult) api.BackfillSnapshotInfo200JSONResponse {
 	return api.BackfillSnapshotInfo200JSONResponse{
 		Updated: int32(res.Updated),
