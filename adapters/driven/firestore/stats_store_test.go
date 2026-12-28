@@ -433,4 +433,44 @@ func TestFirestoreEmulatorStatsStoreProjectionAndNilPlayerStats(t *testing.T) {
 	if len(streamed) != 2 {
 		t.Fatalf("expected 2 Trials comparison matches including legacy stale snapshotIds doc, got %d: %+v", len(streamed), streamed)
 	}
+
+	// 8. StreamMergedLoadoutMatches projects snapshotId, originalSnapshotId, and period (including legacy docs missing snapshotIds).
+	mergedDocID := runID + "-agg-merged-source"
+	mergedPeriod := now.Add(2 * time.Minute)
+	if _, err := db.Collection("aggregates").Doc(mergedDocID).Set(ctx, map[string]any{
+		"id":           mergedDocID,
+		"activityId":   "act-merged",
+		"characterIds": []string{charID},
+		"createdAt":    mergedPeriod,
+		"activityHistory": map[string]any{
+			"instanceId": "act-merged",
+			"period":     mergedPeriod,
+		},
+		"snapshotLinks": map[string]any{
+			charID: map[string]any{
+				"characterId":        charID,
+				"snapshotId":         snapGood,
+				"originalSnapshotId": snapPartial,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("failed seeding merged source aggregate: %v", err)
+	}
+	aggIDs = append(aggIDs, mergedDocID)
+
+	var mergedMatches []stats.MergedLoadoutMatch
+	if err := store.StreamMergedLoadoutMatches(ctx, charID, []string{snapGood}, func(match stats.MergedLoadoutMatch) {
+		mergedMatches = append(mergedMatches, match)
+	}); err != nil {
+		t.Fatalf("StreamMergedLoadoutMatches failed: %v", err)
+	}
+	foundMerged := false
+	for _, m := range mergedMatches {
+		if m.SnapshotID == snapGood && m.OriginalSnapshotID == snapPartial && m.Period.Equal(mergedPeriod) {
+			foundMerged = true
+		}
+	}
+	if !foundMerged {
+		t.Fatalf("expected merged source match with originalSnapshotId=%s and period=%v, got %+v", snapPartial, mergedPeriod, mergedMatches)
+	}
 }

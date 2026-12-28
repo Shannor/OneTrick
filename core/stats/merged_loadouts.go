@@ -1,0 +1,431 @@
+package stats
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"oneTrick/core/domain"
+	"oneTrick/set"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	clog "github.com/Shannor/canonical-logger"
+)
+
+var (
+	ErrMergedLoadoutsForbidden     = errors.New("only the profile owner can view merged loadouts")
+	errMergedLoadoutMatchesMissing = errors.New("merged loadout match reader is not configured")
+)
+
+type MergedLoadoutMatch struct {
+	SnapshotID         string
+	OriginalSnapshotID string
+	Period             time.Time
+}
+
+type MergedLoadoutMatchReader interface {
+	StreamMergedLoadoutMatches(ctx context.Context, characterID string, snapshotIDs []string, visit func(MergedLoadoutMatch)) error
+}
+
+type MergedLoadoutsParams struct {
+	UserID      string
+	CharacterID string
+}
+
+type MergedLoadoutSource struct {
+	Snapshot                    domain.CharacterSnapshot
+	MergedAt                    *time.Time
+	SourcePostMergeMatches      int
+	SourcePostMergeLastPlayedAt *time.Time
+	PrimaryPostMergeMatches     int
+	PrimaryPostMergeLastPlayedAt *time.Time
+	OutpacingPrimary            bool
+	SourceLifetimeMatches       int
+	PrimaryLifetimeMatches      int
+	ExoticArmorMatch            bool
+	PowerWeaponMatch            bool
+	ArmorSetBonusMatch          bool
+	StatDiffs                   map[string]int
+	WeaponTraits                WeaponTraitComparison
+	ArmorSets                   ArmorSetComparison
+	Subclass                    SubclassComparison
+}
+
+type MergedLoadoutGroup struct {
+	Primary                domain.CharacterSnapshot
+	PrimaryLifetimeMatches int
+	TotalBoundMatches      int
+	HasPostMergeActivity   bool
+	HasOutpacingSource     bool
+	Sources                []MergedLoadoutSource
+}
+
+type MergedLoadoutsResult struct {
+	Groups []MergedLoadoutGroup
+}
+
+type mergedGroup struct {
+	primary domain.CharacterSnapshot
+	sources []domain.CharacterSnapshot
+}
+
+func (s *Service) WithMergedLoadoutMatches(reader MergedLoadoutMatchReader) *Service {
+	s.mergedLoadoutMatches = reader
+	return s
+}
+
+func (s *Service) GetMergedLoadouts(
+	ctx context.Context,
+	owner domain.User,
+	params MergedLoadoutsParams,
+) (MergedLoadoutsResult, error) {
+	if owner.ID == "" || owner.ID != params.UserID {
+		return MergedLoadoutsResult{}, ErrMergedLoadoutsForbidden
+	}
+	characterID, err := strconv.ParseUint(params.CharacterID, 10, 64)
+	if err != nil || characterID == 0 {
+		return MergedLoadoutsResult{}, ErrCharacterIDRequired
+	}
+	if !owner.OwnsCharacter(params.CharacterID) {
+		return MergedLoadoutsResult{}, domain.ErrDestinyCharacterNotFound
+	}
+
+	log := clog.Group(ctx, "statsService.getMergedLoadouts")
+	log.Fields(clog.Fields{
+		"userId":      params.UserID,
+		"characterId": params.CharacterID,
+	})
+
+	snapshots, err := s.snapshots.ListByCharacter(ctx, owner.ID, params.CharacterID)
+	if err != nil {
+		return MergedLoadoutsResult{}, fmt.Errorf("list character snapshots: %w", err)
+	}
+
+	resolved := resolveMergedGroups(snapshots)
+	if len(resolved) == 0 {
+		log.Fields(clog.Fields{"groupCount": 0, "sourceCount": 0})
+		return MergedLoadoutsResult{Groups: []MergedLoadoutGroup{}}, nil
+	}
+	if s.mergedLoadoutMatches == nil {
+		return MergedLoadoutsResult{}, errMergedLoadoutMatchesMissing
+	}
+
+	relevantIDs := make([]string, 0, len(resolved)*2)
+	allSnaps := make([]domain.CharacterSnapshot, 0, len(resolved)*2)
+	for _, g := range resolved {
+		relevantIDs = append(relevantIDs, g.primary.ID)
+		allSnaps = append(allSnaps, g.primary)
+		for _, src := range g.sources {
+			relevantIDs = append(relevantIDs, src.ID)
+			allSnaps = append(allSnaps, src)
+		}
+	}
+
+	groups := make([]MergedLoadoutGroup, len(resolved))
+	primaryIdxByID := make(map[string]int, len(resolved))
+	type sourceLoc struct {
+		groupIdx  int
+		sourceIdx int
+	}
+	sourceLocByID := make(map[string]sourceLoc, len(allSnaps)-len(resolved))
+	for gi, g := range resolved {
+		primaryIdxByID[g.primary.ID] = gi
+		sources := make([]MergedLoadoutSource, len(g.sources))
+		for si, src := range g.sources {
+			var mergedAt *time.Time
+			if src.MergedAt != nil && !src.MergedAt.IsZero() {
+				mergedAt = new(*src.MergedAt)
+			}
+			sources[si] = MergedLoadoutSource{
+				Snapshot: src,
+				MergedAt: mergedAt,
+			}
+			sourceLocByID[src.ID] = sourceLoc{groupIdx: gi, sourceIdx: si}
+		}
+		groups[gi] = MergedLoadoutGroup{
+			Primary: g.primary,
+			Sources: sources,
+		}
+	}
+
+	type sourceLastPlayed struct {
+		source time.Time
+		prim   time.Time
+	}
+	lastPlayed := make([][]sourceLastPlayed, len(groups))
+	for gi := range groups {
+		lastPlayed[gi] = make([]sourceLastPlayed, len(groups[gi].Sources))
+	}
+
+	matchedCount := 0
+	err = s.mergedLoadoutMatches.StreamMergedLoadoutMatches(ctx, params.CharacterID, relevantIDs, func(match MergedLoadoutMatch) {
+		if match.SnapshotID == "" {
+			return
+		}
+		if gi, ok := primaryIdxByID[match.SnapshotID]; ok {
+			matchedCount++
+			group := &groups[gi]
+			group.TotalBoundMatches++
+			origID := match.OriginalSnapshotID
+			if origID == "" || origID == group.Primary.ID {
+				group.PrimaryLifetimeMatches++
+				if !match.Period.IsZero() {
+					for si := range group.Sources {
+						src := &group.Sources[si]
+						if src.MergedAt == nil || match.Period.Before(*src.MergedAt) {
+							continue
+						}
+						src.PrimaryPostMergeMatches++
+						if match.Period.After(lastPlayed[gi][si].prim) {
+							lastPlayed[gi][si].prim = match.Period
+						}
+					}
+				}
+				return
+			}
+			if loc, isSource := sourceLocByID[origID]; isSource && loc.groupIdx == gi {
+				src := &group.Sources[loc.sourceIdx]
+				src.SourceLifetimeMatches++
+				if src.MergedAt != nil && !match.Period.IsZero() && !match.Period.Before(*src.MergedAt) {
+					src.SourcePostMergeMatches++
+					if match.Period.After(lastPlayed[gi][loc.sourceIdx].source) {
+						lastPlayed[gi][loc.sourceIdx].source = match.Period
+					}
+				}
+			}
+			return
+		}
+		if loc, isSource := sourceLocByID[match.SnapshotID]; isSource {
+			if match.OriginalSnapshotID == "" || match.OriginalSnapshotID == match.SnapshotID {
+				matchedCount++
+				groups[loc.groupIdx].Sources[loc.sourceIdx].SourceLifetimeMatches++
+			}
+		}
+	})
+	if err != nil {
+		return MergedLoadoutsResult{}, fmt.Errorf("read merged loadout matches: %w", err)
+	}
+
+	simOpts := s.resolveSimilarityOptions(ctx, &allSnaps[0], allSnaps[1:], "statsService.getMergedLoadouts")
+
+	totalSources := 0
+	for gi := range groups {
+		group := &groups[gi]
+		for si := range group.Sources {
+			totalSources++
+			src := &group.Sources[si]
+			src.PrimaryLifetimeMatches = group.PrimaryLifetimeMatches
+			if !lastPlayed[gi][si].source.IsZero() {
+				src.SourcePostMergeLastPlayedAt = new(lastPlayed[gi][si].source)
+			}
+			if !lastPlayed[gi][si].prim.IsZero() {
+				src.PrimaryPostMergeLastPlayedAt = new(lastPlayed[gi][si].prim)
+			}
+			src.OutpacingPrimary = src.SourcePostMergeMatches > src.PrimaryPostMergeMatches && src.SourcePostMergeMatches > 0
+			if src.SourcePostMergeMatches > 0 {
+				group.HasPostMergeActivity = true
+			}
+			if src.OutpacingPrimary {
+				group.HasOutpacingSource = true
+			}
+
+			cmpResult := CompareSimilarLoadoutWithOptions(&group.Primary, &src.Snapshot, simOpts)
+			src.ExoticArmorMatch = cmpResult.ExoticArmorMatch
+			src.PowerWeaponMatch = cmpResult.PowerWeaponMatch
+			src.ArmorSetBonusMatch = cmpResult.ArmorSetBonusMatch
+			src.StatDiffs = cmpResult.StatDiffs
+			src.WeaponTraits = cmpResult.WeaponTraits
+			src.ArmorSets = cmpResult.ArmorSets
+			src.Subclass = cmpResult.Subclass
+		}
+		slices.SortFunc(group.Sources, compareMergedLoadoutSources)
+	}
+
+	slices.SortFunc(groups, compareMergedLoadoutGroups)
+	log.Fields(clog.Fields{
+		"groupCount":   len(groups),
+		"sourceCount":  totalSources,
+		"matchedCount": matchedCount,
+	})
+	return MergedLoadoutsResult{Groups: groups}, nil
+}
+
+func countMergedGroups(snapshots []domain.CharacterSnapshot) int {
+	return len(resolveMergedGroups(snapshots))
+}
+
+func resolveMergedGroups(snapshots []domain.CharacterSnapshot) []mergedGroup {
+	if len(snapshots) == 0 {
+		return nil
+	}
+	byID := make(map[string]domain.CharacterSnapshot, len(snapshots))
+	for _, snap := range snapshots {
+		if snap.ID != "" {
+			byID[snap.ID] = snap
+		}
+	}
+
+	sourcesByPrimary := make(map[string]*set.OrderedSet[string])
+	addSource := func(primaryID, sourceID string) {
+		ordered := sourcesByPrimary[primaryID]
+		if ordered == nil {
+			ordered = set.NewOrdered[string]()
+			sourcesByPrimary[primaryID] = ordered
+		}
+		ordered.Add(sourceID)
+	}
+
+	for _, snap := range snapshots {
+		if snap.ID == "" || snap.IsArchived() {
+			continue
+		}
+		for _, srcID := range snap.MergedFromIDs {
+			src, ok := byID[srcID]
+			if !ok || src.ID == snap.ID || !src.IsArchived() {
+				continue
+			}
+			if resolveRootPrimaryID(src, byID) == snap.ID {
+				addSource(snap.ID, src.ID)
+			}
+		}
+	}
+
+	for _, snap := range snapshots {
+		if snap.ID == "" || !snap.IsArchived() {
+			continue
+		}
+		rootID := resolveRootPrimaryID(snap, byID)
+		if rootID == "" || rootID == snap.ID {
+			continue
+		}
+		addSource(rootID, snap.ID)
+	}
+
+	if len(sourcesByPrimary) == 0 {
+		return nil
+	}
+
+	groups := make([]mergedGroup, 0, len(sourcesByPrimary))
+	for _, snap := range snapshots {
+		if snap.ID == "" || snap.IsArchived() {
+			continue
+		}
+		ordered := sourcesByPrimary[snap.ID]
+		if ordered == nil || ordered.Size() == 0 {
+			continue
+		}
+		sourceIDs := ordered.ToSlice()
+		sources := make([]domain.CharacterSnapshot, 0, len(sourceIDs))
+		for _, srcID := range sourceIDs {
+			if src, ok := byID[srcID]; ok {
+				sources = append(sources, src)
+			}
+		}
+		if len(sources) == 0 {
+			continue
+		}
+		groups = append(groups, mergedGroup{
+			primary: snap,
+			sources: sources,
+		})
+	}
+	return groups
+}
+
+func resolveRootPrimaryID(snap domain.CharacterSnapshot, byID map[string]domain.CharacterSnapshot) string {
+	current := snap
+	visited := set.New[string]()
+	for current.IsArchived() {
+		if visited.Contains(current.ID) {
+			return ""
+		}
+		visited.Add(current.ID)
+		next, ok := byID[current.MergedIntoID]
+		if !ok {
+			return ""
+		}
+		current = next
+	}
+	return current.ID
+}
+
+func compareOptionalTimeDesc(a, b *time.Time) int {
+	aValid := a != nil && !a.IsZero()
+	bValid := b != nil && !b.IsZero()
+	if aValid != bValid {
+		if aValid {
+			return -1
+		}
+		return 1
+	}
+	if !aValid {
+		return 0
+	}
+	return b.Compare(*a)
+}
+
+func compareMergedLoadoutSources(a, b MergedLoadoutSource) int {
+	if a.OutpacingPrimary != b.OutpacingPrimary {
+		if a.OutpacingPrimary {
+			return -1
+		}
+		return 1
+	}
+	if a.SourcePostMergeMatches != b.SourcePostMergeMatches {
+		return cmp.Compare(b.SourcePostMergeMatches, a.SourcePostMergeMatches)
+	}
+	if cmpTime := compareOptionalTimeDesc(a.MergedAt, b.MergedAt); cmpTime != 0 {
+		return cmpTime
+	}
+	if cmpCreated := b.Snapshot.CreatedAt.Compare(a.Snapshot.CreatedAt); cmpCreated != 0 {
+		return cmpCreated
+	}
+	return strings.Compare(a.Snapshot.ID, b.Snapshot.ID)
+}
+
+func latestGroupActivity(g MergedLoadoutGroup) *time.Time {
+	var latest *time.Time
+	for i := range g.Sources {
+		if t := g.Sources[i].SourcePostMergeLastPlayedAt; t != nil && !t.IsZero() {
+			if latest == nil || t.After(*latest) {
+				latest = t
+			}
+		}
+	}
+	if latest != nil {
+		return latest
+	}
+	for i := range g.Sources {
+		if t := g.Sources[i].MergedAt; t != nil && !t.IsZero() {
+			if latest == nil || t.After(*latest) {
+				latest = t
+			}
+		}
+	}
+	return latest
+}
+
+func compareMergedLoadoutGroups(a, b MergedLoadoutGroup) int {
+	if a.HasOutpacingSource != b.HasOutpacingSource {
+		if a.HasOutpacingSource {
+			return -1
+		}
+		return 1
+	}
+	if a.HasPostMergeActivity != b.HasPostMergeActivity {
+		if a.HasPostMergeActivity {
+			return -1
+		}
+		return 1
+	}
+	if cmpTime := compareOptionalTimeDesc(latestGroupActivity(a), latestGroupActivity(b)); cmpTime != 0 {
+		return cmpTime
+	}
+	if cmpCreated := b.Primary.CreatedAt.Compare(a.Primary.CreatedAt); cmpCreated != 0 {
+		return cmpCreated
+	}
+	return strings.Compare(a.Primary.ID, b.Primary.ID)
+}

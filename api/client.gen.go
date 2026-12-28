@@ -242,6 +242,9 @@ type ClientInterface interface {
 	// GetLoadoutComparison request
 	GetLoadoutComparison(ctx context.Context, userID string, characterID string, params *GetLoadoutComparisonParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetMergedLoadouts request
+	GetMergedLoadouts(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetCharacterTelemetry request
 	GetCharacterTelemetry(ctx context.Context, userID string, characterID string, params *GetCharacterTelemetryParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -916,6 +919,18 @@ func (c *Client) UpdateCharacterGoal(ctx context.Context, userID string, charact
 
 func (c *Client) GetLoadoutComparison(ctx context.Context, userID string, characterID string, params *GetLoadoutComparisonParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetLoadoutComparisonRequest(c.Server, userID, characterID, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetMergedLoadouts(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetMergedLoadoutsRequest(c.Server, userID, characterID)
 	if err != nil {
 		return nil, err
 	}
@@ -3666,6 +3681,47 @@ func NewGetLoadoutComparisonRequest(server string, userID string, characterID st
 	return req, nil
 }
 
+// NewGetMergedLoadoutsRequest generates requests for GetMergedLoadouts
+func NewGetMergedLoadoutsRequest(server string, userID string, characterID string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "userId", runtime.ParamLocationPath, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "characterId", runtime.ParamLocationPath, characterID)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/users/%s/characters/%s/merged-loadouts", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetCharacterTelemetryRequest generates requests for GetCharacterTelemetry
 func NewGetCharacterTelemetryRequest(server string, userID string, characterID string, params *GetCharacterTelemetryParams) (*http.Request, error) {
 	var err error
@@ -4149,6 +4205,9 @@ type ClientWithResponsesInterface interface {
 
 	// GetLoadoutComparisonWithResponse request
 	GetLoadoutComparisonWithResponse(ctx context.Context, userID string, characterID string, params *GetLoadoutComparisonParams, reqEditors ...RequestEditorFn) (*GetLoadoutComparisonClientResponse, error)
+
+	// GetMergedLoadoutsWithResponse request
+	GetMergedLoadoutsWithResponse(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*GetMergedLoadoutsClientResponse, error)
 
 	// GetCharacterTelemetryWithResponse request
 	GetCharacterTelemetryWithResponse(ctx context.Context, userID string, characterID string, params *GetCharacterTelemetryParams, reqEditors ...RequestEditorFn) (*GetCharacterTelemetryClientResponse, error)
@@ -4819,6 +4878,9 @@ type GetSnapshotsClientResponse struct {
 		Facets *SnapshotLibraryFacets `json:"facets,omitempty"`
 		Items  []CharacterSnapshot    `json:"items"`
 
+		// MergedGroupCount Number of active primary loadouts on this character that have at least one merged archived source.
+		MergedGroupCount *int `json:"mergedGroupCount,omitempty"`
+
 		// SimilarCounts Map of snapshot ID to count of active similar loadouts on this character
 		SimilarCounts *map[string]int `json:"similarCounts,omitempty"`
 
@@ -5282,6 +5344,33 @@ func (r GetLoadoutComparisonClientResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r GetLoadoutComparisonClientResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetMergedLoadoutsClientResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *MergedLoadoutsResponse
+	JSON400      *OneTrickError
+	JSON401      *OneTrickError
+	JSON403      *OneTrickError
+	JSON404      *OneTrickError
+	JSON500      *OneTrickError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetMergedLoadoutsClientResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetMergedLoadoutsClientResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -5853,6 +5942,15 @@ func (c *ClientWithResponses) GetLoadoutComparisonWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseGetLoadoutComparisonClientResponse(rsp)
+}
+
+// GetMergedLoadoutsWithResponse request returning *GetMergedLoadoutsClientResponse
+func (c *ClientWithResponses) GetMergedLoadoutsWithResponse(ctx context.Context, userID string, characterID string, reqEditors ...RequestEditorFn) (*GetMergedLoadoutsClientResponse, error) {
+	rsp, err := c.GetMergedLoadouts(ctx, userID, characterID, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetMergedLoadoutsClientResponse(rsp)
 }
 
 // GetCharacterTelemetryWithResponse request returning *GetCharacterTelemetryClientResponse
@@ -7117,6 +7215,9 @@ func ParseGetSnapshotsClientResponse(rsp *http.Response) (*GetSnapshotsClientRes
 			Facets *SnapshotLibraryFacets `json:"facets,omitempty"`
 			Items  []CharacterSnapshot    `json:"items"`
 
+			// MergedGroupCount Number of active primary loadouts on this character that have at least one merged archived source.
+			MergedGroupCount *int `json:"mergedGroupCount,omitempty"`
+
 			// SimilarCounts Map of snapshot ID to count of active similar loadouts on this character
 			SimilarCounts *map[string]int `json:"similarCounts,omitempty"`
 
@@ -8017,6 +8118,67 @@ func ParseGetLoadoutComparisonClientResponse(rsp *http.Response) (*GetLoadoutCom
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest LoadoutComparison
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest OneTrickError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetMergedLoadoutsClientResponse parses an HTTP response from a GetMergedLoadoutsWithResponse call
+func ParseGetMergedLoadoutsClientResponse(rsp *http.Response) (*GetMergedLoadoutsClientResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetMergedLoadoutsClientResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MergedLoadoutsResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

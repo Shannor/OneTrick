@@ -1359,6 +1359,9 @@ paths:
                   unfilteredTotalCount:
                     type: integer
                     description: Number of active snapshots in the character's library before applying any filters.
+                  mergedGroupCount:
+                    type: integer
+                    description: Number of active primary loadouts on this character that have at least one merged archived source.
                   facets:
                     $ref: '#/components/schemas/SnapshotLibraryFacets'
         '400':
@@ -2622,6 +2625,69 @@ paths:
                 $ref: '#/components/schemas/OneTrickError'
         '404':
           description: User or character unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+  /users/{userId}/characters/{characterId}/merged-loadouts:
+    get:
+      operationId: GetMergedLoadouts
+      description: Returns each active primary loadout with merged archived sources on the authenticated owner's character, including post-merge match activity, lifetime attributable counts, and structured gear diffs.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: userId
+          x-go-name: UserID
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: path
+          name: characterId
+          x-go-name: CharacterID
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Merged loadout groups for the owner's character.
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MergedLoadoutsResponse'
+        '400':
+          description: Invalid character ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '401':
+          description: Authentication required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Only the profile owner can view merged loadouts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: User or character not found.
           content:
             application/json:
               schema:
@@ -5123,6 +5189,108 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/LoadoutComparisonMatch'
+    MergedLoadoutSource:
+      type: object
+      description: An archived source loadout merged into a primary loadout, with post-merge usage compared over the window starting at mergedAt.
+      required:
+        - snapshot
+        - sourcePostMergeMatches
+        - primaryPostMergeMatches
+        - outpacingPrimary
+        - sourceLifetimeMatches
+        - primaryLifetimeMatches
+        - exoticArmorMatch
+        - powerWeaponMatch
+        - armorSetBonusMatch
+      properties:
+        snapshot:
+          $ref: '#/components/schemas/CharacterSnapshot'
+        mergedAt:
+          type: string
+          format: date-time
+          description: Timestamp when this archived source was merged into the primary loadout.
+        sourcePostMergeMatches:
+          type: integer
+          description: Matches bound to the primary with originalSnapshotId matching this source and period >= mergedAt.
+        sourcePostMergeLastPlayedAt:
+          type: string
+          format: date-time
+          description: Most recent match period among sourcePostMergeMatches.
+        primaryPostMergeMatches:
+          type: integer
+          description: Direct matches on the primary (originalSnapshotId empty) with period >= this source's mergedAt.
+        primaryPostMergeLastPlayedAt:
+          type: string
+          format: date-time
+          description: Most recent match period among primaryPostMergeMatches.
+        outpacingPrimary:
+          type: boolean
+          description: True when sourcePostMergeMatches > primaryPostMergeMatches and sourcePostMergeMatches > 0.
+        sourceLifetimeMatches:
+          type: integer
+          description: Total attributable lifetime matches for this archived source.
+        primaryLifetimeMatches:
+          type: integer
+          description: Total direct attributable lifetime matches for the primary loadout.
+        exoticArmorMatch:
+          type: boolean
+          description: True when primary and archived source have the same Exotic armor equipped (or neither does).
+        powerWeaponMatch:
+          type: boolean
+          description: True when primary and archived source have the same Power weapon equipped.
+        armorSetBonusMatch:
+          type: boolean
+          description: True when primary and archived source have the same unlocked armor set bonuses.
+        statDiffs:
+          type: object
+          description: Non-zero class stat differences (archived source value minus primary value) keyed by stat name or hash.
+          additionalProperties:
+            type: integer
+        weaponTraits:
+          $ref: '#/components/schemas/WeaponTraitComparison'
+        armorSets:
+          $ref: '#/components/schemas/ArmorSetComparison'
+        subclass:
+          $ref: '#/components/schemas/SubclassComparison'
+    MergedLoadoutGroup:
+      type: object
+      description: An active primary loadout and the archived sources merged into it.
+      required:
+        - primary
+        - primaryLifetimeMatches
+        - totalBoundMatches
+        - hasPostMergeActivity
+        - hasOutpacingSource
+        - sources
+      properties:
+        primary:
+          $ref: '#/components/schemas/CharacterSnapshot'
+        primaryLifetimeMatches:
+          type: integer
+          description: Total direct attributable lifetime matches for the primary loadout (excluding matches originally played on merged sources).
+        totalBoundMatches:
+          type: integer
+          description: Total matches currently bound to the primary loadout including merged sources.
+        hasPostMergeActivity:
+          type: boolean
+          description: True when at least one archived source has post-merge matches recorded after its merge timestamp.
+        hasOutpacingSource:
+          type: boolean
+          description: True when at least one archived source has outpacingPrimary set to true.
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/MergedLoadoutSource'
+    MergedLoadoutsResponse:
+      type: object
+      description: Merged loadout groups for an owner's character.
+      required:
+        - groups
+      properties:
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/MergedLoadoutGroup'
   parameters:
     X-User-ID:
       name: X-User-ID

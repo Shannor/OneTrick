@@ -23,6 +23,7 @@ type StatsStore struct {
 var (
 	_ stats.Store                      = (*StatsStore)(nil)
 	_ stats.SnapshotSessionMatchReader = (*StatsStore)(nil)
+	_ stats.MergedLoadoutMatchReader   = (*StatsStore)(nil)
 )
 
 func NewStatsStore(db *firestore.Client) *StatsStore {
@@ -45,9 +46,10 @@ type projectedStatsActivityDoc struct {
 }
 
 type projectedStatsLinkDoc struct {
-	SnapshotID      string `firestore:"snapshotId"`
-	SessionID       string `firestore:"sessionId"`
-	ConfidenceLevel string `firestore:"confidenceLevel"`
+	SnapshotID         string `firestore:"snapshotId"`
+	OriginalSnapshotID string `firestore:"originalSnapshotId"`
+	SessionID          string `firestore:"sessionId"`
+	ConfidenceLevel    string `firestore:"confidenceLevel"`
 }
 
 type projectedStatsPerfDoc struct {
@@ -225,6 +227,51 @@ func (f *StatsStore) StreamComparisonMatches(ctx context.Context, characterID, g
 			Map:                aggregate.Activity.Location,
 			GameMode:           aggregate.Activity.EstimatedGameMode,
 			FireteamContext:    aggregate.Performance[characterID].FireteamContext,
+		})
+	}
+}
+
+func (f *StatsStore) StreamMergedLoadoutMatches(ctx context.Context, characterID string, snapshotIDs []string, visit func(stats.MergedLoadoutMatch)) error {
+	if characterID == "" {
+		return fmt.Errorf("characterID is required")
+	}
+	if f == nil || f.db == nil {
+		return fmt.Errorf("stats store is not configured")
+	}
+	selected := set.FromSlice(snapshotIDs)
+	if selected.Size() == 0 {
+		return nil
+	}
+
+	query := f.db.Collection(aggregatesCollection).
+		Where("characterIds", "array-contains", characterID).
+		SelectPaths(
+			firestore.FieldPath{"snapshotLinks", characterID, "snapshotId"},
+			firestore.FieldPath{"snapshotLinks", characterID, "originalSnapshotId"},
+			firestore.FieldPath{"activityHistory", "period"},
+		)
+	iter := query.Documents(ctx)
+	defer iter.Stop()
+	for {
+		doc, err := iter.Next()
+		if errors.Is(err, iterator.Done) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("scan merged loadout matches: %w", err)
+		}
+		var aggregate projectedStatsAggregateDoc
+		if err := doc.DataTo(&aggregate); err != nil {
+			return fmt.Errorf("decode merged loadout match %s: %w", doc.Ref.ID, err)
+		}
+		link, hasLink := aggregate.SnapshotLinks[characterID]
+		if !hasLink || link.SnapshotID == "" || !selected.Contains(link.SnapshotID) {
+			continue
+		}
+		visit(stats.MergedLoadoutMatch{
+			SnapshotID:         link.SnapshotID,
+			OriginalSnapshotID: link.OriginalSnapshotID,
+			Period:             aggregate.Activity.Period,
 		})
 	}
 }

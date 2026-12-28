@@ -432,3 +432,101 @@ func TestSetSnapshotFocusRouterContract(t *testing.T) {
 		}
 	})
 }
+
+func TestGetMergedLoadoutsHandlerAndSnapshotsMergedGroupCount(t *testing.T) {
+	t.Run("missing bearer token returns 401", func(t *testing.T) {
+		router := newHandlerTestRouter(t, Server{
+			AuthWorkflow: &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}},
+			StatsService: &mockStatsService{},
+		})
+		req := httptest.NewRequest(http.MethodGet, "/users/user-1/characters/12345/merged-loadouts", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401, got %d: %s", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("non-owner returns 403", func(t *testing.T) {
+		router := newHandlerTestRouter(t, Server{
+			AuthWorkflow: &mockAuthWorkflow{verifyUser: domain.User{ID: "other-user"}},
+			StatsService: &mockStatsService{mergedLoadoutsErr: stats.ErrMergedLoadoutsForbidden},
+		})
+		req := httptest.NewRequest(http.MethodGet, "/users/user-1/characters/12345/merged-loadouts", nil)
+		req.Header.Set("Authorization", "Bearer other-token")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("owner receives 200 with private no-store header", func(t *testing.T) {
+		mergedAt := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		router := newHandlerTestRouter(t, Server{
+			AuthWorkflow: &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}},
+			StatsService: &mockStatsService{
+				mergedLoadoutsRes: stats.MergedLoadoutsResult{
+					Groups: []stats.MergedLoadoutGroup{
+						{
+							Primary:                domain.CharacterSnapshot{ID: "snap-b", UserID: "user-1", CharacterID: "12345", Loadout: domain.Loadout{}},
+							PrimaryLifetimeMatches: 2,
+							TotalBoundMatches:      5,
+							HasPostMergeActivity:   true,
+							HasOutpacingSource:     true,
+							Sources: []stats.MergedLoadoutSource{
+								{
+									Snapshot:                domain.CharacterSnapshot{ID: "snap-a", UserID: "user-1", CharacterID: "12345", Loadout: domain.Loadout{}},
+									MergedAt:                new(mergedAt),
+									SourcePostMergeMatches:  3,
+									PrimaryPostMergeMatches: 1,
+									OutpacingPrimary:        true,
+									SourceLifetimeMatches:   3,
+									PrimaryLifetimeMatches:  2,
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+		req := httptest.NewRequest(http.MethodGet, "/users/user-1/characters/12345/merged-loadouts", nil)
+		req.Header.Set("Authorization", "Bearer valid-token")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "private, no-store" {
+			t.Fatalf("Cache-Control = %q, want private, no-store", cc)
+		}
+		var payload api.MergedLoadoutsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode response failed: %v", err)
+		}
+		if len(payload.Groups) != 1 || payload.Groups[0].Primary.ID != "snap-b" || !payload.Groups[0].HasOutpacingSource {
+			t.Fatalf("unexpected payload: %+v", payload)
+		}
+	})
+
+	t.Run("GET /snapshots includes mergedGroupCount", func(t *testing.T) {
+		router := newHandlerTestRouter(t, Server{
+			StatsService: &mockStatsService{mergedGroupCount: 2},
+		})
+		req := httptest.NewRequest(http.MethodGet, "/snapshots?userId=user-1&characterId=12345", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+		}
+		var body struct {
+			MergedGroupCount *int `json:"mergedGroupCount"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode response failed: %v", err)
+		}
+		if body.MergedGroupCount == nil || *body.MergedGroupCount != 2 {
+			t.Fatalf("mergedGroupCount = %v, want 2", body.MergedGroupCount)
+		}
+	})
+}
