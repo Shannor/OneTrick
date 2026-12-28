@@ -30,7 +30,7 @@ type ActivityWriter interface {
 		perf domain.Performance,
 		sessionIDs, snapshotIDs, characterIDs []string,
 		estimatedGameMode string,
-	) error
+	) (domain.SnapshotLink, []string, error)
 }
 
 type BackfillStore interface {

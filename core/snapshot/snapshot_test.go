@@ -614,24 +614,27 @@ func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
 	}
 }
 
-func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
+func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, characterID string, sourceSnapshotIDs []string, targetSnapshotID string) (int, error) {
 	m.rebindCalls++
 	updated := 0
 	for id, agg := range m.aggs {
-		if !slices.Contains(agg.SnapshotIDs, sourceSnapshotID) {
-			continue
+		for _, sourceSnapshotID := range sourceSnapshotIDs {
+			if !slices.Contains(agg.SnapshotIDs, sourceSnapshotID) {
+				continue
+			}
+			plan := agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
+			if !plan.Changed {
+				continue
+			}
+			agg.SnapshotIDs = plan.SnapshotIDs
+			if agg.SnapshotLinks == nil {
+				agg.SnapshotLinks = make(map[string]domain.SnapshotLink)
+			}
+			agg.SnapshotLinks[characterID] = plan.UpdatedLink
+			m.aggs[id] = agg
+			updated++
+			break
 		}
-		plan := agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
-		if !plan.Changed {
-			continue
-		}
-		agg.SnapshotIDs = plan.SnapshotIDs
-		if agg.SnapshotLinks == nil {
-			agg.SnapshotLinks = make(map[string]domain.SnapshotLink)
-		}
-		agg.SnapshotLinks[characterID] = plan.UpdatedLink
-		m.aggs[id] = agg
-		updated++
 	}
 	return updated, nil
 }

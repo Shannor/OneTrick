@@ -62,7 +62,7 @@ type stubAggregateLinkUpdater struct {
 	err error
 }
 
-func (s *stubAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, _, _, _ string) (int, error) {
+func (s *stubAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, _ string, _ []string, _ string) (int, error) {
 	return 1, s.err
 }
 

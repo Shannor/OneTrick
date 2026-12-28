@@ -190,7 +190,6 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	seedSnap(snapD, -4*time.Minute, "kin-grp2", "en-grp2", 3003, 888001, 6, nil)
 	seedSnap(snapE, -5*time.Minute, "kin-grp2", "en-grp2", 3003, 888001, 6, nil)
 	seedSnap(snapU, -6*time.Minute, "kin-uniq", "en-uniq", 3003, 888001, 6, nil)
-	seedSnap(snapZ, 0, "kin-grp1", "en-grp1", 3003, 888001, 6, new(snapA))
 
 	seedGames(snapA, 15, gamemode.QuickPlay, 20, 10)
 	seedGames(snapA, 5, gamemode.Trials, 10, 5) // 20 total games across modes
@@ -199,7 +198,9 @@ func TestFirestoreEmulatorSimilarLoadoutsAndFilterSafety(t *testing.T) {
 	seedGames(snapD, 3, gamemode.QuickPlay, 15, 10)
 	seedGames(snapE, 3, gamemode.QuickPlay, 18, 9)
 	seedGames(snapU, 8, gamemode.QuickPlay, 16, 8)
+	// Seed snapZ's historical games before archiving it so Create does not auto-forward them to snapA.
 	seedGames(snapZ, 10, gamemode.QuickPlay, 30, 5)
+	seedSnap(snapZ, 0, "kin-grp1", "en-grp1", 3003, 888001, 6, new(snapA))
 
 	manifestMock := &emulatorMockManifestService{
 		items: map[int64]domain.ItemManifest{

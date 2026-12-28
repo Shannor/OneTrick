@@ -84,7 +84,7 @@ func TestFirestoreEmulatorAggregateSnapshotStateGuards(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	if updated, err := aggStore.RebindSnapshotLinks(ctx, charID, snapA, snapB); err != nil || updated != 0 {
+	if updated, err := aggStore.RebindSnapshotLinks(ctx, charID, []string{snapA}, snapB); err != nil || updated != 0 {
 		t.Fatalf("expected stale RebindSnapshotLinks to skip active A, got updated=%d err=%v", updated, err)
 	}
 
@@ -120,7 +120,7 @@ func TestFirestoreEmulatorAggregateSnapshotStateGuards(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	if err := aggStore.MergeSessionActivity(ctx, staleMergeAgg, charID, domain.SnapshotLink{
+	if _, _, err := aggStore.MergeSessionActivity(ctx, staleMergeAgg, charID, domain.SnapshotLink{
 		CharacterID: charID, SnapshotID: snapB, OriginalSnapshotID: snapA, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now,
 	}, makePerf(5), []string{sesID}, []string{snapB}, []string{charID}, gamemode.IronBanner); err != nil {
 		t.Fatalf("stale MergeSessionActivity failed: %v", err)
@@ -155,7 +155,7 @@ func TestFirestoreEmulatorAggregateSnapshotStateGuards(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	if err := aggStore.MergeSessionActivity(ctx, sharedMergeAgg, charID, domain.SnapshotLink{
+	if _, _, err := aggStore.MergeSessionActivity(ctx, sharedMergeAgg, charID, domain.SnapshotLink{
 		CharacterID: charID, SnapshotID: snapB, OriginalSnapshotID: snapA, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now,
 	}, makePerf(5), []string{sesID}, []string{snapB}, []string{charID}, gamemode.IronBanner); err != nil {
 		t.Fatalf("shared stale MergeSessionActivity failed: %v", err)
@@ -213,7 +213,7 @@ func TestFirestoreEmulatorAggregateSnapshotStateGuards(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	if err := aggStore.MergeSessionActivity(ctx, keepMetaAgg, charID, domain.SnapshotLink{
+	if _, _, err := aggStore.MergeSessionActivity(ctx, keepMetaAgg, charID, domain.SnapshotLink{
 		CharacterID: charID, SnapshotID: snapB, OriginalSnapshotID: snapA, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now,
 	}, makePerf(7), []string{sesID}, []string{snapB}, []string{charID}, gamemode.IronBanner); err != nil {
 		t.Fatalf("MergeSessionActivity A->B rewritten to A->D failed: %v", err)
@@ -243,10 +243,14 @@ func TestFirestoreEmulatorAggregateSnapshotStateGuards(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	if err := aggStore.MergeSessionActivity(ctx, dropStoredCAgg, charID, domain.SnapshotLink{
+	gotLink, gotIDs, err := aggStore.MergeSessionActivity(ctx, dropStoredCAgg, charID, domain.SnapshotLink{
 		CharacterID: charID, SnapshotID: snapB, OriginalSnapshotID: snapA, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now,
-	}, makePerf(3), []string{sesID}, []string{snapB}, []string{charID}, gamemode.IronBanner); err != nil {
+	}, makePerf(3), []string{sesID}, []string{snapB}, []string{charID}, gamemode.IronBanner)
+	if err != nil {
 		t.Fatalf("MergeSessionActivity replacing stored C with resolved D failed: %v", err)
+	}
+	if gotLink.SnapshotID != snapD || !slices.Equal(gotIDs, []string{snapD}) {
+		t.Fatalf("expected committed link/ids to report D, got ids=%v link=%+v", gotIDs, gotLink)
 	}
 	dropCDoc, err := db.Collection(aggregatesCollection).Doc(dropStoredCAgg).Get(ctx)
 	if err != nil {
@@ -258,5 +262,29 @@ func TestFirestoreEmulatorAggregateSnapshotStateGuards(t *testing.T) {
 	}
 	if !slices.Equal(dropCAggAfter.SnapshotIDs, []string{snapD}) || dropCAggAfter.SnapshotLinks[charID].SnapshotID != snapD {
 		t.Fatalf("expected stale stored C removed and only D in snapshotIds, got ids=%v link=%+v", dropCAggAfter.SnapshotIDs, dropCAggAfter.SnapshotLinks[charID])
+	}
+
+	// Verify a direct link {snapshotId: A} with empty originalSnapshotId is forwarded to {D, orig=A}
+	// when A is already archived (A -> C -> D).
+	directAgg := prefix + "-agg-direct-forwarded"
+	t.Cleanup(func() {
+		_, _ = db.Collection(aggregatesCollection).Doc(directAgg).Delete(context.Background())
+	})
+	createdDirect, err := aggStore.Create(ctx, domain.Aggregate{
+		ID:              directAgg,
+		ActivityID:      directAgg,
+		ActivityDetails: domain.ActivityInfo{InstanceID: directAgg, EstimatedGameMode: gamemode.IronBanner, Period: now},
+		CharacterIDs:    []string{charID},
+		SnapshotIDs:     []string{snapA},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {CharacterID: charID, SnapshotID: snapA, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceSystem, CreatedAt: now},
+		},
+		Performance: map[string]domain.Performance{charID: makePerf(4)},
+	})
+	if err != nil {
+		t.Fatalf("direct link Create failed: %v", err)
+	}
+	if link := createdDirect.SnapshotLinks[charID]; link.SnapshotID != snapD || link.OriginalSnapshotID != snapA || !slices.Equal(createdDirect.SnapshotIDs, []string{snapD}) {
+		t.Fatalf("expected direct link on archived A forwarded to D with orig=A, got ids=%v link=%+v", createdDirect.SnapshotIDs, link)
 	}
 }

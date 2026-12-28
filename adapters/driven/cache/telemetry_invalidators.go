@@ -224,7 +224,7 @@ type invalidatingAggregateLinkUpdater struct {
 
 var _ snapshot.AggregateLinkUpdater = (*invalidatingAggregateLinkUpdater)(nil)
 
-func (a *invalidatingAggregateLinkUpdater) RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
+func (a *invalidatingAggregateLinkUpdater) RebindSnapshotLinks(ctx context.Context, characterID string, sourceSnapshotIDs []string, targetSnapshotID string) (int, error) {
 	defer func() {
 		if characterID != "" {
 			a.cache.InvalidateCharacter(characterID)
@@ -232,7 +232,7 @@ func (a *invalidatingAggregateLinkUpdater) RebindSnapshotLinks(ctx context.Conte
 			invalidateEntityOrAll(a.cache, a.index, targetSnapshotID)
 		}
 	}()
-	return a.AggregateLinkUpdater.RebindSnapshotLinks(ctx, characterID, sourceSnapshotID, targetSnapshotID)
+	return a.AggregateLinkUpdater.RebindSnapshotLinks(ctx, characterID, sourceSnapshotIDs, targetSnapshotID)
 }
 
 func (a *invalidatingAggregateLinkUpdater) RemoveSnapshotLinks(ctx context.Context, snapshotID string) error {

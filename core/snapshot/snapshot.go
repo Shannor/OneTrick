@@ -919,17 +919,16 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 
 	totalUpdatedAggregates := 0
 	if s.aggregates != nil {
-		for _, srcID := range utils.UnionNonZero(uniqueSources, repointedChildIDs) {
-			updated, err := s.aggregates.RebindSnapshotLinks(ctx, mergedTarget.CharacterID, srcID, targetSnapshotID)
-			if err != nil {
-				clog.Group(ctx, "snapshotService.merge").Warning("aggregateLinksRebindFailed", clog.Fields{
-					"targetSnapshotId": targetSnapshotID,
-					"sourceSnapshotId": srcID,
-				})
-				return domain.CharacterSnapshot{}, err
-			}
-			totalUpdatedAggregates += updated
+		rebindIDs := utils.UnionNonZero(uniqueSources, repointedChildIDs)
+		updated, err := s.aggregates.RebindSnapshotLinks(ctx, mergedTarget.CharacterID, rebindIDs, targetSnapshotID)
+		if err != nil {
+			clog.Group(ctx, "snapshotService.merge").Warning("aggregateLinksRebindFailed", clog.Fields{
+				"targetSnapshotId":  targetSnapshotID,
+				"sourceSnapshotIds": rebindIDs,
+			})
+			return domain.CharacterSnapshot{}, err
 		}
+		totalUpdatedAggregates = updated
 	}
 
 	clog.Group(ctx, "snapshotService.merge").Fields(clog.Fields{

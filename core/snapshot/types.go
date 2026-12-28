@@ -110,7 +110,7 @@ type LiveLoadoutReader interface {
 }
 
 type AggregateLinkUpdater interface {
-	RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error)
+	RebindSnapshotLinks(ctx context.Context, characterID string, sourceSnapshotIDs []string, targetSnapshotID string) (int, error)
 	RemoveSnapshotLinks(ctx context.Context, snapshotID string) error
 }
 

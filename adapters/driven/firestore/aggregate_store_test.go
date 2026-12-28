@@ -325,7 +325,7 @@ func TestFirestoreEmulatorAggregateStore(t *testing.T) {
 	}
 
 	// 3. MergeSessionActivity adds second character and preserves first.
-	if err := store.MergeSessionActivity(
+	if _, _, err := store.MergeSessionActivity(
 		ctx,
 		created.ID,
 		"char-2",
@@ -644,7 +644,7 @@ func TestFirestoreEmulator_AggregateStore_SnapshotLinkLifecycle(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = db.Collection(snapshotsCollection).Doc(snapOld).Delete(context.Background())
 	})
-	updated, err := store.RebindSnapshotLinks(ctx, "char-1", snapOld, snapTarget)
+	updated, err := store.RebindSnapshotLinks(ctx, "char-1", []string{snapOld}, snapTarget)
 	if err != nil {
 		t.Fatalf("RebindSnapshotLinks failed: %v", err)
 	}
