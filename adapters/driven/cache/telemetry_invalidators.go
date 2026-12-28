@@ -212,8 +212,8 @@ func (s *invalidatingSnapshotStore) ApplyRestoreBatch(ctx context.Context, batch
 	err := s.Store.ApplyRestoreBatch(ctx, batch)
 	if err == nil {
 		invalidateEntityOrAll(s.cache, s.index, batch.SourceID)
-		if batch.TargetID != "" {
-			invalidateEntityOrAll(s.cache, s.index, batch.TargetID)
+		for _, target := range batch.Targets {
+			invalidateEntityOrAll(s.cache, s.index, target.ID)
 		}
 	}
 	return err

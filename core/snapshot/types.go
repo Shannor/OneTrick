@@ -74,13 +74,17 @@ type MergeBatchWrite struct {
 	MergedAt            time.Time
 }
 
+type RestoreTargetWrite struct {
+	ID            string
+	Revision      time.Time
+	MergedFromIDs []string
+}
+
 type RestoreBatchWrite struct {
-	SourceID            string
-	SourceRevision      time.Time
-	TargetID            string
-	TargetRevision      time.Time
-	TargetMergedFromIDs []string
-	UpdatedAt           time.Time
+	SourceID       string
+	SourceRevision time.Time
+	Targets        []RestoreTargetWrite
+	UpdatedAt      time.Time
 }
 
 type Store interface {

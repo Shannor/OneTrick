@@ -841,8 +841,10 @@ func (s *SnapshotStore) ApplyRestoreBatch(
 	if batch.SourceRevision.IsZero() {
 		return domain.ErrSnapshotRevisionConflict
 	}
-	if batch.TargetID != "" && batch.TargetRevision.IsZero() {
-		return domain.ErrSnapshotRevisionConflict
+	for _, target := range batch.Targets {
+		if target.ID == "" || target.Revision.IsZero() {
+			return domain.ErrSnapshotRevisionConflict
+		}
 	}
 
 	col := s.db.Collection(snapshotsCollection)
@@ -850,8 +852,8 @@ func (s *SnapshotStore) ApplyRestoreBatch(
 		if err := txVerifyExpectedRevision(tx, col, nil, batch.SourceID, batch.SourceRevision, domain.ErrSnapshotNotFound); err != nil {
 			return err
 		}
-		if batch.TargetID != "" {
-			if err := txVerifyExpectedRevision(tx, col, nil, batch.TargetID, batch.TargetRevision, domain.ErrSnapshotRevisionConflict); err != nil {
+		for _, target := range batch.Targets {
+			if err := txVerifyExpectedRevision(tx, col, nil, target.ID, target.Revision, domain.ErrSnapshotRevisionConflict); err != nil {
 				return err
 			}
 		}
@@ -872,17 +874,19 @@ func txApplyRestoreBatch(
 	}); err != nil {
 		return err
 	}
-	if batch.TargetID == "" {
-		return nil
+	for _, target := range batch.Targets {
+		mergedFromVal := any(firestore.Delete)
+		if len(target.MergedFromIDs) > 0 {
+			mergedFromVal = target.MergedFromIDs
+		}
+		if err := tx.Update(col.Doc(target.ID), []firestore.Update{
+			{Path: "mergedFromIds", Value: mergedFromVal},
+			{Path: "updatedAt", Value: batch.UpdatedAt},
+		}); err != nil {
+			return err
+		}
 	}
-	mergedFromVal := any(firestore.Delete)
-	if len(batch.TargetMergedFromIDs) > 0 {
-		mergedFromVal = batch.TargetMergedFromIDs
-	}
-	return tx.Update(col.Doc(batch.TargetID), []firestore.Update{
-		{Path: "mergedFromIds", Value: mergedFromVal},
-		{Path: "updatedAt", Value: batch.UpdatedAt},
-	})
+	return nil
 }
 
 func (s *SnapshotStore) ClearMergeArchiveFields(ctx context.Context, snapshotID string, updatedAt time.Time) error {

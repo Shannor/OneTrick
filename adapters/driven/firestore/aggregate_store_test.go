@@ -369,6 +369,15 @@ func TestFirestoreEmulatorAggregateStore(t *testing.T) {
 
 	// 5. Transactional RebindSnapshotLink replaces snap1 with snapTarget, preserves char-2's snap2,
 	// and returns changed=false when sourceSnapshotID does not match the character's current link.
+	if _, err := db.Collection(snapshotsCollection).Doc(snap1).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+		ID:           snap1,
+		MergedIntoID: snapTarget,
+	})); err != nil {
+		t.Fatalf("seed snap1 merge target failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Collection(snapshotsCollection).Doc(snap1).Delete(context.Background())
+	})
 	changed, err := store.RebindSnapshotLink(ctx, created.ID, "char-1", snap1, snapTarget)
 	if err != nil || !changed {
 		t.Fatalf("RebindSnapshotLink failed: changed=%v err=%v", changed, err)
@@ -626,6 +635,15 @@ func TestFirestoreEmulator_AggregateStore_SnapshotLinkLifecycle(t *testing.T) {
 		_, _ = db.Collection(aggregatesCollection).Doc(survivingCreated.ID).Delete(context.Background())
 	})
 
+	if _, err := db.Collection(snapshotsCollection).Doc(snapOld).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+		ID:           snapOld,
+		MergedIntoID: snapTarget,
+	})); err != nil {
+		t.Fatalf("seed snapOld merge target failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Collection(snapshotsCollection).Doc(snapOld).Delete(context.Background())
+	})
 	updated, err := store.RebindSnapshotLinks(ctx, "char-1", snapOld, snapTarget)
 	if err != nil {
 		t.Fatalf("RebindSnapshotLinks failed: %v", err)

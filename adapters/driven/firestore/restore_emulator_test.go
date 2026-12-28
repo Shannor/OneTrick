@@ -209,12 +209,16 @@ func TestFirestoreEmulatorRestoreMergedLoadout(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := snapStore.ApplyRestoreBatch(ctx, snapshot.RestoreBatchWrite{
-		SourceID:            snapAID,
-		SourceRevision:      metaA.Revision.Add(-time.Second),
-		TargetID:            snapBID,
-		TargetRevision:      metaB.Revision,
-		TargetMergedFromIDs: []string{snapA2ID},
-		UpdatedAt:           now,
+		SourceID:       snapAID,
+		SourceRevision: metaA.Revision.Add(-time.Second),
+		Targets: []snapshot.RestoreTargetWrite{
+			{
+				ID:            snapBID,
+				Revision:      metaB.Revision,
+				MergedFromIDs: []string{snapA2ID},
+			},
+		},
+		UpdatedAt: now,
 	}); err != domain.ErrSnapshotRevisionConflict {
 		t.Fatalf("expected ErrSnapshotRevisionConflict for stale source revision, got %v", err)
 	}
@@ -369,5 +373,239 @@ func TestFirestoreEmulatorRestoreMergedLoadout(t *testing.T) {
 	wantOtherB := stats.SnapshotMatchTotals{Games: 1, Kills: 4, Deaths: 1, Assists: 1, Wins: 1}
 	if otherTotals[snapBID] != wantOtherB {
 		t.Fatalf("expected otherCharID totals untouched on B: got=%+v want=%+v", otherTotals[snapBID], wantOtherB)
+	}
+
+	// Verify stale Merge RebindSnapshotLinks cannot move restored A's match back onto B.
+	staleRebindCount, err := aggStore.RebindSnapshotLinks(ctx, charID, snapAID, snapBID)
+	if err != nil || staleRebindCount != 0 {
+		t.Fatalf("expected stale RebindSnapshotLinks on restored A to be no-op, got count=%d err=%v", staleRebindCount, err)
+	}
+
+	// Verify stale Ticker Create & MergeSessionActivity rewrite {B, orig=A} to {A, orig=""} once A is restored.
+	staleCreateActID := prefix + "-act-stale-create"
+	staleMergeActID := prefix + "-act-stale-merge"
+	t.Cleanup(func() {
+		cleanupCtx := context.Background()
+		for _, id := range []string{staleCreateActID, staleMergeActID} {
+			aggDocs, _ := db.Collection(aggregatesCollection).Where("activityId", "==", id).Documents(cleanupCtx).GetAll()
+			for _, ad := range aggDocs {
+				_, _ = ad.Ref.Delete(cleanupCtx)
+			}
+		}
+	})
+	createdStale, err := aggStore.Create(ctx, domain.Aggregate{
+		ActivityID: staleCreateActID,
+		ActivityDetails: domain.ActivityInfo{
+			InstanceID:        staleCreateActID,
+			Mode:              "Iron Banner",
+			EstimatedGameMode: gamemode.IronBanner,
+			Period:            now,
+		},
+		CharacterIDs: []string{charID},
+		SessionIDs:   []string{sesID},
+		SnapshotIDs:  []string{snapBID},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {
+				CharacterID:        charID,
+				SnapshotID:         snapBID,
+				OriginalSnapshotID: snapAID,
+				SessionID:          sesID,
+				ConfidenceLevel:    domain.ConfidenceHigh,
+				ConfidenceSource:   domain.ConfidenceSourceSystem,
+				CreatedAt:          now,
+			},
+		},
+		Performance: map[string]domain.Performance{charID: makePerf(6, 2, 1, 0)},
+	})
+	if err != nil {
+		t.Fatalf("stale Create failed: %v", err)
+	}
+	if link := createdStale.SnapshotLinks[charID]; link.SnapshotID != snapAID || link.OriginalSnapshotID != "" || !slices.Equal(createdStale.SnapshotIDs, []string{snapAID}) {
+		t.Fatalf("expected stale Create rewritten directly to A, got ids=%v link=%+v", createdStale.SnapshotIDs, link)
+	}
+	if err := aggStore.MergeSessionActivity(ctx, staleMergeActID, charID, domain.SnapshotLink{
+		CharacterID:        charID,
+		SnapshotID:         snapBID,
+		OriginalSnapshotID: snapAID,
+		SessionID:          sesID,
+		ConfidenceLevel:    domain.ConfidenceHigh,
+		ConfidenceSource:   domain.ConfidenceSourceSystem,
+		CreatedAt:          now,
+	}, makePerf(5, 1, 1, 0), []string{sesID}, []string{snapBID}, []string{charID}, gamemode.IronBanner); err != nil {
+		t.Fatalf("stale MergeSessionActivity failed: %v", err)
+	}
+	mergedDoc, err := db.Collection(aggregatesCollection).Doc(staleMergeActID).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergedAgg, err := decodeAggregateDoc(mergedDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link := mergedAgg.SnapshotLinks[charID]; link.SnapshotID != snapAID || link.OriginalSnapshotID != "" || !slices.Equal(mergedAgg.SnapshotIDs, []string{snapAID}) {
+		t.Fatalf("expected stale MergeSessionActivity rewritten directly to A, got ids=%v link=%+v", mergedAgg.SnapshotIDs, link)
+	}
+
+	// Verify stale RestoreSnapshotLinks is a no-op if A has been re-merged into B.
+	remergeAt := now.Add(time.Minute)
+	if _, err := db.Collection(snapshotsCollection).Doc(snapAID).Update(ctx, []firestore.Update{
+		{Path: "mergedIntoId", Value: snapBID},
+		{Path: "mergedAt", Value: remergeAt},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	staleRestoreAggID := prefix + "-act-remerged"
+	t.Cleanup(func() {
+		_, _ = db.Collection(aggregatesCollection).Doc(staleRestoreAggID).Delete(context.Background())
+	})
+	if _, err := aggStore.Create(ctx, domain.Aggregate{
+		ID:         staleRestoreAggID,
+		ActivityID: staleRestoreAggID,
+		ActivityDetails: domain.ActivityInfo{
+			InstanceID:        staleRestoreAggID,
+			EstimatedGameMode: gamemode.IronBanner,
+			Period:            remergeAt,
+		},
+		CharacterIDs: []string{charID},
+		SnapshotIDs:  []string{snapBID},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			charID: {
+				CharacterID:        charID,
+				SnapshotID:         snapBID,
+				OriginalSnapshotID: snapAID,
+				ConfidenceLevel:    domain.ConfidenceHigh,
+				ConfidenceSource:   domain.ConfidenceSourceSystem,
+				CreatedAt:          remergeAt,
+			},
+		},
+		Performance: map[string]domain.Performance{charID: makePerf(3, 1, 0, 0)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	staleRestoreCount, err := aggStore.RestoreSnapshotLinks(ctx, charID, snapBID, snapAID)
+	if err != nil || staleRestoreCount != 0 {
+		t.Fatalf("expected stale RestoreSnapshotLinks on re-merged A to be no-op, got count=%d err=%v", staleRestoreCount, err)
+	}
+}
+
+func TestFirestoreEmulatorRestoreLegacyChain(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is required")
+	}
+	ctx := t.Context()
+	db, err := firestore.NewClient(ctx, "gruntt-destiny-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	prefix := "ot170-chain-" + db.Collection(snapshotsCollection).NewDoc().ID
+	userID := prefix + "-user"
+	charID := prefix + "-char"
+	snapA := prefix + "-a"
+	snapB := prefix + "-b"
+	snapC := prefix + "-c"
+	aggOnB := prefix + "-agg-b"
+	aggOnC := prefix + "-agg-c"
+	now := time.Now().UTC().Truncate(time.Second)
+
+	t.Cleanup(func() {
+		cleanupCtx := context.Background()
+		for _, id := range []string{snapA, snapB, snapC} {
+			_, _ = db.Collection(snapshotsCollection).Doc(id).Delete(cleanupCtx)
+		}
+		for _, id := range []string{aggOnB, aggOnC} {
+			_, _ = db.Collection(aggregatesCollection).Doc(id).Delete(cleanupCtx)
+		}
+		_, _ = snapshotMetricsRef(db, charID).Delete(cleanupCtx)
+	})
+
+	snapStore := NewSnapshotStore(db)
+	aggStore, statsStore := NewSnapshotMetricsStores(db, SnapshotMetricsConfig{})
+	seedSnap := func(s domain.CharacterSnapshot) {
+		t.Helper()
+		if _, err := db.Collection(snapshotsCollection).Doc(s.ID).Set(ctx, toSnapshotDoc(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedSnap(domain.CharacterSnapshot{ID: snapA, UserID: userID, CharacterID: charID, MergedIntoID: snapB, MergedAt: &now})
+	seedSnap(domain.CharacterSnapshot{ID: snapB, UserID: userID, CharacterID: charID, MergedIntoID: snapC, MergedAt: &now, MergedFromIDs: []string{snapA}})
+	seedSnap(domain.CharacterSnapshot{ID: snapC, UserID: userID, CharacterID: charID, MergedFromIDs: []string{snapB, snapA}})
+
+	perf := func(kills float64) domain.Performance {
+		return domain.Performance{
+			PlayerStats: domain.PlayerStats{
+				Kills:    domain.StatValuePair{Value: kills, Present: true},
+				Deaths:   domain.StatValuePair{Value: 2, Present: true},
+				Assists:  domain.StatValuePair{Value: 1, Present: true},
+				Standing: domain.StatValuePair{Value: 0, Present: true},
+			},
+		}
+	}
+	for _, item := range []struct {
+		aggID    string
+		parentID string
+		kills    float64
+	}{
+		{aggOnB, snapB, 10},
+		{aggOnC, snapC, 14},
+	} {
+		if _, err := aggStore.Create(ctx, domain.Aggregate{
+			ID:              item.aggID,
+			ActivityID:      item.aggID,
+			ActivityDetails: domain.ActivityInfo{InstanceID: item.aggID, Period: now},
+			CharacterIDs:    []string{charID},
+			SnapshotIDs:     []string{item.parentID},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				charID: {CharacterID: charID, SnapshotID: item.parentID, OriginalSnapshotID: snapA, ConfidenceLevel: domain.ConfidenceHigh, ConfidenceSource: domain.ConfidenceSourceUser},
+			},
+			Performance: map[string]domain.Performance{charID: perf(item.kills)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := statsStore.GetSnapshotMatchTotals(ctx, charID, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := snapshot.NewService(snapStore, nil, nil, aggStore, nil)
+	if _, err := svc.Restore(ctx, userID, snapA); err != nil {
+		t.Fatalf("Restore(chain A) failed: %v", err)
+	}
+
+	rawB, err := db.Collection(snapshotsCollection).Doc(snapB).Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, has := rawB.Data()["mergedFromIds"]; has {
+		t.Fatalf("expected stale mergedFromIds deleted from B, data=%v", rawB.Data())
+	}
+	gotC, err := snapStore.Get(ctx, snapC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(gotC.MergedFromIDs, []string{snapB}) {
+		t.Fatalf("expected C.MergedFromIDs=[%s], got %v", snapB, gotC.MergedFromIDs)
+	}
+	for _, aggID := range []string{aggOnB, aggOnC} {
+		doc, err := db.Collection(aggregatesCollection).Doc(aggID).Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agg, err := decodeAggregateDoc(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(agg.SnapshotIDs, []string{snapA}) || agg.SnapshotLinks[charID].SnapshotID != snapA || agg.SnapshotLinks[charID].OriginalSnapshotID != "" {
+			t.Fatalf("%s: expected rebound to A, got ids=%v link=%+v", aggID, agg.SnapshotIDs, agg.SnapshotLinks[charID])
+		}
+	}
+	totals, err := statsStore.GetSnapshotMatchTotals(ctx, charID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantA := stats.SnapshotMatchTotals{Games: 2, Kills: 24, Deaths: 4, Assists: 2, Wins: 2}
+	if totals[snapA] != wantA || totals[snapB].Games != 0 || totals[snapC].Games != 0 {
+		t.Fatalf("unexpected totals after chain restore: %+v", totals)
 	}
 }

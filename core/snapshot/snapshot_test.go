@@ -517,8 +517,8 @@ func (m *memSnapshotStore) ApplyRestoreBatch(_ context.Context, batch snapshot.R
 	if err := m.verifyRevisionLocked(batch.SourceID, batch.SourceRevision, snapshot.ErrNotFound); err != nil {
 		return err
 	}
-	if batch.TargetID != "" {
-		if err := m.verifyRevisionLocked(batch.TargetID, batch.TargetRevision, snapshot.ErrRevisionConflict); err != nil {
+	for _, target := range batch.Targets {
+		if err := m.verifyRevisionLocked(target.ID, target.Revision, snapshot.ErrRevisionConflict); err != nil {
 			return err
 		}
 	}
@@ -530,12 +530,12 @@ func (m *memSnapshotStore) ApplyRestoreBatch(_ context.Context, batch snapshot.R
 	m.docs[batch.SourceID] = src
 	m.bumpRevisionLocked(batch.SourceID)
 
-	if batch.TargetID != "" {
-		target := m.docs[batch.TargetID]
-		target.MergedFromIDs = slices.Clone(batch.TargetMergedFromIDs)
+	for _, targetWrite := range batch.Targets {
+		target := m.docs[targetWrite.ID]
+		target.MergedFromIDs = slices.Clone(targetWrite.MergedFromIDs)
 		target.UpdatedAt = batch.UpdatedAt
-		m.docs[batch.TargetID] = target
-		m.bumpRevisionLocked(batch.TargetID)
+		m.docs[targetWrite.ID] = target
+		m.bumpRevisionLocked(targetWrite.ID)
 	}
 	return nil
 }
@@ -2224,7 +2224,7 @@ func TestSnapshotRestore(t *testing.T) {
 		}
 	})
 
-	t.Run("restores unflattened legacy one-hop chain", func(t *testing.T) {
+	t.Run("restores unflattened legacy one-hop chain across both B and C", func(t *testing.T) {
 		snapA := domain.CharacterSnapshot{
 			ID:           "chain-a",
 			UserID:       "user-1",
@@ -2233,11 +2233,12 @@ func TestSnapshotRestore(t *testing.T) {
 			MergedAt:     new(now),
 		}
 		snapB := domain.CharacterSnapshot{
-			ID:           "chain-b",
-			UserID:       "user-1",
-			CharacterID:  "char-1",
-			MergedIntoID: "chain-c",
-			MergedAt:     new(now),
+			ID:            "chain-b",
+			UserID:        "user-1",
+			CharacterID:   "char-1",
+			MergedIntoID:  "chain-c",
+			MergedFromIDs: []string{"chain-a"},
+			MergedAt:      new(now),
 		}
 		snapC := domain.CharacterSnapshot{
 			ID:            "chain-c",
@@ -2247,8 +2248,15 @@ func TestSnapshotRestore(t *testing.T) {
 		}
 		store := newMemSnapshotStore(snapA, snapB, snapC)
 		aggs := newMockAggregateLinkUpdater()
-		aggs.aggs["agg-chain"] = domain.Aggregate{
-			ID:          "agg-chain",
+		aggs.aggs["agg-chain-b"] = domain.Aggregate{
+			ID:          "agg-chain-b",
+			SnapshotIDs: []string{"chain-b"},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "chain-b", OriginalSnapshotID: "chain-a"},
+			},
+		}
+		aggs.aggs["agg-chain-c"] = domain.Aggregate{
+			ID:          "agg-chain-c",
 			SnapshotIDs: []string{"chain-c"},
 			SnapshotLinks: map[string]domain.SnapshotLink{
 				"char-1": {CharacterID: "char-1", SnapshotID: "chain-c", OriginalSnapshotID: "chain-a"},
@@ -2260,11 +2268,13 @@ func TestSnapshotRestore(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected unflattened chain restore to succeed, got %v", err)
 		}
-		if restored.IsArchived() || !slices.Equal(store.docs["chain-c"].MergedFromIDs, []string{"chain-b"}) {
-			t.Fatalf("unexpected chain state: restored=%+v c=%+v", restored, store.docs["chain-c"])
+		if restored.IsArchived() || len(store.docs["chain-b"].MergedFromIDs) != 0 || !slices.Equal(store.docs["chain-c"].MergedFromIDs, []string{"chain-b"}) {
+			t.Fatalf("unexpected chain state: restored=%+v b=%+v c=%+v", restored, store.docs["chain-b"], store.docs["chain-c"])
 		}
-		if link := aggs.aggs["agg-chain"].SnapshotLinks["char-1"]; link.SnapshotID != "chain-a" || link.OriginalSnapshotID != "" {
-			t.Fatalf("expected aggregate rebound from chain-c to chain-a, got %+v", link)
+		for _, aggID := range []string{"agg-chain-b", "agg-chain-c"} {
+			if link := aggs.aggs[aggID].SnapshotLinks["char-1"]; link.SnapshotID != "chain-a" || link.OriginalSnapshotID != "" {
+				t.Fatalf("%s: expected aggregate rebound to chain-a, got %+v", aggID, link)
+			}
 		}
 	})
 
