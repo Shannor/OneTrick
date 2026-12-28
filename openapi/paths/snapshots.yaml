@@ -253,6 +253,9 @@ get:
               unfilteredTotalCount:
                 type: integer
                 description: Number of active snapshots in the character's library before applying any filters.
+              mergedGroupCount:
+                type: integer
+                description: Number of active primary loadouts on this character that have at least one merged archived source.
               facets:
                 $ref: ../components/schemas/SnapshotLibraryFacets.yaml
     '400':

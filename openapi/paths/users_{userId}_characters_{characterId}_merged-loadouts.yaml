@@ -1,0 +1,62 @@
+get:
+  operationId: GetMergedLoadouts
+  description: Returns each active primary loadout with merged archived sources on the authenticated owner's character, including post-merge match activity, lifetime attributable counts, and structured gear diffs.
+  security:
+    - bearerAuth: []
+  parameters:
+    - in: path
+      name: userId
+      x-go-name: UserID
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    - in: path
+      name: characterId
+      x-go-name: CharacterID
+      required: true
+      schema:
+        type: string
+        minLength: 1
+  responses:
+    '200':
+      description: Merged loadout groups for the owner's character.
+      headers:
+        Cache-Control:
+          required: true
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/MergedLoadoutsResponse.yaml
+    '400':
+      description: Invalid character ID.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '401':
+      description: Authentication required.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: Only the profile owner can view merged loadouts.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: User or character not found.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

@@ -479,6 +479,16 @@ type mockStatsService struct {
 	loadoutSessionsRes      stats.LoadoutSessionsResult
 	loadoutSessionsErr      error
 	capturedSessionsParams  stats.LoadoutSessionsParams
+	mergedLoadoutsRes       stats.MergedLoadoutsResult
+	mergedLoadoutsErr       error
+	mergedGroupCount        int
+}
+
+func (m *mockStatsService) GetMergedLoadouts(context.Context, domain.User, stats.MergedLoadoutsParams) (stats.MergedLoadoutsResult, error) {
+	if m.mergedLoadoutsErr != nil {
+		return stats.MergedLoadoutsResult{}, m.mergedLoadoutsErr
+	}
+	return m.mergedLoadoutsRes, nil
 }
 
 func (m *mockStatsService) GetLoadoutComparison(context.Context, domain.User, stats.LoadoutComparisonParams) (stats.LoadoutComparison, error) {
@@ -521,7 +531,11 @@ func (m *mockStatsService) GetSnapshotsWithMetrics(
 	if m.snapshotsErr != nil {
 		return stats.SnapshotsWithMetricsResult{}, m.snapshotsErr
 	}
-	return stats.SnapshotsWithMetricsResult{Items: []domain.CharacterSnapshot{}, SimilarCounts: m.similarCountsResp}, nil
+	return stats.SnapshotsWithMetricsResult{
+		Items:            []domain.CharacterSnapshot{},
+		SimilarCounts:    m.similarCountsResp,
+		MergedGroupCount: m.mergedGroupCount,
+	}, nil
 }
 
 func (m *mockStatsService) GetSimilarSnapshots(
