@@ -176,6 +176,41 @@ func TestSnapshotTelemetryInvalidationWrappers(t *testing.T) {
 	if cache.Len() != 1 {
 		t.Fatalf("expected only c2 cached after RestoreSnapshotLinks(c1), len=%d", cache.Len())
 	}
+
+	// RestoreSnapshotLinks with empty characterID or restoredSnapshotID does not invalidate unrelated entries.
+	seedTelemetryCache(t, cache, "c1", "c2")
+	if _, err := bundle.Aggregates.RestoreSnapshotLinks(t.Context(), "", "snap-1"); err != nil {
+		t.Fatalf("RestoreSnapshotLinks empty characterID failed: %v", err)
+	}
+	if _, err := bundle.Aggregates.RestoreSnapshotLinks(t.Context(), "c1", ""); err != nil {
+		t.Fatalf("RestoreSnapshotLinks empty snapshotID failed: %v", err)
+	}
+	if cache.Len() != 2 {
+		t.Fatalf("expected cache untouched on empty RestoreSnapshotLinks args, len=%d", cache.Len())
+	}
+
+	// ApplyRestoreBatch invalidates every affected snapshot ID via batch.AffectedSnapshotIDs().
+	store.snaps["snap-2"] = domain.CharacterSnapshot{ID: "snap-2", CharacterID: "c2"}
+	if _, err := bundle.Store.Get(t.Context(), "snap-2"); err != nil {
+		t.Fatalf("Get snap-2 failed: %v", err)
+	}
+	seedTelemetryCache(t, cache, "c1", "c2", "c3")
+	if err := bundle.Store.ApplyRestoreBatch(t.Context(), snapshot.RestoreBatchWrite{
+		SourceID: "snap-1",
+		Targets:  []snapshot.RestoreTargetWrite{{ID: "snap-2"}},
+	}); err != nil {
+		t.Fatalf("ApplyRestoreBatch failed: %v", err)
+	}
+	if cache.Len() != 1 {
+		t.Fatalf("expected only unrelated c3 cached after ApplyRestoreBatch, len=%d", cache.Len())
+	}
+	before := stub.callCount()
+	if _, err := cache.GetCharacterTelemetry(t.Context(), telemetry.Query{UserID: "u-c3", CharacterID: "c3"}); err != nil {
+		t.Fatalf("unexpected c3 cache lookup error: %v", err)
+	}
+	if stub.callCount() != before {
+		t.Fatalf("expected c3 to remain cached after ApplyRestoreBatch")
+	}
 }
 
 func TestCompletionStoreTelemetryInvalidationWrapper(t *testing.T) {
