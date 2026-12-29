@@ -101,20 +101,28 @@ func (s Server) UpdateSnapshot(ctx context.Context, request api.UpdateSnapshotRe
 	return api.UpdateSnapshot200JSONResponse(httpadapter.ToAPICharacterSnapshot(updated)), nil
 }
 
-func (s Server) SetSnapshotFocus(ctx context.Context, request api.SetSnapshotFocusRequestObject) (api.SetSnapshotFocusResponseObject, error) {
-	clog.Group(ctx, "request").Set("snapshotId", request.SnapshotID)
+func (s Server) verifySnapshotOwner(ctx context.Context) (domain.User, error) {
 	access, ok := validator.FromContext(ctx)
 	if !ok {
-		return httpadapter.ToAPISetSnapshotFocusError(ctx, domain.ErrInvalidCredentials), nil
+		return domain.User{}, domain.ErrInvalidCredentials
 	}
 	if s.AuthWorkflow == nil {
-		return httpadapter.ToAPISetSnapshotFocusError(ctx, errors.New("auth workflow not configured")), nil
+		return domain.User{}, errors.New("auth workflow not configured")
 	}
 	owner, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
 	if err != nil {
-		return httpadapter.ToAPISetSnapshotFocusError(ctx, err), nil
+		return domain.User{}, err
 	}
 	clog.Group(ctx, "actor").Set("userId", owner.ID)
+	return owner, nil
+}
+
+func (s Server) SetSnapshotFocus(ctx context.Context, request api.SetSnapshotFocusRequestObject) (api.SetSnapshotFocusResponseObject, error) {
+	clog.Group(ctx, "request").Set("snapshotId", request.SnapshotID)
+	owner, err := s.verifySnapshotOwner(ctx)
+	if err != nil {
+		return httpadapter.ToAPISetSnapshotFocusError(ctx, err), nil
+	}
 	if request.Body == nil || request.Body.IsFocused == nil {
 		return api.SetSnapshotFocus400JSONResponse{Message: "isFocused is required", Status: api.ErrUnknownError}, nil
 	}
@@ -165,18 +173,10 @@ func (s Server) MergeSnapshots(ctx context.Context, request api.MergeSnapshotsRe
 
 func (s Server) RestoreSnapshot(ctx context.Context, request api.RestoreSnapshotRequestObject) (api.RestoreSnapshotResponseObject, error) {
 	clog.Group(ctx, "request").Set("snapshotId", request.SnapshotID)
-	access, ok := validator.FromContext(ctx)
-	if !ok {
-		return httpadapter.ToAPIRestoreSnapshotError(ctx, domain.ErrInvalidCredentials), nil
-	}
-	if s.AuthWorkflow == nil {
-		return httpadapter.ToAPIRestoreSnapshotError(ctx, errors.New("auth workflow not configured")), nil
-	}
-	owner, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
+	owner, err := s.verifySnapshotOwner(ctx)
 	if err != nil {
 		return httpadapter.ToAPIRestoreSnapshotError(ctx, err), nil
 	}
-	clog.Group(ctx, "actor").Set("userId", owner.ID)
 
 	restored, err := s.SnapshotService.Restore(ctx, owner.ID, request.SnapshotID)
 	if err != nil {

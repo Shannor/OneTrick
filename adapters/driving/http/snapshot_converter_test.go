@@ -127,11 +127,13 @@ func TestSnapshotErrorConverters(t *testing.T) {
 	if _, ok := ToAPISetSnapshotFocusError(t.Context(), snapshot.ErrUnauthorized).(api.SetSnapshotFocus403JSONResponse); !ok {
 		t.Fatal("expected SetSnapshotFocus403JSONResponse")
 	}
-	if _, ok := ToAPISetSnapshotFocusError(t.Context(), snapshot.ErrNotFound).(api.SetSnapshotFocus404JSONResponse); !ok {
-		t.Fatal("expected SetSnapshotFocus404JSONResponse")
+	focusNotFound, ok := ToAPISetSnapshotFocusError(t.Context(), snapshot.ErrNotFound).(api.SetSnapshotFocus404JSONResponse)
+	if !ok || focusNotFound.Message != "snapshot not found" {
+		t.Fatalf("expected SetSnapshotFocus404JSONResponse(snapshot not found), got %#v", focusNotFound)
 	}
-	if _, ok := ToAPISetSnapshotFocusError(t.Context(), domain.ErrUserNotFound).(api.SetSnapshotFocus404JSONResponse); !ok {
-		t.Fatal("expected SetSnapshotFocus404JSONResponse for user not found")
+	focusUserNotFound, ok := ToAPISetSnapshotFocusError(t.Context(), domain.ErrUserNotFound).(api.SetSnapshotFocus404JSONResponse)
+	if !ok || focusUserNotFound.Message != "user not found" {
+		t.Fatalf("expected SetSnapshotFocus404JSONResponse(user not found), got %#v", focusUserNotFound)
 	}
 	if _, ok := ToAPISetSnapshotFocusError(t.Context(), errors.New("boom")).(api.SetSnapshotFocus500JSONResponse); !ok {
 		t.Fatal("expected SetSnapshotFocus500JSONResponse")
@@ -146,11 +148,13 @@ func TestSnapshotErrorConverters(t *testing.T) {
 	if _, ok := ToAPIRestoreSnapshotError(t.Context(), snapshot.ErrUnauthorized).(api.RestoreSnapshot403JSONResponse); !ok {
 		t.Fatal("expected RestoreSnapshot403JSONResponse")
 	}
-	if _, ok := ToAPIRestoreSnapshotError(t.Context(), snapshot.ErrNotFound).(api.RestoreSnapshot404JSONResponse); !ok {
-		t.Fatal("expected RestoreSnapshot404JSONResponse")
+	restoreNotFound, ok := ToAPIRestoreSnapshotError(t.Context(), snapshot.ErrNotFound).(api.RestoreSnapshot404JSONResponse)
+	if !ok || restoreNotFound.Message != "snapshot not found" {
+		t.Fatalf("expected RestoreSnapshot404JSONResponse(snapshot not found), got %#v", restoreNotFound)
 	}
-	if _, ok := ToAPIRestoreSnapshotError(t.Context(), domain.ErrUserNotFound).(api.RestoreSnapshot404JSONResponse); !ok {
-		t.Fatal("expected RestoreSnapshot404JSONResponse for user not found")
+	restoreUserNotFound, ok := ToAPIRestoreSnapshotError(t.Context(), domain.ErrUserNotFound).(api.RestoreSnapshot404JSONResponse)
+	if !ok || restoreUserNotFound.Message != "user not found" {
+		t.Fatalf("expected RestoreSnapshot404JSONResponse(user not found), got %#v", restoreUserNotFound)
 	}
 	if _, ok := ToAPIRestoreSnapshotError(t.Context(), errors.New("boom")).(api.RestoreSnapshot500JSONResponse); !ok {
 		t.Fatal("expected RestoreSnapshot500JSONResponse")
