@@ -520,7 +520,11 @@ func (s *AggregateStore) MergeSessionActivity(
 			}
 		}
 		plan := existingAgg.PlanSessionLinkUpdate(characterID, link, resolvedLink, snapshotIDs)
-		committedSnapshotIDs = plan.CommittedSnapshotIDs
+		if hasExisting {
+			committedSnapshotIDs = plan.CommittedSnapshotIDs
+		} else {
+			committedSnapshotIDs = plan.ResolvedSnapshotIDs
+		}
 
 		linkDoc := toSnapshotLinkDoc(resolvedLink)
 		var linkValue any = linkDoc
