@@ -3,6 +3,7 @@ package httpadapter
 import (
 	"context"
 	"errors"
+	"net/http"
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/snapshot"
@@ -267,33 +268,52 @@ func ToAPIUpdateSnapshotError(err error) api.UpdateSnapshotResponseObject {
 	}
 }
 
-func ToAPISetSnapshotFocusError(ctx context.Context, err error) api.SetSnapshotFocusResponseObject {
+func classifySnapshotOwnerError(ctx context.Context, err, invalidErr error, forbiddenMessage string) (int, api.OneTrickError) {
 	switch {
-	case errors.Is(err, snapshot.ErrInvalidFocus):
-		return api.SetSnapshotFocus400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	case errors.Is(err, invalidErr):
+		return http.StatusBadRequest, api.OneTrickError{Message: err.Error(), Status: api.ErrUnknownError}
 	case errors.Is(err, domain.ErrInvalidCredentials):
-		return api.SetSnapshotFocus401JSONResponse{Message: "Authentication required", Status: api.ErrUnknownError}
+		return http.StatusUnauthorized, api.OneTrickError{Message: "Authentication required", Status: api.ErrUnknownError}
 	case errors.Is(err, snapshot.ErrUnauthorized):
-		return api.SetSnapshotFocus403JSONResponse{Message: "Only the snapshot owner can manage Focus Loadouts", Status: api.ErrUnknownError}
-	case errors.Is(err, snapshot.ErrNotFound), errors.Is(err, domain.ErrUserNotFound):
-		return api.SetSnapshotFocus404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
+		return http.StatusForbidden, api.OneTrickError{Message: forbiddenMessage, Status: api.ErrUnknownError}
+	case errors.Is(err, domain.ErrUserNotFound):
+		return http.StatusNotFound, api.OneTrickError{Message: "user not found", Status: api.ErrUnknownError}
+	case errors.Is(err, snapshot.ErrNotFound):
+		return http.StatusNotFound, api.OneTrickError{Message: "snapshot not found", Status: api.ErrUnknownError}
 	default:
-		return api.SetSnapshotFocus500JSONResponse(ToAPIInternalError(ctx, err))
+		return http.StatusInternalServerError, ToAPIInternalError(ctx, err)
+	}
+}
+
+func ToAPISetSnapshotFocusError(ctx context.Context, err error) api.SetSnapshotFocusResponseObject {
+	code, body := classifySnapshotOwnerError(ctx, err, snapshot.ErrInvalidFocus, "Only the snapshot owner can manage Focus Loadouts")
+	switch code {
+	case http.StatusBadRequest:
+		return api.SetSnapshotFocus400JSONResponse(body)
+	case http.StatusUnauthorized:
+		return api.SetSnapshotFocus401JSONResponse(body)
+	case http.StatusForbidden:
+		return api.SetSnapshotFocus403JSONResponse(body)
+	case http.StatusNotFound:
+		return api.SetSnapshotFocus404JSONResponse(body)
+	default:
+		return api.SetSnapshotFocus500JSONResponse(body)
 	}
 }
 
 func ToAPIRestoreSnapshotError(ctx context.Context, err error) api.RestoreSnapshotResponseObject {
-	switch {
-	case errors.Is(err, snapshot.ErrInvalidRestore):
-		return api.RestoreSnapshot400JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
-	case errors.Is(err, domain.ErrInvalidCredentials):
-		return api.RestoreSnapshot401JSONResponse{Message: "Authentication required", Status: api.ErrUnknownError}
-	case errors.Is(err, snapshot.ErrUnauthorized):
-		return api.RestoreSnapshot403JSONResponse{Message: "Only the snapshot owner can restore a merged loadout", Status: api.ErrUnknownError}
-	case errors.Is(err, snapshot.ErrNotFound), errors.Is(err, domain.ErrUserNotFound):
-		return api.RestoreSnapshot404JSONResponse{Message: "snapshot not found", Status: api.ErrUnknownError}
+	code, body := classifySnapshotOwnerError(ctx, err, snapshot.ErrInvalidRestore, "Only the snapshot owner can restore a merged loadout")
+	switch code {
+	case http.StatusBadRequest:
+		return api.RestoreSnapshot400JSONResponse(body)
+	case http.StatusUnauthorized:
+		return api.RestoreSnapshot401JSONResponse(body)
+	case http.StatusForbidden:
+		return api.RestoreSnapshot403JSONResponse(body)
+	case http.StatusNotFound:
+		return api.RestoreSnapshot404JSONResponse(body)
 	default:
-		return api.RestoreSnapshot500JSONResponse(ToAPIInternalError(ctx, err))
+		return api.RestoreSnapshot500JSONResponse(body)
 	}
 }
 

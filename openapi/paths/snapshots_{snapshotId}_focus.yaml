@@ -50,7 +50,7 @@ put:
           schema:
             $ref: ../components/schemas/OneTrickError.yaml
     "404":
-      description: Snapshot not found
+      description: Authenticated user or snapshot not found
       content:
         application/json:
           schema:

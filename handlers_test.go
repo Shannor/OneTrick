@@ -505,6 +505,42 @@ func TestRestoreSnapshotRouterContract(t *testing.T) {
 		}
 	})
 
+	t.Run("unregistered bearer principal returns 404 user not found without calling Restore", func(t *testing.T) {
+		snapMock := &mockSnapshotMergeAndGetService{}
+		router := newHandlerTestRouter(t, Server{
+			AuthWorkflow:    &mockAuthWorkflow{verifyErr: domain.ErrUserNotFound},
+			SnapshotService: snapMock,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/snapshots/snap-a/restore", nil)
+		req.Header.Set("Authorization", "Bearer valid-token")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || snapMock.capturedTarget != "" {
+			t.Fatalf("expected 404 without calling Restore, got code=%d target=%q body=%s", rec.Code, snapMock.capturedTarget, rec.Body)
+		}
+		var payload api.OneTrickError
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode response failed: %v", err)
+		}
+		if payload.Message != "user not found" {
+			t.Fatalf("expected message %q, got %q", "user not found", payload.Message)
+		}
+	})
+
+	t.Run("nil AuthWorkflow returns 500 without panicking or calling Restore", func(t *testing.T) {
+		snapMock := &mockSnapshotMergeAndGetService{}
+		router := newHandlerTestRouter(t, Server{
+			SnapshotService: snapMock,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/snapshots/snap-a/restore", nil)
+		req.Header.Set("Authorization", "Bearer valid-token")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError || snapMock.capturedTarget != "" {
+			t.Fatalf("expected 500 without calling Restore, got code=%d target=%q body=%s", rec.Code, snapMock.capturedTarget, rec.Body)
+		}
+	})
+
 	t.Run("valid bearer request returns 200 JSON with cleared archive fields", func(t *testing.T) {
 		authMock := &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}}
 		snapMock := &mockSnapshotMergeAndGetService{
