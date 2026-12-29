@@ -397,3 +397,310 @@ func TestSnapshotLinkValidityAndSessionID(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveActiveSnapshotLinks(t *testing.T) {
+	t.Run("direct link forwarding sets originalSnapshotId", func(t *testing.T) {
+		links := map[string]SnapshotLink{
+			"char-1": {CharacterID: "char-1", SnapshotID: "snap-a"},
+		}
+		resolved, changed := ResolveActiveSnapshotLinks(links, map[string]string{
+			"snap-a": "snap-b",
+			"snap-b": "",
+		})
+		if !changed {
+			t.Fatal("expected changed=true")
+		}
+		got := resolved["char-1"]
+		if got.SnapshotID != "snap-b" || got.OriginalSnapshotID != "snap-a" {
+			t.Fatalf("got %+v, want snapshotId=snap-b originalSnapshotId=snap-a", got)
+		}
+		if links["char-1"].SnapshotID != "snap-a" || links["char-1"].OriginalSnapshotID != "" {
+			t.Fatalf("input links mutated: %+v", links)
+		}
+	})
+
+	t.Run("one-hop chain forwarding resolves to final active target", func(t *testing.T) {
+		links := map[string]SnapshotLink{
+			"char-1": {CharacterID: "char-1", SnapshotID: "snap-a"},
+		}
+		resolved, changed := ResolveActiveSnapshotLinks(links, map[string]string{
+			"snap-a": "snap-b",
+			"snap-b": "snap-c",
+		})
+		if !changed {
+			t.Fatal("expected changed=true")
+		}
+		got := resolved["char-1"]
+		if got.SnapshotID != "snap-c" || got.OriginalSnapshotID != "snap-a" {
+			t.Fatalf("got %+v, want snapshotId=snap-c originalSnapshotId=snap-a", got)
+		}
+	})
+
+	t.Run("missing merge target preserves originID link unchanged", func(t *testing.T) {
+		links := map[string]SnapshotLink{
+			"char-1": {CharacterID: "char-1", SnapshotID: "snap-a"},
+			"char-2": {CharacterID: "char-2", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a2"},
+		}
+		resolved, changed := ResolveActiveSnapshotLinks(links, map[string]string{
+			"snap-a":  "snap-missing",
+			"snap-a2": "snap-missing-2",
+		})
+		if changed {
+			t.Fatalf("expected changed=false when merge targets are missing, got %+v", resolved)
+		}
+		if resolved["char-1"].SnapshotID != "snap-a" || resolved["char-1"].OriginalSnapshotID != "" {
+			t.Fatalf("unexpected char-1: %+v", resolved["char-1"])
+		}
+		if resolved["char-2"].SnapshotID != "snap-b" || resolved["char-2"].OriginalSnapshotID != "snap-a2" {
+			t.Fatalf("unexpected char-2: %+v", resolved["char-2"])
+		}
+	})
+
+	t.Run("restored active origin clears originalSnapshotId", func(t *testing.T) {
+		links := map[string]SnapshotLink{
+			"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a"},
+		}
+		resolved, changed := ResolveActiveSnapshotLinks(links, map[string]string{
+			"snap-a": "",
+		})
+		if !changed {
+			t.Fatal("expected changed=true")
+		}
+		got := resolved["char-1"]
+		if got.SnapshotID != "snap-a" || got.OriginalSnapshotID != "" {
+			t.Fatalf("got %+v, want snapshotId=snap-a originalSnapshotId=''", got)
+		}
+	})
+
+	t.Run("missing origin doc leaves link unchanged", func(t *testing.T) {
+		links := map[string]SnapshotLink{
+			"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-missing"},
+		}
+		resolved, changed := ResolveActiveSnapshotLinks(links, map[string]string{
+			"snap-other": "",
+		})
+		if changed {
+			t.Fatalf("expected changed=false, got %+v", resolved)
+		}
+		if resolved["char-1"] != links["char-1"] {
+			t.Fatalf("got %+v, want %+v", resolved["char-1"], links["char-1"])
+		}
+	})
+
+	t.Run("empty links or empty target map returns unchanged", func(t *testing.T) {
+		if _, changed := ResolveActiveSnapshotLinks(nil, map[string]string{"snap-a": ""}); changed {
+			t.Fatal("expected changed=false for nil links")
+		}
+		links := map[string]SnapshotLink{"char-1": {SnapshotID: "snap-a"}}
+		got, changed := ResolveActiveSnapshotLinks(links, nil)
+		if changed || got["char-1"].SnapshotID != "snap-a" {
+			t.Fatalf("unexpected result for nil map: changed=%v got=%+v", changed, got)
+		}
+	})
+}
+
+func TestIsSnapshotMergedInto(t *testing.T) {
+	tests := []struct {
+		name     string
+		source   string
+		expected string
+		targets  map[string]string
+		want     bool
+	}{
+		{
+			name:     "direct merge match",
+			source:   "snap-a",
+			expected: "snap-b",
+			targets:  map[string]string{"snap-a": "snap-b"},
+			want:     true,
+		},
+		{
+			name:     "one-hop chain match",
+			source:   "snap-a",
+			expected: "snap-c",
+			targets:  map[string]string{"snap-a": "snap-b", "snap-b": "snap-c"},
+			want:     true,
+		},
+		{
+			name:     "active unmerged source rejected",
+			source:   "snap-a",
+			expected: "snap-b",
+			targets:  map[string]string{"snap-a": ""},
+			want:     false,
+		},
+		{
+			name:     "missing intermediate doc rejected",
+			source:   "snap-a",
+			expected: "snap-c",
+			targets:  map[string]string{"snap-a": "snap-b"},
+			want:     false,
+		},
+		{
+			name:     "two-hop chain rejected",
+			source:   "snap-a",
+			expected: "snap-d",
+			targets:  map[string]string{"snap-a": "snap-b", "snap-b": "snap-c", "snap-c": "snap-d"},
+			want:     false,
+		},
+		{
+			name:     "same id or empty ids rejected",
+			source:   "snap-a",
+			expected: "snap-a",
+			targets:  map[string]string{"snap-a": "snap-b"},
+			want:     false,
+		},
+		{
+			name:     "empty source rejected",
+			source:   "",
+			expected: "snap-b",
+			targets:  map[string]string{"": "snap-b"},
+			want:     false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsSnapshotMergedInto(tc.source, tc.expected, tc.targets); got != tc.want {
+				t.Fatalf("IsSnapshotMergedInto(%q, %q) = %v, want %v", tc.source, tc.expected, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAggregatePlanSessionLinkUpdate(t *testing.T) {
+	t.Run("linkChanged=true rewrites incoming snapshotId and prunes stale ids", func(t *testing.T) {
+		agg := Aggregate{
+			SnapshotIDs: []string{"snap-a", "snap-other"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-a"},
+				"char-2": {CharacterID: "char-2", SnapshotID: "snap-other"},
+			},
+		}
+		incoming := SnapshotLink{CharacterID: "char-1", SnapshotID: "snap-a"}
+		resolved := SnapshotLink{CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a"}
+
+		plan := agg.PlanSessionLinkUpdate("char-1", incoming, resolved, []string{"snap-a"})
+		if !plan.RebuildSnapshotIDs {
+			t.Fatal("expected RebuildSnapshotIDs=true")
+		}
+		if plan.ClearOriginalSnapshotID {
+			t.Fatal("expected ClearOriginalSnapshotID=false")
+		}
+		if !slices.Equal(plan.ResolvedSnapshotIDs, []string{"snap-b"}) {
+			t.Fatalf("ResolvedSnapshotIDs = %v, want [snap-b]", plan.ResolvedSnapshotIDs)
+		}
+		if !slices.Equal(plan.CommittedSnapshotIDs, []string{"snap-other", "snap-b"}) {
+			t.Fatalf("CommittedSnapshotIDs = %v, want [snap-other snap-b]", plan.CommittedSnapshotIDs)
+		}
+		if !slices.Equal(agg.SnapshotIDs, []string{"snap-a", "snap-other"}) {
+			t.Fatalf("original aggregate SnapshotIDs mutated: %v", agg.SnapshotIDs)
+		}
+	})
+
+	t.Run("linkChanged=false merge race rebuilds and prunes stale prevLink snapshotId", func(t *testing.T) {
+		agg := Aggregate{
+			SnapshotIDs: []string{"snap-a"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-a"},
+			},
+		}
+		link := SnapshotLink{CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a"}
+
+		plan := agg.PlanSessionLinkUpdate("char-1", link, link, []string{"snap-b"})
+		if !plan.RebuildSnapshotIDs {
+			t.Fatal("expected RebuildSnapshotIDs=true")
+		}
+		if plan.ClearOriginalSnapshotID {
+			t.Fatal("expected ClearOriginalSnapshotID=false")
+		}
+		if !slices.Equal(plan.CommittedSnapshotIDs, []string{"snap-b"}) {
+			t.Fatalf("CommittedSnapshotIDs = %v, want [snap-b]", plan.CommittedSnapshotIDs)
+		}
+	})
+
+	t.Run("linkChanged=false restore race prunes previous merged target and clears originalSnapshotId", func(t *testing.T) {
+		agg := Aggregate{
+			SnapshotIDs: []string{"snap-b"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a"},
+			},
+		}
+		link := SnapshotLink{CharacterID: "char-1", SnapshotID: "snap-a"}
+
+		plan := agg.PlanSessionLinkUpdate("char-1", link, link, []string{"snap-a"})
+		if !plan.RebuildSnapshotIDs {
+			t.Fatal("expected RebuildSnapshotIDs=true")
+		}
+		if !plan.ClearOriginalSnapshotID {
+			t.Fatal("expected ClearOriginalSnapshotID=true")
+		}
+		if !slices.Equal(plan.CommittedSnapshotIDs, []string{"snap-a"}) {
+			t.Fatalf("CommittedSnapshotIDs = %v, want [snap-a]", plan.CommittedSnapshotIDs)
+		}
+	})
+
+	t.Run("preserves stale snapshotId still linked by another character", func(t *testing.T) {
+		agg := Aggregate{
+			SnapshotIDs: []string{"snap-a", "snap-b"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a"},
+				"char-2": {CharacterID: "char-2", SnapshotID: "snap-b"},
+			},
+		}
+		incoming := SnapshotLink{CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a"}
+		resolved := SnapshotLink{CharacterID: "char-1", SnapshotID: "snap-a"}
+
+		plan := agg.PlanSessionLinkUpdate("char-1", incoming, resolved, []string{"snap-b"})
+		if !plan.RebuildSnapshotIDs {
+			t.Fatal("expected RebuildSnapshotIDs=true")
+		}
+		if !plan.ClearOriginalSnapshotID {
+			t.Fatal("expected ClearOriginalSnapshotID=true")
+		}
+		if !slices.Equal(plan.CommittedSnapshotIDs, []string{"snap-a", "snap-b"}) {
+			t.Fatalf("CommittedSnapshotIDs = %v, want [snap-a snap-b]", plan.CommittedSnapshotIDs)
+		}
+	})
+
+	t.Run("clears stale originalSnapshotId when incoming restores active link", func(t *testing.T) {
+		agg := Aggregate{
+			SnapshotIDs: []string{"snap-a"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-a", OriginalSnapshotID: "snap-a"},
+			},
+		}
+		link := SnapshotLink{CharacterID: "char-1", SnapshotID: "snap-a"}
+
+		plan := agg.PlanSessionLinkUpdate("char-1", link, link, []string{"snap-a"})
+		if plan.RebuildSnapshotIDs {
+			t.Fatal("expected RebuildSnapshotIDs=false")
+		}
+		if !plan.ClearOriginalSnapshotID {
+			t.Fatal("expected ClearOriginalSnapshotID=true")
+		}
+		if !slices.Equal(plan.CommittedSnapshotIDs, []string{"snap-a"}) {
+			t.Fatalf("CommittedSnapshotIDs = %v, want [snap-a]", plan.CommittedSnapshotIDs)
+		}
+	})
+
+	t.Run("empty incomingSnapshotIDs preserves existing aggregate snapshotIds", func(t *testing.T) {
+		agg := Aggregate{
+			SnapshotIDs: []string{"snap-a", "snap-other"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-a"},
+			},
+		}
+		link := SnapshotLink{CharacterID: "char-1", SnapshotID: "snap-a"}
+
+		plan := agg.PlanSessionLinkUpdate("char-1", link, link, nil)
+		if plan.RebuildSnapshotIDs {
+			t.Fatal("expected RebuildSnapshotIDs=false")
+		}
+		if len(plan.ResolvedSnapshotIDs) != 0 {
+			t.Fatalf("expected empty ResolvedSnapshotIDs, got %v", plan.ResolvedSnapshotIDs)
+		}
+		if !slices.Equal(plan.CommittedSnapshotIDs, []string{"snap-a", "snap-other"}) {
+			t.Fatalf("CommittedSnapshotIDs = %v, want [snap-a snap-other]", plan.CommittedSnapshotIDs)
+		}
+	})
+}

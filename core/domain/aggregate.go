@@ -1,8 +1,10 @@
 package domain
 
 import (
+	"cmp"
 	"maps"
 	"oneTrick/set"
+	"oneTrick/utils"
 	"slices"
 	"strings"
 	"time"
@@ -64,6 +66,10 @@ func (l SnapshotLink) ActiveConfidenceLevel(snapshotID string) ConfidenceLevel {
 		return ""
 	}
 	return l.ConfidenceLevel
+}
+
+func (l SnapshotLink) OriginSnapshotID() string {
+	return cmp.Or(l.OriginalSnapshotID, l.SnapshotID)
 }
 
 func (l SnapshotLink) WithParticipant(p SnapshotLinkParticipant) SnapshotLink {
@@ -358,13 +364,7 @@ func (a Aggregate) RestoreSnapshot(characterID, mergedIntoID, restoredSnapshotID
 }
 
 func replaceSnapshotIDInSlice(ids []string, links map[string]SnapshotLink, characterID, fromSnapshotID, toSnapshotID string) []string {
-	fromStillLinkedElsewhere := false
-	for cid, link := range links {
-		if cid != characterID && link.SnapshotID == fromSnapshotID {
-			fromStillLinkedElsewhere = true
-			break
-		}
-	}
+	fromStillLinkedElsewhere := hasOtherCharacterSnapshotLink(links, characterID, fromSnapshotID)
 
 	dedup := make([]string, 0, len(ids)+1)
 	seenTo := false
@@ -391,4 +391,159 @@ func replaceSnapshotIDInSlice(ids []string, links map[string]SnapshotLink, chara
 		dedup = append(dedup, toSnapshotID)
 	}
 	return dedup
+}
+
+func hasOtherCharacterSnapshotLink(links map[string]SnapshotLink, characterID, snapshotID string) bool {
+	if snapshotID == "" {
+		return false
+	}
+	for cid, link := range links {
+		if cid != characterID && link.SnapshotID == snapshotID {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveActiveSnapshotLinks resolves auto-forwarded snapshot links against
+// loaded merge targets (id -> mergedIntoID; missing keys represent absent docs
+// and empty values represent active unmerged docs), following up to one hop.
+func ResolveActiveSnapshotLinks(
+	links map[string]SnapshotLink,
+	mergedIntoByID map[string]string,
+) (map[string]SnapshotLink, bool) {
+	if len(links) == 0 || len(mergedIntoByID) == 0 {
+		return links, false
+	}
+	resolved := make(map[string]SnapshotLink, len(links))
+	anyChanged := false
+	for charID, link := range links {
+		updated := link
+		originID := link.OriginSnapshotID()
+		if originID != "" {
+			if direct, ok := mergedIntoByID[originID]; ok {
+				if direct == "" {
+					if link.OriginalSnapshotID != "" || link.SnapshotID != originID {
+						updated.SnapshotID = originID
+						updated.OriginalSnapshotID = ""
+						anyChanged = true
+					}
+				} else if next, directExists := mergedIntoByID[direct]; directExists {
+					activeTarget := direct
+					if next != "" && next != originID && next != direct {
+						activeTarget = next
+					}
+					if activeTarget != link.SnapshotID || link.OriginalSnapshotID == "" {
+						updated.SnapshotID = activeTarget
+						updated.OriginalSnapshotID = cmp.Or(link.OriginalSnapshotID, originID)
+						anyChanged = true
+					}
+				}
+			}
+		}
+		resolved[charID] = updated
+	}
+	return resolved, anyChanged
+}
+
+// IsSnapshotMergedInto reports whether sourceID currently forwards to
+// expectedTargetID (directly or via one hop) in loaded merge targets.
+func IsSnapshotMergedInto(sourceID, expectedTargetID string, mergedIntoByID map[string]string) bool {
+	if sourceID == "" || expectedTargetID == "" || sourceID == expectedTargetID {
+		return false
+	}
+	directTarget, found := mergedIntoByID[sourceID]
+	if !found || directTarget == "" {
+		return false
+	}
+	if directTarget == expectedTargetID {
+		return true
+	}
+	nextTarget, found := mergedIntoByID[directTarget]
+	return found && nextTarget == expectedTargetID
+}
+
+type SessionLinkUpdatePlan struct {
+	ResolvedSnapshotIDs     []string
+	CommittedSnapshotIDs    []string
+	RebuildSnapshotIDs      bool
+	ClearOriginalSnapshotID bool
+}
+
+func (a Aggregate) PlanSessionLinkUpdate(
+	characterID string,
+	incoming SnapshotLink,
+	resolved SnapshotLink,
+	incomingSnapshotIDs []string,
+) SessionLinkUpdatePlan {
+	linkChanged := incoming.SnapshotID != resolved.SnapshotID ||
+		incoming.OriginalSnapshotID != resolved.OriginalSnapshotID
+
+	resolvedSnapshotIDs := incomingSnapshotIDs
+	if linkChanged {
+		resolvedSnapshotIDs = replaceSnapshotID(incomingSnapshotIDs, incoming.SnapshotID, resolved.SnapshotID)
+	}
+
+	prevLink := a.SnapshotLinks[characterID]
+	clearOriginal := resolved.OriginalSnapshotID == "" &&
+		(incoming.OriginalSnapshotID != "" || prevLink.OriginalSnapshotID != "")
+	rebuild := linkChanged || (prevLink.SnapshotID != "" && prevLink.SnapshotID != resolved.SnapshotID)
+
+	var committedSnapshotIDs []string
+	switch {
+	case rebuild:
+		rebuilt := slices.Clone(a.SnapshotIDs)
+		for _, id := range resolvedSnapshotIDs {
+			if id != "" && !slices.Contains(rebuilt, id) {
+				rebuilt = append(rebuilt, id)
+			}
+		}
+		staleCandidates := utils.UniqueNonZero([]string{incoming.SnapshotID, prevLink.SnapshotID})
+		for _, staleID := range staleCandidates {
+			if staleID == resolved.SnapshotID || hasOtherCharacterSnapshotLink(a.SnapshotLinks, characterID, staleID) {
+				continue
+			}
+			rebuilt = slices.DeleteFunc(rebuilt, func(id string) bool { return id == staleID })
+		}
+		committedSnapshotIDs = rebuilt
+	case len(resolvedSnapshotIDs) > 0:
+		committedSnapshotIDs = utils.UnionNonZero(a.SnapshotIDs, resolvedSnapshotIDs)
+	default:
+		committedSnapshotIDs = slices.Clone(a.SnapshotIDs)
+	}
+
+	return SessionLinkUpdatePlan{
+		ResolvedSnapshotIDs:     resolvedSnapshotIDs,
+		CommittedSnapshotIDs:    committedSnapshotIDs,
+		RebuildSnapshotIDs:      rebuild,
+		ClearOriginalSnapshotID: clearOriginal,
+	}
+}
+
+func replaceSnapshotID(ids []string, oldID, newID string) []string {
+	out := make([]string, 0, len(ids)+1)
+	seenNew := false
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if id == oldID {
+			if !seenNew && newID != "" {
+				out = append(out, newID)
+				seenNew = true
+			}
+			continue
+		}
+		if id == newID {
+			if seenNew {
+				continue
+			}
+			seenNew = true
+		}
+		out = append(out, id)
+	}
+	if !seenNew && newID != "" {
+		out = append(out, newID)
+	}
+	return out
 }
