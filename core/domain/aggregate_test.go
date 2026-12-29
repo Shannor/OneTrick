@@ -331,6 +331,15 @@ func TestAggregateRestoreSnapshot(t *testing.T) {
 				t.Fatalf("RestoreSnapshot(%+v) expected Changed=false, got %+v", tc, plan)
 			}
 		}
+		if CanRestoreSnapshotLink("", "snap-b", "snap-a") ||
+			CanRestoreSnapshotLink("char-1", "", "snap-a") ||
+			CanRestoreSnapshotLink("char-1", "snap-b", "") ||
+			CanRestoreSnapshotLink("char-1", "snap-b", "snap-b") {
+			t.Fatal("expected CanRestoreSnapshotLink to reject empty or identical IDs")
+		}
+		if !CanRestoreSnapshotLink("char-1", "snap-b", "snap-a") {
+			t.Fatal("expected CanRestoreSnapshotLink to allow distinct non-empty IDs")
+		}
 	})
 }
 

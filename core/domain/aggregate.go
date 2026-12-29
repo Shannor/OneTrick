@@ -340,8 +340,12 @@ func (a Aggregate) RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotI
 	}
 }
 
+func CanRestoreSnapshotLink(characterID, mergedIntoID, restoredSnapshotID string) bool {
+	return characterID != "" && mergedIntoID != "" && restoredSnapshotID != "" && mergedIntoID != restoredSnapshotID
+}
+
 func (a Aggregate) RestoreSnapshot(characterID, mergedIntoID, restoredSnapshotID string) SnapshotRebindPlan {
-	if characterID == "" || mergedIntoID == "" || restoredSnapshotID == "" || mergedIntoID == restoredSnapshotID {
+	if !CanRestoreSnapshotLink(characterID, mergedIntoID, restoredSnapshotID) {
 		return SnapshotRebindPlan{}
 	}
 	existingLink, exists := a.SnapshotLinks[characterID]

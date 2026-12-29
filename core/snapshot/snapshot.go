@@ -1234,6 +1234,71 @@ func resolveRestoreCommit(
 	return restored, writes
 }
 
+func (b RestoreBatchWrite) Validate() error {
+	if b.SourceID == "" {
+		return ErrNotFound
+	}
+	if b.SourceRevision.IsZero() {
+		return ErrRevisionConflict
+	}
+	for _, target := range b.Targets {
+		if target.ID == "" || target.Revision.IsZero() {
+			return ErrRevisionConflict
+		}
+	}
+	return nil
+}
+
+func (b RestoreBatchWrite) ValidateSource(deleteFenced bool) error {
+	if deleteFenced {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (b RestoreBatchWrite) AffectedSnapshotIDs() []string {
+	ids := make([]string, 0, 1+len(b.Targets))
+	if b.SourceID != "" {
+		ids = append(ids, b.SourceID)
+	}
+	for _, target := range b.Targets {
+		if target.ID != "" {
+			ids = append(ids, target.ID)
+		}
+	}
+	return ids
+}
+
+func RestoreAggregateLinks(
+	aggs []domain.Aggregate,
+	characterID, restoredSnapshotID string,
+	apply func(aggregateID string) (RestoreLinkStepResult, error),
+) (int, error) {
+	if characterID == "" || restoredSnapshotID == "" || apply == nil {
+		return 0, nil
+	}
+	updated := 0
+	for _, agg := range aggs {
+		currentTargetID := agg.SnapshotLinks[characterID].SnapshotID
+		if !agg.RestoreSnapshot(characterID, currentTargetID, restoredSnapshotID).Changed {
+			continue
+		}
+		outcome, err := apply(agg.ID)
+		if err != nil {
+			return updated, fmt.Errorf("failed to restore snapshot link on aggregate %s: %w", agg.ID, err)
+		}
+		switch outcome {
+		case RestoreLinkAggregateMissing:
+			continue
+		case RestoreLinkGuardRejected:
+			return updated, nil
+		case RestoreLinkUpdated:
+			updated++
+		}
+	}
+	return updated, nil
+}
+
 func (s *service) commitRestoreWithRetry(
 	ctx context.Context,
 	userID, snapshotID string,
