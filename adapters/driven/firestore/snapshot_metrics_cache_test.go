@@ -316,6 +316,15 @@ func TestFirestoreEmulatorSnapshotMetricsShards(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if _, err := db.Collection(snapshotsCollection).Doc(sourceID).Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+				ID:           sourceID,
+				MergedIntoID: targetID,
+			})); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_, _ = db.Collection(snapshotsCollection).Doc(sourceID).Delete(context.Background())
+			})
 			assertTotals(mode, map[string]stats.SnapshotMatchTotals{sourceID: want})
 			changed, err := writer.RebindSnapshotLink(ctx, matchRef.ID, characterID, sourceID, targetID)
 			if !changed || err != nil {
@@ -566,7 +575,7 @@ func TestFirestoreEmulatorSnapshotMetricsCache(t *testing.T) {
 	assertTotals(second, gamemode.Trials, secondTotals)
 
 	writer := NewAggregateStore(db)
-	if err := writer.MergeSessionActivity(ctx, ref.ID, first, domain.SnapshotLink{SnapshotID: "first-snapshot"}, perf(9), nil, nil, nil, gamemode.Competitive); err != nil {
+	if _, _, err := writer.MergeSessionActivity(ctx, ref.ID, first, domain.SnapshotLink{SnapshotID: "first-snapshot"}, perf(9), nil, nil, nil, gamemode.Competitive); err != nil {
 		t.Fatal(err)
 	}
 	assertTotals(first, gamemode.Trials, nil)
@@ -598,6 +607,15 @@ func TestFirestoreEmulatorSnapshotMetricsCache(t *testing.T) {
 	})
 	assertTotals(first, gamemode.Competitive, map[string]stats.SnapshotMatchTotals{
 		"first-snapshot": {Games: 2, Kills: 13, Deaths: 6, Assists: 4, Wins: 2},
+	})
+	if _, err := db.Collection(snapshotsCollection).Doc("first-snapshot").Set(ctx, toSnapshotDoc(domain.CharacterSnapshot{
+		ID:           "first-snapshot",
+		MergedIntoID: "merged-snapshot",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Collection(snapshotsCollection).Doc("first-snapshot").Delete(context.Background())
 	})
 	if changed, err := writer.RebindSnapshotLink(ctx, ref.ID, first, "first-snapshot", "merged-snapshot"); err != nil || !changed {
 		t.Fatalf("rebind = %t, %v", changed, err)

@@ -1,10 +1,10 @@
 package firestore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	coreactivity "oneTrick/core/activity"
 	coreaggregate "oneTrick/core/aggregate"
 	"oneTrick/core/domain"
@@ -329,6 +329,135 @@ func (s *AggregateStore) ListByGameMode(ctx context.Context, gameMode string, li
 	return decodeAggregateDocs(docs)
 }
 
+type snapshotMergeTargetDoc struct {
+	MergedIntoID *string `firestore:"mergedIntoId,omitempty"`
+}
+
+func getSnapshotMergeTargetTx(tx *firestore.Transaction, ref *firestore.DocumentRef) (string, bool, error) {
+	doc, err := tx.Get(ref)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	var raw snapshotMergeTargetDoc
+	if err := doc.DataTo(&raw); err != nil {
+		return "", false, err
+	}
+	return ptr.Deref(raw.MergedIntoID), true, nil
+}
+
+func (s *AggregateStore) resolveActiveSnapshotLinksTx(tx *firestore.Transaction, links map[string]domain.SnapshotLink) (map[string]domain.SnapshotLink, bool, error) {
+	col := s.db.Collection(snapshotsCollection)
+	sourceIDs := set.NewOrdered[string]()
+	for _, link := range links {
+		if originID := cmp.Or(link.OriginalSnapshotID, link.SnapshotID); originID != "" {
+			sourceIDs.Add(originID)
+		}
+	}
+	if sourceIDs.Size() == 0 {
+		return links, false, nil
+	}
+
+	mergedIntoByID := make(map[string]string, sourceIDs.Size())
+	fetchBatch := func(ids []string) error {
+		if len(ids) == 0 {
+			return nil
+		}
+		refs := make([]*firestore.DocumentRef, len(ids))
+		for i, id := range ids {
+			refs[i] = col.Doc(id)
+		}
+		docs, err := tx.GetAll(refs)
+		if err != nil {
+			return err
+		}
+		for i, doc := range docs {
+			if doc == nil || !doc.Exists() {
+				continue
+			}
+			var raw snapshotMergeTargetDoc
+			if err := doc.DataTo(&raw); err != nil {
+				return err
+			}
+			mergedIntoByID[ids[i]] = ptr.Deref(raw.MergedIntoID)
+		}
+		return nil
+	}
+
+	firstHopIDs := sourceIDs.ToSlice()
+	if err := fetchBatch(firstHopIDs); err != nil {
+		return nil, false, err
+	}
+
+	secondHopSet := set.NewOrdered[string]()
+	for _, srcID := range firstHopIDs {
+		if direct := mergedIntoByID[srcID]; direct != "" {
+			if _, loaded := mergedIntoByID[direct]; !loaded {
+				secondHopSet.Add(direct)
+			}
+		}
+	}
+	if err := fetchBatch(secondHopSet.ToSlice()); err != nil {
+		return nil, false, err
+	}
+
+	resolved := make(map[string]domain.SnapshotLink, len(links))
+	anyChanged := false
+	for charID, link := range links {
+		updated := link
+		originID := cmp.Or(link.OriginalSnapshotID, link.SnapshotID)
+		if originID != "" {
+			if direct, ok := mergedIntoByID[originID]; ok {
+				if direct == "" {
+					if link.OriginalSnapshotID != "" || link.SnapshotID != originID {
+						updated.SnapshotID = originID
+						updated.OriginalSnapshotID = ""
+						anyChanged = true
+					}
+				} else {
+					activeTarget := direct
+					next, directExists := mergedIntoByID[direct]
+					if !directExists {
+						resolved[charID] = updated
+						continue
+					}
+					if next != "" && next != originID && next != direct {
+						activeTarget = next
+					}
+					if activeTarget != link.SnapshotID || link.OriginalSnapshotID == "" {
+						updated.SnapshotID = activeTarget
+						updated.OriginalSnapshotID = cmp.Or(link.OriginalSnapshotID, originID)
+						anyChanged = true
+					}
+				}
+			}
+		}
+		resolved[charID] = updated
+	}
+	return resolved, anyChanged, nil
+}
+
+func (s *AggregateStore) snapshotCurrentlyMergedIntoTx(tx *firestore.Transaction, sourceID, expectedTargetID string) (bool, error) {
+	if sourceID == "" || expectedTargetID == "" || sourceID == expectedTargetID {
+		return false, nil
+	}
+	col := s.db.Collection(snapshotsCollection)
+	directTarget, found, err := getSnapshotMergeTargetTx(tx, col.Doc(sourceID))
+	if err != nil || !found || directTarget == "" {
+		return false, err
+	}
+	if directTarget == expectedTargetID {
+		return true, nil
+	}
+	nextTarget, found, err := getSnapshotMergeTargetTx(tx, col.Doc(directTarget))
+	if err != nil || !found {
+		return false, err
+	}
+	return nextTarget == expectedTargetID, nil
+}
+
 func (s *AggregateStore) Create(ctx context.Context, agg domain.Aggregate) (domain.Aggregate, error) {
 	col := s.db.Collection(aggregatesCollection)
 	var ref *firestore.DocumentRef
@@ -338,22 +467,35 @@ func (s *AggregateStore) Create(ctx context.Context, agg domain.Aggregate) (doma
 		ref = col.NewDoc()
 		agg.ID = ref.ID
 	}
+	var resolvedAgg domain.Aggregate
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		doc, err := tx.Get(ref)
 		if err != nil && status.Code(err) != codes.NotFound {
 			return err
 		}
+		resolvedAgg = agg
+		if len(agg.SnapshotLinks) > 0 {
+			resolvedLinks, anyChanged, err := s.resolveActiveSnapshotLinksTx(tx, agg.SnapshotLinks)
+			if err != nil {
+				return err
+			}
+			if anyChanged {
+				resolvedAgg.SnapshotLinks = resolvedLinks
+				_, fromLinks, _ := resolvedAgg.MembershipIDsFromLinks()
+				resolvedAgg.SnapshotIDs = fromLinks
+			}
+		}
 		var checkpoints []goalCheckpointWrite
-		if s.goalCheckpoints != nil && !agg.ActivityDetails.IsPrivateCrucibleMatch() {
-			for characterID, link := range agg.SnapshotLinks {
-				checkpoint, err := s.goalCheckpoints.planMatchCheckpoint(tx, characterID, link, agg.ActivityDetails.Period)
+		if s.goalCheckpoints != nil && !resolvedAgg.ActivityDetails.IsPrivateCrucibleMatch() {
+			for characterID, link := range resolvedAgg.SnapshotLinks {
+				checkpoint, err := s.goalCheckpoints.planMatchCheckpoint(tx, characterID, link, resolvedAgg.ActivityDetails.Period)
 				if err != nil {
 					return err
 				}
 				checkpoints = append(checkpoints, checkpoint)
 			}
 		}
-		raw := toAggregateDoc(agg)
+		raw := toAggregateDoc(resolvedAgg)
 		if err := s.changeSnapshotMetrics(tx, doc, func(p *projectedStatsAggregateDoc) {
 			*p = projectAggregateMetrics(raw)
 		}); err != nil {
@@ -369,7 +511,35 @@ func (s *AggregateStore) Create(ctx context.Context, agg domain.Aggregate) (doma
 	if err != nil {
 		return domain.Aggregate{}, err
 	}
-	return agg, nil
+	return resolvedAgg, nil
+}
+
+func replaceSnapshotIDs(ids []string, oldID, newID string) []string {
+	out := make([]string, 0, len(ids)+1)
+	seenNew := false
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if id == oldID {
+			if !seenNew {
+				out = append(out, newID)
+				seenNew = true
+			}
+			continue
+		}
+		if id == newID {
+			if seenNew {
+				continue
+			}
+			seenNew = true
+		}
+		out = append(out, id)
+	}
+	if !seenNew && newID != "" {
+		out = append(out, newID)
+	}
+	return out
 }
 
 func (s *AggregateStore) MergeSessionActivity(
@@ -380,56 +550,138 @@ func (s *AggregateStore) MergeSessionActivity(
 	perf domain.Performance,
 	sessionIDs, snapshotIDs, characterIDs []string,
 	estimatedGameMode string,
-) error {
+) (domain.SnapshotLink, []string, error) {
 	if s.db == nil || aggregateID == "" {
-		return nil
+		return link, snapshotIDs, nil
 	}
-	linkDoc := toSnapshotLinkDoc(link)
 	perfDoc := toInstancePerformanceDoc(perf)
-	updates := map[string]any{
-		"snapshotLinks": map[string]any{
-			characterID: linkDoc,
-		},
-		"performance": map[string]any{
-			characterID: perfDoc,
-		},
-	}
-	if len(sessionIDs) > 0 {
-		updates["sessionIds"] = firestore.ArrayUnion(toAnySlice(sessionIDs)...)
-	}
-	if len(snapshotIDs) > 0 {
-		updates["snapshotIds"] = firestore.ArrayUnion(toAnySlice(snapshotIDs)...)
-	}
-	if len(characterIDs) > 0 {
-		updates["characterIds"] = firestore.ArrayUnion(toAnySlice(characterIDs)...)
-	}
-	if estimatedGameMode != "" {
-		updates["activityHistory"] = map[string]any{
-			"estimatedGameMode": estimatedGameMode,
-		}
-	}
 	ref := s.db.Collection(aggregatesCollection).Doc(aggregateID)
-	return s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+	committedLink := link
+	committedSnapshotIDs := snapshotIDs
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
 		doc, err := tx.Get(ref)
 		if err != nil && status.Code(err) != codes.NotFound {
 			return err
 		}
-		transactionUpdates := updates
-		if !perf.FireteamContext.Known() && doc != nil && doc.Exists() {
+		resolvedMap, linkChanged, err := s.resolveActiveSnapshotLinksTx(tx, map[string]domain.SnapshotLink{characterID: link})
+		if err != nil {
+			return err
+		}
+		resolvedLink := resolvedMap[characterID]
+		resolvedSnapshotIDs := snapshotIDs
+		if linkChanged {
+			resolvedSnapshotIDs = replaceSnapshotIDs(snapshotIDs, link.SnapshotID, resolvedLink.SnapshotID)
+		}
+		committedLink = resolvedLink
+		committedSnapshotIDs = resolvedSnapshotIDs
+		hasExisting := doc != nil && doc.Exists()
+		var existingAgg domain.Aggregate
+		if hasExisting {
+			existingAgg, err = decodeAggregateDoc(doc)
+			if err != nil {
+				return err
+			}
+		}
+		prevLink := existingAgg.SnapshotLinks[characterID]
+		needsSnapshotIDRebuild := hasExisting && (linkChanged || (prevLink.SnapshotID != "" && prevLink.SnapshotID != resolvedLink.SnapshotID))
+
+		linkDoc := toSnapshotLinkDoc(resolvedLink)
+		var linkValue any = linkDoc
+		if hasExisting {
+			linkMap := map[string]any{
+				"characterId":      linkDoc.CharacterID,
+				"snapshotId":       linkDoc.SnapshotID,
+				"confidenceLevel":  linkDoc.ConfidenceLevel,
+				"confidenceSource": linkDoc.ConfidenceSource,
+				"createdAt":        linkDoc.CreatedAt,
+			}
+			if linkDoc.OriginalSnapshotID != nil {
+				linkMap["originalSnapshotId"] = *linkDoc.OriginalSnapshotID
+			} else if link.OriginalSnapshotID != "" || prevLink.OriginalSnapshotID != "" {
+				linkMap["originalSnapshotId"] = firestore.Delete
+			}
+			if linkDoc.SessionID != nil {
+				linkMap["sessionId"] = *linkDoc.SessionID
+			}
+			if linkDoc.UserID != nil {
+				linkMap["userId"] = *linkDoc.UserID
+			}
+			if linkDoc.DisplayName != nil {
+				linkMap["displayName"] = *linkDoc.DisplayName
+			}
+			if linkDoc.CharacterClass != nil {
+				linkMap["characterClass"] = *linkDoc.CharacterClass
+			}
+			if linkDoc.EmblemURL != nil {
+				linkMap["emblemUrl"] = *linkDoc.EmblemURL
+			}
+			linkValue = linkMap
+		}
+		savedPerformance := perfDoc
+		if !perf.FireteamContext.Known() && hasExisting {
 			value, _ := doc.DataAtPath(firestore.FieldPath{"performance", characterID, "fireteamContext"})
 			saved, _ := value.(string)
 			if previous := domain.FireteamContext(saved); previous.Known() {
-				savedPerformance := perfDoc
 				savedPerformance.FireteamContext = previous
-				transactionUpdates = maps.Clone(updates)
-				transactionUpdates["performance"] = map[string]any{characterID: savedPerformance}
+			}
+		}
+		transactionUpdates := map[string]any{
+			"snapshotLinks": map[string]any{
+				characterID: linkValue,
+			},
+			"performance": map[string]any{
+				characterID: savedPerformance,
+			},
+		}
+		if len(sessionIDs) > 0 {
+			transactionUpdates["sessionIds"] = firestore.ArrayUnion(toAnySlice(sessionIDs)...)
+		}
+		if needsSnapshotIDRebuild {
+			rebuilt := slices.Clone(existingAgg.SnapshotIDs)
+			for _, id := range resolvedSnapshotIDs {
+				if id != "" && !slices.Contains(rebuilt, id) {
+					rebuilt = append(rebuilt, id)
+				}
+			}
+			staleCandidates := utils.UniqueNonZero([]string{link.SnapshotID, prevLink.SnapshotID})
+			for _, staleID := range staleCandidates {
+				if staleID == resolvedLink.SnapshotID {
+					continue
+				}
+				stillLinked := false
+				for cid, ml := range existingAgg.SnapshotLinks {
+					if cid != characterID && ml.SnapshotID == staleID {
+						stillLinked = true
+						break
+					}
+				}
+				if !stillLinked {
+					rebuilt = slices.DeleteFunc(rebuilt, func(id string) bool { return id == staleID })
+				}
+			}
+			transactionUpdates["snapshotIds"] = rebuilt
+			committedSnapshotIDs = rebuilt
+		} else if len(resolvedSnapshotIDs) > 0 {
+			transactionUpdates["snapshotIds"] = firestore.ArrayUnion(toAnySlice(resolvedSnapshotIDs)...)
+			if hasExisting {
+				committedSnapshotIDs = utils.UnionNonZero(existingAgg.SnapshotIDs, resolvedSnapshotIDs)
+			}
+		} else if hasExisting {
+			committedSnapshotIDs = slices.Clone(existingAgg.SnapshotIDs)
+		}
+		if len(characterIDs) > 0 {
+			transactionUpdates["characterIds"] = firestore.ArrayUnion(toAnySlice(characterIDs)...)
+		}
+		if estimatedGameMode != "" {
+			transactionUpdates["activityHistory"] = map[string]any{
+				"estimatedGameMode": estimatedGameMode,
 			}
 		}
 		var checkpoint goalCheckpointWrite
 		if s.goalCheckpoints != nil && doc != nil && doc.Exists() {
 			value, _ := doc.DataAt("activityHistory.period")
 			period, _ := value.(time.Time)
-			checkpoint, err = s.goalCheckpoints.planMatchCheckpoint(tx, characterID, link, period)
+			checkpoint, err = s.goalCheckpoints.planMatchCheckpoint(tx, characterID, resolvedLink, period)
 			if err != nil {
 				return err
 			}
@@ -455,22 +707,31 @@ func (s *AggregateStore) MergeSessionActivity(
 		}
 		return tx.Set(ref, transactionUpdates, firestore.MergeAll)
 	})
+	if err != nil {
+		return domain.SnapshotLink{}, nil, err
+	}
+	return committedLink, committedSnapshotIDs, nil
 }
 
-func (s *AggregateStore) RebindSnapshotLink(
+type snapshotLinkApplyOutcome uint8
+
+const (
+	snapshotLinkUnchanged snapshotLinkApplyOutcome = iota
+	snapshotLinkUpdated
+	snapshotLinkGuardRejected
+)
+
+func (s *AggregateStore) applySnapshotLinkPlan(
 	ctx context.Context,
 	aggregateID string,
 	characterID string,
-	sourceSnapshotID string,
-	targetSnapshotID string,
-) (bool, error) {
-	if s.db == nil || aggregateID == "" || characterID == "" || sourceSnapshotID == "" || targetSnapshotID == "" || sourceSnapshotID == targetSnapshotID {
-		return false, nil
-	}
+	guardFn func(*firestore.Transaction) (bool, error),
+	planFn func(domain.Aggregate) domain.SnapshotRebindPlan,
+) (snapshotLinkApplyOutcome, error) {
 	docRef := s.db.Collection(aggregatesCollection).Doc(aggregateID)
-	var changed bool
+	outcome := snapshotLinkUnchanged
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		changed = false
+		outcome = snapshotLinkUnchanged
 		doc, err := tx.Get(docRef)
 		if err != nil {
 			if status.Code(err) == codes.NotFound {
@@ -478,11 +739,21 @@ func (s *AggregateStore) RebindSnapshotLink(
 			}
 			return err
 		}
+		if guardFn != nil {
+			allowed, err := guardFn(tx)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				outcome = snapshotLinkGuardRejected
+				return nil
+			}
+		}
 		agg, err := decodeAggregateDoc(doc)
 		if err != nil {
 			return err
 		}
-		plan := agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
+		plan := planFn(agg)
 		if !plan.Changed {
 			return nil
 		}
@@ -501,6 +772,9 @@ func (s *AggregateStore) RebindSnapshotLink(
 			},
 		}
 		if err := s.changeSnapshotMetrics(tx, doc, func(p *projectedStatsAggregateDoc) {
+			if p.SnapshotLinks == nil {
+				p.SnapshotLinks = make(map[string]projectedStatsLinkDoc)
+			}
 			p.SnapshotLinks[characterID] = projectedStatsLinkDoc{SnapshotID: plan.UpdatedLink.SnapshotID}
 		}); err != nil {
 			return err
@@ -508,13 +782,37 @@ func (s *AggregateStore) RebindSnapshotLink(
 		if err := tx.Update(docRef, updates); err != nil {
 			return err
 		}
-		changed = true
+		outcome = snapshotLinkUpdated
 		return nil
 	})
 	if err != nil {
-		return false, err
+		return snapshotLinkUnchanged, err
 	}
-	return changed, nil
+	return outcome, nil
+}
+
+func (s *AggregateStore) RebindSnapshotLink(
+	ctx context.Context,
+	aggregateID string,
+	characterID string,
+	sourceSnapshotID string,
+	targetSnapshotID string,
+) (bool, error) {
+	if s.db == nil || aggregateID == "" || characterID == "" || sourceSnapshotID == "" || targetSnapshotID == "" || sourceSnapshotID == targetSnapshotID {
+		return false, nil
+	}
+	outcome, err := s.applySnapshotLinkPlan(
+		ctx,
+		aggregateID,
+		characterID,
+		func(tx *firestore.Transaction) (bool, error) {
+			return s.snapshotCurrentlyMergedIntoTx(tx, sourceSnapshotID, targetSnapshotID)
+		},
+		func(agg domain.Aggregate) domain.SnapshotRebindPlan {
+			return agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
+		},
+	)
+	return outcome == snapshotLinkUpdated, err
 }
 
 func buildDetachSnapshotUpdates(snapshotID string, clearSnapshotCharIDs, clearOriginalSnapshotCharIDs []string) []firestore.Update {
@@ -743,33 +1041,81 @@ func (s *AggregateStore) Delete(ctx context.Context, aggregateID string) error {
 	})
 }
 
-func (s *AggregateStore) RebindSnapshotLinks(ctx context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
-	if s.db == nil || characterID == "" || sourceSnapshotID == "" || targetSnapshotID == "" || sourceSnapshotID == targetSnapshotID {
+func (s *AggregateStore) RebindSnapshotLinks(ctx context.Context, characterID string, sourceSnapshotIDs []string, targetSnapshotID string) (int, error) {
+	uniqueSources := utils.UniqueNonZero(sourceSnapshotIDs)
+	if s.db == nil || characterID == "" || len(uniqueSources) == 0 || targetSnapshotID == "" {
 		return 0, nil
 	}
-	aggs, err := s.ListBySnapshotID(ctx, sourceSnapshotID, "")
-	if err != nil {
-		return 0, err
+	filteredSources := make([]string, 0, len(uniqueSources))
+	for _, srcID := range uniqueSources {
+		if srcID != targetSnapshotID {
+			filteredSources = append(filteredSources, srcID)
+		}
 	}
+	if len(filteredSources) == 0 {
+		return 0, nil
+	}
+
+	seenAggs := set.New[string]()
+	var aggs []domain.Aggregate
+	for _, chunk := range utils.Chunk(filteredSources, aggregateInBatchLimit) {
+		docs, err := s.db.Collection(aggregatesCollection).
+			Where("snapshotIds", "array-contains-any", chunk).
+			Documents(ctx).GetAll()
+		if err != nil {
+			return 0, err
+		}
+		decoded, err := decodeAggregateDocs(docs)
+		if err != nil {
+			return 0, err
+		}
+		for _, agg := range decoded {
+			if seenAggs.Contains(agg.ID) {
+				continue
+			}
+			seenAggs.Add(agg.ID)
+			aggs = append(aggs, agg)
+		}
+	}
+
 	updated := 0
+	rejectedSources := set.New[string]()
 	for _, agg := range aggs {
-		if !agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID).Changed {
+		srcID := agg.SnapshotLinks[characterID].SnapshotID
+		if srcID == "" || srcID == targetSnapshotID || rejectedSources.Contains(srcID) || !slices.Contains(filteredSources, srcID) {
 			continue
 		}
-		changed, err := s.RebindSnapshotLink(ctx, agg.ID, characterID, sourceSnapshotID, targetSnapshotID)
+		if !agg.RebindSnapshot(characterID, srcID, targetSnapshotID).Changed {
+			continue
+		}
+		outcome, err := s.applySnapshotLinkPlan(
+			ctx,
+			agg.ID,
+			characterID,
+			func(tx *firestore.Transaction) (bool, error) {
+				return s.snapshotCurrentlyMergedIntoTx(tx, srcID, targetSnapshotID)
+			},
+			func(a domain.Aggregate) domain.SnapshotRebindPlan {
+				return a.RebindSnapshot(characterID, srcID, targetSnapshotID)
+			},
+		)
 		if err != nil {
 			if errors.Is(err, domain.ErrAggregateNotFound) {
 				continue
 			}
 			return updated, fmt.Errorf("failed to rebind snapshot link on aggregate %s: %w", agg.ID, err)
 		}
-		if changed {
+		if outcome == snapshotLinkGuardRejected {
+			rejectedSources.Add(srcID)
+			continue
+		}
+		if outcome == snapshotLinkUpdated {
 			updated++
 		}
 	}
 	clog.Group(ctx, "aggregateStore.rebindSnapshotLinks").Fields(clog.Fields{
 		"characterId":       characterID,
-		"sourceSnapshotId":  sourceSnapshotID,
+		"sourceSnapshotIds": filteredSources,
 		"targetSnapshotId":  targetSnapshotID,
 		"updatedAggregates": updated,
 	})

@@ -614,24 +614,27 @@ func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
 	}
 }
 
-func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, characterID, sourceSnapshotID, targetSnapshotID string) (int, error) {
+func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, characterID string, sourceSnapshotIDs []string, targetSnapshotID string) (int, error) {
 	m.rebindCalls++
 	updated := 0
 	for id, agg := range m.aggs {
-		if !slices.Contains(agg.SnapshotIDs, sourceSnapshotID) {
-			continue
+		for _, sourceSnapshotID := range sourceSnapshotIDs {
+			if !slices.Contains(agg.SnapshotIDs, sourceSnapshotID) {
+				continue
+			}
+			plan := agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
+			if !plan.Changed {
+				continue
+			}
+			agg.SnapshotIDs = plan.SnapshotIDs
+			if agg.SnapshotLinks == nil {
+				agg.SnapshotLinks = make(map[string]domain.SnapshotLink)
+			}
+			agg.SnapshotLinks[characterID] = plan.UpdatedLink
+			m.aggs[id] = agg
+			updated++
+			break
 		}
-		plan := agg.RebindSnapshot(characterID, sourceSnapshotID, targetSnapshotID)
-		if !plan.Changed {
-			continue
-		}
-		agg.SnapshotIDs = plan.SnapshotIDs
-		if agg.SnapshotLinks == nil {
-			agg.SnapshotLinks = make(map[string]domain.SnapshotLink)
-		}
-		agg.SnapshotLinks[characterID] = plan.UpdatedLink
-		m.aggs[id] = agg
-		updated++
 	}
 	return updated, nil
 }
@@ -1974,5 +1977,61 @@ func TestDeleteArchivedRetriesWhenTargetMergesIntoNewPrimary(t *testing.T) {
 		if _, exists := store.docs["snap-a"]; exists {
 			t.Fatal("expected snap-a deleted")
 		}
+	}
+}
+
+func TestSnapshotMergeRebindsRepointedChildren(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	loadoutA := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-a", 401)
+	loadoutB := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-b", 402)
+	loadoutC := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-c", 403)
+	hashA, _ := loadoutA.Hash()
+	hashB, _ := loadoutB.Hash()
+	hashC, _ := loadoutC.Hash()
+
+	// Simulate A->B having committed its snapshot batch and paused before rebinding A's match.
+	snapA := domain.CharacterSnapshot{
+		ID:           "snap-a",
+		UserID:       "user-1",
+		CharacterID:  "char-1",
+		Hash:         hashA,
+		Loadout:      loadoutA,
+		MergedIntoID: "snap-b",
+		MergedAt:     new(now),
+	}
+	snapB := domain.CharacterSnapshot{
+		ID:            "snap-b",
+		UserID:        "user-1",
+		CharacterID:   "char-1",
+		Hash:          hashB,
+		Loadout:       loadoutB,
+		MergedFromIDs: []string{"snap-a"},
+	}
+	snapC := domain.CharacterSnapshot{
+		ID:          "snap-c",
+		UserID:      "user-1",
+		CharacterID: "char-1",
+		Hash:        hashC,
+		Loadout:     loadoutC,
+	}
+
+	store := newMemSnapshotStore(snapA, snapB, snapC)
+	aggs := newMockAggregateLinkUpdater()
+	aggs.aggs["agg-on-a"] = domain.Aggregate{
+		ID:          "agg-on-a",
+		SnapshotIDs: []string{"snap-a"},
+		SnapshotLinks: map[string]domain.SnapshotLink{
+			"char-1": {CharacterID: "char-1", SnapshotID: "snap-a"},
+		},
+	}
+	svc := snapshot.NewService(store, nil, nil, aggs, nil)
+
+	if _, err := svc.Merge(ctx, "user-1", "snap-c", []string{"snap-b"}); err != nil {
+		t.Fatalf("Merge(C, [B]) failed: %v", err)
+	}
+	agg := aggs.aggs["agg-on-a"]
+	if !slices.Equal(agg.SnapshotIDs, []string{"snap-c"}) || agg.SnapshotLinks["char-1"].SnapshotID != "snap-c" || agg.SnapshotLinks["char-1"].OriginalSnapshotID != "snap-a" {
+		t.Fatalf("expected repointed child A's match rebound to C with originalSnapshotId=snap-a, got ids=%v link=%+v", agg.SnapshotIDs, agg.SnapshotLinks["char-1"])
 	}
 }
