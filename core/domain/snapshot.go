@@ -88,6 +88,12 @@ func (s CharacterSnapshot) IsArchived() bool {
 	return s.MergedIntoID != ""
 }
 
+// IsRestoreEligible reports whether a snapshot is active (unmerged) and not
+// currently fenced for deletion.
+func (s CharacterSnapshot) IsRestoreEligible(deleteFenced bool) bool {
+	return !s.IsArchived() && !deleteFenced
+}
+
 func (s CharacterSnapshot) BelongsTo(userID, characterID string) bool {
 	return s.CharacterID == characterID && (s.UserID == "" || s.UserID == userID)
 }

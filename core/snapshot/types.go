@@ -87,6 +87,15 @@ type RestoreBatchWrite struct {
 	UpdatedAt      time.Time
 }
 
+type RestoreLinkStepResult uint8
+
+const (
+	RestoreLinkUnchanged RestoreLinkStepResult = iota
+	RestoreLinkUpdated
+	RestoreLinkGuardRejected
+	RestoreLinkAggregateMissing
+)
+
 type Store interface {
 	Create(ctx context.Context, snap domain.CharacterSnapshot) (domain.CharacterSnapshot, error)
 	GetByHashes(ctx context.Context, hashes []string) (*domain.CharacterSnapshot, error)

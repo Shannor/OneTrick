@@ -300,3 +300,26 @@ func TestMatchBestFitHistory(t *testing.T) {
 		t.Fatalf("expected tie-break to pick closer h-near with High confidence, got id=%q conf=%s ok=%v", best.ID, conf, ok)
 	}
 }
+
+func TestCharacterSnapshotIsRestoreEligible(t *testing.T) {
+	tests := []struct {
+		name         string
+		mergedIntoID string
+		deleteFenced bool
+		want         bool
+	}{
+		{name: "active and unfenced", mergedIntoID: "", deleteFenced: false, want: true},
+		{name: "active and delete-fenced", mergedIntoID: "", deleteFenced: true, want: false},
+		{name: "archived and unfenced", mergedIntoID: "snap-b", deleteFenced: false, want: false},
+		{name: "archived and delete-fenced", mergedIntoID: "snap-b", deleteFenced: true, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := domain.CharacterSnapshot{MergedIntoID: tc.mergedIntoID}
+			if got := snap.IsRestoreEligible(tc.deleteFenced); got != tc.want {
+				t.Fatalf("IsRestoreEligible(%v) = %v, want %v", tc.deleteFenced, got, tc.want)
+			}
+		})
+	}
+}

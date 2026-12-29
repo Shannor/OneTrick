@@ -2412,3 +2412,148 @@ func TestSnapshotMergeRebindsRepointedChildren(t *testing.T) {
 		t.Fatalf("expected repointed child A's match rebound to C with originalSnapshotId=snap-a, got ids=%v link=%+v", agg.SnapshotIDs, agg.SnapshotLinks["char-1"])
 	}
 }
+
+func TestRestoreBatchWritePreconditionsAndAffectedIDs(t *testing.T) {
+	rev := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+
+	t.Run("validates source and target preconditions", func(t *testing.T) {
+		valid := snapshot.RestoreBatchWrite{
+			SourceID:       "snap-a",
+			SourceRevision: rev,
+			Targets:        []snapshot.RestoreTargetWrite{{ID: "snap-b", Revision: rev}},
+		}
+		if err := valid.Validate(); err != nil {
+			t.Fatalf("expected valid batch, got %v", err)
+		}
+		if err := (snapshot.RestoreBatchWrite{SourceRevision: rev}).Validate(); !errors.Is(err, snapshot.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound for empty SourceID, got %v", err)
+		}
+		if err := (snapshot.RestoreBatchWrite{SourceID: "snap-a"}).Validate(); !errors.Is(err, snapshot.ErrRevisionConflict) {
+			t.Fatalf("expected ErrRevisionConflict for zero SourceRevision, got %v", err)
+		}
+		if err := (snapshot.RestoreBatchWrite{
+			SourceID:       "snap-a",
+			SourceRevision: rev,
+			Targets:        []snapshot.RestoreTargetWrite{{ID: "", Revision: rev}},
+		}).Validate(); !errors.Is(err, snapshot.ErrRevisionConflict) {
+			t.Fatalf("expected ErrRevisionConflict for empty target ID, got %v", err)
+		}
+		if err := (snapshot.RestoreBatchWrite{
+			SourceID:       "snap-a",
+			SourceRevision: rev,
+			Targets:        []snapshot.RestoreTargetWrite{{ID: "snap-b"}},
+		}).Validate(); !errors.Is(err, snapshot.ErrRevisionConflict) {
+			t.Fatalf("expected ErrRevisionConflict for zero target revision, got %v", err)
+		}
+	})
+
+	t.Run("rejects delete-fenced source", func(t *testing.T) {
+		batch := snapshot.RestoreBatchWrite{SourceID: "snap-a", SourceRevision: rev}
+		if err := batch.ValidateSource(false); err != nil {
+			t.Fatalf("expected nil for non-fenced source, got %v", err)
+		}
+		if err := batch.ValidateSource(true); !errors.Is(err, snapshot.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound for delete-fenced source, got %v", err)
+		}
+	})
+
+	t.Run("returns source and non-empty target IDs", func(t *testing.T) {
+		batch := snapshot.RestoreBatchWrite{
+			SourceID: "snap-a",
+			Targets: []snapshot.RestoreTargetWrite{
+				{ID: "snap-b"},
+				{ID: ""},
+				{ID: "snap-c"},
+			},
+		}
+		got := batch.AffectedSnapshotIDs()
+		if !slices.Equal(got, []string{"snap-a", "snap-b", "snap-c"}) {
+			t.Fatalf("AffectedSnapshotIDs() = %v, want [snap-a snap-b snap-c]", got)
+		}
+	})
+}
+
+func TestRestoreAggregateLinksPolicy(t *testing.T) {
+	makeAgg := func(id, snapID, origID string) domain.Aggregate {
+		return domain.Aggregate{
+			ID:          id,
+			SnapshotIDs: []string{snapID},
+			SnapshotLinks: map[string]domain.SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: snapID, OriginalSnapshotID: origID},
+			},
+		}
+	}
+
+	t.Run("skips ineligible aggregates, continues on missing, stops on guard reject", func(t *testing.T) {
+		aggs := []domain.Aggregate{
+			makeAgg("agg-ineligible", "snap-b", "snap-other"),
+			makeAgg("agg-missing", "snap-b", "snap-a"),
+			makeAgg("agg-updated", "snap-b", "snap-a"),
+			makeAgg("agg-rejected", "snap-b", "snap-a"),
+			makeAgg("agg-after-reject", "snap-b", "snap-a"),
+		}
+		var seen []string
+		updated, err := snapshot.RestoreAggregateLinks(aggs, "char-1", "snap-a", func(aggID string) (snapshot.RestoreLinkStepResult, error) {
+			seen = append(seen, aggID)
+			switch aggID {
+			case "agg-missing":
+				return snapshot.RestoreLinkAggregateMissing, nil
+			case "agg-updated":
+				return snapshot.RestoreLinkUpdated, nil
+			case "agg-rejected":
+				return snapshot.RestoreLinkGuardRejected, nil
+			default:
+				return snapshot.RestoreLinkUpdated, nil
+			}
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if updated != 1 {
+			t.Fatalf("updated = %d, want 1", updated)
+		}
+		wantSeen := []string{"agg-missing", "agg-updated", "agg-rejected"}
+		if !slices.Equal(seen, wantSeen) {
+			t.Fatalf("seen = %v, want %v", seen, wantSeen)
+		}
+	})
+
+	t.Run("returns partial count and wrapped error on apply failure", func(t *testing.T) {
+		aggs := []domain.Aggregate{
+			makeAgg("agg-1", "snap-b", "snap-a"),
+			makeAgg("agg-2", "snap-b", "snap-a"),
+			makeAgg("agg-3", "snap-b", "snap-a"),
+		}
+		boom := errors.New("tx failed")
+		updated, err := snapshot.RestoreAggregateLinks(aggs, "char-1", "snap-a", func(aggID string) (snapshot.RestoreLinkStepResult, error) {
+			if aggID == "agg-2" {
+				return snapshot.RestoreLinkUnchanged, boom
+			}
+			return snapshot.RestoreLinkUpdated, nil
+		})
+		if !errors.Is(err, boom) {
+			t.Fatalf("expected wrapped boom error, got %v", err)
+		}
+		if updated != 1 {
+			t.Fatalf("updated = %d, want 1", updated)
+		}
+	})
+
+	t.Run("short-circuits empty characterID, restoredSnapshotID, or nil callback", func(t *testing.T) {
+		aggs := []domain.Aggregate{makeAgg("agg-1", "snap-b", "snap-a")}
+		called := false
+		fn := func(string) (snapshot.RestoreLinkStepResult, error) {
+			called = true
+			return snapshot.RestoreLinkUpdated, nil
+		}
+		if n, err := snapshot.RestoreAggregateLinks(aggs, "", "snap-a", fn); err != nil || n != 0 || called {
+			t.Fatalf("empty characterID: n=%d err=%v called=%v", n, err, called)
+		}
+		if n, err := snapshot.RestoreAggregateLinks(aggs, "char-1", "", fn); err != nil || n != 0 || called {
+			t.Fatalf("empty restoredSnapshotID: n=%d err=%v called=%v", n, err, called)
+		}
+		if n, err := snapshot.RestoreAggregateLinks(aggs, "char-1", "snap-a", nil); err != nil || n != 0 {
+			t.Fatalf("nil callback: n=%d err=%v", n, err)
+		}
+	})
+}

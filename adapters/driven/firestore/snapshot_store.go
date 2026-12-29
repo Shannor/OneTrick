@@ -835,16 +835,11 @@ func (s *SnapshotStore) ApplyRestoreBatch(
 	ctx context.Context,
 	batch coresnapshot.RestoreBatchWrite,
 ) error {
-	if s.db == nil || batch.SourceID == "" {
+	if s.db == nil {
 		return domain.ErrSnapshotNotFound
 	}
-	if batch.SourceRevision.IsZero() {
-		return domain.ErrSnapshotRevisionConflict
-	}
-	for _, target := range batch.Targets {
-		if target.ID == "" || target.Revision.IsZero() {
-			return domain.ErrSnapshotRevisionConflict
-		}
+	if err := batch.Validate(); err != nil {
+		return err
 	}
 
 	col := s.db.Collection(snapshotsCollection)
@@ -863,8 +858,8 @@ func (s *SnapshotStore) ApplyRestoreBatch(
 		if err := srcSnap.DataTo(&srcRaw); err != nil {
 			return err
 		}
-		if srcRaw.isDeleteFenced(batch.UpdatedAt) {
-			return domain.ErrSnapshotNotFound
+		if err := batch.ValidateSource(srcRaw.isDeleteFenced(batch.UpdatedAt)); err != nil {
+			return err
 		}
 		for _, target := range batch.Targets {
 			if err := txVerifyExpectedRevision(tx, col, nil, target.ID, target.Revision, domain.ErrSnapshotRevisionConflict); err != nil {
