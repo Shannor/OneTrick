@@ -136,6 +136,25 @@ func TestSnapshotErrorConverters(t *testing.T) {
 	if _, ok := ToAPISetSnapshotFocusError(t.Context(), errors.New("boom")).(api.SetSnapshotFocus500JSONResponse); !ok {
 		t.Fatal("expected SetSnapshotFocus500JSONResponse")
 	}
+
+	if _, ok := ToAPIRestoreSnapshotError(t.Context(), fmt.Errorf("%w: not merged", snapshot.ErrInvalidRestore)).(api.RestoreSnapshot400JSONResponse); !ok {
+		t.Fatal("expected RestoreSnapshot400JSONResponse")
+	}
+	if _, ok := ToAPIRestoreSnapshotError(t.Context(), domain.ErrInvalidCredentials).(api.RestoreSnapshot401JSONResponse); !ok {
+		t.Fatal("expected RestoreSnapshot401JSONResponse")
+	}
+	if _, ok := ToAPIRestoreSnapshotError(t.Context(), snapshot.ErrUnauthorized).(api.RestoreSnapshot403JSONResponse); !ok {
+		t.Fatal("expected RestoreSnapshot403JSONResponse")
+	}
+	if _, ok := ToAPIRestoreSnapshotError(t.Context(), snapshot.ErrNotFound).(api.RestoreSnapshot404JSONResponse); !ok {
+		t.Fatal("expected RestoreSnapshot404JSONResponse")
+	}
+	if _, ok := ToAPIRestoreSnapshotError(t.Context(), domain.ErrUserNotFound).(api.RestoreSnapshot404JSONResponse); !ok {
+		t.Fatal("expected RestoreSnapshot404JSONResponse for user not found")
+	}
+	if _, ok := ToAPIRestoreSnapshotError(t.Context(), errors.New("boom")).(api.RestoreSnapshot500JSONResponse); !ok {
+		t.Fatal("expected RestoreSnapshot500JSONResponse")
+	}
 }
 
 func TestToUpdateSnapshotInput(t *testing.T) {

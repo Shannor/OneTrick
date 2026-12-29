@@ -1636,6 +1636,57 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
+  /snapshots/{snapshotId}/restore:
+    post:
+      operationId: RestoreSnapshot
+      description: Restore an archived merged snapshot as a separate active loadout and rebind its attributed matches
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: snapshotId
+          in: path
+          x-go-name: SnapshotID
+          required: true
+          schema:
+            type: string
+          description: The unique identifier for the archived merged snapshot to restore.
+      responses:
+        '200':
+          description: Restored active snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CharacterSnapshot'
+        '400':
+          description: Snapshot is not archived/merged or request is invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '403':
+          description: Only the snapshot owner can restore a merged loadout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '404':
+          description: Snapshot not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
+        '500':
+          description: Internal Server Error. Note that snapshot archive fields are committed before aggregate rebinding, so a 500 can occur after the snapshot is already active with only some match links moved; callers should refresh snapshot state rather than assuming a retry will return 200 (retrying once active returns 400).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OneTrickError'
   /snapshots/{snapshotId}/sessions:
     get:
       operationId: GetSnapshotSessions
