@@ -191,16 +191,25 @@ func TestSnapshotTelemetryInvalidationWrappers(t *testing.T) {
 
 	// ApplyRestoreBatch invalidates every affected snapshot ID via batch.AffectedSnapshotIDs().
 	store.snaps["snap-2"] = domain.CharacterSnapshot{ID: "snap-2", CharacterID: "c2"}
-	_, _ = bundle.Store.Get(t.Context(), "snap-2")
-	seedTelemetryCache(t, cache, "c1", "c2")
+	if _, err := bundle.Store.Get(t.Context(), "snap-2"); err != nil {
+		t.Fatalf("Get snap-2 failed: %v", err)
+	}
+	seedTelemetryCache(t, cache, "c1", "c2", "c3")
 	if err := bundle.Store.ApplyRestoreBatch(t.Context(), snapshot.RestoreBatchWrite{
 		SourceID: "snap-1",
 		Targets:  []snapshot.RestoreTargetWrite{{ID: "snap-2"}},
 	}); err != nil {
 		t.Fatalf("ApplyRestoreBatch failed: %v", err)
 	}
-	if cache.Len() != 0 {
-		t.Fatalf("expected both c1 and c2 invalidated after ApplyRestoreBatch, len=%d", cache.Len())
+	if cache.Len() != 1 {
+		t.Fatalf("expected only unrelated c3 cached after ApplyRestoreBatch, len=%d", cache.Len())
+	}
+	before := stub.callCount()
+	if _, err := cache.GetCharacterTelemetry(t.Context(), telemetry.Query{UserID: "u-c3", CharacterID: "c3"}); err != nil {
+		t.Fatalf("unexpected c3 cache lookup error: %v", err)
+	}
+	if stub.callCount() != before {
+		t.Fatalf("expected c3 to remain cached after ApplyRestoreBatch")
 	}
 }
 
