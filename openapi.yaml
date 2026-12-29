@@ -1564,7 +1564,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
         '404':
-          description: Snapshot not found
+          description: Authenticated user or snapshot not found
           content:
             application/json:
               schema:
@@ -1676,7 +1676,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OneTrickError'
         '404':
-          description: Snapshot not found
+          description: Authenticated user or snapshot not found
           content:
             application/json:
               schema:
