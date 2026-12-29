@@ -815,6 +815,41 @@ func (s *AggregateStore) RebindSnapshotLink(
 	return outcome == snapshotLinkUpdated, err
 }
 
+func (s *AggregateStore) snapshotActiveForRestoreTx(tx *firestore.Transaction, snapshotID string, now time.Time) (bool, error) {
+	srcRaw, err := getSnapshotDocTx(tx, s.db.Collection(snapshotsCollection).Doc(snapshotID), domain.ErrSnapshotNotFound)
+	if errors.Is(err, domain.ErrSnapshotNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return ptr.Deref(srcRaw.MergedIntoID) == "" && !srcRaw.isDeleteFenced(now), nil
+}
+
+func (s *AggregateStore) RestoreSnapshotLink(
+	ctx context.Context,
+	aggregateID string,
+	characterID string,
+	mergedIntoID string,
+	restoredSnapshotID string,
+) (bool, error) {
+	if s.db == nil || aggregateID == "" || characterID == "" || mergedIntoID == "" || restoredSnapshotID == "" || mergedIntoID == restoredSnapshotID {
+		return false, nil
+	}
+	outcome, err := s.applySnapshotLinkPlan(
+		ctx,
+		aggregateID,
+		characterID,
+		func(tx *firestore.Transaction) (bool, error) {
+			return s.snapshotActiveForRestoreTx(tx, restoredSnapshotID, time.Now().UTC())
+		},
+		func(agg domain.Aggregate) domain.SnapshotRebindPlan {
+			return agg.RestoreSnapshot(characterID, mergedIntoID, restoredSnapshotID)
+		},
+	)
+	return outcome == snapshotLinkUpdated, err
+}
+
 func buildDetachSnapshotUpdates(snapshotID string, clearSnapshotCharIDs, clearOriginalSnapshotCharIDs []string) []firestore.Update {
 	updates := make([]firestore.Update, 0, 1+len(clearSnapshotCharIDs)+len(clearOriginalSnapshotCharIDs))
 	updates = append(updates, firestore.Update{
@@ -1118,6 +1153,58 @@ func (s *AggregateStore) RebindSnapshotLinks(ctx context.Context, characterID st
 		"sourceSnapshotIds": filteredSources,
 		"targetSnapshotId":  targetSnapshotID,
 		"updatedAggregates": updated,
+	})
+	return updated, nil
+}
+
+func (s *AggregateStore) RestoreSnapshotLinks(ctx context.Context, characterID, restoredSnapshotID string) (int, error) {
+	if s.db == nil || characterID == "" || restoredSnapshotID == "" {
+		return 0, nil
+	}
+	docs, err := s.db.Collection(aggregatesCollection).
+		WherePath(firestore.FieldPath{"snapshotLinks", characterID, "originalSnapshotId"}, "==", restoredSnapshotID).
+		Documents(ctx).GetAll()
+	if err != nil {
+		return 0, err
+	}
+	aggs, err := decodeAggregateDocs(docs)
+	if err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, agg := range aggs {
+		currentTargetID := agg.SnapshotLinks[characterID].SnapshotID
+		if !agg.RestoreSnapshot(characterID, currentTargetID, restoredSnapshotID).Changed {
+			continue
+		}
+		outcome, err := s.applySnapshotLinkPlan(
+			ctx,
+			agg.ID,
+			characterID,
+			func(tx *firestore.Transaction) (bool, error) {
+				return s.snapshotActiveForRestoreTx(tx, restoredSnapshotID, time.Now().UTC())
+			},
+			func(a domain.Aggregate) domain.SnapshotRebindPlan {
+				return a.RestoreSnapshot(characterID, a.SnapshotLinks[characterID].SnapshotID, restoredSnapshotID)
+			},
+		)
+		if err != nil {
+			if errors.Is(err, domain.ErrAggregateNotFound) {
+				continue
+			}
+			return updated, fmt.Errorf("failed to restore snapshot link on aggregate %s: %w", agg.ID, err)
+		}
+		if outcome == snapshotLinkGuardRejected {
+			break
+		}
+		if outcome == snapshotLinkUpdated {
+			updated++
+		}
+	}
+	clog.Group(ctx, "aggregateStore.restoreSnapshotLinks").Fields(clog.Fields{
+		"characterId":        characterID,
+		"restoredSnapshotId": restoredSnapshotID,
+		"updatedAggregates":  updated,
 	})
 	return updated, nil
 }

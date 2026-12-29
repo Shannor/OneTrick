@@ -831,6 +831,78 @@ func txApplyMergeBatch(
 	return tx.Update(col.Doc(batch.TargetID), targetUpdates)
 }
 
+func (s *SnapshotStore) ApplyRestoreBatch(
+	ctx context.Context,
+	batch coresnapshot.RestoreBatchWrite,
+) error {
+	if s.db == nil || batch.SourceID == "" {
+		return domain.ErrSnapshotNotFound
+	}
+	if batch.SourceRevision.IsZero() {
+		return domain.ErrSnapshotRevisionConflict
+	}
+	for _, target := range batch.Targets {
+		if target.ID == "" || target.Revision.IsZero() {
+			return domain.ErrSnapshotRevisionConflict
+		}
+	}
+
+	col := s.db.Collection(snapshotsCollection)
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		srcSnap, err := tx.Get(col.Doc(batch.SourceID))
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return domain.ErrSnapshotNotFound
+			}
+			return err
+		}
+		if !srcSnap.UpdateTime.Equal(batch.SourceRevision) {
+			return domain.ErrSnapshotRevisionConflict
+		}
+		var srcRaw snapshotDoc
+		if err := srcSnap.DataTo(&srcRaw); err != nil {
+			return err
+		}
+		if srcRaw.isDeleteFenced(batch.UpdatedAt) {
+			return domain.ErrSnapshotNotFound
+		}
+		for _, target := range batch.Targets {
+			if err := txVerifyExpectedRevision(tx, col, nil, target.ID, target.Revision, domain.ErrSnapshotRevisionConflict); err != nil {
+				return err
+			}
+		}
+		return txApplyRestoreBatch(tx, col, batch)
+	})
+	return mapSnapshotWriteError(err)
+}
+
+func txApplyRestoreBatch(
+	tx *firestore.Transaction,
+	col *firestore.CollectionRef,
+	batch coresnapshot.RestoreBatchWrite,
+) error {
+	if err := tx.Update(col.Doc(batch.SourceID), []firestore.Update{
+		{Path: "mergedIntoId", Value: firestore.Delete},
+		{Path: "mergedAt", Value: firestore.Delete},
+		{Path: "updatedAt", Value: batch.UpdatedAt},
+	}); err != nil {
+		return err
+	}
+	for _, target := range batch.Targets {
+		mergedFromVal := any(firestore.Delete)
+		if len(target.MergedFromIDs) > 0 {
+			mergedFromVal = target.MergedFromIDs
+		}
+		if err := tx.Update(col.Doc(target.ID), []firestore.Update{
+			{Path: "mergedFromIds", Value: mergedFromVal},
+			{Path: "updatedAt", Value: batch.UpdatedAt},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *SnapshotStore) ClearMergeArchiveFields(ctx context.Context, snapshotID string, updatedAt time.Time) error {
 	_, err := s.db.Collection(snapshotsCollection).Doc(snapshotID).Update(ctx, []firestore.Update{
 		{Path: "mergedIntoId", Value: firestore.Delete},
