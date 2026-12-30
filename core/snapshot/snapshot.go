@@ -27,6 +27,7 @@ type Service interface {
 	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
 	Merge(ctx context.Context, userID, targetSnapshotID string, sourceSnapshotIDs []string) (domain.CharacterSnapshot, error)
 	Restore(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error)
+	// MakePrimary returns the promoted snapshot alongside ErrMakePrimaryRebindFailed if rebinding fails after commit.
 	MakePrimary(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error)
 	FindBestFit(ctx context.Context, userID, characterID string, activityPeriod time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error)
 	Update(ctx context.Context, userID, snapshotID string, input UpdateInput) (domain.CharacterSnapshot, error)
@@ -1149,7 +1150,7 @@ func (s *service) MakePrimary(ctx context.Context, userID, snapshotID string) (d
 				"oldPrimaryId": oldPrimaryID,
 				"newPrimaryId": promoted.ID,
 			})
-			return domain.CharacterSnapshot{}, err
+			return promoted, fmt.Errorf("%w: %w", ErrMakePrimaryRebindFailed, err)
 		}
 		reboundAggregates = updated
 	}

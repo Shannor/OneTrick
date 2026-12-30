@@ -23,6 +23,9 @@ var (
 	ErrEquippedBuildNotFound = errors.New("equipped build not found")
 )
 
+// ErrMakePrimaryRebindFailed indicates that promotion committed before aggregate rebinding failed.
+var ErrMakePrimaryRebindFailed = errors.New("snapshot promoted but aggregate rebinding failed")
+
 type SessionCheckInOptions = domain.SessionCheckInOptions
 type SessionCheckInResult = domain.SessionCheckInResult
 

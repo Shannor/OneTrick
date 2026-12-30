@@ -2261,8 +2261,15 @@ func TestSnapshotMakePrimaryReturnsRebindError(t *testing.T) {
 	}
 	svc := snapshot.NewService(store, nil, nil, aggs, nil)
 
-	if _, err := svc.MakePrimary(t.Context(), "user-1", "snap-a"); !errors.Is(err, rebindErr) {
+	promoted, err := svc.MakePrimary(t.Context(), "user-1", "snap-a")
+	if !errors.Is(err, snapshot.ErrMakePrimaryRebindFailed) {
+		t.Fatalf("MakePrimary error = %v, want ErrMakePrimaryRebindFailed", err)
+	}
+	if !errors.Is(err, rebindErr) {
 		t.Fatalf("MakePrimary error = %v, want %v", err, rebindErr)
+	}
+	if promoted.ID != "snap-a" || promoted.IsArchived() {
+		t.Fatalf("MakePrimary returned %+v, want active snap-a", promoted)
 	}
 	if store.docs["snap-a"].IsArchived() || store.docs["snap-b"].MergedIntoID != "snap-a" {
 		t.Fatal("expected the swap to be committed when the aggregate rebind failed")
