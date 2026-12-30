@@ -274,6 +274,13 @@ func ToAPISimilarSnapshotsResponse(
 				Aspects:   toAPISlotComparison(item.Subclass.Aspects),
 				Fragments: toAPISlotComparison(item.Subclass.Fragments),
 			},
+			ArmorMods: &api.ArmorModComparison{
+				Helmet:    toAPISlotComparison(item.ArmorMods.Helmet),
+				Gauntlets: toAPISlotComparison(item.ArmorMods.Gauntlets),
+				Chest:     toAPISlotComparison(item.ArmorMods.Chest),
+				Legs:      toAPISlotComparison(item.ArmorMods.Legs),
+				ClassItem: toAPISlotComparison(item.ArmorMods.ClassItem),
+			},
 		}
 	}
 	return api.GetSimilarSnapshots200JSONResponse{

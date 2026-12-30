@@ -360,3 +360,105 @@ func TestCharacterSnapshotResolveArmorSets(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveArmorMods(t *testing.T) {
+	t.Run("missing sockets marks unavailable", func(t *testing.T) {
+		mods, avail := (ItemSnapshot{ItemHash: 100}).ResolveArmorMods(nil)
+		if avail || len(mods) != 0 {
+			t.Fatalf("expected unavailable empty armor mods, got avail=%v mods=%+v", avail, mods)
+		}
+	})
+
+	t.Run("preserves duplicate active mods and skips empty, shader, ornament, and hidden sockets", func(t *testing.T) {
+		item := ItemSnapshot{
+			ItemHash: 200,
+			Details: ItemProperties{
+				Sockets: []Socket{
+					{PlugHash: 1180408010, Name: "Health Mod", ItemTypeDisplayName: "General Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 2407398462, Name: "Kinetic Ammo Generation", ItemTypeDisplayName: "Chest Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 2407398462, Name: "Kinetic Ammo Generation", ItemTypeDisplayName: "Chest Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 1078080765, Name: "Empty Mod Socket", ItemTypeDisplayName: "Chest Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 1422712818, Name: "Calus's Selected", ItemTypeDisplayName: "Shader", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 848193348, Name: "Tiamat", ItemTypeDisplayName: "Hunter Ornament", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 549468645, Name: "Bulwark", ItemTypeDisplayName: "General Armor Mod", IsEnabled: new(true), IsVisible: new(false)},
+					{PlugHash: 3122197216, Name: "Balanced Tuning", ItemTypeDisplayName: "General Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+				},
+			},
+		}
+		mods, avail := item.ResolveArmorMods(nil)
+		if !avail || len(mods) != 4 {
+			t.Fatalf("expected 4 active armor mods preserving duplicate, got avail=%v mods=%+v", avail, mods)
+		}
+		if mods[1].Hash != 2407398462 || mods[2].Hash != 2407398462 {
+			t.Fatalf("expected stacked Kinetic Ammo Generation mods preserved, got %+v", mods)
+		}
+	})
+
+	t.Run("falls back to manifest definitions for untyped visible armor sockets", func(t *testing.T) {
+		item := ItemSnapshot{
+			ItemHash: 300,
+			Details: ItemProperties{
+				Sockets: []Socket{
+					{PlugHash: 3775916472, Name: "Solar Holster", IsEnabled: new(true), IsVisible: new(true)},
+					{PlugHash: 1283668722, Name: "Upgrade Armor", IsEnabled: new(true), IsVisible: new(true)},
+				},
+			},
+		}
+		defs := map[int64]ItemManifest{
+			3775916472: {Hash: 3775916472, Name: "Solar Holster", ItemTypeDisplayName: "Leg Armor Mod", IconURL: "/solar-holster.png"},
+			1283668722: {Hash: 1283668722, Name: "Upgrade Armor", ItemTypeDisplayName: ""},
+		}
+		mods, avail := item.ResolveArmorMods(defs)
+		if !avail || len(mods) != 1 || mods[0].Hash != 3775916472 || mods[0].Name != "Solar Holster" {
+			t.Fatalf("unexpected manifest fallback armor mods: avail=%v mods=%+v", avail, mods)
+		}
+	})
+
+	t.Run("recognized empty mod socket marks mods available", func(t *testing.T) {
+		socket := Socket{PlugHash: 1078080765, Name: "Empty Mod Socket", ItemTypeDisplayName: "Chest Armor Mod", IsEnabled: new(true), IsVisible: new(true)}
+		item := ItemSnapshot{Details: ItemProperties{Sockets: []Socket{socket}}}
+		mods, avail := item.ResolveArmorMods(nil)
+		if !avail || len(mods) != 0 {
+			t.Fatalf("expected known empty armor mods, got avail=%v mods=%+v", avail, mods)
+		}
+
+		item.Details.Sockets[0].ItemTypeDisplayName = ""
+		mods, avail = item.ResolveArmorMods(map[int64]ItemManifest{
+			1078080765: {Name: "Empty Mod Socket"},
+		})
+		if !avail || len(mods) != 0 {
+			t.Fatalf("expected known empty armor mods from manifest, got avail=%v mods=%+v", avail, mods)
+		}
+	})
+
+	t.Run("untyped visible socket missing from manifest marks unavailable", func(t *testing.T) {
+		item := ItemSnapshot{
+			ItemHash: 300,
+			Details: ItemProperties{
+				Sockets: []Socket{
+					{PlugHash: 999999, Name: "Unknown Socket", IsEnabled: new(true), IsVisible: new(true)},
+				},
+			},
+		}
+		_, avail := item.ResolveArmorMods(map[int64]ItemManifest{})
+		if avail {
+			t.Fatalf("expected unavailable when untyped armor socket is missing from manifest")
+		}
+	})
+
+	t.Run("non-empty sockets with none visible and enabled marks unavailable", func(t *testing.T) {
+		item := ItemSnapshot{
+			ItemHash: 300,
+			Details: ItemProperties{
+				Sockets: []Socket{
+					{PlugHash: 3775916472, Name: "Solar Holster", ItemTypeDisplayName: "Leg Armor Mod", IsEnabled: new(true), IsVisible: new(false)},
+					{PlugHash: 0, Name: "Empty Mod Socket", ItemTypeDisplayName: "Leg Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+				},
+			},
+		}
+		_, avail := item.ResolveArmorMods(nil)
+		if avail {
+			t.Fatalf("expected unavailable when no armor socket is visible and enabled with non-zero plug hash")
+		}
+	})
+}

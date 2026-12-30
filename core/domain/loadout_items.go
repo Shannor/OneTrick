@@ -28,8 +28,10 @@ const (
 	fragmentSocketType  = "fragment"
 	traitSocketType     = "trait"
 	intrinsicSocketType = "intrinsic"
+	armorModSocketType  = "mod"
 	emptySocketKeyword  = "empty"
 	emptySocketPrefix   = "empty "
+	emptyArmorModSocket = "Empty Mod Socket"
 	exoticTierName      = "exotic"
 	legendaryTierName   = "legendary"
 	exoticTierType      = ExoticTierType
@@ -140,6 +142,12 @@ type WeaponTraitPerk struct {
 	Icon string
 }
 
+type ArmorModPlug struct {
+	Hash int64
+	Name string
+	Icon string
+}
+
 type WeaponIntrinsicFrame struct {
 	Hash int64
 	Name string
@@ -203,6 +211,10 @@ func IsAspectItemType(itemTypeDisplayName, itemTypeAndTierDisplayName string) bo
 
 func IsFragmentItemType(itemTypeDisplayName, itemTypeAndTierDisplayName string) bool {
 	return matchesSocketItemType(itemTypeDisplayName, itemTypeAndTierDisplayName, fragmentSocketType)
+}
+
+func IsArmorModItemType(itemTypeDisplayName, itemTypeAndTierDisplayName string) bool {
+	return matchesSocketItemType(itemTypeDisplayName, itemTypeAndTierDisplayName, armorModSocketType)
 }
 
 func matchesSocketItemType(itemTypeDisplayName, itemTypeAndTierDisplayName, keyword string) bool {
@@ -391,6 +403,63 @@ func (i ItemSnapshot) SubclassChoices(defs map[int64]ItemManifest) SubclassChoic
 		Aspects:            aspects,
 		Fragments:          fragments,
 	}
+}
+
+// ResolveArmorMods extracts active armor mod plugs from visible, enabled sockets,
+// preserving duplicate mods (for example stacked ammo or targeting mods) and falling back
+// to manifest plug definitions for legacy untyped sockets.
+// The boolean reports whether mod socket data was captured and all visible, enabled plugs could be classified.
+func (i ItemSnapshot) ResolveArmorMods(defs map[int64]ItemManifest) ([]ArmorModPlug, bool) {
+	var (
+		out               []ArmorModPlug
+		hasEmptyModSocket bool
+	)
+	for _, socket := range i.Details.Sockets {
+		if !socket.IsVisibleAndEnabled() || socket.PlugHash == 0 {
+			continue
+		}
+		hash := normalizePlugHash(socket.PlugHash)
+		var (
+			name string
+			icon string
+		)
+		if socket.hasTypeMetadata() {
+			name = strings.TrimSpace(socket.Name)
+			if strings.EqualFold(name, emptyArmorModSocket) {
+				hasEmptyModSocket = true
+			}
+			if !socket.IsArmorMod() {
+				continue
+			}
+			icon = NormalizeBungieIconURL(socket.Icon)
+		} else {
+			def, ok := defs[hash]
+			if !ok {
+				return nil, false
+			}
+			defName := strings.TrimSpace(def.Name)
+			if strings.EqualFold(defName, emptyArmorModSocket) {
+				hasEmptyModSocket = true
+			}
+			if !def.IsArmorModPlug() {
+				continue
+			}
+			name = cmp.Or(strings.TrimSpace(socket.Name), defName)
+			if name == "" || strings.HasPrefix(strings.ToLower(name), emptySocketPrefix) {
+				continue
+			}
+			icon = NormalizeBungieIconURL(cmp.Or(socket.IconPath(), def.IconURL))
+		}
+		if out == nil {
+			out = make([]ArmorModPlug, 0, 5)
+		}
+		out = append(out, ArmorModPlug{
+			Hash: hash,
+			Name: name,
+			Icon: icon,
+		})
+	}
+	return out, len(out) > 0 || hasEmptyModSocket
 }
 
 // WeaponTraitPerks extracts active gameplay trait perks for an equipped weapon
@@ -652,6 +721,17 @@ func (socket Socket) IsWeaponIntrinsic() bool {
 		return false
 	}
 	return IsIntrinsicItemType(socket.ItemTypeDisplayName, socket.ItemTypeTieredDisplayName)
+}
+
+func (socket Socket) IsArmorMod() bool {
+	if !socket.IsVisibleAndEnabled() || socket.PlugHash == 0 {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(socket.Name))
+	if name == "" || strings.HasPrefix(name, emptySocketPrefix) {
+		return false
+	}
+	return IsArmorModItemType(socket.ItemTypeDisplayName, socket.ItemTypeTieredDisplayName)
 }
 
 func (socket Socket) IsEnhancement() bool {

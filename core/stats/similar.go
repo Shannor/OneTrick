@@ -105,6 +105,14 @@ type SubclassComparison struct {
 	Fragments SlotComparison
 }
 
+type ArmorModComparison struct {
+	Helmet    SlotComparison
+	Gauntlets SlotComparison
+	Chest     SlotComparison
+	Legs      SlotComparison
+	ClassItem SlotComparison
+}
+
 type ArmorSetBonusSummary struct {
 	SetHash     int64
 	SetName     string
@@ -121,11 +129,12 @@ type ArmorSetComparison struct {
 }
 
 type SimilarityOptions struct {
-	EnableV2     bool
-	TierLookup   func(int64) int32
-	ItemDefs     map[int64]domain.ItemManifest
-	ItemSetIndex domain.ItemSetIndex
-	PerkDefs     map[int64]domain.PerkManifest
+	EnableV2         bool
+	IncludeArmorMods bool
+	TierLookup       func(int64) int32
+	ItemDefs         map[int64]domain.ItemManifest
+	ItemSetIndex     domain.ItemSetIndex
+	PerkDefs         map[int64]domain.PerkManifest
 }
 
 type SimilarSnapshot struct {
@@ -138,6 +147,7 @@ type SimilarSnapshot struct {
 	WeaponTraits       WeaponTraitComparison
 	ArmorSets          ArmorSetComparison
 	Subclass           SubclassComparison
+	ArmorMods          ArmorModComparison
 }
 
 // CompareSimilarLoadout classifies a candidate snapshot against a target snapshot ('high' vs 'base')
@@ -150,7 +160,7 @@ func CompareSimilarLoadout(target, candidate *domain.CharacterSnapshot, tierLook
 
 // CompareSimilarLoadoutWithOptions classifies a candidate snapshot against a target snapshot and
 // computes structured diffs for Kinetic/Energy active weapon traits, armor sets/bonuses, and
-// Subclass Super/Aspects/Fragments.
+// Subclass Super/Aspects/Fragments. Armor mod diffs require IncludeArmorMods.
 func CompareSimilarLoadoutWithOptions(target, candidate *domain.CharacterSnapshot, opts SimilarityOptions) SimilarSnapshot {
 	var targetLoadout, candLoadout domain.Loadout
 	if target != nil {
@@ -171,6 +181,10 @@ func CompareSimilarLoadoutWithOptions(target, candidate *domain.CharacterSnapsho
 	}
 	armorSets := compareArmorSets(target, candidate, opts.ItemSetIndex, opts.ItemDefs, opts.PerkDefs)
 	subclass := compareSubclass(targetLoadout[inventory.SubClassKey], candLoadout[inventory.SubClassKey], opts.ItemDefs)
+	var armorMods ArmorModComparison
+	if opts.IncludeArmorMods {
+		armorMods = compareArmorMods(targetLoadout, candLoadout, opts.ItemDefs)
+	}
 
 	tier := SimilarityBase
 	if opts.EnableV2 {
@@ -202,6 +216,7 @@ func CompareSimilarLoadoutWithOptions(target, candidate *domain.CharacterSnapsho
 		WeaponTraits:       weaponTraits,
 		ArmorSets:          armorSets,
 		Subclass:           subclass,
+		ArmorMods:          armorMods,
 	}
 }
 
@@ -474,6 +489,75 @@ func compareSubclass(targetSub, candidateSub domain.ItemSnapshot, defs map[int64
 	}
 }
 
+func compareArmorMods(targetLoadout, candidateLoadout domain.Loadout, defs map[int64]domain.ItemManifest) ArmorModComparison {
+	compareSlot := func(bucketKey string) SlotComparison {
+		tMods, tAvail := targetLoadout[bucketKey].ResolveArmorMods(defs)
+		cMods, cAvail := candidateLoadout[bucketKey].ResolveArmorMods(defs)
+		return comparePerkMultiset(toPerkDiffsFromArmorMods(tMods), tAvail, toPerkDiffsFromArmorMods(cMods), cAvail)
+	}
+	return ArmorModComparison{
+		Helmet:    compareSlot(inventory.HelmetArmorKey),
+		Gauntlets: compareSlot(inventory.GauntletsArmorKey),
+		Chest:     compareSlot(inventory.ChestArmorKey),
+		Legs:      compareSlot(inventory.LegArmorKey),
+		ClassItem: compareSlot(inventory.ClassArmorKey),
+	}
+}
+
+func toPerkDiffsFromArmorMods(mods []domain.ArmorModPlug) []PerkDiff {
+	if len(mods) == 0 {
+		return nil
+	}
+	out := make([]PerkDiff, len(mods))
+	for i, mod := range mods {
+		out[i] = PerkDiff{
+			Hash: mod.Hash,
+			Name: mod.Name,
+			Icon: mod.Icon,
+		}
+	}
+	slices.SortFunc(out, sortPerkDiff)
+	return out
+}
+
+// comparePerkMultiset requires both slices to be sorted by Hash.
+func comparePerkMultiset(target []PerkDiff, targetAvail bool, candidate []PerkDiff, candidateAvail bool) SlotComparison {
+	if !targetAvail || !candidateAvail {
+		return SlotComparison{
+			Available: false,
+			Target:    target,
+			Candidate: candidate,
+		}
+	}
+
+	var added, removed []PerkDiff
+	i, j := 0, 0
+	for i < len(target) && j < len(candidate) {
+		switch cmp.Compare(target[i].Hash, candidate[j].Hash) {
+		case -1:
+			removed = append(removed, target[i])
+			i++
+		case 1:
+			added = append(added, candidate[j])
+			j++
+		case 0:
+			i++
+			j++
+		}
+	}
+	removed = append(removed, target[i:]...)
+	added = append(added, candidate[j:]...)
+
+	return SlotComparison{
+		Available: true,
+		Match:     len(added) == 0 && len(removed) == 0,
+		Target:    target,
+		Candidate: candidate,
+		Added:     added,
+		Removed:   removed,
+	}
+}
+
 func toPerkDiffsFromTraits(traits []domain.WeaponTraitPerk) []PerkDiff {
 	if len(traits) == 0 {
 		return nil
@@ -683,7 +767,7 @@ func collectEquippedArmorSetPerkIDs(
 	return perkIDs.ToSlice()
 }
 
-func collectSimilarityItemHashes(target *domain.CharacterSnapshot, candidates []domain.CharacterSnapshot) []int64 {
+func collectSimilarityItemHashes(target *domain.CharacterSnapshot, candidates []domain.CharacterSnapshot, includeArmorModSockets bool) []int64 {
 	hashes := set.NewOrdered[int64]()
 	for _, h := range collectMissingArmorTierHashes(target, candidates) {
 		hashes.Add(h)
@@ -699,6 +783,13 @@ func collectSimilarityItemHashes(target *domain.CharacterSnapshot, candidates []
 			}
 			for _, plugHash := range item.UntypedVisibleSocketPlugHashes() {
 				hashes.Add(plugHash)
+			}
+		}
+		if includeArmorModSockets {
+			for _, bucketKey := range inventory.ArmorBucketKeys() {
+				for _, plugHash := range snap.Loadout[bucketKey].UntypedVisibleSocketPlugHashes() {
+					hashes.Add(plugHash)
+				}
 			}
 		}
 		if needsArmorSetFallback(snap) {

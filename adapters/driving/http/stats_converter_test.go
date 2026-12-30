@@ -107,6 +107,18 @@ func TestToAPISimilarSnapshotsResponse(t *testing.T) {
 				Subclass: stats.SubclassComparison{
 					Super: stats.SlotComparison{Available: true, Match: true},
 				},
+				ArmorMods: stats.ArmorModComparison{
+					Helmet:    stats.SlotComparison{Available: true, Match: true},
+					Gauntlets: stats.SlotComparison{Available: true, Match: true},
+					Chest:     stats.SlotComparison{Available: true, Match: true},
+					Legs: stats.SlotComparison{
+						Available: true,
+						Match:     false,
+						Removed:   []stats.PerkDiff{{Hash: 3775916472, Name: "Solar Holster", Icon: "https://www.bungie.net/solar.png"}},
+						Added:     []stats.PerkDiff{{Hash: 4294909663, Name: "Arc Holster", Icon: "https://www.bungie.net/arc.png"}},
+					},
+					ClassItem: stats.SlotComparison{Available: false},
+				},
 			},
 		}, statsMap, countsMap)
 		if got.Stats == nil || *(*got.Stats)["snap-1"].Kd.Value != 1.75 {
@@ -115,7 +127,7 @@ func TestToAPISimilarSnapshotsResponse(t *testing.T) {
 		if got.Count == nil || (*got.Count)["snap-1"] != 4 {
 			t.Fatalf("unexpected Count pointer: %+v", got.Count)
 		}
-		if len(got.Items) != 1 || got.Items[0].WeaponTraits == nil || got.Items[0].ArmorSets == nil || got.Items[0].Subclass == nil {
+		if len(got.Items) != 1 || got.Items[0].WeaponTraits == nil || got.Items[0].ArmorSets == nil || got.Items[0].Subclass == nil || got.Items[0].ArmorMods == nil {
 			t.Fatalf("expected structured v2 comparisons on item, got %+v", got.Items)
 		}
 		if got.Items[0].WeaponTraits.Kinetic.Added == nil || (*got.Items[0].WeaponTraits.Kinetic.Added)[0].Hash != 99 {
@@ -123,6 +135,15 @@ func TestToAPISimilarSnapshotsResponse(t *testing.T) {
 		}
 		if !got.Items[0].ArmorSets.BonusMatch || got.Items[0].ArmorSets.PieceMatch {
 			t.Fatalf("unexpected armor set comparison: %+v", got.Items[0].ArmorSets)
+		}
+		if got.Items[0].ArmorMods.Legs.Removed == nil || (*got.Items[0].ArmorMods.Legs.Removed)[0].Name != "Solar Holster" {
+			t.Fatalf("unexpected legs removed armor mod: %+v", got.Items[0].ArmorMods.Legs.Removed)
+		}
+		if got.Items[0].ArmorMods.Legs.Added == nil || (*got.Items[0].ArmorMods.Legs.Added)[0].Name != "Arc Holster" {
+			t.Fatalf("unexpected legs added armor mod: %+v", got.Items[0].ArmorMods.Legs.Added)
+		}
+		if got.Items[0].ArmorMods.ClassItem.Available {
+			t.Fatalf("expected class item armor mods unavailable, got %+v", got.Items[0].ArmorMods.ClassItem)
 		}
 	})
 }

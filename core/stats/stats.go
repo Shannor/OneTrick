@@ -496,7 +496,7 @@ func (s *Service) GetSimilarSnapshots(
 		candidates = append(candidates, *cand)
 	}
 
-	simOpts := s.resolveSimilarityOptions(ctx, &target, candidates, "statsService.getSimilarSnapshots")
+	simOpts := s.resolveSimilarityOptions(ctx, &target, candidates, "statsService.getSimilarSnapshots", true)
 
 	items := make([]SimilarSnapshot, 0, len(candidates))
 	for i := range candidates {
@@ -556,8 +556,9 @@ func (s *Service) resolveSimilarityOptions(
 	target *domain.CharacterSnapshot,
 	candidates []domain.CharacterSnapshot,
 	logGroup string,
+	includeArmorMods bool,
 ) SimilarityOptions {
-	itemDefs := s.batchResolveItemDefs(ctx, target, candidates, logGroup)
+	itemDefs := s.batchResolveItemDefs(ctx, target, candidates, logGroup, includeArmorMods)
 	var tierLookup func(int64) int32
 	if len(itemDefs) > 0 {
 		tierLookup = func(itemHash int64) int32 {
@@ -566,11 +567,12 @@ func (s *Service) resolveSimilarityOptions(
 	}
 	setIdx, perkDefs := s.batchResolveArmorSetManifest(ctx, target, candidates, itemDefs, logGroup)
 	return SimilarityOptions{
-		EnableV2:     s.enableSimilarityV2,
-		TierLookup:   tierLookup,
-		ItemDefs:     itemDefs,
-		ItemSetIndex: setIdx,
-		PerkDefs:     perkDefs,
+		EnableV2:         s.enableSimilarityV2,
+		IncludeArmorMods: includeArmorMods,
+		TierLookup:       tierLookup,
+		ItemDefs:         itemDefs,
+		ItemSetIndex:     setIdx,
+		PerkDefs:         perkDefs,
 	}
 }
 
@@ -579,11 +581,12 @@ func (s *Service) batchResolveItemDefs(
 	target *domain.CharacterSnapshot,
 	candidates []domain.CharacterSnapshot,
 	logGroup string,
+	includeArmorMods bool,
 ) map[int64]domain.ItemManifest {
 	if len(candidates) == 0 || s.itemManifest == nil {
 		return nil
 	}
-	missingHashes := collectSimilarityItemHashes(target, candidates)
+	missingHashes := collectSimilarityItemHashes(target, candidates, includeArmorMods)
 	if len(missingHashes) == 0 {
 		return nil
 	}
@@ -593,7 +596,21 @@ func (s *Service) batchResolveItemDefs(
 			"err": err.Error(),
 		})
 		tierHashes := collectMissingArmorTierHashes(target, candidates)
-		if len(tierHashes) == 0 || slices.Equal(tierHashes, missingHashes) {
+		similarityHashes := missingHashes
+		if includeArmorMods {
+			similarityHashes = collectSimilarityItemHashes(target, candidates, false)
+		}
+		// The batches are nested sets. Retry only distinct, nonempty batches.
+		if len(tierHashes) < len(similarityHashes) && len(similarityHashes) < len(missingHashes) {
+			fallbackDefs, fallbackErr := s.itemManifest.GetItemsByIDs(ctx, similarityHashes)
+			if fallbackErr == nil {
+				return fallbackDefs
+			}
+			clog.Group(ctx, logGroup).Warning("manifestSimilarityFallbackFailed", clog.Fields{
+				"err": fallbackErr.Error(),
+			})
+		}
+		if len(tierHashes) == 0 || len(tierHashes) == len(missingHashes) {
 			return nil
 		}
 		fallbackDefs, fallbackErr := s.itemManifest.GetItemsByIDs(ctx, tierHashes)

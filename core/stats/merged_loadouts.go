@@ -235,7 +235,7 @@ func (s *Service) GetMergedLoadouts(
 		return MergedLoadoutsResult{}, fmt.Errorf("read merged loadout matches: %w", err)
 	}
 
-	simOpts := s.resolveSimilarityOptions(ctx, &allSnaps[0], allSnaps[1:], "statsService.getMergedLoadouts")
+	simOpts := s.resolveSimilarityOptions(ctx, &allSnaps[0], allSnaps[1:], "statsService.getMergedLoadouts", false)
 
 	totalSources := 0
 	for gi := range groups {

@@ -1,0 +1,19 @@
+type: object
+description: Comparison of active armor mods per equipped armor slot
+required:
+  - helmet
+  - gauntlets
+  - chest
+  - legs
+  - classItem
+properties:
+  helmet:
+    $ref: ./SlotComparison.yaml
+  gauntlets:
+    $ref: ./SlotComparison.yaml
+  chest:
+    $ref: ./SlotComparison.yaml
+  legs:
+    $ref: ./SlotComparison.yaml
+  classItem:
+    $ref: ./SlotComparison.yaml
