@@ -2473,6 +2473,38 @@ func TestRestoreBatchWritePreconditionsAndAffectedIDs(t *testing.T) {
 	})
 }
 
+func TestMakePrimaryBatchWriteValidate(t *testing.T) {
+	rev := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name          string
+		siblingIDs    []string
+		mergedFromIDs []string
+		wantErr       error
+	}{
+		{"valid", []string{"sibling"}, []string{"old", "sibling"}, nil},
+		{"new primary as sibling", []string{"new"}, []string{"old", "new"}, snapshot.ErrRevisionConflict},
+		{"old primary as sibling", []string{"old"}, []string{"old", "old"}, snapshot.ErrRevisionConflict},
+		{"duplicate sibling", []string{"sibling", "sibling"}, []string{"old", "sibling", "sibling"}, snapshot.ErrRevisionConflict},
+		{"missing merged source", []string{"sibling"}, []string{"old"}, snapshot.ErrRevisionConflict},
+		{"unrelated merged source", []string{"sibling"}, []string{"old", "unrelated"}, snapshot.ErrRevisionConflict},
+		{"duplicate merged source", []string{"sibling"}, []string{"old", "old"}, snapshot.ErrRevisionConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			batch := snapshot.MakePrimaryBatchWrite{
+				NewPrimaryID: "new", NewPrimaryRevision: rev,
+				OldPrimaryID: "old", OldPrimaryRevision: rev,
+				MergedFromIDs: tc.mergedFromIDs,
+			}
+			for _, id := range tc.siblingIDs {
+				batch.Siblings = append(batch.Siblings, snapshot.MakePrimarySiblingWrite{ID: id, Revision: rev})
+			}
+			if err := batch.Validate(); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Validate() = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestRestoreAggregateLinksPolicy(t *testing.T) {
 	makeAgg := func(id, snapID, origID string) domain.Aggregate {
 		return domain.Aggregate{

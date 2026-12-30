@@ -980,20 +980,11 @@ func txApplyMakePrimaryBatch(
 	col *firestore.CollectionRef,
 	batch coresnapshot.MakePrimaryBatchWrite,
 ) error {
-	newUpdates := []firestore.Update{
-		{Path: "mergedIntoId", Value: firestore.Delete},
-		{Path: "mergedAt", Value: firestore.Delete},
-		{Path: "mergedFromIds", Value: batch.MergedFromIDs},
-		{Path: "updatedAt", Value: batch.UpdatedAt},
-	}
-	if batch.TransferFocus {
-		newUpdates = append(newUpdates, firestore.Update{Path: "isFocused", Value: true})
-		if batch.FocusedAt != nil {
-			newUpdates = append(newUpdates, firestore.Update{Path: "focusedAt", Value: *batch.FocusedAt})
-		} else {
-			newUpdates = append(newUpdates, firestore.Update{Path: "focusedAt", Value: firestore.Delete})
-		}
-	}
+	newUpdates := append(focusUpdateFields(batch.TransferFocus, batch.FocusedAt, batch.UpdatedAt),
+		firestore.Update{Path: "mergedIntoId", Value: firestore.Delete},
+		firestore.Update{Path: "mergedAt", Value: firestore.Delete},
+		firestore.Update{Path: "mergedFromIds", Value: batch.MergedFromIDs},
+	)
 	if err := tx.Update(col.Doc(batch.NewPrimaryID), newUpdates); err != nil {
 		return err
 	}
