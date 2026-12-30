@@ -30,6 +30,7 @@ type memSnapshotStore struct {
 	updateFocusErr            error
 	beforeFocusWrite          func(attempt int)
 	beforeMergeWrite          func(attempt int)
+	beforeMakePrimaryWrite    func()
 	beforeApplyRestore        func()
 	beforeArchiveHistoryWrite func()
 	beforeCopyHistory         func(sourceID, targetID string)
@@ -511,6 +512,9 @@ func (m *memSnapshotStore) ApplyMergeBatch(
 func (m *memSnapshotStore) ApplyMakePrimaryBatch(_ context.Context, batch snapshot.MakePrimaryBatchWrite) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.beforeMakePrimaryWrite != nil {
+		m.beforeMakePrimaryWrite()
+	}
 	if err := batch.Validate(); err != nil {
 		return err
 	}
@@ -689,10 +693,11 @@ func (f *fakeLiveLoadoutReader) HydrateLiveLoadout(ctx context.Context, membersh
 }
 
 type mockAggregateLinkUpdater struct {
-	aggs            map[string]domain.Aggregate
-	removedSnapshot string
-	rebindCalls     int
-	restoreCalls    int
+	aggs                    map[string]domain.Aggregate
+	removedSnapshot         string
+	rebindCalls             int
+	restoreCalls            int
+	beforeMakePrimaryRebind func() error
 }
 
 func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
@@ -727,6 +732,11 @@ func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, charac
 }
 
 func (m *mockAggregateLinkUpdater) RebindSnapshotLinksForMakePrimary(_ context.Context, characterID, oldPrimaryID, newPrimaryID string) (int, error) {
+	if m.beforeMakePrimaryRebind != nil {
+		if err := m.beforeMakePrimaryRebind(); err != nil {
+			return 0, err
+		}
+	}
 	updated := 0
 	for id, agg := range m.aggs {
 		plan := agg.MakePrimarySnapshot(characterID, oldPrimaryID, newPrimaryID)
@@ -2128,6 +2138,26 @@ func TestSnapshotMakePrimary(t *testing.T) {
 	store.revisions["snap-a1"] = now
 	store.revisions["snap-a2"] = now
 
+	loadouts := []struct {
+		id             string
+		powerWeapon    int64
+		wantOriginalID string
+	}{
+		{id: "snap-a1", powerWeapon: 401},
+		{id: "snap-b", powerWeapon: 402, wantOriginalID: "snap-b"},
+		{id: "snap-a2", powerWeapon: 403, wantOriginalID: "snap-a2"},
+	}
+	for _, worn := range loadouts {
+		doc := store.docs[worn.id]
+		doc.Loadout = makeLoadout("kin-1", 111, "en-1", 222, 333, "power-"+worn.id, worn.powerWeapon)
+		hash, err := doc.Loadout.Hash()
+		if err != nil {
+			t.Fatalf("hash %s loadout: %v", worn.id, err)
+		}
+		doc.Hash = hash
+		store.docs[worn.id] = doc
+	}
+
 	aggs := &mockAggregateLinkUpdater{
 		aggs: map[string]domain.Aggregate{
 			"agg-a1": {ID: "agg-a1", SnapshotIDs: []string{"snap-b"}, SnapshotLinks: map[string]domain.SnapshotLink{"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a1"}}},
@@ -2135,16 +2165,43 @@ func TestSnapshotMakePrimary(t *testing.T) {
 			"agg-a2": {ID: "agg-a2", SnapshotIDs: []string{"snap-b"}, SnapshotLinks: map[string]domain.SnapshotLink{"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a2"}}},
 		},
 	}
-	svc := snapshot.NewService(store, nil, nil, aggs, nil)
+	live := &fakeLiveLoadoutReader{}
+	svc := snapshot.NewService(store, nil, live, aggs, nil)
 
 	if _, err := svc.MakePrimary(ctx, "other-user", "snap-a1"); !errors.Is(err, snapshot.ErrUnauthorized) {
 		t.Fatalf("expected ErrUnauthorized, got %v", err)
 	}
+	if _, err := svc.MakePrimary(ctx, "user-1", "snap-b"); !errors.Is(err, snapshot.ErrInvalidRestore) {
+		t.Fatalf("expected ErrInvalidRestore for active snapshot, got %v", err)
+	}
 
+	attempts, rebinds := 0, 0
+	store.beforeMakePrimaryWrite = func() {
+		attempts++
+		if attempts == 1 {
+			// Stale every revision so a retry must reload both primaries and the sibling.
+			for _, worn := range loadouts {
+				store.bumpRevisionLocked(worn.id)
+			}
+		}
+	}
+	aggs.beforeMakePrimaryRebind = func() error {
+		rebinds++
+		if attempts != 2 || store.docs["snap-a1"].IsArchived() ||
+			store.docs["snap-b"].MergedIntoID != "snap-a1" || store.docs["snap-a2"].MergedIntoID != "snap-a1" {
+			t.Fatal("aggregate rebind ran before the retried swap committed")
+		}
+		return nil
+	}
 	promoted, err := svc.MakePrimary(ctx, "user-1", "snap-a1")
 	if err != nil {
 		t.Fatalf("MakePrimary(snap-a1) error = %v", err)
 	}
+	if attempts != 2 || rebinds != 1 {
+		t.Fatalf("expected two swap attempts and one rebind, got %d attempts and %d rebinds", attempts, rebinds)
+	}
+	store.beforeMakePrimaryWrite = nil
+	aggs.beforeMakePrimaryRebind = nil
 	if promoted.MergedIntoID != "" || !promoted.IsFocused {
 		t.Fatalf("unexpected promoted snapshot: %+v", promoted)
 	}
@@ -2163,12 +2220,52 @@ func TestSnapshotMakePrimary(t *testing.T) {
 	if aggs.aggs["agg-a2"].SnapshotLinks["char-1"].OriginalSnapshotID != "snap-a2" {
 		t.Fatalf("expected agg-a2 original=snap-a2, got %+v", aggs.aggs["agg-a2"].SnapshotLinks["char-1"])
 	}
+	for _, worn := range loadouts {
+		t.Run("check-in wearing "+worn.id, func(t *testing.T) {
+			live.loadout = store.docs[worn.id].Loadout
+			live.ts = new(time.Now())
+			checkIn, err := svc.SaveSessionCheckIn(t.Context(), "user-1", "4611686018467484863", "char-1", snapshot.SessionCheckInOptions{MembershipType: 3})
+			if err != nil {
+				t.Fatalf("SaveSessionCheckIn: %v", err)
+			}
+			if !checkIn.HistoryRecorded || checkIn.SnapshotID != "snap-a1" {
+				t.Fatalf("expected check-in to record history and credit snap-a1, got %+v", checkIn)
+			}
+			_, link, err := svc.FindBestFit(t.Context(), "user-1", "char-1", *live.ts, makeWeaponsMap(111, 222, worn.powerWeapon))
+			if err != nil {
+				t.Fatalf("FindBestFit: %v", err)
+			}
+			if link.SnapshotID != "snap-a1" || link.OriginalSnapshotID != worn.wantOriginalID {
+				t.Fatalf("expected link to snap-a1 with original %q, got %+v", worn.wantOriginalID, link)
+			}
+		})
+	}
 	// Round-trip: make B primary again
 	if _, err := svc.MakePrimary(ctx, "user-1", "snap-b"); err != nil {
 		t.Fatalf("round-trip MakePrimary(snap-b) error = %v", err)
 	}
 	if aggs.aggs["agg-b"].SnapshotLinks["char-1"].SnapshotID != "snap-b" || aggs.aggs["agg-b"].SnapshotLinks["char-1"].OriginalSnapshotID != "" {
 		t.Fatalf("expected agg-b restored to primary, got %+v", aggs.aggs["agg-b"].SnapshotLinks["char-1"])
+	}
+}
+
+func TestSnapshotMakePrimaryReturnsRebindError(t *testing.T) {
+	store := newMemSnapshotStore(
+		domain.CharacterSnapshot{ID: "snap-a", UserID: "user-1", CharacterID: "char-1", MergedIntoID: "snap-b"},
+		domain.CharacterSnapshot{ID: "snap-b", UserID: "user-1", CharacterID: "char-1", MergedFromIDs: []string{"snap-a"}},
+	)
+	rebindErr := errors.New("aggregate rebind failed")
+	aggs := newMockAggregateLinkUpdater()
+	aggs.beforeMakePrimaryRebind = func() error {
+		return rebindErr
+	}
+	svc := snapshot.NewService(store, nil, nil, aggs, nil)
+
+	if _, err := svc.MakePrimary(t.Context(), "user-1", "snap-a"); !errors.Is(err, rebindErr) {
+		t.Fatalf("MakePrimary error = %v, want %v", err, rebindErr)
+	}
+	if store.docs["snap-a"].IsArchived() || store.docs["snap-b"].MergedIntoID != "snap-a" {
+		t.Fatal("expected the swap to be committed when the aggregate rebind failed")
 	}
 }
 

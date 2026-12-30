@@ -1197,6 +1197,10 @@ func (s *service) commitMakePrimaryWithRetry(
 		relatedIDs := make([]string, 0, len(oldMeta.Snapshot.MergedFromIDs)+len(newMeta.Snapshot.MergedFromIDs))
 		relatedIDs = append(relatedIDs, oldMeta.Snapshot.MergedFromIDs...)
 		relatedIDs = append(relatedIDs, newMeta.Snapshot.MergedFromIDs...)
+		relatedIDs = utils.UniqueNonZero(relatedIDs)
+		relatedIDs = slices.DeleteFunc(relatedIDs, func(id string) bool {
+			return id == oldMeta.Snapshot.ID || id == newMeta.Snapshot.ID
+		})
 		var siblingMetas []domain.SnapshotWithMeta
 		if len(relatedIDs) > 0 {
 			siblingMetas, err = s.store.GetByIDsWithMeta(ctx, relatedIDs)
