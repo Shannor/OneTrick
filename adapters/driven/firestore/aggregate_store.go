@@ -1080,12 +1080,6 @@ func (s *AggregateStore) RebindSnapshotLinksForMakePrimary(
 	if s.db == nil || !domain.CanMakePrimarySnapshotLink(characterID, oldPrimaryID, newPrimaryID) {
 		return 0, nil
 	}
-	docs := s.db.Collection(aggregatesCollection).
-		WherePath(firestore.FieldPath{"snapshotLinks", characterID, "snapshotId"}, "==", oldPrimaryID).
-		Select().
-		Documents(ctx)
-	defer docs.Stop()
-
 	updated := 0
 	defer func() {
 		clog.Group(ctx, "aggregateStore.rebindSnapshotLinksForMakePrimary").Fields(clog.Fields{
@@ -1096,14 +1090,14 @@ func (s *AggregateStore) RebindSnapshotLinksForMakePrimary(
 		})
 	}()
 
-	for {
-		doc, err := docs.Next()
-		if errors.Is(err, iterator.Done) {
-			break
-		}
-		if err != nil {
-			return updated, err
-		}
+	docs, err := s.db.Collection(aggregatesCollection).
+		WherePath(firestore.FieldPath{"snapshotLinks", characterID, "snapshotId"}, "==", oldPrimaryID).
+		Select().
+		Documents(ctx).GetAll()
+	if err != nil {
+		return 0, err
+	}
+	for _, doc := range docs {
 		aggregateID := doc.Ref.ID
 		outcome, err := s.applySnapshotLinkPlan(
 			ctx,

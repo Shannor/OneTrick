@@ -950,6 +950,9 @@ func (s *SnapshotStore) ApplyMakePrimaryBatch(
 		if err := oldSnap.DataTo(&oldRaw); err != nil {
 			return err
 		}
+		if oldRaw.isDeleteFenced(batch.UpdatedAt) {
+			return domain.ErrSnapshotRevisionConflict
+		}
 		if oldRaw.MergedIntoID != nil && *oldRaw.MergedIntoID != "" {
 			return domain.ErrSnapshotRevisionConflict
 		}

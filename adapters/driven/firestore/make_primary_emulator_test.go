@@ -162,7 +162,7 @@ func TestFirestoreEmulatorMakePrimary(t *testing.T) {
 		t.Fatalf("unexpected sibling after promotion: %+v, %v", sibling, err)
 	}
 
-	if !t.Run("query stream fails after one update", func(t *testing.T) {
+	if !t.Run("query stream fails before any updates", func(t *testing.T) {
 		// Supply a connection explicitly so the emulator setting does not override it.
 		t.Setenv("FIRESTORE_EMULATOR_HOST", "")
 		queryFailure := errors.New("injected rebind query failure")
@@ -189,19 +189,16 @@ func TestFirestoreEmulatorMakePrimary(t *testing.T) {
 		t.Cleanup(func() { _ = failingDB.Close() })
 		failingStore, _ := NewSnapshotMetricsStores(failingDB, SnapshotMetricsConfig{})
 		updated, err := failingStore.RebindSnapshotLinksForMakePrimary(ctx, characterID, oldRef.ID, newRef.ID)
-		if updated != 1 || !errors.Is(err, queryFailure) {
-			t.Fatalf("interrupted rebind updated %d aggregates, %v, want 1 and %v", updated, err, queryFailure)
+		if updated != 0 || !errors.Is(err, queryFailure) {
+			t.Fatalf("interrupted rebind updated %d aggregates, %v, want 0 and %v", updated, err, queryFailure)
 		}
 	}) {
 		return
 	}
-	assertPersistedTotals(map[string]stats.SnapshotMatchTotals{
-		oldRef.ID: {Games: 2, Kills: 14, Deaths: 6, Assists: 4, Wins: 2},
-		newRef.ID: {Games: 1, Kills: 7, Deaths: 3, Assists: 2, Wins: 1},
-	})
+	assertPersistedTotals(map[string]stats.SnapshotMatchTotals{oldRef.ID: wantTotals})
 
-	if updated, err := aggStore.RebindSnapshotLinksForMakePrimary(ctx, characterID, oldRef.ID, newRef.ID); err != nil || updated != len(matches)-1 {
-		t.Fatalf("rebind retry updated %d aggregates, %v, want %d", updated, err, len(matches)-1)
+	if updated, err := aggStore.RebindSnapshotLinksForMakePrimary(ctx, characterID, oldRef.ID, newRef.ID); err != nil || updated != len(matches) {
+		t.Fatalf("rebind retry updated %d aggregates, %v, want %d", updated, err, len(matches))
 	}
 	for _, match := range matches {
 		agg, err := decodeAggregateDoc(getDoc(match.ref))
@@ -258,11 +255,13 @@ func TestFirestoreEmulatorMakePrimaryBatchPreconditions(t *testing.T) {
 		oldMergedInto  string
 		newMergedInto  string
 		sibMergedInto  string
+		oldDeleteFence time.Time
 		newDeleteFence time.Time
 		sibDeleteFence time.Time
 		wantErr        error
 	}{
 		{name: "transfer focus"},
+		{name: "delete-fenced old primary", oldDeleteFence: now.Add(time.Minute), wantErr: domain.ErrSnapshotRevisionConflict},
 		{name: "delete-fenced new primary", newDeleteFence: now.Add(time.Minute), wantErr: domain.ErrSnapshotNotFound},
 		{name: "delete-fenced sibling", sibDeleteFence: now.Add(time.Minute), wantErr: domain.ErrSnapshotRevisionConflict},
 		{name: "archived old primary", oldMergedInto: unrelatedID, wantErr: domain.ErrSnapshotRevisionConflict},
@@ -283,7 +282,7 @@ func TestFirestoreEmulatorMakePrimaryBatchPreconditions(t *testing.T) {
 			}
 			oldRevision := seed(oldRef, map[string]any{
 				"mergedIntoId": tc.oldMergedInto, "mergedFromIds": []string{newRef.ID, siblingRef.ID},
-				"isFocused": true, "focusedAt": focusedAt,
+				"isFocused": true, "focusedAt": focusedAt, "deletingUntil": tc.oldDeleteFence,
 			})
 			newRevision := seed(newRef, map[string]any{
 				"mergedIntoId": cmp.Or(tc.newMergedInto, oldRef.ID), "mergedAt": focusedAt, "deletingUntil": tc.newDeleteFence,

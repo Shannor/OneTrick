@@ -2,6 +2,8 @@ package cache
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"oneTrick/core/domain"
 	"oneTrick/core/fireteam"
 	coresession "oneTrick/core/session"
@@ -224,7 +226,7 @@ func (s *invalidatingSnapshotStore) ApplyMakePrimaryBatch(ctx context.Context, b
 	}
 	inner, ok := s.Store.(makePrimaryBatchStore)
 	if !ok {
-		return nil
+		return fmt.Errorf("apply make-primary snapshot batch: %w", errors.ErrUnsupported)
 	}
 	err := inner.ApplyMakePrimaryBatch(ctx, batch)
 	if err == nil {
@@ -275,7 +277,7 @@ func (a *invalidatingAggregateLinkUpdater) RebindSnapshotLinksForMakePrimary(ctx
 	}
 	inner, ok := a.AggregateLinkUpdater.(makePrimaryLinkUpdater)
 	if !ok {
-		return 0, nil
+		return 0, fmt.Errorf("rebind make-primary snapshot links: %w", errors.ErrUnsupported)
 	}
 	if characterID != "" && oldPrimaryID != "" && newPrimaryID != "" {
 		defer a.cache.InvalidateCharacter(characterID)
