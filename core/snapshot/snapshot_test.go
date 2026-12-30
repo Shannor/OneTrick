@@ -8,6 +8,7 @@ import (
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
 	"oneTrick/core/snapshot"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -2273,6 +2274,103 @@ func TestSnapshotMakePrimaryReturnsRebindError(t *testing.T) {
 	}
 	if store.docs["snap-a"].IsArchived() || store.docs["snap-b"].MergedIntoID != "snap-a" {
 		t.Fatal("expected the swap to be committed when the aggregate rebind failed")
+	}
+}
+
+func TestSnapshotMakePrimaryRetryFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		restoreOnWrite bool
+		wantErr        error
+	}{
+		{name: "retry exhaustion", wantErr: snapshot.ErrRevisionConflict},
+		{name: "restored during retry", restoreOnWrite: true, wantErr: snapshot.ErrInvalidRestore},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archived := domain.CharacterSnapshot{
+				ID: "snap-a", UserID: "user-1", CharacterID: "char-1", MergedIntoID: "snap-b",
+				MergedAt: new(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)),
+			}
+			primary := domain.CharacterSnapshot{
+				ID: "snap-b", UserID: "user-1", CharacterID: "char-1", MergedFromIDs: []string{"snap-a", "snap-c"},
+			}
+			sibling := archived
+			sibling.ID = "snap-c"
+			store := newMemSnapshotStore(archived, primary, sibling)
+			attempts := 0
+			store.beforeMakePrimaryWrite = func() {
+				attempts++
+				store.bumpRevisionLocked(archived.ID)
+				if tc.restoreOnWrite && attempts == 1 {
+					restored := archived
+					restored.MergedIntoID = ""
+					restored.MergedAt = nil
+					store.docs[restored.ID] = restored
+					remainingPrimary := primary
+					remainingPrimary.MergedFromIDs = []string{sibling.ID}
+					store.docs[primary.ID] = remainingPrimary
+					store.bumpRevisionLocked(primary.ID)
+				}
+			}
+			aggs := newMockAggregateLinkUpdater()
+			aggs.beforeMakePrimaryRebind = func() error {
+				t.Fatal("aggregate rebind called without a committed promotion")
+				return nil
+			}
+			svc := snapshot.NewService(store, nil, nil, aggs, nil)
+
+			promoted, err := svc.MakePrimary(t.Context(), "user-1", archived.ID)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("MakePrimary error = %v, want %v", err, tc.wantErr)
+			}
+			if !reflect.DeepEqual(promoted, domain.CharacterSnapshot{}) {
+				t.Fatalf("MakePrimary returned %+v, want empty snapshot", promoted)
+			}
+			if tc.restoreOnWrite {
+				if attempts != 1 {
+					t.Fatalf("batch attempts = %d, want 1 before retry rejects the restored snapshot", attempts)
+				}
+				return
+			}
+			if attempts < 2 {
+				t.Fatalf("batch attempts = %d, want multiple attempts before exhaustion", attempts)
+			}
+			for _, want := range []domain.CharacterSnapshot{archived, primary, sibling} {
+				if got := store.docs[want.ID]; !reflect.DeepEqual(got, want) {
+					t.Errorf("snapshot %s changed after retry exhaustion: got %+v, want %+v", want.ID, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestSnapshotMakePrimaryPreconditions(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		userID     string
+		snapshotID string
+		wantErr    error
+	}{
+		{name: "empty user ID", snapshotID: "missing", wantErr: snapshot.ErrUnauthorized},
+		{name: "empty snapshot ID", userID: "user-1", wantErr: snapshot.ErrInvalidRestore},
+		{name: "missing snapshot", userID: "user-1", snapshotID: "missing", wantErr: snapshot.ErrNotFound},
+		{name: "archived primary", userID: "user-1", snapshotID: "snap-a", wantErr: snapshot.ErrInvalidRestore},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMemSnapshotStore(
+				domain.CharacterSnapshot{ID: "snap-a", UserID: "user-1", CharacterID: "char-1", MergedIntoID: "snap-b"},
+				domain.CharacterSnapshot{ID: "snap-b", UserID: "user-1", CharacterID: "char-1", MergedIntoID: "snap-c", MergedFromIDs: []string{"snap-a"}},
+				domain.CharacterSnapshot{ID: "snap-c", UserID: "user-1", CharacterID: "char-1", MergedFromIDs: []string{"snap-b"}},
+			)
+			store.beforeMakePrimaryWrite = func() {
+				t.Fatal("batch write called after failing a MakePrimary precondition")
+			}
+			svc := snapshot.NewService(store, nil, nil, nil, nil)
+
+			if _, err := svc.MakePrimary(t.Context(), tc.userID, tc.snapshotID); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("MakePrimary error = %v, want %v", err, tc.wantErr)
+			}
+		})
 	}
 }
 
