@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"oneTrick/core/inventory"
+	"oneTrick/set"
 	"oneTrick/utils"
 	"slices"
 	"strconv"
@@ -92,6 +93,89 @@ func (s CharacterSnapshot) IsArchived() bool {
 // currently fenced for deletion.
 func (s CharacterSnapshot) IsRestoreEligible(deleteFenced bool) bool {
 	return !s.IsArchived() && !deleteFenced
+}
+
+// IsMakePrimaryEligible reports whether s is a direct merged child of
+// activePrimaryID and not delete-fenced, regardless of revised similarity
+// rules or legacy gear data. Nested A -> B -> C chains must promote B first.
+func (s CharacterSnapshot) IsMakePrimaryEligible(activePrimaryID string, deleteFenced bool) bool {
+	return activePrimaryID != "" && s.MergedIntoID == activePrimaryID && !deleteFenced
+}
+
+// MakePrimarySnapshotPlan describes the snapshot field updates required to
+// promote an archived source snapshot over its current primary while keeping
+// the merged group intact.
+type MakePrimarySnapshotPlan struct {
+	NewPrimary CharacterSnapshot
+	OldPrimary CharacterSnapshot
+	SiblingIDs []string
+}
+
+// PlanMakePrimary builds the snapshot transitions for promoting newPrimary
+// over oldPrimary. Callers must supply every other snapshot directly merged
+// into either primary with the same owner and character. An incomplete list can
+// still produce a successful plan with missing entries in the new primary's
+// MergedFromIDs. SiblingIDs contains only snapshots that need to be repointed
+// from oldPrimary, keeping their original MergedAt timestamps.
+func PlanMakePrimary(
+	oldPrimary, newPrimary CharacterSnapshot,
+	siblings []CharacterSnapshot,
+	now time.Time,
+) (MakePrimarySnapshotPlan, bool) {
+	if oldPrimary.ID == "" || newPrimary.ID == "" || oldPrimary.ID == newPrimary.ID {
+		return MakePrimarySnapshotPlan{}, false
+	}
+	if oldPrimary.IsArchived() || newPrimary.MergedIntoID != oldPrimary.ID {
+		return MakePrimarySnapshotPlan{}, false
+	}
+	if newPrimary.UserID != oldPrimary.UserID || newPrimary.CharacterID != oldPrimary.CharacterID {
+		return MakePrimarySnapshotPlan{}, false
+	}
+
+	seen := set.FromSlice([]string{oldPrimary.ID, newPrimary.ID})
+	siblingIDs := make([]string, 0, len(siblings))
+	mergedFrom := make([]string, 0, 1+len(siblings))
+	mergedFrom = append(mergedFrom, oldPrimary.ID)
+	for _, sib := range siblings {
+		if sib.ID == "" || (sib.MergedIntoID != oldPrimary.ID && sib.MergedIntoID != newPrimary.ID) {
+			continue
+		}
+		if sib.UserID != oldPrimary.UserID || sib.CharacterID != oldPrimary.CharacterID {
+			continue
+		}
+		if seen.Contains(sib.ID) {
+			continue
+		}
+		seen.Add(sib.ID)
+		mergedFrom = append(mergedFrom, sib.ID)
+		if sib.MergedIntoID == oldPrimary.ID {
+			siblingIDs = append(siblingIDs, sib.ID)
+		}
+	}
+	slices.Sort(siblingIDs)
+	slices.Sort(mergedFrom[1:])
+
+	updatedNew := newPrimary
+	updatedNew.MergedIntoID = ""
+	updatedNew.MergedAt = nil
+	updatedNew.MergedFromIDs = mergedFrom
+	updatedNew.IsFocused = oldPrimary.IsActiveFocus()
+	updatedNew.FocusedAt = oldPrimary.ActiveFocusedAt()
+	updatedNew.UpdatedAt = now
+
+	updatedOld := oldPrimary
+	updatedOld.MergedIntoID = newPrimary.ID
+	updatedOld.MergedAt = new(now)
+	updatedOld.MergedFromIDs = nil
+	updatedOld.IsFocused = false
+	updatedOld.FocusedAt = nil
+	updatedOld.UpdatedAt = now
+
+	return MakePrimarySnapshotPlan{
+		NewPrimary: updatedNew,
+		OldPrimary: updatedOld,
+		SiblingIDs: siblingIDs,
+	}, true
 }
 
 func (s CharacterSnapshot) BelongsTo(userID, characterID string) bool {

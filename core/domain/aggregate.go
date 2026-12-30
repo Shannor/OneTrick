@@ -367,6 +367,44 @@ func (a Aggregate) RestoreSnapshot(characterID, mergedIntoID, restoredSnapshotID
 	}
 }
 
+func CanMakePrimarySnapshotLink(characterID, oldPrimaryID, newPrimaryID string) bool {
+	return characterID != "" && oldPrimaryID != "" && newPrimaryID != "" && oldPrimaryID != newPrimaryID
+}
+
+// MakePrimarySnapshot rebinds an aggregate linked to oldPrimaryID onto
+// newPrimaryID while preserving provenance: newPrimary's own matches clear
+// OriginalSnapshotID, oldPrimary's own matches record oldPrimaryID, and sibling
+// matches preserve their existing OriginalSnapshotID.
+func (a Aggregate) MakePrimarySnapshot(characterID, oldPrimaryID, newPrimaryID string) SnapshotRebindPlan {
+	if !CanMakePrimarySnapshotLink(characterID, oldPrimaryID, newPrimaryID) {
+		return SnapshotRebindPlan{}
+	}
+	existingLink, exists := a.SnapshotLinks[characterID]
+	if !exists || existingLink.SnapshotID != oldPrimaryID {
+		return SnapshotRebindPlan{}
+	}
+
+	updatedLink := existingLink
+	if updatedLink.CharacterID == "" {
+		updatedLink.CharacterID = characterID
+	}
+	updatedLink.SnapshotID = newPrimaryID
+	switch existingLink.OriginalSnapshotID {
+	case newPrimaryID:
+		updatedLink.OriginalSnapshotID = ""
+	case "":
+		updatedLink.OriginalSnapshotID = oldPrimaryID
+	default:
+		// Sibling match keeps its original source snapshot ID unchanged.
+	}
+
+	return SnapshotRebindPlan{
+		SnapshotIDs: replaceSnapshotIDInSlice(a.SnapshotIDs, a.SnapshotLinks, characterID, oldPrimaryID, newPrimaryID),
+		UpdatedLink: updatedLink,
+		Changed:     true,
+	}
+}
+
 func replaceSnapshotIDInSlice(ids []string, links map[string]SnapshotLink, characterID, fromSnapshotID, toSnapshotID string) []string {
 	fromStillLinkedElsewhere := hasOtherCharacterSnapshotLink(links, characterID, fromSnapshotID)
 
