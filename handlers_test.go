@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -763,4 +764,80 @@ func TestGetMergedLoadoutsHandlerAndSnapshotsMergedGroupCount(t *testing.T) {
 			t.Fatalf("mergedGroupCount = %v, want 2", body.MergedGroupCount)
 		}
 	})
+}
+
+type makePrimarySnapshotStub struct {
+	snapshot.Service
+	err        error
+	userID     string
+	snapshotID string
+}
+
+func (s *makePrimarySnapshotStub) MakePrimary(_ context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error) {
+	s.userID = userID
+	s.snapshotID = snapshotID
+	return domain.CharacterSnapshot{ID: snapshotID, UserID: userID, MergedFromIDs: []string{"snap-b"}}, s.err
+}
+
+func TestMakePrimarySnapshotRouterContract(t *testing.T) {
+	cases := []struct {
+		name        string
+		authHeader  string
+		verifyErr   error
+		snapshotErr error
+		wantStatus  int
+		wantMessage string
+	}{
+		{name: "missing bearer header", wantStatus: http.StatusUnauthorized, wantMessage: "Authentication required"},
+		{name: "malformed bearer header", authHeader: "Basic token", wantStatus: http.StatusUnauthorized, wantMessage: "Authentication required"},
+		{name: "rejected token", authHeader: "Bearer rejected-token", verifyErr: domain.ErrInvalidCredentials, wantStatus: http.StatusUnauthorized, wantMessage: "Authentication required"},
+		{name: "promoted", authHeader: "Bearer valid-token", wantStatus: http.StatusOK},
+		{name: "non-owner", authHeader: "Bearer valid-token", snapshotErr: snapshot.ErrUnauthorized, wantStatus: http.StatusForbidden, wantMessage: "Only the snapshot owner can promote a merged loadout"},
+		{name: "missing snapshot", authHeader: "Bearer valid-token", snapshotErr: snapshot.ErrNotFound, wantStatus: http.StatusNotFound, wantMessage: "snapshot not found"},
+		{name: "revision conflict", authHeader: "Bearer valid-token", snapshotErr: snapshot.ErrRevisionConflict, wantStatus: http.StatusConflict, wantMessage: "Snapshot changed concurrently; refresh and try again"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshots := &makePrimarySnapshotStub{err: tc.snapshotErr}
+			auth := &mockAuthWorkflow{verifyUser: domain.User{ID: "verified-user"}, verifyErr: tc.verifyErr}
+			router := newHandlerTestRouter(t, Server{AuthWorkflow: auth, SnapshotService: snapshots})
+			req := httptest.NewRequest(http.MethodPost, "/snapshots/snap-a/make-primary", nil)
+			req.Header.Set("Authorization", tc.authHeader)
+			req.Header.Set("X-User-ID", "unverified-user")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("expected %d, got %d: %s", tc.wantStatus, rec.Code, rec.Body)
+			}
+			if tc.wantStatus == http.StatusUnauthorized {
+				if snapshots.snapshotID != "" {
+					t.Fatalf("MakePrimary called with snapshot %q after authentication failed", snapshots.snapshotID)
+				}
+			} else if snapshots.userID != "verified-user" || snapshots.snapshotID != "snap-a" {
+				t.Fatalf("unexpected MakePrimary call with user %q and snapshot %q", snapshots.userID, snapshots.snapshotID)
+			}
+
+			if tc.wantStatus == http.StatusOK {
+				var payload api.CharacterSnapshot
+				if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+				if payload.ID != "snap-a" || payload.MergedIntoID != nil || payload.MergedAt != nil {
+					t.Fatalf("expected promoted snapshot, got %+v", payload)
+				}
+				if payload.MergedFromIDs == nil || !slices.Equal(*payload.MergedFromIDs, []string{"snap-b"}) {
+					t.Fatalf("expected former primary snap-b in the merged group, got %s", rec.Body)
+				}
+				return
+			}
+			var payload api.OneTrickError
+			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if payload.Message != tc.wantMessage || payload.Status != api.ErrUnknownError {
+				t.Fatalf("expected error %q, got %+v", tc.wantMessage, payload)
+			}
+		})
+	}
 }

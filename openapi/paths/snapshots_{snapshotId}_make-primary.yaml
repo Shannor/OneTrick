@@ -49,7 +49,11 @@ post:
           schema:
             $ref: '../components/schemas/OneTrickError.yaml'
     '500':
-      description: Internal Server Error
+      description: >-
+        Internal server error. The snapshot promotion is committed before match links
+        are rebound, so a 500 can occur after the snapshot is already primary and
+        some match links still point to the former primary. Refresh snapshot state
+        before retrying. Retrying after promotion returns 400.
       content:
         application/json:
           schema:
