@@ -1,0 +1,56 @@
+post:
+  operationId: MakePrimarySnapshot
+  description: Promote a direct archived merged source snapshot to primary over its current primary while keeping the merged group intact
+  security:
+    - bearerAuth: []
+  parameters:
+    - name: snapshotId
+      in: path
+      x-go-name: SnapshotID
+      required: true
+      schema:
+        type: string
+      description: The unique identifier for the direct merged source snapshot to promote.
+  responses:
+    '200':
+      description: Promoted primary snapshot
+      content:
+        application/json:
+          schema:
+            $ref: '../components/schemas/CharacterSnapshot.yaml'
+    '400':
+      description: Snapshot is not a direct merged source or request is invalid
+      content:
+        application/json:
+          schema:
+            $ref: '../components/schemas/OneTrickError.yaml'
+    '401':
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: '../components/schemas/OneTrickError.yaml'
+    '403':
+      description: Only the snapshot owner can promote a merged loadout
+      content:
+        application/json:
+          schema:
+            $ref: '../components/schemas/OneTrickError.yaml'
+    '404':
+      description: Authenticated user or snapshot not found
+      content:
+        application/json:
+          schema:
+            $ref: '../components/schemas/OneTrickError.yaml'
+    '409':
+      description: Concurrent modification conflict; retry after refreshing state
+      content:
+        application/json:
+          schema:
+            $ref: '../components/schemas/OneTrickError.yaml'
+    '500':
+      description: Internal Server Error
+      content:
+        application/json:
+          schema:
+            $ref: '../components/schemas/OneTrickError.yaml'
