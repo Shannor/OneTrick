@@ -713,3 +713,68 @@ func TestAggregatePlanSessionLinkUpdate(t *testing.T) {
 		}
 	})
 }
+
+func TestAggregateMakePrimarySnapshot(t *testing.T) {
+	t.Run("round-trips A1, B, and sibling A2 provenance", func(t *testing.T) {
+		aggA1 := Aggregate{
+			SnapshotIDs: []string{"snap-b"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a1"},
+			},
+		}
+		planA1 := aggA1.MakePrimarySnapshot("char-1", "snap-b", "snap-a1")
+		if !planA1.Changed || planA1.UpdatedLink.SnapshotID != "snap-a1" || planA1.UpdatedLink.OriginalSnapshotID != "" {
+			t.Fatalf("unexpected A1 plan: %+v", planA1)
+		}
+		if !slices.Equal(planA1.SnapshotIDs, []string{"snap-a1"}) {
+			t.Fatalf("A1 SnapshotIDs = %v, want [snap-a1]", planA1.SnapshotIDs)
+		}
+
+		aggB := Aggregate{
+			SnapshotIDs: []string{"snap-b"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: ""},
+			},
+		}
+		planB := aggB.MakePrimarySnapshot("char-1", "snap-b", "snap-a1")
+		if !planB.Changed || planB.UpdatedLink.SnapshotID != "snap-a1" || planB.UpdatedLink.OriginalSnapshotID != "snap-b" {
+			t.Fatalf("unexpected B plan: %+v", planB)
+		}
+
+		aggA2 := Aggregate{
+			SnapshotIDs: []string{"snap-b"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a2"},
+			},
+		}
+		planA2 := aggA2.MakePrimarySnapshot("char-1", "snap-b", "snap-a1")
+		if !planA2.Changed || planA2.UpdatedLink.SnapshotID != "snap-a1" || planA2.UpdatedLink.OriginalSnapshotID != "snap-a2" {
+			t.Fatalf("unexpected A2 plan: %+v", planA2)
+		}
+
+		// Swap back: Make B primary again
+		aggBBack := Aggregate{
+			SnapshotIDs: planB.SnapshotIDs,
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": planB.UpdatedLink,
+			},
+		}
+		planBack := aggBBack.MakePrimarySnapshot("char-1", "snap-a1", "snap-b")
+		if !planBack.Changed || planBack.UpdatedLink.SnapshotID != "snap-b" || planBack.UpdatedLink.OriginalSnapshotID != "" {
+			t.Fatalf("unexpected round-trip B plan: %+v", planBack)
+		}
+	})
+
+	t.Run("no-op when linked to unrelated snapshot", func(t *testing.T) {
+		agg := Aggregate{
+			SnapshotIDs: []string{"snap-other"},
+			SnapshotLinks: map[string]SnapshotLink{
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-other"},
+			},
+		}
+		plan := agg.MakePrimarySnapshot("char-1", "snap-b", "snap-a1")
+		if plan.Changed {
+			t.Fatalf("expected no change, got %+v", plan)
+		}
+	})
+}

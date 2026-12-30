@@ -94,6 +94,88 @@ func (s CharacterSnapshot) IsRestoreEligible(deleteFenced bool) bool {
 	return !s.IsArchived() && !deleteFenced
 }
 
+// IsMakePrimaryEligible reports whether an archived merged source can be
+// promoted to primary regardless of revised similarity rules or legacy gear data.
+func (s CharacterSnapshot) IsMakePrimaryEligible(deleteFenced bool) bool {
+	return s.IsArchived() && !deleteFenced
+}
+
+// MakePrimarySnapshotPlan describes the snapshot field updates required to
+// promote an archived source snapshot over its current primary while keeping
+// the merged group intact.
+type MakePrimarySnapshotPlan struct {
+	NewPrimary CharacterSnapshot
+	OldPrimary CharacterSnapshot
+	SiblingIDs []string
+}
+
+// PlanMakePrimary builds the snapshot transitions for promoting newPrimary
+// over oldPrimary. Siblings retain their own MergedAt timestamps and are only
+// returned by ID so callers repoint MergedIntoID without rewriting timestamps.
+func PlanMakePrimary(
+	oldPrimary, newPrimary CharacterSnapshot,
+	siblings []CharacterSnapshot,
+	now time.Time,
+) (MakePrimarySnapshotPlan, bool) {
+	if oldPrimary.ID == "" || newPrimary.ID == "" || oldPrimary.ID == newPrimary.ID {
+		return MakePrimarySnapshotPlan{}, false
+	}
+	if oldPrimary.IsArchived() || newPrimary.MergedIntoID != oldPrimary.ID {
+		return MakePrimarySnapshotPlan{}, false
+	}
+
+	seen := map[string]struct{}{
+		oldPrimary.ID: {},
+		newPrimary.ID: {},
+	}
+	siblingIDs := make([]string, 0, len(siblings))
+	for _, sib := range siblings {
+		if sib.ID == "" {
+			continue
+		}
+		if _, dup := seen[sib.ID]; dup {
+			continue
+		}
+		seen[sib.ID] = struct{}{}
+		siblingIDs = append(siblingIDs, sib.ID)
+	}
+	slices.Sort(siblingIDs)
+
+	mergedFrom := make([]string, 0, 1+len(siblingIDs))
+	mergedFrom = append(mergedFrom, oldPrimary.ID)
+	mergedFrom = append(mergedFrom, siblingIDs...)
+
+	transferFocus := oldPrimary.IsActiveFocus()
+	var transferredFocusedAt *time.Time
+	if transferFocus {
+		transferredFocusedAt = oldPrimary.ActiveFocusedAt()
+	}
+
+	updatedNew := newPrimary
+	updatedNew.MergedIntoID = ""
+	updatedNew.MergedAt = nil
+	updatedNew.MergedFromIDs = mergedFrom
+	if transferFocus {
+		updatedNew.IsFocused = true
+		updatedNew.FocusedAt = transferredFocusedAt
+	}
+
+	updatedOld := oldPrimary
+	updatedOld.MergedIntoID = newPrimary.ID
+	updatedOld.MergedAt = new(now)
+	updatedOld.MergedFromIDs = nil
+	if transferFocus {
+		updatedOld.IsFocused = false
+		updatedOld.FocusedAt = nil
+	}
+
+	return MakePrimarySnapshotPlan{
+		NewPrimary: updatedNew,
+		OldPrimary: updatedOld,
+		SiblingIDs: siblingIDs,
+	}, true
+}
+
 func (s CharacterSnapshot) BelongsTo(userID, characterID string) bool {
 	return s.CharacterID == characterID && (s.UserID == "" || s.UserID == userID)
 }

@@ -3,6 +3,7 @@ package domain_test
 import (
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -321,5 +322,88 @@ func TestCharacterSnapshotIsRestoreEligible(t *testing.T) {
 				t.Fatalf("IsRestoreEligible(%v) = %v, want %v", tc.deleteFenced, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCharacterSnapshotIsMakePrimaryEligible(t *testing.T) {
+	tests := []struct {
+		name         string
+		mergedIntoID string
+		deleteFenced bool
+		want         bool
+	}{
+		{name: "archived and unfenced", mergedIntoID: "snap-b", deleteFenced: false, want: true},
+		{name: "archived and delete-fenced", mergedIntoID: "snap-b", deleteFenced: true, want: false},
+		{name: "active and unfenced", mergedIntoID: "", deleteFenced: false, want: false},
+		{name: "active and delete-fenced", mergedIntoID: "", deleteFenced: true, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := domain.CharacterSnapshot{MergedIntoID: tc.mergedIntoID}
+			if got := snap.IsMakePrimaryEligible(tc.deleteFenced); got != tc.want {
+				t.Fatalf("IsMakePrimaryEligible(%v) = %v, want %v", tc.deleteFenced, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPlanMakePrimary(t *testing.T) {
+	focusedAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 29, 21, 0, 0, 0, time.UTC)
+	sibMergedAt := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+
+	oldPrimary := domain.CharacterSnapshot{
+		ID:            "snap-b",
+		Name:          "Build B",
+		Description:   "Desc B",
+		MergedFromIDs: []string{"snap-a1", "snap-a2"},
+		IsFocused:     true,
+		FocusedAt:     &focusedAt,
+	}
+	newPrimary := domain.CharacterSnapshot{
+		ID:           "snap-a1",
+		Name:         "Build A1",
+		Description:  "Desc A1",
+		MergedIntoID: "snap-b",
+		MergedAt:     &sibMergedAt,
+	}
+	siblings := []domain.CharacterSnapshot{
+		{ID: "snap-a3", MergedIntoID: "snap-b", MergedAt: &sibMergedAt},
+		{ID: "snap-a2", MergedIntoID: "snap-b", MergedAt: &sibMergedAt},
+		{ID: "snap-a1", MergedIntoID: "snap-b"},
+		{ID: "snap-b"},
+	}
+
+	plan, ok := domain.PlanMakePrimary(oldPrimary, newPrimary, siblings, now)
+	if !ok {
+		t.Fatal("expected PlanMakePrimary to succeed")
+	}
+	if plan.NewPrimary.MergedIntoID != "" || plan.NewPrimary.MergedAt != nil {
+		t.Fatalf("expected new primary unarchived, got mergedInto=%q mergedAt=%v", plan.NewPrimary.MergedIntoID, plan.NewPrimary.MergedAt)
+	}
+	wantFrom := []string{"snap-b", "snap-a2", "snap-a3"}
+	if !slices.Equal(plan.NewPrimary.MergedFromIDs, wantFrom) {
+		t.Fatalf("NewPrimary.MergedFromIDs = %v, want %v", plan.NewPrimary.MergedFromIDs, wantFrom)
+	}
+	if !slices.Equal(plan.SiblingIDs, []string{"snap-a2", "snap-a3"}) {
+		t.Fatalf("SiblingIDs = %v, want [snap-a2 snap-a3]", plan.SiblingIDs)
+	}
+	if plan.NewPrimary.Name != "Build A1" || plan.OldPrimary.Name != "Build B" {
+		t.Fatalf("names were not preserved: new=%q old=%q", plan.NewPrimary.Name, plan.OldPrimary.Name)
+	}
+	if !plan.NewPrimary.IsFocused || plan.NewPrimary.FocusedAt == nil || !plan.NewPrimary.FocusedAt.Equal(focusedAt) {
+		t.Fatalf("expected focus transferred to new primary, got focused=%v at=%v", plan.NewPrimary.IsFocused, plan.NewPrimary.FocusedAt)
+	}
+	if plan.OldPrimary.MergedIntoID != "snap-a1" || plan.OldPrimary.MergedAt == nil || !plan.OldPrimary.MergedAt.Equal(now) {
+		t.Fatalf("expected old primary archived into snap-a1 at %v, got %q %v", now, plan.OldPrimary.MergedIntoID, plan.OldPrimary.MergedAt)
+	}
+	if plan.OldPrimary.IsFocused || plan.OldPrimary.FocusedAt != nil || len(plan.OldPrimary.MergedFromIDs) != 0 {
+		t.Fatalf("expected old primary focus/mergedFrom cleared, got %+v", plan.OldPrimary)
+	}
+
+	// Reject mismatched group
+	if _, ok := domain.PlanMakePrimary(oldPrimary, domain.CharacterSnapshot{ID: "snap-x", MergedIntoID: "other"}, nil, now); ok {
+		t.Fatal("expected mismatch to be rejected")
 	}
 }
