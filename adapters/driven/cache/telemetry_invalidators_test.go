@@ -58,6 +58,10 @@ func (s *stubSnapshotStore) ApplyRestoreBatch(_ context.Context, _ snapshot.Rest
 	return s.writeErr
 }
 
+func (s *stubSnapshotStore) ApplyMakePrimaryBatch(_ context.Context, _ snapshot.MakePrimaryBatchWrite) error {
+	return s.writeErr
+}
+
 func (s *stubSnapshotStore) DeleteSnapshotAndHistory(_ context.Context, _ string) error {
 	return s.writeErr
 }
@@ -66,24 +70,15 @@ type stubAggregateLinkUpdater struct {
 	err error
 }
 
-func TestMakePrimaryInvalidatorsRequireWrappedCapability(t *testing.T) {
-	store := &invalidatingSnapshotStore{Store: &stubSnapshotStore{}}
-	if err := store.ApplyMakePrimaryBatch(t.Context(), snapshot.MakePrimaryBatchWrite{}); !errors.Is(err, errors.ErrUnsupported) {
-		t.Fatalf("ApplyMakePrimaryBatch error = %v, want unsupported", err)
-	}
-
-	updater := &invalidatingAggregateLinkUpdater{AggregateLinkUpdater: &stubAggregateLinkUpdater{}}
-	updated, err := updater.RebindSnapshotLinksForMakePrimary(t.Context(), "c1", "old", "new")
-	if updated != 0 || !errors.Is(err, errors.ErrUnsupported) {
-		t.Fatalf("RebindSnapshotLinksForMakePrimary = (%d, %v), want zero updates and unsupported", updated, err)
-	}
-}
-
 func (s *stubAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, _ string, _ []string, _ string) (int, error) {
 	return 1, s.err
 }
 
 func (s *stubAggregateLinkUpdater) RestoreSnapshotLinks(_ context.Context, _, _ string) (int, error) {
+	return 1, s.err
+}
+
+func (s *stubAggregateLinkUpdater) RebindSnapshotLinksForMakePrimary(_ context.Context, _, _, _ string) (int, error) {
 	return 1, s.err
 }
 
@@ -223,6 +218,58 @@ func TestSnapshotTelemetryInvalidationWrappers(t *testing.T) {
 	}
 	if stub.callCount() != before {
 		t.Fatalf("expected c3 to remain cached after ApplyRestoreBatch")
+	}
+
+	// Give each affected snapshot a distinct cache entry to verify every ID is used.
+	store.snaps["snap-3"] = domain.CharacterSnapshot{ID: "snap-3", CharacterID: "c3"}
+	if _, err := bundle.Store.Get(t.Context(), "snap-3"); err != nil {
+		t.Fatalf("Get snap-3 failed: %v", err)
+	}
+	seedTelemetryCache(t, cache, "c1", "c2", "c3", "c4")
+	if err := bundle.Store.ApplyMakePrimaryBatch(t.Context(), snapshot.MakePrimaryBatchWrite{
+		NewPrimaryID: "snap-1",
+		OldPrimaryID: "snap-2",
+		Siblings:     []snapshot.MakePrimarySiblingWrite{{ID: "snap-3"}},
+	}); err != nil {
+		t.Fatalf("ApplyMakePrimaryBatch failed: %v", err)
+	}
+	if cache.Len() != 1 {
+		t.Fatalf("expected only c4 cached after ApplyMakePrimaryBatch, len=%d", cache.Len())
+	}
+	before = stub.callCount()
+	seedTelemetryCache(t, cache, "c4")
+	if stub.callCount() != before {
+		t.Fatal("expected c4 to remain cached after ApplyMakePrimaryBatch")
+	}
+
+	seedTelemetryCache(t, cache, "c1")
+	for _, tc := range []struct {
+		name                                    string
+		characterID, oldPrimaryID, newPrimaryID string
+	}{
+		{name: "empty character ID", oldPrimaryID: "snap-2", newPrimaryID: "snap-1"},
+		{name: "empty old primary ID", characterID: "c1", newPrimaryID: "snap-1"},
+		{name: "empty new primary ID", characterID: "c1", oldPrimaryID: "snap-2"},
+	} {
+		t.Run("make-primary rebind with "+tc.name, func(t *testing.T) {
+			if _, err := bundle.Aggregates.RebindSnapshotLinksForMakePrimary(t.Context(), tc.characterID, tc.oldPrimaryID, tc.newPrimaryID); err != nil {
+				t.Fatalf("RebindSnapshotLinksForMakePrimary failed: %v", err)
+			}
+			if cache.Len() != 2 {
+				t.Fatalf("expected both characters to remain cached, len=%d", cache.Len())
+			}
+		})
+	}
+	if _, err := bundle.Aggregates.RebindSnapshotLinksForMakePrimary(t.Context(), "c1", "snap-2", "snap-1"); err != nil {
+		t.Fatalf("RebindSnapshotLinksForMakePrimary failed: %v", err)
+	}
+	if cache.Len() != 1 {
+		t.Fatalf("expected only c4 cached after RebindSnapshotLinksForMakePrimary, len=%d", cache.Len())
+	}
+	before = stub.callCount()
+	seedTelemetryCache(t, cache, "c4")
+	if stub.callCount() != before {
+		t.Fatal("expected c4 to remain cached after RebindSnapshotLinksForMakePrimary")
 	}
 }
 

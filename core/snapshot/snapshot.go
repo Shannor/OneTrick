@@ -27,6 +27,8 @@ type Service interface {
 	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
 	Merge(ctx context.Context, userID, targetSnapshotID string, sourceSnapshotIDs []string) (domain.CharacterSnapshot, error)
 	Restore(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error)
+	// MakePrimary returns the promoted snapshot alongside ErrMakePrimaryRebindFailed if rebinding fails after commit.
+	MakePrimary(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error)
 	FindBestFit(ctx context.Context, userID, characterID string, activityPeriod time.Time, weapons map[string]domain.WeaponMetrics) (*domain.CharacterSnapshot, domain.SnapshotLink, error)
 	Update(ctx context.Context, userID, snapshotID string, input UpdateInput) (domain.CharacterSnapshot, error)
 	SetFocus(ctx context.Context, userID, snapshotID string, isFocused bool) (domain.CharacterSnapshot, error)
@@ -1118,6 +1120,139 @@ func (s *service) Restore(ctx context.Context, userID, snapshotID string) (domai
 		"restoredAggregates":    restoredAggregates,
 	})
 	return restored, nil
+}
+
+func (s *service) MakePrimary(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error) {
+	userID = strings.TrimSpace(userID)
+	snapshotID = strings.TrimSpace(snapshotID)
+	clog.Group(ctx, "snapshotService.makePrimary").Fields(clog.Fields{
+		"userId":     userID,
+		"snapshotId": snapshotID,
+	})
+	if userID == "" {
+		return domain.CharacterSnapshot{}, ErrUnauthorized
+	}
+	if snapshotID == "" {
+		return domain.CharacterSnapshot{}, fmt.Errorf("%w: snapshot id is required", ErrInvalidRestore)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	promoted, oldPrimaryID, err := s.commitMakePrimaryWithRetry(ctx, userID, snapshotID, now)
+	if err != nil {
+		return domain.CharacterSnapshot{}, err
+	}
+
+	reboundAggregates := 0
+	if s.aggregates != nil {
+		updated, err := s.aggregates.RebindSnapshotLinksForMakePrimary(ctx, promoted.CharacterID, oldPrimaryID, promoted.ID)
+		if err != nil {
+			clog.Group(ctx, "snapshotService.makePrimary").Warning("aggregateLinksRebindFailed", clog.Fields{
+				"oldPrimaryId": oldPrimaryID,
+				"newPrimaryId": promoted.ID,
+			})
+			return promoted, fmt.Errorf("%w: %w", ErrMakePrimaryRebindFailed, err)
+		}
+		reboundAggregates = updated
+	}
+
+	clog.Group(ctx, "snapshotService.makePrimary").Fields(clog.Fields{
+		"oldPrimaryId":      oldPrimaryID,
+		"newPrimaryId":      promoted.ID,
+		"reboundAggregates": reboundAggregates,
+	})
+	return promoted, nil
+}
+
+func (s *service) commitMakePrimaryWithRetry(
+	ctx context.Context,
+	userID, snapshotID string,
+	updatedAt time.Time,
+) (domain.CharacterSnapshot, string, error) {
+	for range maxSnapshotCASAttempts {
+		newMeta, err := s.store.GetWithMeta(ctx, snapshotID)
+		if err != nil {
+			return domain.CharacterSnapshot{}, "", err
+		}
+		if newMeta.Snapshot.UserID != userID {
+			return domain.CharacterSnapshot{}, "", ErrUnauthorized
+		}
+		if !newMeta.Snapshot.IsArchived() {
+			return domain.CharacterSnapshot{}, "", fmt.Errorf("%w: snapshot is not merged", ErrInvalidRestore)
+		}
+
+		oldPrimaryID := newMeta.Snapshot.MergedIntoID
+		oldMeta, err := s.store.GetWithMeta(ctx, oldPrimaryID)
+		if err != nil {
+			return domain.CharacterSnapshot{}, "", err
+		}
+		if oldMeta.Snapshot.UserID != userID {
+			return domain.CharacterSnapshot{}, "", ErrUnauthorized
+		}
+		if oldMeta.Snapshot.IsArchived() {
+			return domain.CharacterSnapshot{}, "", fmt.Errorf("%w: merge target %s is archived", ErrInvalidRestore, oldMeta.Snapshot.ID)
+		}
+		if !newMeta.Snapshot.IsMakePrimaryEligible(oldMeta.Snapshot.ID, false) {
+			return domain.CharacterSnapshot{}, "", fmt.Errorf("%w: snapshot is not eligible to become primary", ErrInvalidRestore)
+		}
+
+		relatedIDs := make([]string, 0, len(oldMeta.Snapshot.MergedFromIDs)+len(newMeta.Snapshot.MergedFromIDs))
+		relatedIDs = append(relatedIDs, oldMeta.Snapshot.MergedFromIDs...)
+		relatedIDs = append(relatedIDs, newMeta.Snapshot.MergedFromIDs...)
+		relatedIDs = utils.UniqueNonZero(relatedIDs)
+		relatedIDs = slices.DeleteFunc(relatedIDs, func(id string) bool {
+			return id == oldMeta.Snapshot.ID || id == newMeta.Snapshot.ID
+		})
+		var siblingMetas []domain.SnapshotWithMeta
+		if len(relatedIDs) > 0 {
+			siblingMetas, err = s.store.GetByIDsWithMeta(ctx, relatedIDs)
+			if err != nil {
+				return domain.CharacterSnapshot{}, "", err
+			}
+		}
+		siblingSnaps := make([]domain.CharacterSnapshot, 0, len(siblingMetas))
+		metaByID := make(map[string]domain.SnapshotWithMeta, len(siblingMetas))
+		for _, sm := range siblingMetas {
+			siblingSnaps = append(siblingSnaps, sm.Snapshot)
+			metaByID[sm.Snapshot.ID] = sm
+		}
+
+		plan, ok := domain.PlanMakePrimary(oldMeta.Snapshot, newMeta.Snapshot, siblingSnaps, updatedAt)
+		if !ok {
+			return domain.CharacterSnapshot{}, "", fmt.Errorf("%w: unable to plan make-primary swap", ErrInvalidRestore)
+		}
+
+		siblingWrites := make([]MakePrimarySiblingWrite, 0, len(plan.SiblingIDs))
+		for _, sibID := range plan.SiblingIDs {
+			sm, exists := metaByID[sibID]
+			if !exists {
+				continue
+			}
+			siblingWrites = append(siblingWrites, MakePrimarySiblingWrite{
+				ID:       sibID,
+				Revision: sm.Revision,
+			})
+		}
+
+		batch := MakePrimaryBatchWrite{
+			NewPrimaryID:       newMeta.Snapshot.ID,
+			NewPrimaryRevision: newMeta.Revision,
+			OldPrimaryID:       oldMeta.Snapshot.ID,
+			OldPrimaryRevision: oldMeta.Revision,
+			MergedFromIDs:      plan.NewPrimary.MergedFromIDs,
+			TransferFocus:      oldMeta.Snapshot.IsActiveFocus(),
+			FocusedAt:          oldMeta.Snapshot.ActiveFocusedAt(),
+			Siblings:           siblingWrites,
+			UpdatedAt:          updatedAt,
+		}
+		err = s.store.ApplyMakePrimaryBatch(ctx, batch)
+		if err == nil {
+			return plan.NewPrimary, oldMeta.Snapshot.ID, nil
+		}
+		if !errors.Is(err, ErrRevisionConflict) {
+			return domain.CharacterSnapshot{}, "", err
+		}
+	}
+	return domain.CharacterSnapshot{}, "", ErrRevisionConflict
 }
 
 type restoreInputs struct {

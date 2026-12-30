@@ -446,6 +446,10 @@ func (s *partialRestoreFakeStore) GetWithMeta(_ context.Context, id string) (dom
 	return doc, nil
 }
 
+func (s *partialRestoreFakeStore) ApplyMakePrimaryBatch(_ context.Context, _ snapshot.MakePrimaryBatchWrite) error {
+	return nil
+}
+
 func (s *partialRestoreFakeStore) ApplyRestoreBatch(_ context.Context, batch snapshot.RestoreBatchWrite) error {
 	src := s.docs[batch.SourceID]
 	src.Snapshot.MergedIntoID = ""
@@ -468,6 +472,11 @@ type failingRestoreLinkUpdater struct {
 }
 
 func (f *failingRestoreLinkUpdater) RestoreSnapshotLinks(_ context.Context, _, _ string) (int, error) {
+	f.calls++
+	return 0, f.err
+}
+
+func (f *failingRestoreLinkUpdater) RebindSnapshotLinksForMakePrimary(_ context.Context, _, _, _ string) (int, error) {
 	f.calls++
 	return 0, f.err
 }
