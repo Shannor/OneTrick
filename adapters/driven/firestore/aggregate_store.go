@@ -736,8 +736,12 @@ func (s *AggregateStore) snapshotActiveForRestoreTx(tx *firestore.Transaction, s
 	if err != nil {
 		return false, err
 	}
-	snap := domain.CharacterSnapshot{MergedIntoID: ptr.Deref(srcRaw.MergedIntoID)}
-	return snap.IsRestoreEligible(srcRaw.isDeleteFenced(now)), nil
+	return snapshotActiveForRestore(srcRaw, now), nil
+}
+
+func snapshotActiveForRestore(raw snapshotDoc, now time.Time) bool {
+	snap := domain.CharacterSnapshot{MergedIntoID: ptr.Deref(raw.MergedIntoID)}
+	return snap.IsRestoreEligible(raw.isDeleteFenced(now))
 }
 
 func (s *AggregateStore) RestoreSnapshotLink(
@@ -1097,6 +1101,8 @@ func (s *AggregateStore) RebindSnapshotLinksForMakePrimary(
 	if err != nil {
 		return 0, err
 	}
+	snapshots := s.db.Collection(snapshotsCollection)
+	primaryRefs := []*firestore.DocumentRef{snapshots.Doc(newPrimaryID), snapshots.Doc(oldPrimaryID)}
 	for _, doc := range docs {
 		aggregateID := doc.Ref.ID
 		outcome, err := s.applySnapshotLinkPlan(
@@ -1105,16 +1111,23 @@ func (s *AggregateStore) RebindSnapshotLinksForMakePrimary(
 			characterID,
 			func(tx *firestore.Transaction) (bool, error) {
 				now := time.Now().UTC()
-				active, err := s.snapshotActiveForRestoreTx(tx, newPrimaryID, now)
-				if err != nil || !active {
-					return false, err
-				}
-				oldSnap, err := tx.Get(s.db.Collection(snapshotsCollection).Doc(oldPrimaryID))
+				primaries, err := tx.GetAll(primaryRefs)
 				if err != nil {
 					if status.Code(err) == codes.NotFound {
 						return false, nil
 					}
 					return false, err
+				}
+				newSnap, oldSnap := primaries[0], primaries[1]
+				if !newSnap.Exists() {
+					return false, nil
+				}
+				var newRaw snapshotDoc
+				if err := newSnap.DataTo(&newRaw); err != nil {
+					return false, err
+				}
+				if !snapshotActiveForRestore(newRaw, now) || !oldSnap.Exists() {
+					return false, nil
 				}
 				var oldRaw snapshotDoc
 				if err := oldSnap.DataTo(&oldRaw); err != nil {
