@@ -282,10 +282,12 @@ type fakeV2ItemManifestReader struct {
 	items    map[int64]domain.ItemManifest
 	failHash int64
 	calls    int
+	lastIDs  []int64
 }
 
 func (f *fakeV2ItemManifestReader) GetItemsByIDs(_ context.Context, ids []int64) (map[int64]domain.ItemManifest, error) {
 	f.calls++
+	f.lastIDs = slices.Clone(ids)
 	if f.failHash != 0 && slices.Contains(ids, f.failHash) {
 		return nil, errors.New("decode failure on expanded batch")
 	}
@@ -408,6 +410,55 @@ func TestGetSimilarSnapshotsManifestFallbackAndFlag(t *testing.T) {
 			t.Fatalf("expected combined batch followed by similarity fallback, got %d calls", itemReader.calls)
 		}
 	})
+}
+
+func TestGetSimilarSnapshotsResolvesUntypedLegMods(t *testing.T) {
+	const solarHolsterHash = 3775916472
+	const arcHolsterHash = 4294909663
+	setBonuses := []domain.ArmorSetBonus{{
+		SetHash:     1000,
+		SetName:     "Set A",
+		ActiveCount: 2,
+		ActivePerks: []domain.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 1002, Name: "A 2pc"}},
+	}}
+	withLegMod := func(id string, hash int) *domain.CharacterSnapshot {
+		snap := makeFullV2Snapshot(id, 555, 11, 22, 101, 201, 301, setBonuses)
+		legs := snap.Loadout[inventory.LegArmorKey]
+		legs.Details.Sockets = []domain.Socket{{PlugHash: hash, IsEnabled: new(true), IsVisible: new(true)}}
+		snap.Loadout[inventory.LegArmorKey] = legs
+		return snap
+	}
+
+	target := withLegMod("target", solarHolsterHash)
+	candidate := withLegMod("candidate", arcHolsterHash)
+	snapReader := &fakeV2SnapshotReader{all: []domain.CharacterSnapshot{*target, *candidate}}
+	itemReader := &fakeV2ItemManifestReader{
+		items: map[int64]domain.ItemManifest{
+			solarHolsterHash: {Name: "Solar Holster", ItemTypeDisplayName: "Leg Armor Mod"},
+			arcHolsterHash:   {Name: "Arc Holster", ItemTypeDisplayName: "Leg Armor Mod"},
+		},
+	}
+
+	svc := NewService(nil, nil, snapReader, nil, itemReader).WithSimilarityV2(true)
+	_, items, _, _, err := svc.GetSimilarSnapshots(t.Context(), SimilarSnapshotsParams{SnapshotID: target.ID})
+	if err != nil {
+		t.Fatalf("GetSimilarSnapshots failed: %v", err)
+	}
+	if itemReader.calls != 1 || !slices.Contains(itemReader.lastIDs, solarHolsterHash) || !slices.Contains(itemReader.lastIDs, arcHolsterHash) {
+		t.Fatalf("expected both leg mods in one manifest batch, got %d calls and last IDs %v", itemReader.calls, itemReader.lastIDs)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected one candidate, got %d", len(items))
+	}
+	if items[0].Snapshot.ID != candidate.ID || items[0].Tier != SimilarityHigh {
+		t.Fatalf("expected the high similarity candidate %q, got %q with tier %s", candidate.ID, items[0].Snapshot.ID, items[0].Tier)
+	}
+	legs := items[0].ArmorMods.Legs
+	wantAdded := []PerkDiff{{Hash: arcHolsterHash, Name: "Arc Holster"}}
+	wantRemoved := []PerkDiff{{Hash: solarHolsterHash, Name: "Solar Holster"}}
+	if !legs.Available || legs.Match || !slices.Equal(legs.Added, wantAdded) || !slices.Equal(legs.Removed, wantRemoved) {
+		t.Fatalf("expected an available leg mod diff with added=%+v and removed=%+v, got %+v", wantAdded, wantRemoved, legs)
+	}
 }
 
 func TestGetSimilarSnapshotsExpandedManifestFailureFallsBackToLegacyArmorTiers(t *testing.T) {
@@ -582,6 +633,29 @@ func TestCompareSimilarLoadoutArmorMods(t *testing.T) {
 		}
 		if len(res.ArmorMods.Chest.Removed) != 1 || res.ArmorMods.Chest.Removed[0].Hash != 2407398462 || len(res.ArmorMods.Chest.Added) != 0 {
 			t.Fatalf("expected 1 Kinetic Ammo Generation removed and 0 added, got removed=%+v added=%+v", res.ArmorMods.Chest.Removed, res.ArmorMods.Chest.Added)
+		}
+	})
+
+	t.Run("shuffled chest mods report sorted multiset differences", func(t *testing.T) {
+		chestMod := func(hash int, name string) domain.Socket {
+			return domain.Socket{PlugHash: hash, Name: name, ItemTypeDisplayName: "Chest Armor Mod", IsEnabled: new(true), IsVisible: new(true)}
+		}
+		stacked := chestMod(30, "Stacked Mod")
+		shared := chestMod(40, "Shared Mod")
+		targetChest := []domain.Socket{chestMod(50, "Removed Mod B"), shared, chestMod(10, "Removed Mod A"), stacked}
+		candidateChest := []domain.Socket{chestMod(60, "Added Mod B"), stacked, shared, chestMod(20, "Added Mod A"), stacked}
+		target := withArmorMods("target", 3775916472, "Solar Holster", targetChest)
+		candidate := withArmorMods("candidate", 3775916472, "Solar Holster", candidateChest)
+
+		res := CompareSimilarLoadoutWithOptions(target, candidate, SimilarityOptions{EnableV2: true, IncludeArmorMods: true})
+		chest := res.ArmorMods.Chest
+		wantAdded := []PerkDiff{{Hash: 20, Name: "Added Mod A"}, {Hash: 30, Name: "Stacked Mod"}, {Hash: 60, Name: "Added Mod B"}}
+		wantRemoved := []PerkDiff{{Hash: 10, Name: "Removed Mod A"}, {Hash: 50, Name: "Removed Mod B"}}
+		if !chest.Available || chest.Match {
+			t.Fatalf("expected chest mods to differ, got %+v", chest)
+		}
+		if !slices.Equal(chest.Added, wantAdded) || !slices.Equal(chest.Removed, wantRemoved) {
+			t.Fatalf("expected added=%+v and removed=%+v, got added=%+v and removed=%+v", wantAdded, wantRemoved, chest.Added, chest.Removed)
 		}
 	})
 
