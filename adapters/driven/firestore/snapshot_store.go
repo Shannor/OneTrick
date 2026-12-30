@@ -898,6 +898,128 @@ func txApplyRestoreBatch(
 	return nil
 }
 
+func (s *SnapshotStore) ApplyMakePrimaryBatch(
+	ctx context.Context,
+	batch coresnapshot.MakePrimaryBatchWrite,
+) error {
+	if s.db == nil {
+		return domain.ErrSnapshotNotFound
+	}
+	if err := batch.Validate(); err != nil {
+		return err
+	}
+
+	col := s.db.Collection(snapshotsCollection)
+	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		refs := make([]*firestore.DocumentRef, 0, 2+len(batch.Siblings))
+		refs = append(refs, col.Doc(batch.NewPrimaryID), col.Doc(batch.OldPrimaryID))
+		for _, sib := range batch.Siblings {
+			refs = append(refs, col.Doc(sib.ID))
+		}
+		snaps, err := tx.GetAll(refs)
+		if err != nil {
+			return err
+		}
+
+		newSnap := snaps[0]
+		if !newSnap.Exists() {
+			return domain.ErrSnapshotNotFound
+		}
+		if !newSnap.UpdateTime.Equal(batch.NewPrimaryRevision) {
+			return domain.ErrSnapshotRevisionConflict
+		}
+		var newRaw snapshotDoc
+		if err := newSnap.DataTo(&newRaw); err != nil {
+			return err
+		}
+		if err := batch.ValidateNewPrimary(newRaw.isDeleteFenced(batch.UpdatedAt)); err != nil {
+			return err
+		}
+		if newRaw.MergedIntoID == nil || *newRaw.MergedIntoID != batch.OldPrimaryID {
+			return domain.ErrSnapshotRevisionConflict
+		}
+
+		oldSnap := snaps[1]
+		if !oldSnap.Exists() {
+			return domain.ErrSnapshotNotFound
+		}
+		if !oldSnap.UpdateTime.Equal(batch.OldPrimaryRevision) {
+			return domain.ErrSnapshotRevisionConflict
+		}
+		var oldRaw snapshotDoc
+		if err := oldSnap.DataTo(&oldRaw); err != nil {
+			return err
+		}
+		if oldRaw.isDeleteFenced(batch.UpdatedAt) {
+			return domain.ErrSnapshotRevisionConflict
+		}
+		if oldRaw.MergedIntoID != nil && *oldRaw.MergedIntoID != "" {
+			return domain.ErrSnapshotRevisionConflict
+		}
+
+		for i, sib := range batch.Siblings {
+			sibSnap := snaps[2+i]
+			if !sibSnap.Exists() {
+				return domain.ErrSnapshotRevisionConflict
+			}
+			if !sibSnap.UpdateTime.Equal(sib.Revision) {
+				return domain.ErrSnapshotRevisionConflict
+			}
+			var sibRaw snapshotDoc
+			if err := sibSnap.DataTo(&sibRaw); err != nil {
+				return err
+			}
+			if sibRaw.isDeleteFenced(batch.UpdatedAt) {
+				return domain.ErrSnapshotRevisionConflict
+			}
+			if sibRaw.MergedIntoID == nil || *sibRaw.MergedIntoID != batch.OldPrimaryID {
+				return domain.ErrSnapshotRevisionConflict
+			}
+		}
+
+		return txApplyMakePrimaryBatch(tx, col, batch)
+	})
+	return mapSnapshotWriteError(err)
+}
+
+func txApplyMakePrimaryBatch(
+	tx *firestore.Transaction,
+	col *firestore.CollectionRef,
+	batch coresnapshot.MakePrimaryBatchWrite,
+) error {
+	newUpdates := append(focusUpdateFields(batch.TransferFocus, batch.FocusedAt, batch.UpdatedAt),
+		firestore.Update{Path: "mergedIntoId", Value: firestore.Delete},
+		firestore.Update{Path: "mergedAt", Value: firestore.Delete},
+		firestore.Update{Path: "mergedFromIds", Value: batch.MergedFromIDs},
+	)
+	if err := tx.Update(col.Doc(batch.NewPrimaryID), newUpdates); err != nil {
+		return err
+	}
+
+	oldUpdates := []firestore.Update{
+		{Path: "mergedIntoId", Value: batch.NewPrimaryID},
+		{Path: "mergedAt", Value: batch.UpdatedAt},
+		{Path: "mergedFromIds", Value: firestore.Delete},
+		{Path: "isFocused", Value: false},
+		{Path: "focusedAt", Value: firestore.Delete},
+		{Path: "updatedAt", Value: batch.UpdatedAt},
+	}
+	if err := tx.Update(col.Doc(batch.OldPrimaryID), oldUpdates); err != nil {
+		return err
+	}
+
+	for _, sib := range batch.Siblings {
+		// Preserve each sibling's existing mergedAt timestamp on repoint.
+		if err := tx.Update(col.Doc(sib.ID), []firestore.Update{
+			{Path: "mergedIntoId", Value: batch.NewPrimaryID},
+			{Path: "updatedAt", Value: batch.UpdatedAt},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *SnapshotStore) ClearMergeArchiveFields(ctx context.Context, snapshotID string, updatedAt time.Time) error {
 	_, err := s.db.Collection(snapshotsCollection).Doc(snapshotID).Update(ctx, []firestore.Update{
 		{Path: "mergedIntoId", Value: firestore.Delete},

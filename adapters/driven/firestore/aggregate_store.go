@@ -736,8 +736,12 @@ func (s *AggregateStore) snapshotActiveForRestoreTx(tx *firestore.Transaction, s
 	if err != nil {
 		return false, err
 	}
-	snap := domain.CharacterSnapshot{MergedIntoID: ptr.Deref(srcRaw.MergedIntoID)}
-	return snap.IsRestoreEligible(srcRaw.isDeleteFenced(now)), nil
+	return snapshotActiveForRestore(srcRaw, now), nil
+}
+
+func snapshotActiveForRestore(raw snapshotDoc, now time.Time) bool {
+	snap := domain.CharacterSnapshot{MergedIntoID: ptr.Deref(raw.MergedIntoID)}
+	return snap.IsRestoreEligible(raw.isDeleteFenced(now))
 }
 
 func (s *AggregateStore) RestoreSnapshotLink(
@@ -1068,6 +1072,86 @@ func (s *AggregateStore) RebindSnapshotLinks(ctx context.Context, characterID st
 		"targetSnapshotId":  targetSnapshotID,
 		"updatedAggregates": updated,
 	})
+	return updated, nil
+}
+
+// RebindSnapshotLinksForMakePrimary rebinds every aggregate currently linked
+// to oldPrimaryID onto newPrimaryID for characterID, preserving provenance.
+func (s *AggregateStore) RebindSnapshotLinksForMakePrimary(
+	ctx context.Context,
+	characterID, oldPrimaryID, newPrimaryID string,
+) (int, error) {
+	if s.db == nil || !domain.CanMakePrimarySnapshotLink(characterID, oldPrimaryID, newPrimaryID) {
+		return 0, nil
+	}
+	updated := 0
+	defer func() {
+		clog.Group(ctx, "aggregateStore.rebindSnapshotLinksForMakePrimary").Fields(clog.Fields{
+			"characterId":       characterID,
+			"oldPrimaryId":      oldPrimaryID,
+			"newPrimaryId":      newPrimaryID,
+			"updatedAggregates": updated,
+		})
+	}()
+
+	docs, err := s.db.Collection(aggregatesCollection).
+		WherePath(firestore.FieldPath{"snapshotLinks", characterID, "snapshotId"}, "==", oldPrimaryID).
+		Select().
+		Documents(ctx).GetAll()
+	if err != nil {
+		return 0, err
+	}
+	snapshots := s.db.Collection(snapshotsCollection)
+	primaryRefs := []*firestore.DocumentRef{snapshots.Doc(newPrimaryID), snapshots.Doc(oldPrimaryID)}
+	for _, doc := range docs {
+		aggregateID := doc.Ref.ID
+		outcome, err := s.applySnapshotLinkPlan(
+			ctx,
+			aggregateID,
+			characterID,
+			func(tx *firestore.Transaction) (bool, error) {
+				now := time.Now().UTC()
+				primaries, err := tx.GetAll(primaryRefs)
+				if err != nil {
+					if status.Code(err) == codes.NotFound {
+						return false, nil
+					}
+					return false, err
+				}
+				newSnap, oldSnap := primaries[0], primaries[1]
+				if !newSnap.Exists() {
+					return false, nil
+				}
+				var newRaw snapshotDoc
+				if err := newSnap.DataTo(&newRaw); err != nil {
+					return false, err
+				}
+				if !snapshotActiveForRestore(newRaw, now) || !oldSnap.Exists() {
+					return false, nil
+				}
+				var oldRaw snapshotDoc
+				if err := oldSnap.DataTo(&oldRaw); err != nil {
+					return false, err
+				}
+				return oldRaw.MergedIntoID != nil && *oldRaw.MergedIntoID == newPrimaryID && !oldRaw.isDeleteFenced(now), nil
+			},
+			func(a domain.Aggregate) domain.SnapshotRebindPlan {
+				return a.MakePrimarySnapshot(characterID, oldPrimaryID, newPrimaryID)
+			},
+		)
+		if err != nil {
+			if errors.Is(err, domain.ErrAggregateNotFound) {
+				continue
+			}
+			return updated, fmt.Errorf("failed to rebind snapshot link on aggregate %s: %w", aggregateID, err)
+		}
+		if outcome == snapshotLinkGuardRejected {
+			break
+		}
+		if outcome == snapshotLinkUpdated {
+			updated++
+		}
+	}
 	return updated, nil
 }
 
