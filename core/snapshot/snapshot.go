@@ -1269,6 +1269,64 @@ func (b RestoreBatchWrite) AffectedSnapshotIDs() []string {
 	return ids
 }
 
+type MakePrimarySiblingWrite struct {
+	ID       string
+	Revision time.Time
+}
+
+type MakePrimaryBatchWrite struct {
+	NewPrimaryID       string
+	NewPrimaryRevision time.Time
+	OldPrimaryID       string
+	OldPrimaryRevision time.Time
+	MergedFromIDs      []string
+	TransferFocus      bool
+	FocusedAt          *time.Time
+	Siblings           []MakePrimarySiblingWrite
+	UpdatedAt          time.Time
+}
+
+func (b MakePrimaryBatchWrite) Validate() error {
+	if b.NewPrimaryID == "" || b.OldPrimaryID == "" {
+		return ErrNotFound
+	}
+	if b.NewPrimaryID == b.OldPrimaryID {
+		return ErrRevisionConflict
+	}
+	if b.NewPrimaryRevision.IsZero() || b.OldPrimaryRevision.IsZero() {
+		return ErrRevisionConflict
+	}
+	for _, sib := range b.Siblings {
+		if sib.ID == "" || sib.Revision.IsZero() {
+			return ErrRevisionConflict
+		}
+	}
+	return nil
+}
+
+func (b MakePrimaryBatchWrite) ValidateNewPrimary(deleteFenced bool) error {
+	if deleteFenced {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (b MakePrimaryBatchWrite) AffectedSnapshotIDs() []string {
+	ids := make([]string, 0, 2+len(b.Siblings))
+	if b.NewPrimaryID != "" {
+		ids = append(ids, b.NewPrimaryID)
+	}
+	if b.OldPrimaryID != "" {
+		ids = append(ids, b.OldPrimaryID)
+	}
+	for _, sib := range b.Siblings {
+		if sib.ID != "" {
+			ids = append(ids, sib.ID)
+		}
+	}
+	return ids
+}
+
 func RestoreAggregateLinks(
 	aggs []domain.Aggregate,
 	characterID, restoredSnapshotID string,
