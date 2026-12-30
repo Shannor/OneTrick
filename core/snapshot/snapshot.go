@@ -1296,10 +1296,23 @@ func (b MakePrimaryBatchWrite) Validate() error {
 	if b.NewPrimaryRevision.IsZero() || b.OldPrimaryRevision.IsZero() {
 		return ErrRevisionConflict
 	}
+	seen := set.FromSlice([]string{b.NewPrimaryID, b.OldPrimaryID})
 	for _, sib := range b.Siblings {
-		if sib.ID == "" || sib.Revision.IsZero() {
+		if sib.ID == "" || sib.Revision.IsZero() || seen.Contains(sib.ID) {
 			return ErrRevisionConflict
 		}
+		seen.Add(sib.ID)
+	}
+
+	seen.Remove(b.NewPrimaryID)
+	if len(b.MergedFromIDs) != seen.Size() {
+		return ErrRevisionConflict
+	}
+	for _, id := range b.MergedFromIDs {
+		if !seen.Contains(id) {
+			return ErrRevisionConflict
+		}
+		seen.Remove(id)
 	}
 	return nil
 }
