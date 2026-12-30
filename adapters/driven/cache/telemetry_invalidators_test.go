@@ -58,6 +58,10 @@ func (s *stubSnapshotStore) ApplyRestoreBatch(_ context.Context, _ snapshot.Rest
 	return s.writeErr
 }
 
+func (s *stubSnapshotStore) ApplyMakePrimaryBatch(_ context.Context, _ snapshot.MakePrimaryBatchWrite) error {
+	return s.writeErr
+}
+
 func (s *stubSnapshotStore) DeleteSnapshotAndHistory(_ context.Context, _ string) error {
 	return s.writeErr
 }
@@ -84,6 +88,10 @@ func (s *stubAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, _ stri
 }
 
 func (s *stubAggregateLinkUpdater) RestoreSnapshotLinks(_ context.Context, _, _ string) (int, error) {
+	return 1, s.err
+}
+
+func (s *stubAggregateLinkUpdater) RebindSnapshotLinksForMakePrimary(_ context.Context, _, _, _ string) (int, error) {
 	return 1, s.err
 }
 

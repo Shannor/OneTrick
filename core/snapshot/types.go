@@ -118,6 +118,7 @@ type Store interface {
 	UpdateArmorSetBonuses(ctx context.Context, snapshotID string, bonuses []domain.ArmorSetBonus, updatedAt time.Time) error
 	ApplyMergeBatch(ctx context.Context, batch MergeBatchWrite, guard *CharacterSnapshotSetGuard) error
 	ApplyRestoreBatch(ctx context.Context, batch RestoreBatchWrite) error
+	ApplyMakePrimaryBatch(ctx context.Context, batch MakePrimaryBatchWrite) error
 	ClearMergeArchiveFields(ctx context.Context, snapshotID string, updatedAt time.Time) error
 	RemoveMergedFromID(ctx context.Context, targetID, sourceID string) error
 	DeleteSnapshotAndHistory(ctx context.Context, snapshotID string) error
@@ -136,6 +137,7 @@ type LiveLoadoutReader interface {
 type AggregateLinkUpdater interface {
 	RebindSnapshotLinks(ctx context.Context, characterID string, sourceSnapshotIDs []string, targetSnapshotID string) (int, error)
 	RestoreSnapshotLinks(ctx context.Context, characterID, restoredSnapshotID string) (int, error)
+	RebindSnapshotLinksForMakePrimary(ctx context.Context, characterID, oldPrimaryID, newPrimaryID string) (int, error)
 	RemoveSnapshotLinks(ctx context.Context, snapshotID string) error
 }
 

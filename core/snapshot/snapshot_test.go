@@ -508,6 +508,59 @@ func (m *memSnapshotStore) ApplyMergeBatch(
 	return nil
 }
 
+func (m *memSnapshotStore) ApplyMakePrimaryBatch(_ context.Context, batch snapshot.MakePrimaryBatchWrite) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := batch.Validate(); err != nil {
+		return err
+	}
+	newSnap, ok := m.docs[batch.NewPrimaryID]
+	if !ok {
+		return snapshot.ErrNotFound
+	}
+	oldSnap, ok := m.docs[batch.OldPrimaryID]
+	if !ok {
+		return snapshot.ErrNotFound
+	}
+	if !m.revisions[batch.NewPrimaryID].Equal(batch.NewPrimaryRevision) ||
+		!m.revisions[batch.OldPrimaryID].Equal(batch.OldPrimaryRevision) {
+		return snapshot.ErrRevisionConflict
+	}
+	for _, sib := range batch.Siblings {
+		if !m.revisions[sib.ID].Equal(sib.Revision) {
+			return snapshot.ErrRevisionConflict
+		}
+	}
+	newSnap.MergedIntoID = ""
+	newSnap.MergedAt = nil
+	newSnap.MergedFromIDs = batch.MergedFromIDs
+	newSnap.UpdatedAt = batch.UpdatedAt
+	if batch.TransferFocus {
+		newSnap.IsFocused = true
+		newSnap.FocusedAt = batch.FocusedAt
+	}
+	m.docs[batch.NewPrimaryID] = newSnap
+	m.bumpRevisionLocked(batch.NewPrimaryID)
+
+	oldSnap.MergedIntoID = batch.NewPrimaryID
+	oldSnap.MergedAt = new(batch.UpdatedAt)
+	oldSnap.MergedFromIDs = nil
+	oldSnap.IsFocused = false
+	oldSnap.FocusedAt = nil
+	oldSnap.UpdatedAt = batch.UpdatedAt
+	m.docs[batch.OldPrimaryID] = oldSnap
+	m.bumpRevisionLocked(batch.OldPrimaryID)
+
+	for _, sib := range batch.Siblings {
+		sibSnap := m.docs[sib.ID]
+		sibSnap.MergedIntoID = batch.NewPrimaryID
+		sibSnap.UpdatedAt = batch.UpdatedAt
+		m.docs[sib.ID] = sibSnap
+		m.bumpRevisionLocked(sib.ID)
+	}
+	return nil
+}
+
 func (m *memSnapshotStore) ApplyRestoreBatch(_ context.Context, batch snapshot.RestoreBatchWrite) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -669,6 +722,21 @@ func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, charac
 			updated++
 			break
 		}
+	}
+	return updated, nil
+}
+
+func (m *mockAggregateLinkUpdater) RebindSnapshotLinksForMakePrimary(_ context.Context, characterID, oldPrimaryID, newPrimaryID string) (int, error) {
+	updated := 0
+	for id, agg := range m.aggs {
+		plan := agg.MakePrimarySnapshot(characterID, oldPrimaryID, newPrimaryID)
+		if !plan.Changed {
+			continue
+		}
+		agg.SnapshotIDs = plan.SnapshotIDs
+		agg.SnapshotLinks[characterID] = plan.UpdatedLink
+		m.aggs[id] = agg
+		updated++
 	}
 	return updated, nil
 }
@@ -2034,6 +2102,73 @@ func TestDeleteArchivedRetriesWhenTargetMergesIntoNewPrimary(t *testing.T) {
 		if _, exists := store.docs["snap-a"]; exists {
 			t.Fatal("expected snap-a deleted")
 		}
+	}
+}
+
+func TestSnapshotMakePrimary(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	focusedAt := now.Add(-time.Hour)
+	sibMergedAt := now.Add(-2 * time.Hour)
+
+	store := newMemSnapshotStore()
+	store.docs["snap-b"] = domain.CharacterSnapshot{
+		ID: "snap-b", UserID: "user-1", CharacterID: "char-1", Name: "Build B",
+		MergedFromIDs: []string{"snap-a1", "snap-a2"}, IsFocused: true, FocusedAt: &focusedAt,
+	}
+	store.docs["snap-a1"] = domain.CharacterSnapshot{
+		ID: "snap-a1", UserID: "user-1", CharacterID: "char-1", Name: "Build A1",
+		MergedIntoID: "snap-b", MergedAt: &sibMergedAt,
+	}
+	store.docs["snap-a2"] = domain.CharacterSnapshot{
+		ID: "snap-a2", UserID: "user-1", CharacterID: "char-1", Name: "Build A2",
+		MergedIntoID: "snap-b", MergedAt: &sibMergedAt,
+	}
+	store.revisions["snap-b"] = now
+	store.revisions["snap-a1"] = now
+	store.revisions["snap-a2"] = now
+
+	aggs := &mockAggregateLinkUpdater{
+		aggs: map[string]domain.Aggregate{
+			"agg-a1": {ID: "agg-a1", SnapshotIDs: []string{"snap-b"}, SnapshotLinks: map[string]domain.SnapshotLink{"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a1"}}},
+			"agg-b":  {ID: "agg-b", SnapshotIDs: []string{"snap-b"}, SnapshotLinks: map[string]domain.SnapshotLink{"char-1": {CharacterID: "char-1", SnapshotID: "snap-b"}}},
+			"agg-a2": {ID: "agg-a2", SnapshotIDs: []string{"snap-b"}, SnapshotLinks: map[string]domain.SnapshotLink{"char-1": {CharacterID: "char-1", SnapshotID: "snap-b", OriginalSnapshotID: "snap-a2"}}},
+		},
+	}
+	svc := snapshot.NewService(store, nil, nil, aggs, nil)
+
+	if _, err := svc.MakePrimary(ctx, "other-user", "snap-a1"); !errors.Is(err, snapshot.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized, got %v", err)
+	}
+
+	promoted, err := svc.MakePrimary(ctx, "user-1", "snap-a1")
+	if err != nil {
+		t.Fatalf("MakePrimary(snap-a1) error = %v", err)
+	}
+	if promoted.MergedIntoID != "" || !promoted.IsFocused {
+		t.Fatalf("unexpected promoted snapshot: %+v", promoted)
+	}
+	if store.docs["snap-b"].MergedIntoID != "snap-a1" || store.docs["snap-b"].IsFocused {
+		t.Fatalf("unexpected archived old primary: %+v", store.docs["snap-b"])
+	}
+	if store.docs["snap-a2"].MergedIntoID != "snap-a1" || !store.docs["snap-a2"].MergedAt.Equal(sibMergedAt) {
+		t.Fatalf("sibling mergedAt not preserved: %+v", store.docs["snap-a2"])
+	}
+	if aggs.aggs["agg-a1"].SnapshotLinks["char-1"].OriginalSnapshotID != "" {
+		t.Fatalf("expected agg-a1 original cleared, got %+v", aggs.aggs["agg-a1"].SnapshotLinks["char-1"])
+	}
+	if aggs.aggs["agg-b"].SnapshotLinks["char-1"].OriginalSnapshotID != "snap-b" {
+		t.Fatalf("expected agg-b original=snap-b, got %+v", aggs.aggs["agg-b"].SnapshotLinks["char-1"])
+	}
+	if aggs.aggs["agg-a2"].SnapshotLinks["char-1"].OriginalSnapshotID != "snap-a2" {
+		t.Fatalf("expected agg-a2 original=snap-a2, got %+v", aggs.aggs["agg-a2"].SnapshotLinks["char-1"])
+	}
+	// Round-trip: make B primary again
+	if _, err := svc.MakePrimary(ctx, "user-1", "snap-b"); err != nil {
+		t.Fatalf("round-trip MakePrimary(snap-b) error = %v", err)
+	}
+	if aggs.aggs["agg-b"].SnapshotLinks["char-1"].SnapshotID != "snap-b" || aggs.aggs["agg-b"].SnapshotLinks["char-1"].OriginalSnapshotID != "" {
+		t.Fatalf("expected agg-b restored to primary, got %+v", aggs.aggs["agg-b"].SnapshotLinks["char-1"])
 	}
 }
 
