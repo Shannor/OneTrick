@@ -259,10 +259,12 @@ func TestFirestoreEmulatorMakePrimaryBatchPreconditions(t *testing.T) {
 		newMergedInto  string
 		sibMergedInto  string
 		newDeleteFence time.Time
+		sibDeleteFence time.Time
 		wantErr        error
 	}{
 		{name: "transfer focus"},
 		{name: "delete-fenced new primary", newDeleteFence: now.Add(time.Minute), wantErr: domain.ErrSnapshotNotFound},
+		{name: "delete-fenced sibling", sibDeleteFence: now.Add(time.Minute), wantErr: domain.ErrSnapshotRevisionConflict},
 		{name: "archived old primary", oldMergedInto: unrelatedID, wantErr: domain.ErrSnapshotRevisionConflict},
 		{name: "misdirected new primary", newMergedInto: unrelatedID, wantErr: domain.ErrSnapshotRevisionConflict},
 		{name: "misdirected sibling", sibMergedInto: unrelatedID, wantErr: domain.ErrSnapshotRevisionConflict},
@@ -287,7 +289,7 @@ func TestFirestoreEmulatorMakePrimaryBatchPreconditions(t *testing.T) {
 				"mergedIntoId": cmp.Or(tc.newMergedInto, oldRef.ID), "mergedAt": focusedAt, "deletingUntil": tc.newDeleteFence,
 			})
 			siblingRevision := seed(siblingRef, map[string]any{
-				"mergedIntoId": cmp.Or(tc.sibMergedInto, oldRef.ID), "mergedAt": focusedAt,
+				"mergedIntoId": cmp.Or(tc.sibMergedInto, oldRef.ID), "mergedAt": focusedAt, "deletingUntil": tc.sibDeleteFence,
 			})
 			batch := snapshot.MakePrimaryBatchWrite{
 				NewPrimaryID: newRef.ID, NewPrimaryRevision: newRevision,

@@ -1110,7 +1110,23 @@ func (s *AggregateStore) RebindSnapshotLinksForMakePrimary(
 			aggregateID,
 			characterID,
 			func(tx *firestore.Transaction) (bool, error) {
-				return s.snapshotActiveForRestoreTx(tx, newPrimaryID, time.Now().UTC())
+				now := time.Now().UTC()
+				active, err := s.snapshotActiveForRestoreTx(tx, newPrimaryID, now)
+				if err != nil || !active {
+					return false, err
+				}
+				oldSnap, err := tx.Get(s.db.Collection(snapshotsCollection).Doc(oldPrimaryID))
+				if err != nil {
+					if status.Code(err) == codes.NotFound {
+						return false, nil
+					}
+					return false, err
+				}
+				var oldRaw snapshotDoc
+				if err := oldSnap.DataTo(&oldRaw); err != nil {
+					return false, err
+				}
+				return oldRaw.MergedIntoID != nil && *oldRaw.MergedIntoID == newPrimaryID && !oldRaw.isDeleteFenced(now), nil
 			},
 			func(a domain.Aggregate) domain.SnapshotRebindPlan {
 				return a.MakePrimarySnapshot(characterID, oldPrimaryID, newPrimaryID)
@@ -1121,6 +1137,9 @@ func (s *AggregateStore) RebindSnapshotLinksForMakePrimary(
 				continue
 			}
 			return updated, fmt.Errorf("failed to rebind snapshot link on aggregate %s: %w", aggregateID, err)
+		}
+		if outcome == snapshotLinkGuardRejected {
+			break
 		}
 		if outcome == snapshotLinkUpdated {
 			updated++
