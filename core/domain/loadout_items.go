@@ -31,6 +31,7 @@ const (
 	armorModSocketType  = "mod"
 	emptySocketKeyword  = "empty"
 	emptySocketPrefix   = "empty "
+	emptyArmorModSocket = "Empty Mod Socket"
 	exoticTierName      = "exotic"
 	legendaryTierName   = "legendary"
 	exoticTierType      = ExoticTierType
@@ -407,40 +408,43 @@ func (i ItemSnapshot) SubclassChoices(defs map[int64]ItemManifest) SubclassChoic
 // ResolveArmorMods extracts active armor mod plugs from visible, enabled sockets,
 // preserving duplicate mods (for example stacked ammo or targeting mods) and falling back
 // to manifest plug definitions for legacy untyped sockets.
-// The boolean reports whether socket metadata was sufficient to classify all active mods.
+// The boolean reports whether mod socket data was captured and all visible, enabled plugs could be classified.
 func (i ItemSnapshot) ResolveArmorMods(defs map[int64]ItemManifest) ([]ArmorModPlug, bool) {
-	if len(i.Details.Sockets) == 0 {
-		return nil, false
-	}
 	var (
-		out                   []ArmorModPlug
-		hasVisibleEnabledPlug bool
+		out               []ArmorModPlug
+		hasEmptyModSocket bool
 	)
 	for _, socket := range i.Details.Sockets {
 		if !socket.IsVisibleAndEnabled() || socket.PlugHash == 0 {
 			continue
 		}
-		hasVisibleEnabledPlug = true
 		hash := normalizePlugHash(socket.PlugHash)
 		var (
 			name string
 			icon string
 		)
 		if socket.hasTypeMetadata() {
+			name = strings.TrimSpace(socket.Name)
+			if strings.EqualFold(name, emptyArmorModSocket) {
+				hasEmptyModSocket = true
+			}
 			if !socket.IsArmorMod() {
 				continue
 			}
-			name = strings.TrimSpace(socket.Name)
 			icon = NormalizeBungieIconURL(socket.Icon)
 		} else {
 			def, ok := defs[hash]
 			if !ok {
 				return nil, false
 			}
+			defName := strings.TrimSpace(def.Name)
+			if strings.EqualFold(defName, emptyArmorModSocket) {
+				hasEmptyModSocket = true
+			}
 			if !def.IsArmorModPlug() {
 				continue
 			}
-			name = cmp.Or(strings.TrimSpace(socket.Name), strings.TrimSpace(def.Name))
+			name = cmp.Or(strings.TrimSpace(socket.Name), defName)
 			if name == "" || strings.HasPrefix(strings.ToLower(name), emptySocketPrefix) {
 				continue
 			}
@@ -455,10 +459,7 @@ func (i ItemSnapshot) ResolveArmorMods(defs map[int64]ItemManifest) ([]ArmorModP
 			Icon: icon,
 		})
 	}
-	if !hasVisibleEnabledPlug {
-		return nil, false
-	}
-	return out, true
+	return out, len(out) > 0 || hasEmptyModSocket
 }
 
 // WeaponTraitPerks extracts active gameplay trait perks for an equipped weapon

@@ -769,7 +769,7 @@ func collectEquippedArmorSetPerkIDs(
 	return perkIDs.ToSlice()
 }
 
-func collectSimilarityItemHashes(target *domain.CharacterSnapshot, candidates []domain.CharacterSnapshot) []int64 {
+func collectSimilarityItemHashes(target *domain.CharacterSnapshot, candidates []domain.CharacterSnapshot, includeArmorModSockets bool) []int64 {
 	hashes := set.NewOrdered[int64]()
 	for _, h := range collectMissingArmorTierHashes(target, candidates) {
 		hashes.Add(h)
@@ -787,13 +787,11 @@ func collectSimilarityItemHashes(target *domain.CharacterSnapshot, candidates []
 				hashes.Add(plugHash)
 			}
 		}
-		for _, bucketKey := range inventory.ArmorBucketKeys() {
-			item, ok := snap.Loadout[bucketKey]
-			if !ok {
-				continue
-			}
-			for _, plugHash := range item.UntypedVisibleSocketPlugHashes() {
-				hashes.Add(plugHash)
+		if includeArmorModSockets {
+			for _, bucketKey := range inventory.ArmorBucketKeys() {
+				for _, plugHash := range snap.Loadout[bucketKey].UntypedVisibleSocketPlugHashes() {
+					hashes.Add(plugHash)
+				}
 			}
 		}
 		if needsArmorSetFallback(snap) {

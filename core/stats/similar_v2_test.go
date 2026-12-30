@@ -385,6 +385,29 @@ func TestGetSimilarSnapshotsManifestFallbackAndFlag(t *testing.T) {
 	if setReader.calls != 1 || perkReader.calls != 1 {
 		t.Fatalf("expected 1 set and 1 perk manifest call, got sets=%d perks=%d", setReader.calls, perkReader.calls)
 	}
+
+	t.Run("armor mod lookup failure preserves high tier", func(t *testing.T) {
+		const armorModHash = 3775916472
+		legs := target.Loadout[inventory.LegArmorKey]
+		legs.Details.Sockets = []domain.Socket{{PlugHash: armorModHash, IsEnabled: new(true), IsVisible: new(true)}}
+		target.Loadout[inventory.LegArmorKey] = legs
+		itemReader.failHash = armorModHash
+		itemReader.calls = 0
+
+		_, items, _, _, err := svc.GetSimilarSnapshots(t.Context(), SimilarSnapshotsParams{
+			SnapshotID: "target",
+			Tier:       SimilarTierHigh,
+		})
+		if err != nil {
+			t.Fatalf("GetSimilarSnapshots failed: %v", err)
+		}
+		if len(items) != 1 || items[0].Tier != SimilarityHigh {
+			t.Fatalf("expected 1 candidate in high-tier results, got %+v", items)
+		}
+		if itemReader.calls != 2 {
+			t.Fatalf("expected combined batch followed by similarity fallback, got %d calls", itemReader.calls)
+		}
+	})
 }
 
 func TestGetSimilarSnapshotsExpandedManifestFailureFallsBackToLegacyArmorTiers(t *testing.T) {
@@ -562,21 +585,26 @@ func TestCompareSimilarLoadoutArmorMods(t *testing.T) {
 		}
 	})
 
-	t.Run("missing armor sockets marks slot unavailable without dropping tier", func(t *testing.T) {
+	t.Run("legacy armor with only cosmetic sockets marks mods unavailable", func(t *testing.T) {
 		chest := []domain.Socket{
 			{PlugHash: 2407398462, Name: "Kinetic Ammo Generation", ItemTypeDisplayName: "Chest Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
 		}
 		target := withArmorMods("target", 3775916472, "Solar Holster", chest)
 		cand := withArmorMods("cand", 3775916472, "Solar Holster", chest)
 		legs := cand.Loadout[inventory.LegArmorKey]
-		legs.Details.Sockets = nil
+		legs.Details.Sockets = []domain.Socket{{PlugHash: 1422712818, IsEnabled: new(true), IsVisible: new(true)}}
 		cand.Loadout[inventory.LegArmorKey] = legs
 
-		res := CompareSimilarLoadoutWithOptions(target, cand, SimilarityOptions{EnableV2: true})
+		res := CompareSimilarLoadoutWithOptions(target, cand, SimilarityOptions{
+			EnableV2: true,
+			ItemDefs: map[int64]domain.ItemManifest{
+				1422712818: {Name: "Calus's Selected", ItemTypeDisplayName: "Shader"},
+			},
+		})
 		if res.Tier != SimilarityHigh {
 			t.Fatalf("expected high tier even with unavailable armor mods, got %s", res.Tier)
 		}
-		if res.ArmorMods.Legs.Available || res.ArmorMods.Legs.Match {
+		if res.ArmorMods.Legs.Available || res.ArmorMods.Legs.Match || len(res.ArmorMods.Legs.Added) != 0 || len(res.ArmorMods.Legs.Removed) != 0 {
 			t.Fatalf("expected leg mods unavailable, got %+v", res.ArmorMods.Legs)
 		}
 		if !res.ArmorMods.Helmet.Available || !res.ArmorMods.Helmet.Match {
@@ -592,7 +620,7 @@ func TestCompareSimilarLoadoutArmorMods(t *testing.T) {
 		}
 		target.Loadout[inventory.LegArmorKey] = legs
 
-		hashes := collectSimilarityItemHashes(target, nil)
+		hashes := collectSimilarityItemHashes(target, nil, true)
 		if !slices.Contains(hashes, 3775916472) {
 			t.Fatalf("expected untyped armor socket plug hash 3775916472 in %v", hashes)
 		}

@@ -414,6 +414,23 @@ func TestResolveArmorMods(t *testing.T) {
 		}
 	})
 
+	t.Run("recognized empty mod socket marks mods available", func(t *testing.T) {
+		socket := Socket{PlugHash: 1078080765, Name: "Empty Mod Socket", ItemTypeDisplayName: "Chest Armor Mod", IsEnabled: new(true), IsVisible: new(true)}
+		item := ItemSnapshot{Details: ItemProperties{Sockets: []Socket{socket}}}
+		mods, avail := item.ResolveArmorMods(nil)
+		if !avail || len(mods) != 0 {
+			t.Fatalf("expected known empty armor mods, got avail=%v mods=%+v", avail, mods)
+		}
+
+		item.Details.Sockets[0].ItemTypeDisplayName = ""
+		mods, avail = item.ResolveArmorMods(map[int64]ItemManifest{
+			1078080765: {Name: "Empty Mod Socket"},
+		})
+		if !avail || len(mods) != 0 {
+			t.Fatalf("expected known empty armor mods from manifest, got avail=%v mods=%+v", avail, mods)
+		}
+	})
+
 	t.Run("untyped visible socket missing from manifest marks unavailable", func(t *testing.T) {
 		item := ItemSnapshot{
 			ItemHash: 300,

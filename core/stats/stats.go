@@ -583,7 +583,7 @@ func (s *Service) batchResolveItemDefs(
 	if len(candidates) == 0 || s.itemManifest == nil {
 		return nil
 	}
-	missingHashes := collectSimilarityItemHashes(target, candidates)
+	missingHashes := collectSimilarityItemHashes(target, candidates, true)
 	if len(missingHashes) == 0 {
 		return nil
 	}
@@ -593,7 +593,18 @@ func (s *Service) batchResolveItemDefs(
 			"err": err.Error(),
 		})
 		tierHashes := collectMissingArmorTierHashes(target, candidates)
-		if len(tierHashes) == 0 || slices.Equal(tierHashes, missingHashes) {
+		similarityHashes := collectSimilarityItemHashes(target, candidates, false)
+		// The batches are nested sets. Retry only distinct, nonempty batches.
+		if len(tierHashes) < len(similarityHashes) && len(similarityHashes) < len(missingHashes) {
+			fallbackDefs, fallbackErr := s.itemManifest.GetItemsByIDs(ctx, similarityHashes)
+			if fallbackErr == nil {
+				return fallbackDefs
+			}
+			clog.Group(ctx, logGroup).Warning("manifestSimilarityFallbackFailed", clog.Fields{
+				"err": fallbackErr.Error(),
+			})
+		}
+		if len(tierHashes) == 0 || len(tierHashes) == len(missingHashes) {
 			return nil
 		}
 		fallbackDefs, fallbackErr := s.itemManifest.GetItemsByIDs(ctx, tierHashes)
