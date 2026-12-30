@@ -317,6 +317,28 @@ func ToAPIRestoreSnapshotError(ctx context.Context, err error) api.RestoreSnapsh
 	}
 }
 
+func ToAPIMakePrimarySnapshotError(ctx context.Context, err error) api.MakePrimarySnapshotResponseObject {
+	if errors.Is(err, snapshot.ErrRevisionConflict) {
+		return api.MakePrimarySnapshot409JSONResponse(api.OneTrickError{
+			Message: "Snapshot changed concurrently; refresh and try again",
+			Status:  api.ErrUnknownError,
+		})
+	}
+	code, body := classifySnapshotOwnerError(ctx, err, snapshot.ErrInvalidRestore, "Only the snapshot owner can promote a merged loadout")
+	switch code {
+	case http.StatusBadRequest:
+		return api.MakePrimarySnapshot400JSONResponse(body)
+	case http.StatusUnauthorized:
+		return api.MakePrimarySnapshot401JSONResponse(body)
+	case http.StatusForbidden:
+		return api.MakePrimarySnapshot403JSONResponse(body)
+	case http.StatusNotFound:
+		return api.MakePrimarySnapshot404JSONResponse(body)
+	default:
+		return api.MakePrimarySnapshot500JSONResponse(body)
+	}
+}
+
 func ToAPIBackfillSnapshotInfoResponse(res snapshot.BackfillResult) api.BackfillSnapshotInfo200JSONResponse {
 	return api.BackfillSnapshotInfo200JSONResponse{
 		Updated: int32(res.Updated),

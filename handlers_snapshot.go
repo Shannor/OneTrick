@@ -184,3 +184,17 @@ func (s Server) RestoreSnapshot(ctx context.Context, request api.RestoreSnapshot
 	}
 	return api.RestoreSnapshot200JSONResponse(httpadapter.ToAPICharacterSnapshot(restored)), nil
 }
+
+func (s Server) MakePrimarySnapshot(ctx context.Context, request api.MakePrimarySnapshotRequestObject) (api.MakePrimarySnapshotResponseObject, error) {
+	clog.Group(ctx, "request").Set("snapshotId", request.SnapshotID)
+	owner, err := s.verifySnapshotOwner(ctx)
+	if err != nil {
+		return httpadapter.ToAPIMakePrimarySnapshotError(ctx, err), nil
+	}
+
+	promoted, err := s.SnapshotService.MakePrimary(ctx, owner.ID, request.SnapshotID)
+	if err != nil {
+		return httpadapter.ToAPIMakePrimarySnapshotError(ctx, err), nil
+	}
+	return api.MakePrimarySnapshot200JSONResponse(httpadapter.ToAPICharacterSnapshot(promoted)), nil
+}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -433,12 +434,12 @@ func TestSetSnapshotFocusRouterContract(t *testing.T) {
 	})
 }
 
-type partialRestoreFakeStore struct {
+type snapshotBatchFakeStore struct {
 	snapshot.Store
 	docs map[string]domain.SnapshotWithMeta
 }
 
-func (s *partialRestoreFakeStore) GetWithMeta(_ context.Context, id string) (domain.SnapshotWithMeta, error) {
+func (s *snapshotBatchFakeStore) GetWithMeta(_ context.Context, id string) (domain.SnapshotWithMeta, error) {
 	doc, ok := s.docs[id]
 	if !ok {
 		return domain.SnapshotWithMeta{}, snapshot.ErrNotFound
@@ -446,11 +447,48 @@ func (s *partialRestoreFakeStore) GetWithMeta(_ context.Context, id string) (dom
 	return doc, nil
 }
 
-func (s *partialRestoreFakeStore) ApplyMakePrimaryBatch(_ context.Context, _ snapshot.MakePrimaryBatchWrite) error {
+func (s *snapshotBatchFakeStore) GetByIDsWithMeta(_ context.Context, ids []string) ([]domain.SnapshotWithMeta, error) {
+	docs := make([]domain.SnapshotWithMeta, 0, len(ids))
+	for _, id := range ids {
+		if doc, ok := s.docs[id]; ok {
+			docs = append(docs, doc)
+		}
+	}
+	return docs, nil
+}
+
+func (s *snapshotBatchFakeStore) ApplyMakePrimaryBatch(_ context.Context, batch snapshot.MakePrimaryBatchWrite) error {
+	if err := batch.Validate(); err != nil {
+		return err
+	}
+	promoted := s.docs[batch.NewPrimaryID]
+	promoted.Snapshot.MergedIntoID = ""
+	promoted.Snapshot.MergedAt = nil
+	promoted.Snapshot.MergedFromIDs = batch.MergedFromIDs
+	promoted.Snapshot.IsFocused = batch.TransferFocus
+	promoted.Snapshot.FocusedAt = batch.FocusedAt
+	promoted.Snapshot.UpdatedAt = batch.UpdatedAt
+	s.docs[batch.NewPrimaryID] = promoted
+
+	former := s.docs[batch.OldPrimaryID]
+	former.Snapshot.MergedIntoID = batch.NewPrimaryID
+	former.Snapshot.MergedAt = new(batch.UpdatedAt)
+	former.Snapshot.MergedFromIDs = nil
+	former.Snapshot.IsFocused = false
+	former.Snapshot.FocusedAt = nil
+	former.Snapshot.UpdatedAt = batch.UpdatedAt
+	s.docs[batch.OldPrimaryID] = former
+
+	for _, sibling := range batch.Siblings {
+		doc := s.docs[sibling.ID]
+		doc.Snapshot.MergedIntoID = batch.NewPrimaryID
+		doc.Snapshot.UpdatedAt = batch.UpdatedAt
+		s.docs[sibling.ID] = doc
+	}
 	return nil
 }
 
-func (s *partialRestoreFakeStore) ApplyRestoreBatch(_ context.Context, batch snapshot.RestoreBatchWrite) error {
+func (s *snapshotBatchFakeStore) ApplyRestoreBatch(_ context.Context, batch snapshot.RestoreBatchWrite) error {
 	src := s.docs[batch.SourceID]
 	src.Snapshot.MergedIntoID = ""
 	src.Snapshot.MergedAt = nil
@@ -465,18 +503,18 @@ func (s *partialRestoreFakeStore) ApplyRestoreBatch(_ context.Context, batch sna
 	return nil
 }
 
-type failingRestoreLinkUpdater struct {
+type snapshotLinkUpdaterStub struct {
 	snapshot.AggregateLinkUpdater
 	calls int
 	err   error
 }
 
-func (f *failingRestoreLinkUpdater) RestoreSnapshotLinks(_ context.Context, _, _ string) (int, error) {
+func (f *snapshotLinkUpdaterStub) RestoreSnapshotLinks(_ context.Context, _, _ string) (int, error) {
 	f.calls++
 	return 0, f.err
 }
 
-func (f *failingRestoreLinkUpdater) RebindSnapshotLinksForMakePrimary(_ context.Context, _, _, _ string) (int, error) {
+func (f *snapshotLinkUpdaterStub) RebindSnapshotLinksForMakePrimary(_ context.Context, _, _, _ string) (int, error) {
 	f.calls++
 	return 0, f.err
 }
@@ -611,7 +649,7 @@ func TestRestoreSnapshotRouterContract(t *testing.T) {
 	})
 
 	t.Run("partial-success contract returns 500 on rebind failure then 400 without rebinding again", func(t *testing.T) {
-		store := &partialRestoreFakeStore{
+		store := &snapshotBatchFakeStore{
 			docs: map[string]domain.SnapshotWithMeta{
 				"snap-a": {
 					Snapshot: domain.CharacterSnapshot{
@@ -634,7 +672,7 @@ func TestRestoreSnapshotRouterContract(t *testing.T) {
 				},
 			},
 		}
-		links := &failingRestoreLinkUpdater{err: errors.New("aggregate rebind failed")}
+		links := &snapshotLinkUpdaterStub{err: errors.New("aggregate rebind failed")}
 		router := newHandlerTestRouter(t, Server{
 			AuthWorkflow:    &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}},
 			SnapshotService: snapshot.NewService(store, nil, nil, links, nil),
@@ -763,4 +801,162 @@ func TestGetMergedLoadoutsHandlerAndSnapshotsMergedGroupCount(t *testing.T) {
 			t.Fatalf("mergedGroupCount = %v, want 2", body.MergedGroupCount)
 		}
 	})
+}
+
+type makePrimarySnapshotStub struct {
+	snapshot.Service
+	err        error
+	userID     string
+	snapshotID string
+}
+
+func (s *makePrimarySnapshotStub) MakePrimary(_ context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error) {
+	s.userID = userID
+	s.snapshotID = snapshotID
+	return domain.CharacterSnapshot{ID: snapshotID, UserID: userID, MergedFromIDs: []string{"snap-b"}}, s.err
+}
+
+func TestMakePrimarySnapshotRouterContract(t *testing.T) {
+	cases := []struct {
+		name        string
+		authHeader  string
+		verifyErr   error
+		snapshotErr error
+		wantStatus  int
+		wantMessage string
+	}{
+		{name: "missing bearer header", wantStatus: http.StatusUnauthorized, wantMessage: "Authentication required"},
+		{name: "malformed bearer header", authHeader: "Basic token", wantStatus: http.StatusUnauthorized, wantMessage: "Authentication required"},
+		{name: "rejected token", authHeader: "Bearer rejected-token", verifyErr: domain.ErrInvalidCredentials, wantStatus: http.StatusUnauthorized, wantMessage: "Authentication required"},
+		{name: "unregistered bearer principal", authHeader: "Bearer valid-token", verifyErr: domain.ErrUserNotFound, wantStatus: http.StatusNotFound, wantMessage: "user not found"},
+		{name: "promoted", authHeader: "Bearer valid-token", wantStatus: http.StatusOK},
+		{name: "already active", authHeader: "Bearer valid-token", snapshotErr: fmt.Errorf("%w: snapshot is not merged", snapshot.ErrInvalidRestore), wantStatus: http.StatusBadRequest, wantMessage: "invalid restore: snapshot is not merged"},
+		{name: "non-owner", authHeader: "Bearer valid-token", snapshotErr: snapshot.ErrUnauthorized, wantStatus: http.StatusForbidden, wantMessage: "Only the snapshot owner can promote a merged loadout"},
+		{name: "missing snapshot", authHeader: "Bearer valid-token", snapshotErr: snapshot.ErrNotFound, wantStatus: http.StatusNotFound, wantMessage: "snapshot not found"},
+		{name: "revision conflict", authHeader: "Bearer valid-token", snapshotErr: snapshot.ErrRevisionConflict, wantStatus: http.StatusConflict, wantMessage: "Snapshot changed concurrently; refresh and try again"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshots := &makePrimarySnapshotStub{err: tc.snapshotErr}
+			auth := &mockAuthWorkflow{verifyUser: domain.User{ID: "verified-user"}, verifyErr: tc.verifyErr}
+			router := newHandlerTestRouter(t, Server{AuthWorkflow: auth, SnapshotService: snapshots})
+			req := httptest.NewRequest(http.MethodPost, "/snapshots/snap-a/make-primary", nil)
+			req.Header.Set("Authorization", tc.authHeader)
+			req.Header.Set("X-User-ID", "unverified-user")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("expected %d, got %d: %s", tc.wantStatus, rec.Code, rec.Body)
+			}
+			if tc.wantStatus == http.StatusUnauthorized || tc.verifyErr != nil {
+				if snapshots.snapshotID != "" {
+					t.Fatalf("MakePrimary called with snapshot %q after authentication failed", snapshots.snapshotID)
+				}
+			} else if snapshots.userID != "verified-user" || snapshots.snapshotID != "snap-a" {
+				t.Fatalf("unexpected MakePrimary call with user %q and snapshot %q", snapshots.userID, snapshots.snapshotID)
+			}
+
+			if tc.wantStatus == http.StatusOK {
+				var payload api.CharacterSnapshot
+				if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+				if payload.ID != "snap-a" || payload.MergedIntoID != nil || payload.MergedAt != nil {
+					t.Fatalf("expected promoted snapshot, got %+v", payload)
+				}
+				if payload.MergedFromIDs == nil || !slices.Equal(*payload.MergedFromIDs, []string{"snap-b"}) {
+					t.Fatalf("expected former primary snap-b in the merged group, got %s", rec.Body)
+				}
+				return
+			}
+			var payload api.OneTrickError
+			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if payload.Message != tc.wantMessage || payload.Status != api.ErrUnknownError {
+				t.Fatalf("expected error %q, got %+v", tc.wantMessage, payload)
+			}
+		})
+	}
+}
+
+func TestMakePrimarySnapshotRouterWithService(t *testing.T) {
+	mergedAt := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		rebindErr error
+	}{
+		{name: "promotes B in a legacy A to B to C group"},
+		{name: "rebind failure returns 500 and retry returns 400", rebindErr: errors.New("aggregate rebind failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &snapshotBatchFakeStore{docs: make(map[string]domain.SnapshotWithMeta)}
+			for _, doc := range []domain.CharacterSnapshot{
+				{ID: "snap-a", MergedIntoID: "snap-b", MergedAt: new(mergedAt)},
+				{ID: "snap-b", MergedIntoID: "snap-c", MergedAt: new(mergedAt.Add(time.Hour)), MergedFromIDs: []string{"snap-a"}},
+				{ID: "snap-c", MergedFromIDs: []string{"snap-b"}},
+			} {
+				doc.UserID = "user-1"
+				doc.CharacterID = "char-1"
+				store.docs[doc.ID] = domain.SnapshotWithMeta{Snapshot: doc, Revision: mergedAt}
+			}
+			links := &snapshotLinkUpdaterStub{err: tc.rebindErr}
+			router := newHandlerTestRouter(t, Server{
+				AuthWorkflow:    &mockAuthWorkflow{verifyUser: domain.User{ID: "user-1"}},
+				SnapshotService: snapshot.NewService(store, nil, nil, links, nil),
+			})
+			post := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, "/snapshots/snap-b/make-primary", nil)
+				req.Header.Set("Authorization", "Bearer valid-token")
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				return rec
+			}
+
+			rec := post()
+			if tc.rebindErr == nil {
+				if rec.Code != http.StatusOK {
+					t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
+				}
+				var payload api.CharacterSnapshot
+				if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+				if payload.ID != "snap-b" || payload.MergedIntoID != nil || payload.MergedAt != nil ||
+					payload.MergedFromIDs == nil || !slices.Equal(*payload.MergedFromIDs, []string{"snap-c", "snap-a"}) {
+					t.Fatalf("expected snap-b promoted with snap-a and snap-c as sources, got %s", rec.Body)
+				}
+			} else {
+				if rec.Code != http.StatusInternalServerError {
+					t.Fatalf("expected 500 on rebind failure, got %d: %s", rec.Code, rec.Body)
+				}
+				var payload api.OneTrickError
+				decoder := json.NewDecoder(rec.Body)
+				decoder.DisallowUnknownFields()
+				if err := decoder.Decode(&payload); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+				if payload.Message != "Internal server error" || payload.Status != api.ErrInternalSystemDown {
+					t.Fatalf("expected public internal error, got %+v", payload)
+				}
+				retry := post()
+				if retry.Code != http.StatusBadRequest {
+					t.Fatalf("expected 400 on retry after promotion, got %d: %s", retry.Code, retry.Body)
+				}
+			}
+
+			if links.calls != 1 {
+				t.Fatalf("expected one rebind attempt, got %d", links.calls)
+			}
+			promoted := store.docs["snap-b"].Snapshot
+			if promoted.IsArchived() || !slices.Equal(promoted.MergedFromIDs, []string{"snap-c", "snap-a"}) {
+				t.Fatalf("expected snap-b persisted as primary for snap-a and snap-c, got %+v", promoted)
+			}
+			archived := store.docs["snap-a"].Snapshot
+			if archived.MergedIntoID != "snap-b" || archived.MergedAt == nil || !archived.MergedAt.Equal(mergedAt) {
+				t.Fatalf("expected snap-a to keep its archive link and timestamp, got %+v", archived)
+			}
+		})
+	}
 }

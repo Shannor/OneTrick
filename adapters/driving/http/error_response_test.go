@@ -35,6 +35,16 @@ func TestGinValidationErrorHandlerOwnerRoutes(t *testing.T) {
 			wantMsg:    "Authentication required",
 		},
 		{
+			name:       "make-primary security error maps to 401",
+			route:      "/snapshots/:snapshotId/make-primary",
+			reqMethod:  http.MethodPost,
+			reqTarget:  "/snapshots/snap-a/make-primary",
+			message:    securityErrMsg,
+			inStatus:   http.StatusBadRequest,
+			wantStatus: http.StatusUnauthorized,
+			wantMsg:    "Authentication required",
+		},
+		{
 			name:       "focus security error maps to 401",
 			route:      "/snapshots/:snapshotId/focus",
 			reqMethod:  http.MethodPut,

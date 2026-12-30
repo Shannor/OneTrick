@@ -51,6 +51,8 @@ paths:
     $ref: paths/snapshots_{snapshotId}_merge.yaml
   /snapshots/{snapshotId}/restore:
     $ref: paths/snapshots_{snapshotId}_restore.yaml
+  /snapshots/{snapshotId}/make-primary:
+    $ref: paths/snapshots_{snapshotId}_make-primary.yaml
   /snapshots/{snapshotId}/sessions:
     $ref: paths/snapshots_{snapshotId}_sessions.yaml
   /snapshots/{snapshotId}/similar:

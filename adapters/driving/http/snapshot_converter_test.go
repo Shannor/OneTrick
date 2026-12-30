@@ -6,6 +6,7 @@ import (
 	"oneTrick/api"
 	"oneTrick/core/domain"
 	"oneTrick/core/snapshot"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -158,6 +159,28 @@ func TestSnapshotErrorConverters(t *testing.T) {
 	}
 	if _, ok := ToAPIRestoreSnapshotError(t.Context(), errors.New("boom")).(api.RestoreSnapshot500JSONResponse); !ok {
 		t.Fatal("expected RestoreSnapshot500JSONResponse")
+	}
+
+	makePrimaryCases := []struct {
+		name string
+		err  error
+		want api.MakePrimarySnapshotResponseObject
+	}{
+		{"invalid source", snapshot.ErrInvalidRestore, api.MakePrimarySnapshot400JSONResponse{}},
+		{"invalid credentials", domain.ErrInvalidCredentials, api.MakePrimarySnapshot401JSONResponse{}},
+		{"non-owner", snapshot.ErrUnauthorized, api.MakePrimarySnapshot403JSONResponse{}},
+		{"missing snapshot", snapshot.ErrNotFound, api.MakePrimarySnapshot404JSONResponse{}},
+		{"missing user", domain.ErrUserNotFound, api.MakePrimarySnapshot404JSONResponse{}},
+		{"revision conflict", snapshot.ErrRevisionConflict, api.MakePrimarySnapshot409JSONResponse{}},
+		{"unexpected failure", errors.New("boom"), api.MakePrimarySnapshot500JSONResponse{}},
+	}
+	for _, tc := range makePrimaryCases {
+		t.Run("make primary/"+tc.name, func(t *testing.T) {
+			got := ToAPIMakePrimarySnapshotError(t.Context(), fmt.Errorf("make primary: %w", tc.err))
+			if reflect.TypeOf(got) != reflect.TypeOf(tc.want) {
+				t.Fatalf("expected %T, got %T", tc.want, got)
+			}
+		})
 	}
 }
 
