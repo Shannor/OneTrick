@@ -327,22 +327,25 @@ func TestCharacterSnapshotIsRestoreEligible(t *testing.T) {
 
 func TestCharacterSnapshotIsMakePrimaryEligible(t *testing.T) {
 	tests := []struct {
-		name         string
-		mergedIntoID string
-		deleteFenced bool
-		want         bool
+		name            string
+		mergedIntoID    string
+		activePrimaryID string
+		deleteFenced    bool
+		want            bool
 	}{
-		{name: "archived and unfenced", mergedIntoID: "snap-b", deleteFenced: false, want: true},
-		{name: "archived and delete-fenced", mergedIntoID: "snap-b", deleteFenced: true, want: false},
-		{name: "active and unfenced", mergedIntoID: "", deleteFenced: false, want: false},
-		{name: "active and delete-fenced", mergedIntoID: "", deleteFenced: true, want: false},
+		{name: "direct child and unfenced", mergedIntoID: "snap-b", activePrimaryID: "snap-b", deleteFenced: false, want: true},
+		{name: "direct child and delete-fenced", mergedIntoID: "snap-b", activePrimaryID: "snap-b", deleteFenced: true, want: false},
+		{name: "nested chain child rejected", mergedIntoID: "snap-b", activePrimaryID: "snap-c", deleteFenced: false, want: false},
+		{name: "empty active primary rejected", mergedIntoID: "snap-b", activePrimaryID: "", deleteFenced: false, want: false},
+		{name: "active and unfenced", mergedIntoID: "", activePrimaryID: "snap-b", deleteFenced: false, want: false},
+		{name: "active and delete-fenced", mergedIntoID: "", activePrimaryID: "snap-b", deleteFenced: true, want: false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			snap := domain.CharacterSnapshot{MergedIntoID: tc.mergedIntoID}
-			if got := snap.IsMakePrimaryEligible(tc.deleteFenced); got != tc.want {
-				t.Fatalf("IsMakePrimaryEligible(%v) = %v, want %v", tc.deleteFenced, got, tc.want)
+			if got := snap.IsMakePrimaryEligible(tc.activePrimaryID, tc.deleteFenced); got != tc.want {
+				t.Fatalf("IsMakePrimaryEligible(%q, %v) = %v, want %v", tc.activePrimaryID, tc.deleteFenced, got, tc.want)
 			}
 		})
 	}

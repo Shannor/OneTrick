@@ -95,10 +95,11 @@ func (s CharacterSnapshot) IsRestoreEligible(deleteFenced bool) bool {
 	return !s.IsArchived() && !deleteFenced
 }
 
-// IsMakePrimaryEligible reports whether an archived merged source can be
-// promoted to primary regardless of revised similarity rules or legacy gear data.
-func (s CharacterSnapshot) IsMakePrimaryEligible(deleteFenced bool) bool {
-	return s.IsArchived() && !deleteFenced
+// IsMakePrimaryEligible reports whether s is a direct merged child of
+// activePrimaryID and not delete-fenced, regardless of revised similarity
+// rules or legacy gear data. Nested A -> B -> C chains must promote B first.
+func (s CharacterSnapshot) IsMakePrimaryEligible(activePrimaryID string, deleteFenced bool) bool {
+	return activePrimaryID != "" && s.MergedIntoID == activePrimaryID && !deleteFenced
 }
 
 // MakePrimarySnapshotPlan describes the snapshot field updates required to
