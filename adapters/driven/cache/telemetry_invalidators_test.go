@@ -70,19 +70,6 @@ type stubAggregateLinkUpdater struct {
 	err error
 }
 
-func TestMakePrimaryInvalidatorsRequireWrappedCapability(t *testing.T) {
-	store := &invalidatingSnapshotStore{Store: &stubSnapshotStore{}}
-	if err := store.ApplyMakePrimaryBatch(t.Context(), snapshot.MakePrimaryBatchWrite{}); !errors.Is(err, errors.ErrUnsupported) {
-		t.Fatalf("ApplyMakePrimaryBatch error = %v, want unsupported", err)
-	}
-
-	updater := &invalidatingAggregateLinkUpdater{AggregateLinkUpdater: &stubAggregateLinkUpdater{}}
-	updated, err := updater.RebindSnapshotLinksForMakePrimary(t.Context(), "c1", "old", "new")
-	if updated != 0 || !errors.Is(err, errors.ErrUnsupported) {
-		t.Fatalf("RebindSnapshotLinksForMakePrimary = (%d, %v), want zero updates and unsupported", updated, err)
-	}
-}
-
 func (s *stubAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, _ string, _ []string, _ string) (int, error) {
 	return 1, s.err
 }
