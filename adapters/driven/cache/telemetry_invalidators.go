@@ -218,6 +218,23 @@ func (s *invalidatingSnapshotStore) ApplyRestoreBatch(ctx context.Context, batch
 	return err
 }
 
+func (s *invalidatingSnapshotStore) ApplyMakePrimaryBatch(ctx context.Context, batch snapshot.MakePrimaryBatchWrite) error {
+	type makePrimaryBatchStore interface {
+		ApplyMakePrimaryBatch(ctx context.Context, batch snapshot.MakePrimaryBatchWrite) error
+	}
+	inner, ok := s.Store.(makePrimaryBatchStore)
+	if !ok {
+		return nil
+	}
+	err := inner.ApplyMakePrimaryBatch(ctx, batch)
+	if err == nil {
+		for _, snapshotID := range batch.AffectedSnapshotIDs() {
+			invalidateEntityOrAll(s.cache, s.index, snapshotID)
+		}
+	}
+	return err
+}
+
 func (s *invalidatingSnapshotStore) DeleteSnapshotAndHistory(ctx context.Context, snapshotID string) error {
 	defer func() {
 		invalidateEntityOrAll(s.cache, s.index, snapshotID)
@@ -250,6 +267,20 @@ func (a *invalidatingAggregateLinkUpdater) RestoreSnapshotLinks(ctx context.Cont
 		defer a.cache.InvalidateCharacter(characterID)
 	}
 	return a.AggregateLinkUpdater.RestoreSnapshotLinks(ctx, characterID, restoredSnapshotID)
+}
+
+func (a *invalidatingAggregateLinkUpdater) RebindSnapshotLinksForMakePrimary(ctx context.Context, characterID, oldPrimaryID, newPrimaryID string) (int, error) {
+	type makePrimaryLinkUpdater interface {
+		RebindSnapshotLinksForMakePrimary(ctx context.Context, characterID, oldPrimaryID, newPrimaryID string) (int, error)
+	}
+	inner, ok := a.AggregateLinkUpdater.(makePrimaryLinkUpdater)
+	if !ok {
+		return 0, nil
+	}
+	if characterID != "" && oldPrimaryID != "" && newPrimaryID != "" {
+		defer a.cache.InvalidateCharacter(characterID)
+	}
+	return inner.RebindSnapshotLinksForMakePrimary(ctx, characterID, oldPrimaryID, newPrimaryID)
 }
 
 func (a *invalidatingAggregateLinkUpdater) RemoveSnapshotLinks(ctx context.Context, snapshotID string) error {

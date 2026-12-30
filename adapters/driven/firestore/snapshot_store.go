@@ -911,12 +911,19 @@ func (s *SnapshotStore) ApplyMakePrimaryBatch(
 
 	col := s.db.Collection(snapshotsCollection)
 	err := s.db.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
-		newSnap, err := tx.Get(col.Doc(batch.NewPrimaryID))
+		refs := make([]*firestore.DocumentRef, 0, 2+len(batch.Siblings))
+		refs = append(refs, col.Doc(batch.NewPrimaryID), col.Doc(batch.OldPrimaryID))
+		for _, sib := range batch.Siblings {
+			refs = append(refs, col.Doc(sib.ID))
+		}
+		snaps, err := tx.GetAll(refs)
 		if err != nil {
-			if status.Code(err) == codes.NotFound {
-				return domain.ErrSnapshotNotFound
-			}
 			return err
+		}
+
+		newSnap := snaps[0]
+		if !newSnap.Exists() {
+			return domain.ErrSnapshotNotFound
 		}
 		if !newSnap.UpdateTime.Equal(batch.NewPrimaryRevision) {
 			return domain.ErrSnapshotRevisionConflict
@@ -932,12 +939,9 @@ func (s *SnapshotStore) ApplyMakePrimaryBatch(
 			return domain.ErrSnapshotRevisionConflict
 		}
 
-		oldSnap, err := tx.Get(col.Doc(batch.OldPrimaryID))
-		if err != nil {
-			if status.Code(err) == codes.NotFound {
-				return domain.ErrSnapshotNotFound
-			}
-			return err
+		oldSnap := snaps[1]
+		if !oldSnap.Exists() {
+			return domain.ErrSnapshotNotFound
 		}
 		if !oldSnap.UpdateTime.Equal(batch.OldPrimaryRevision) {
 			return domain.ErrSnapshotRevisionConflict
@@ -950,13 +954,10 @@ func (s *SnapshotStore) ApplyMakePrimaryBatch(
 			return domain.ErrSnapshotRevisionConflict
 		}
 
-		for _, sib := range batch.Siblings {
-			sibSnap, err := tx.Get(col.Doc(sib.ID))
-			if err != nil {
-				if status.Code(err) == codes.NotFound {
-					return domain.ErrSnapshotRevisionConflict
-				}
-				return err
+		for i, sib := range batch.Siblings {
+			sibSnap := snaps[2+i]
+			if !sibSnap.Exists() {
+				return domain.ErrSnapshotRevisionConflict
 			}
 			if !sibSnap.UpdateTime.Equal(sib.Revision) {
 				return domain.ErrSnapshotRevisionConflict
@@ -964,6 +965,9 @@ func (s *SnapshotStore) ApplyMakePrimaryBatch(
 			var sibRaw snapshotDoc
 			if err := sibSnap.DataTo(&sibRaw); err != nil {
 				return err
+			}
+			if sibRaw.isDeleteFenced(batch.UpdatedAt) {
+				return domain.ErrSnapshotRevisionConflict
 			}
 			if sibRaw.MergedIntoID == nil || *sibRaw.MergedIntoID != batch.OldPrimaryID {
 				return domain.ErrSnapshotRevisionConflict
