@@ -1080,21 +1080,34 @@ func (s *AggregateStore) RebindSnapshotLinksForMakePrimary(
 	if s.db == nil || !domain.CanMakePrimarySnapshotLink(characterID, oldPrimaryID, newPrimaryID) {
 		return 0, nil
 	}
-	docs, err := s.db.Collection(aggregatesCollection).
+	docs := s.db.Collection(aggregatesCollection).
 		WherePath(firestore.FieldPath{"snapshotLinks", characterID, "snapshotId"}, "==", oldPrimaryID).
-		Documents(ctx).GetAll()
-	if err != nil {
-		return 0, err
-	}
-	aggs, err := decodeAggregateDocs(docs)
-	if err != nil {
-		return 0, err
-	}
+		Select().
+		Documents(ctx)
+	defer docs.Stop()
+
 	updated := 0
-	for _, agg := range aggs {
+	defer func() {
+		clog.Group(ctx, "aggregateStore.rebindSnapshotLinksForMakePrimary").Fields(clog.Fields{
+			"characterId":       characterID,
+			"oldPrimaryId":      oldPrimaryID,
+			"newPrimaryId":      newPrimaryID,
+			"updatedAggregates": updated,
+		})
+	}()
+
+	for {
+		doc, err := docs.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			return updated, err
+		}
+		aggregateID := doc.Ref.ID
 		outcome, err := s.applySnapshotLinkPlan(
 			ctx,
-			agg.ID,
+			aggregateID,
 			characterID,
 			func(tx *firestore.Transaction) (bool, error) {
 				return s.snapshotActiveForRestoreTx(tx, newPrimaryID, time.Now().UTC())
@@ -1107,7 +1120,7 @@ func (s *AggregateStore) RebindSnapshotLinksForMakePrimary(
 			if errors.Is(err, domain.ErrAggregateNotFound) {
 				continue
 			}
-			return updated, err
+			return updated, fmt.Errorf("failed to rebind snapshot link on aggregate %s: %w", aggregateID, err)
 		}
 		if outcome == snapshotLinkUpdated {
 			updated++
