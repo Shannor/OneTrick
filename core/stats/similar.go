@@ -129,11 +129,12 @@ type ArmorSetComparison struct {
 }
 
 type SimilarityOptions struct {
-	EnableV2     bool
-	TierLookup   func(int64) int32
-	ItemDefs     map[int64]domain.ItemManifest
-	ItemSetIndex domain.ItemSetIndex
-	PerkDefs     map[int64]domain.PerkManifest
+	EnableV2         bool
+	IncludeArmorMods bool
+	TierLookup       func(int64) int32
+	ItemDefs         map[int64]domain.ItemManifest
+	ItemSetIndex     domain.ItemSetIndex
+	PerkDefs         map[int64]domain.PerkManifest
 }
 
 type SimilarSnapshot struct {
@@ -159,7 +160,7 @@ func CompareSimilarLoadout(target, candidate *domain.CharacterSnapshot, tierLook
 
 // CompareSimilarLoadoutWithOptions classifies a candidate snapshot against a target snapshot and
 // computes structured diffs for Kinetic/Energy active weapon traits, armor sets/bonuses, and
-// Subclass Super/Aspects/Fragments.
+// Subclass Super/Aspects/Fragments. Armor mod diffs require IncludeArmorMods.
 func CompareSimilarLoadoutWithOptions(target, candidate *domain.CharacterSnapshot, opts SimilarityOptions) SimilarSnapshot {
 	var targetLoadout, candLoadout domain.Loadout
 	if target != nil {
@@ -180,7 +181,10 @@ func CompareSimilarLoadoutWithOptions(target, candidate *domain.CharacterSnapsho
 	}
 	armorSets := compareArmorSets(target, candidate, opts.ItemSetIndex, opts.ItemDefs, opts.PerkDefs)
 	subclass := compareSubclass(targetLoadout[inventory.SubClassKey], candLoadout[inventory.SubClassKey], opts.ItemDefs)
-	armorMods := compareArmorMods(targetLoadout, candLoadout, opts.ItemDefs)
+	var armorMods ArmorModComparison
+	if opts.IncludeArmorMods {
+		armorMods = compareArmorMods(targetLoadout, candLoadout, opts.ItemDefs)
+	}
 
 	tier := SimilarityBase
 	if opts.EnableV2 {
@@ -516,6 +520,7 @@ func toPerkDiffsFromArmorMods(mods []domain.ArmorModPlug) []PerkDiff {
 	return out
 }
 
+// comparePerkMultiset requires both slices to be sorted by Hash.
 func comparePerkMultiset(target []PerkDiff, targetAvail bool, candidate []PerkDiff, candidateAvail bool) SlotComparison {
 	if !targetAvail || !candidateAvail {
 		return SlotComparison{
@@ -525,30 +530,23 @@ func comparePerkMultiset(target []PerkDiff, targetAvail bool, candidate []PerkDi
 		}
 	}
 
-	targetCounts := make(map[int64]int, len(target))
-	for _, p := range target {
-		targetCounts[p.Hash]++
-	}
-	candCounts := make(map[int64]int, len(candidate))
-	for _, p := range candidate {
-		candCounts[p.Hash]++
-	}
-
 	var added, removed []PerkDiff
-	for _, p := range candidate {
-		if targetCounts[p.Hash] > 0 {
-			targetCounts[p.Hash]--
-			continue
+	i, j := 0, 0
+	for i < len(target) && j < len(candidate) {
+		switch cmp.Compare(target[i].Hash, candidate[j].Hash) {
+		case -1:
+			removed = append(removed, target[i])
+			i++
+		case 1:
+			added = append(added, candidate[j])
+			j++
+		case 0:
+			i++
+			j++
 		}
-		added = append(added, p)
 	}
-	for _, p := range target {
-		if candCounts[p.Hash] > 0 {
-			candCounts[p.Hash]--
-			continue
-		}
-		removed = append(removed, p)
-	}
+	removed = append(removed, target[i:]...)
+	added = append(added, candidate[j:]...)
 
 	return SlotComparison{
 		Available: true,

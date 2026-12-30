@@ -561,7 +561,7 @@ func TestCompareSimilarLoadoutArmorMods(t *testing.T) {
 		target := withArmorMods("target", 3775916472, "Solar Holster", targetChest)
 		cand := withArmorMods("cand", 4294909663, "Arc Holster", candChest)
 
-		res := CompareSimilarLoadoutWithOptions(target, cand, SimilarityOptions{EnableV2: true})
+		res := CompareSimilarLoadoutWithOptions(target, cand, SimilarityOptions{EnableV2: true, IncludeArmorMods: true})
 		if res.Tier != SimilarityHigh {
 			t.Fatalf("expected armor mod swap to stay in high similarity, got %s", res.Tier)
 		}
@@ -596,7 +596,8 @@ func TestCompareSimilarLoadoutArmorMods(t *testing.T) {
 		cand.Loadout[inventory.LegArmorKey] = legs
 
 		res := CompareSimilarLoadoutWithOptions(target, cand, SimilarityOptions{
-			EnableV2: true,
+			EnableV2:         true,
+			IncludeArmorMods: true,
 			ItemDefs: map[int64]domain.ItemManifest{
 				1422712818: {Name: "Calus's Selected", ItemTypeDisplayName: "Shader"},
 			},

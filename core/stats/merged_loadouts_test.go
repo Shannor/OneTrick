@@ -184,8 +184,9 @@ func TestGetMergedLoadoutsEmptyAndMissingReader(t *testing.T) {
 
 func TestGetMergedLoadoutsMultiSourceDormantAndDiffs(t *testing.T) {
 	const (
-		userID = "user-1"
-		charID = "2305843009261519028"
+		userID       = "user-1"
+		charID       = "2305843009261519028"
+		armorModHash = 3775916472
 	)
 	owner := domain.User{
 		ID:         userID,
@@ -218,6 +219,9 @@ func TestGetMergedLoadoutsMultiSourceDormantAndDiffs(t *testing.T) {
 			"1935470627": {Name: "Power", Value: 2000},
 		},
 	}
+	helmet := primaryB.Loadout[inventory.HelmetArmorKey]
+	helmet.Details.Sockets = []domain.Socket{{PlugHash: armorModHash, IsEnabled: new(true), IsVisible: new(true)}}
+	primaryB.Loadout[inventory.HelmetArmorKey] = helmet
 	sourceA1 := domain.CharacterSnapshot{
 		ID:           "snap-a1",
 		UserID:       userID,
@@ -333,6 +337,9 @@ func TestGetMergedLoadoutsMultiSourceDormantAndDiffs(t *testing.T) {
 	}
 	if manifest.getItemsByIDsCalls != 1 {
 		t.Fatalf("expected single batched manifest lookup across all groups, got %d", manifest.getItemsByIDsCalls)
+	}
+	if slices.Contains(manifest.requestedBatches[0], armorModHash) {
+		t.Fatalf("merged loadouts requested armor mod hash %d", armorModHash)
 	}
 	if len(res.Groups) != 3 {
 		t.Fatalf("expected 3 merged groups, got %d", len(res.Groups))
