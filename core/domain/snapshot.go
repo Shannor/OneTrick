@@ -112,10 +112,10 @@ type MakePrimarySnapshotPlan struct {
 
 // PlanMakePrimary builds the snapshot transitions for promoting newPrimary
 // over oldPrimary. Callers must supply every other snapshot directly merged
-// into oldPrimary with the same owner and character. An incomplete list can
-// still produce a successful plan, leaving omitted siblings pointed at
-// oldPrimary and absent from the new primary's MergedFromIDs. Callers can
-// repoint the returned sibling IDs without rewriting their MergedAt timestamps.
+// into either primary with the same owner and character. An incomplete list can
+// still produce a successful plan with missing entries in the new primary's
+// MergedFromIDs. SiblingIDs contains only snapshots that need to be repointed
+// from oldPrimary, keeping their original MergedAt timestamps.
 func PlanMakePrimary(
 	oldPrimary, newPrimary CharacterSnapshot,
 	siblings []CharacterSnapshot,
@@ -133,8 +133,10 @@ func PlanMakePrimary(
 
 	seen := set.FromSlice([]string{oldPrimary.ID, newPrimary.ID})
 	siblingIDs := make([]string, 0, len(siblings))
+	mergedFrom := make([]string, 0, 1+len(siblings))
+	mergedFrom = append(mergedFrom, oldPrimary.ID)
 	for _, sib := range siblings {
-		if sib.ID == "" || sib.MergedIntoID != oldPrimary.ID {
+		if sib.ID == "" || (sib.MergedIntoID != oldPrimary.ID && sib.MergedIntoID != newPrimary.ID) {
 			continue
 		}
 		if sib.UserID != oldPrimary.UserID || sib.CharacterID != oldPrimary.CharacterID {
@@ -144,13 +146,13 @@ func PlanMakePrimary(
 			continue
 		}
 		seen.Add(sib.ID)
-		siblingIDs = append(siblingIDs, sib.ID)
+		mergedFrom = append(mergedFrom, sib.ID)
+		if sib.MergedIntoID == oldPrimary.ID {
+			siblingIDs = append(siblingIDs, sib.ID)
+		}
 	}
 	slices.Sort(siblingIDs)
-
-	mergedFrom := make([]string, 0, 1+len(siblingIDs))
-	mergedFrom = append(mergedFrom, oldPrimary.ID)
-	mergedFrom = append(mergedFrom, siblingIDs...)
+	slices.Sort(mergedFrom[1:])
 
 	updatedNew := newPrimary
 	updatedNew.MergedIntoID = ""

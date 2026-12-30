@@ -752,16 +752,42 @@ func TestAggregateMakePrimarySnapshot(t *testing.T) {
 			t.Fatalf("unexpected A2 plan: %+v", planA2)
 		}
 
-		// Swap back: Make B primary again
-		aggBBack := Aggregate{
-			SnapshotIDs: planB.SnapshotIDs,
+		for _, tc := range []struct {
+			name           string
+			plan           SnapshotRebindPlan
+			wantOriginalID string
+		}{
+			{name: "A1", plan: planA1, wantOriginalID: "snap-a1"},
+			{name: "B", plan: planB},
+			{name: "A2", plan: planA2, wantOriginalID: "snap-a2"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rebound := Aggregate{
+					SnapshotIDs:   tc.plan.SnapshotIDs,
+					SnapshotLinks: map[string]SnapshotLink{"char-1": tc.plan.UpdatedLink},
+				}
+				back := rebound.MakePrimarySnapshot("char-1", "snap-a1", "snap-b")
+				if !back.Changed || back.UpdatedLink.SnapshotID != "snap-b" || back.UpdatedLink.OriginalSnapshotID != tc.wantOriginalID {
+					t.Fatalf("unexpected round-trip plan: %+v", back)
+				}
+			})
+		}
+	})
+
+	t.Run("preserves old primary ID still linked by another character", func(t *testing.T) {
+		agg := Aggregate{
+			SnapshotIDs: []string{"snap-b"},
 			SnapshotLinks: map[string]SnapshotLink{
-				"char-1": planB.UpdatedLink,
+				"char-1": {CharacterID: "char-1", SnapshotID: "snap-b"},
+				"char-2": {CharacterID: "char-2", SnapshotID: "snap-b"},
 			},
 		}
-		planBack := aggBBack.MakePrimarySnapshot("char-1", "snap-a1", "snap-b")
-		if !planBack.Changed || planBack.UpdatedLink.SnapshotID != "snap-b" || planBack.UpdatedLink.OriginalSnapshotID != "" {
-			t.Fatalf("unexpected round-trip B plan: %+v", planBack)
+		plan := agg.MakePrimarySnapshot("char-1", "snap-b", "snap-a1")
+		if !plan.Changed || plan.UpdatedLink.SnapshotID != "snap-a1" {
+			t.Fatalf("expected char-1 link to move to snap-a1, got %+v", plan)
+		}
+		if !slices.Equal(plan.SnapshotIDs, []string{"snap-b", "snap-a1"}) {
+			t.Fatalf("SnapshotIDs = %v, want [snap-b snap-a1]", plan.SnapshotIDs)
 		}
 	})
 
@@ -777,4 +803,24 @@ func TestAggregateMakePrimarySnapshot(t *testing.T) {
 			t.Fatalf("expected no change, got %+v", plan)
 		}
 	})
+}
+
+func TestCanMakePrimarySnapshotLinkRejectsInvalidArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		characterID  string
+		oldPrimaryID string
+		newPrimaryID string
+	}{
+		{name: "empty character ID", oldPrimaryID: "snap-b", newPrimaryID: "snap-a1"},
+		{name: "empty old primary ID", characterID: "char-1", newPrimaryID: "snap-a1"},
+		{name: "empty new primary ID", characterID: "char-1", oldPrimaryID: "snap-b"},
+		{name: "identical primary IDs", characterID: "char-1", oldPrimaryID: "snap-b", newPrimaryID: "snap-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if CanMakePrimarySnapshotLink(tc.characterID, tc.oldPrimaryID, tc.newPrimaryID) {
+				t.Fatal("expected CanMakePrimarySnapshotLink to reject invalid arguments")
+			}
+		})
+	}
 }

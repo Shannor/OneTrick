@@ -401,6 +401,9 @@ func TestPlanMakePrimary(t *testing.T) {
 	if plan.NewPrimary.Name != "Build A1" || plan.OldPrimary.Name != "Build B" {
 		t.Fatalf("names were not preserved: new=%q old=%q", plan.NewPrimary.Name, plan.OldPrimary.Name)
 	}
+	if plan.NewPrimary.Description != "Desc A1" || plan.OldPrimary.Description != "Desc B" {
+		t.Fatalf("descriptions were not preserved: new=%q old=%q", plan.NewPrimary.Description, plan.OldPrimary.Description)
+	}
 	if !plan.NewPrimary.IsFocused || plan.NewPrimary.FocusedAt == nil || !plan.NewPrimary.FocusedAt.Equal(focusedAt) {
 		t.Fatalf("expected focus transferred to new primary, got focused=%v at=%v", plan.NewPrimary.IsFocused, plan.NewPrimary.FocusedAt)
 	}
@@ -422,6 +425,64 @@ func TestPlanMakePrimary(t *testing.T) {
 		if _, ok := domain.PlanMakePrimary(oldPrimary, candidate, nil, now); ok {
 			t.Errorf("expected mismatched candidate to be rejected: %+v", candidate)
 		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		oldID     string
+		newID     string
+		oldTarget string
+	}{
+		{name: "archived old primary", oldID: oldPrimary.ID, newID: newPrimary.ID, oldTarget: "other"},
+		{name: "empty old primary ID", newID: newPrimary.ID},
+		{name: "empty new primary ID", oldID: oldPrimary.ID},
+		{name: "identical primary IDs", oldID: oldPrimary.ID, newID: oldPrimary.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old, candidate := oldPrimary, newPrimary
+			old.ID, old.MergedIntoID = tc.oldID, tc.oldTarget
+			candidate.ID, candidate.MergedIntoID = tc.newID, tc.oldID
+			if _, ok := domain.PlanMakePrimary(old, candidate, nil, now); ok {
+				t.Fatal("expected PlanMakePrimary to reject invalid primary snapshots")
+			}
+		})
+	}
+}
+
+func TestPlanMakePrimaryPreservesExistingDescendant(t *testing.T) {
+	const userID, characterID = "user-1", "char-1"
+	mergedAt := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	snapA := domain.CharacterSnapshot{
+		ID: "snap-a", UserID: userID, CharacterID: characterID,
+		MergedIntoID: "snap-b", MergedAt: new(mergedAt),
+	}
+	snapB := domain.CharacterSnapshot{
+		ID: "snap-b", UserID: userID, CharacterID: characterID,
+		MergedIntoID: "snap-c", MergedFromIDs: []string{"snap-a", "stale"},
+	}
+	snapC := domain.CharacterSnapshot{
+		ID: "snap-c", UserID: userID, CharacterID: characterID,
+		MergedFromIDs: []string{"snap-b"},
+	}
+	siblings := []domain.CharacterSnapshot{
+		snapA,
+		{ID: "stale", UserID: "other-user", CharacterID: characterID, MergedIntoID: snapB.ID},
+	}
+
+	plan, ok := domain.PlanMakePrimary(snapC, snapB, siblings, mergedAt.Add(time.Hour))
+	if !ok {
+		t.Fatal("expected PlanMakePrimary to succeed")
+	}
+	if want := []string{snapC.ID, snapA.ID}; !slices.Equal(plan.NewPrimary.MergedFromIDs, want) {
+		t.Fatalf("NewPrimary.MergedFromIDs = %v, want %v", plan.NewPrimary.MergedFromIDs, want)
+	}
+	// Neither primary update applies to A. Keeping A out of SiblingIDs also
+	// leaves its existing merge link and timestamp untouched.
+	if len(plan.SiblingIDs) != 0 {
+		t.Fatalf("SiblingIDs = %v, want no links to repoint", plan.SiblingIDs)
+	}
+	if descendant := siblings[0]; descendant.MergedIntoID != snapB.ID || descendant.MergedAt == nil || !descendant.MergedAt.Equal(mergedAt) {
+		t.Fatalf("expected A to remain merged into B at %v, got %q at %v", mergedAt, descendant.MergedIntoID, descendant.MergedAt)
 	}
 }
 
