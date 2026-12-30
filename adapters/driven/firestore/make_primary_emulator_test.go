@@ -197,6 +197,56 @@ func TestFirestoreEmulatorMakePrimary(t *testing.T) {
 	}
 	assertPersistedTotals(map[string]stats.SnapshotMatchTotals{oldRef.ID: wantTotals})
 
+	// Preserve the revisions of the documents that contain the links, IDs, and totals.
+	unchanged := map[*firestore.DocumentRef]time.Time{metricsRef: getDoc(metricsRef).UpdateTime}
+	for _, match := range matches {
+		unchanged[match.ref] = getDoc(match.ref).UpdateTime
+	}
+	for _, tc := range []struct {
+		name    string
+		ref     *firestore.DocumentRef
+		updates []firestore.Update
+	}{
+		{name: "missing new primary", ref: newRef},
+		{name: "missing old primary", ref: oldRef},
+		{
+			name:    "delete-fenced new primary",
+			ref:     newRef,
+			updates: []firestore.Update{{Path: "deletingUntil", Value: now.Add(time.Hour)}},
+		},
+	} {
+		original := getDoc(tc.ref).Data()
+		if !t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			t.Cleanup(func() {
+				if _, err := tc.ref.Set(context.Background(), original); err != nil {
+					t.Errorf("restore snapshot %s: %v", tc.ref.ID, err)
+				}
+			})
+			if len(tc.updates) == 0 {
+				if _, err := tc.ref.Delete(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := tc.ref.Update(ctx, tc.updates); err != nil {
+				t.Fatal(err)
+			}
+			if updated, err := aggStore.RebindSnapshotLinksForMakePrimary(ctx, characterID, oldRef.ID, newRef.ID); err != nil || updated != 0 {
+				t.Fatalf("rebind updated %d aggregates, %v, want 0 and nil", updated, err)
+			}
+			for ref, revision := range unchanged {
+				doc, err := ref.Get(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !doc.UpdateTime.Equal(revision) {
+					t.Errorf("rebind changed %s: revision = %v, want %v", ref.Path, doc.UpdateTime, revision)
+				}
+			}
+		}) {
+			return
+		}
+	}
+
 	if updated, err := aggStore.RebindSnapshotLinksForMakePrimary(ctx, characterID, oldRef.ID, newRef.ID); err != nil || updated != len(matches) {
 		t.Fatalf("rebind retry updated %d aggregates, %v, want %d", updated, err, len(matches))
 	}

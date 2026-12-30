@@ -2482,12 +2482,14 @@ func TestMakePrimaryBatchWriteValidate(t *testing.T) {
 		wantErr       error
 	}{
 		{"valid", []string{"sibling"}, []string{"old", "sibling"}, nil},
+		{"preserved descendant", []string{"sibling"}, []string{"old", "sibling", "descendant"}, nil},
 		{"new primary as sibling", []string{"new"}, []string{"old", "new"}, snapshot.ErrRevisionConflict},
 		{"old primary as sibling", []string{"old"}, []string{"old", "old"}, snapshot.ErrRevisionConflict},
 		{"duplicate sibling", []string{"sibling", "sibling"}, []string{"old", "sibling", "sibling"}, snapshot.ErrRevisionConflict},
 		{"missing merged source", []string{"sibling"}, []string{"old"}, snapshot.ErrRevisionConflict},
-		{"unrelated merged source", []string{"sibling"}, []string{"old", "unrelated"}, snapshot.ErrRevisionConflict},
-		{"duplicate merged source", []string{"sibling"}, []string{"old", "old"}, snapshot.ErrRevisionConflict},
+		{"duplicate merged source", []string{"sibling"}, []string{"old", "sibling", "old"}, snapshot.ErrRevisionConflict},
+		{"new primary as merged source", []string{"sibling"}, []string{"old", "sibling", "new"}, snapshot.ErrRevisionConflict},
+		{"empty merged source", []string{"sibling"}, []string{"old", "sibling", ""}, snapshot.ErrRevisionConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			batch := snapshot.MakePrimaryBatchWrite{
