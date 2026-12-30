@@ -111,9 +111,11 @@ type MakePrimarySnapshotPlan struct {
 }
 
 // PlanMakePrimary builds the snapshot transitions for promoting newPrimary
-// over oldPrimary. Only snapshots directly merged into oldPrimary with matching
-// owner and character are returned as siblings. Callers can repoint them by ID
-// without rewriting their MergedAt timestamps.
+// over oldPrimary. Callers must supply every other snapshot directly merged
+// into oldPrimary with the same owner and character. An incomplete list can
+// still produce a successful plan, leaving omitted siblings pointed at
+// oldPrimary and absent from the new primary's MergedFromIDs. Callers can
+// repoint the returned sibling IDs without rewriting their MergedAt timestamps.
 func PlanMakePrimary(
 	oldPrimary, newPrimary CharacterSnapshot,
 	siblings []CharacterSnapshot,
