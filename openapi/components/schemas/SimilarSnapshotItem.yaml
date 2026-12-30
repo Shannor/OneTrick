@@ -33,3 +33,5 @@ properties:
     $ref: ./ArmorSetComparison.yaml
   subclass:
     $ref: ./SubclassComparison.yaml
+  armorMods:
+    $ref: ./ArmorModComparison.yaml

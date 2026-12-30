@@ -134,6 +134,10 @@ func (m ItemManifest) IsFragmentPlug() bool {
 	return m.matchesPlugType(IsFragmentItemType)
 }
 
+func (m ItemManifest) IsArmorModPlug() bool {
+	return m.matchesPlugType(IsArmorModItemType)
+}
+
 func (m ItemManifest) matchesPlugType(match func(string, string) bool) bool {
 	name := strings.ToLower(strings.TrimSpace(m.Name))
 	if name == "" || strings.HasPrefix(name, emptySocketPrefix) {

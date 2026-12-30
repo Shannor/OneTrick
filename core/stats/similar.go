@@ -105,6 +105,14 @@ type SubclassComparison struct {
 	Fragments SlotComparison
 }
 
+type ArmorModComparison struct {
+	Helmet    SlotComparison
+	Gauntlets SlotComparison
+	Chest     SlotComparison
+	Legs      SlotComparison
+	ClassItem SlotComparison
+}
+
 type ArmorSetBonusSummary struct {
 	SetHash     int64
 	SetName     string
@@ -138,6 +146,7 @@ type SimilarSnapshot struct {
 	WeaponTraits       WeaponTraitComparison
 	ArmorSets          ArmorSetComparison
 	Subclass           SubclassComparison
+	ArmorMods          ArmorModComparison
 }
 
 // CompareSimilarLoadout classifies a candidate snapshot against a target snapshot ('high' vs 'base')
@@ -171,6 +180,7 @@ func CompareSimilarLoadoutWithOptions(target, candidate *domain.CharacterSnapsho
 	}
 	armorSets := compareArmorSets(target, candidate, opts.ItemSetIndex, opts.ItemDefs, opts.PerkDefs)
 	subclass := compareSubclass(targetLoadout[inventory.SubClassKey], candLoadout[inventory.SubClassKey], opts.ItemDefs)
+	armorMods := compareArmorMods(targetLoadout, candLoadout, opts.ItemDefs)
 
 	tier := SimilarityBase
 	if opts.EnableV2 {
@@ -202,6 +212,7 @@ func CompareSimilarLoadoutWithOptions(target, candidate *domain.CharacterSnapsho
 		WeaponTraits:       weaponTraits,
 		ArmorSets:          armorSets,
 		Subclass:           subclass,
+		ArmorMods:          armorMods,
 	}
 }
 
@@ -474,6 +485,81 @@ func compareSubclass(targetSub, candidateSub domain.ItemSnapshot, defs map[int64
 	}
 }
 
+func compareArmorMods(targetLoadout, candidateLoadout domain.Loadout, defs map[int64]domain.ItemManifest) ArmorModComparison {
+	compareSlot := func(bucketKey string) SlotComparison {
+		tMods, tAvail := targetLoadout[bucketKey].ResolveArmorMods(defs)
+		cMods, cAvail := candidateLoadout[bucketKey].ResolveArmorMods(defs)
+		return comparePerkMultiset(toPerkDiffsFromArmorMods(tMods), tAvail, toPerkDiffsFromArmorMods(cMods), cAvail)
+	}
+	return ArmorModComparison{
+		Helmet:    compareSlot(inventory.HelmetArmorKey),
+		Gauntlets: compareSlot(inventory.GauntletsArmorKey),
+		Chest:     compareSlot(inventory.ChestArmorKey),
+		Legs:      compareSlot(inventory.LegArmorKey),
+		ClassItem: compareSlot(inventory.ClassArmorKey),
+	}
+}
+
+func toPerkDiffsFromArmorMods(mods []domain.ArmorModPlug) []PerkDiff {
+	if len(mods) == 0 {
+		return nil
+	}
+	out := make([]PerkDiff, len(mods))
+	for i, mod := range mods {
+		out[i] = PerkDiff{
+			Hash: mod.Hash,
+			Name: mod.Name,
+			Icon: mod.Icon,
+		}
+	}
+	slices.SortFunc(out, sortPerkDiff)
+	return out
+}
+
+func comparePerkMultiset(target []PerkDiff, targetAvail bool, candidate []PerkDiff, candidateAvail bool) SlotComparison {
+	if !targetAvail || !candidateAvail {
+		return SlotComparison{
+			Available: false,
+			Target:    target,
+			Candidate: candidate,
+		}
+	}
+
+	targetCounts := make(map[int64]int, len(target))
+	for _, p := range target {
+		targetCounts[p.Hash]++
+	}
+	candCounts := make(map[int64]int, len(candidate))
+	for _, p := range candidate {
+		candCounts[p.Hash]++
+	}
+
+	var added, removed []PerkDiff
+	for _, p := range candidate {
+		if targetCounts[p.Hash] > 0 {
+			targetCounts[p.Hash]--
+			continue
+		}
+		added = append(added, p)
+	}
+	for _, p := range target {
+		if candCounts[p.Hash] > 0 {
+			candCounts[p.Hash]--
+			continue
+		}
+		removed = append(removed, p)
+	}
+
+	return SlotComparison{
+		Available: true,
+		Match:     len(added) == 0 && len(removed) == 0,
+		Target:    target,
+		Candidate: candidate,
+		Added:     added,
+		Removed:   removed,
+	}
+}
+
 func toPerkDiffsFromTraits(traits []domain.WeaponTraitPerk) []PerkDiff {
 	if len(traits) == 0 {
 		return nil
@@ -693,6 +779,15 @@ func collectSimilarityItemHashes(target *domain.CharacterSnapshot, candidates []
 			return
 		}
 		for _, bucketKey := range [...]string{inventory.KineticKey, inventory.EnergyKey, inventory.SubClassKey} {
+			item, ok := snap.Loadout[bucketKey]
+			if !ok {
+				continue
+			}
+			for _, plugHash := range item.UntypedVisibleSocketPlugHashes() {
+				hashes.Add(plugHash)
+			}
+		}
+		for _, bucketKey := range inventory.ArmorBucketKeys() {
 			item, ok := snap.Loadout[bucketKey]
 			if !ok {
 				continue

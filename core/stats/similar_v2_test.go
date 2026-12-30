@@ -494,3 +494,107 @@ func TestGetSimilarSnapshotsRequestsPerksOnlyForEquippedSetsMissingSavedBonuses(
 		t.Fatalf("expected hydrated fallback perk metadata on candidate, got %+v", items)
 	}
 }
+
+func TestCompareSimilarLoadoutArmorMods(t *testing.T) {
+	setA2pc := []domain.ArmorSetBonus{{
+		SetHash:     1000,
+		SetName:     "Set A",
+		ActiveCount: 2,
+		ActivePerks: []domain.ArmorSetBonusPerk{{RequiredSetCount: 2, Hash: 1002, Name: "A 2pc"}},
+	}}
+
+	withArmorMods := func(id string, legModHash int, legModName string, chestMods []domain.Socket) *domain.CharacterSnapshot {
+		snap := makeFullV2Snapshot(id, 555, 11, 22, 101, 201, 301, setA2pc)
+		for _, bucketKey := range []string{inventory.HelmetArmorKey, inventory.GauntletsArmorKey, inventory.ClassArmorKey} {
+			item := snap.Loadout[bucketKey]
+			item.Details.Sockets = []domain.Socket{
+				{PlugHash: 1180408010, Name: "Health Mod", ItemTypeDisplayName: "General Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+			}
+			snap.Loadout[bucketKey] = item
+		}
+		chest := snap.Loadout[inventory.ChestArmorKey]
+		chest.Details.Sockets = chestMods
+		snap.Loadout[inventory.ChestArmorKey] = chest
+
+		legs := snap.Loadout[inventory.LegArmorKey]
+		legs.Details.Sockets = []domain.Socket{
+			{PlugHash: 1180408010, Name: "Health Mod", ItemTypeDisplayName: "General Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+			{PlugHash: legModHash, Name: legModName, ItemTypeDisplayName: "Leg Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+			{PlugHash: 1078080765, Name: "Empty Mod Socket", ItemTypeDisplayName: "Leg Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+		}
+		snap.Loadout[inventory.LegArmorKey] = legs
+		return snap
+	}
+
+	t.Run("armor mod swap stays in high similarity and reports exact slot diff", func(t *testing.T) {
+		targetChest := []domain.Socket{
+			{PlugHash: 2407398462, Name: "Kinetic Ammo Generation", ItemTypeDisplayName: "Chest Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+			{PlugHash: 2407398462, Name: "Kinetic Ammo Generation", ItemTypeDisplayName: "Chest Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+		}
+		candChest := []domain.Socket{
+			{PlugHash: 2407398462, Name: "Kinetic Ammo Generation", ItemTypeDisplayName: "Chest Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+		}
+
+		target := withArmorMods("target", 3775916472, "Solar Holster", targetChest)
+		cand := withArmorMods("cand", 4294909663, "Arc Holster", candChest)
+
+		res := CompareSimilarLoadoutWithOptions(target, cand, SimilarityOptions{EnableV2: true})
+		if res.Tier != SimilarityHigh {
+			t.Fatalf("expected armor mod swap to stay in high similarity, got %s", res.Tier)
+		}
+		if !res.ArmorMods.Helmet.Available || !res.ArmorMods.Helmet.Match {
+			t.Fatalf("expected helmet mods to match, got %+v", res.ArmorMods.Helmet)
+		}
+		if !res.ArmorMods.Legs.Available || res.ArmorMods.Legs.Match {
+			t.Fatalf("expected leg mods to differ, got %+v", res.ArmorMods.Legs)
+		}
+		if len(res.ArmorMods.Legs.Removed) != 1 || res.ArmorMods.Legs.Removed[0].Name != "Solar Holster" {
+			t.Fatalf("expected Solar Holster removed, got %+v", res.ArmorMods.Legs.Removed)
+		}
+		if len(res.ArmorMods.Legs.Added) != 1 || res.ArmorMods.Legs.Added[0].Name != "Arc Holster" {
+			t.Fatalf("expected Arc Holster added, got %+v", res.ArmorMods.Legs.Added)
+		}
+		if !res.ArmorMods.Chest.Available || res.ArmorMods.Chest.Match {
+			t.Fatalf("expected stacked chest mod count change to differ, got %+v", res.ArmorMods.Chest)
+		}
+		if len(res.ArmorMods.Chest.Removed) != 1 || res.ArmorMods.Chest.Removed[0].Hash != 2407398462 || len(res.ArmorMods.Chest.Added) != 0 {
+			t.Fatalf("expected 1 Kinetic Ammo Generation removed and 0 added, got removed=%+v added=%+v", res.ArmorMods.Chest.Removed, res.ArmorMods.Chest.Added)
+		}
+	})
+
+	t.Run("missing armor sockets marks slot unavailable without dropping tier", func(t *testing.T) {
+		chest := []domain.Socket{
+			{PlugHash: 2407398462, Name: "Kinetic Ammo Generation", ItemTypeDisplayName: "Chest Armor Mod", IsEnabled: new(true), IsVisible: new(true)},
+		}
+		target := withArmorMods("target", 3775916472, "Solar Holster", chest)
+		cand := withArmorMods("cand", 3775916472, "Solar Holster", chest)
+		legs := cand.Loadout[inventory.LegArmorKey]
+		legs.Details.Sockets = nil
+		cand.Loadout[inventory.LegArmorKey] = legs
+
+		res := CompareSimilarLoadoutWithOptions(target, cand, SimilarityOptions{EnableV2: true})
+		if res.Tier != SimilarityHigh {
+			t.Fatalf("expected high tier even with unavailable armor mods, got %s", res.Tier)
+		}
+		if res.ArmorMods.Legs.Available || res.ArmorMods.Legs.Match {
+			t.Fatalf("expected leg mods unavailable, got %+v", res.ArmorMods.Legs)
+		}
+		if !res.ArmorMods.Helmet.Available || !res.ArmorMods.Helmet.Match {
+			t.Fatalf("expected helmet mods to remain available and matched, got %+v", res.ArmorMods.Helmet)
+		}
+	})
+
+	t.Run("collectSimilarityItemHashes includes untyped visible armor sockets", func(t *testing.T) {
+		target := makeFullV2Snapshot("target", 555, 11, 22, 101, 201, 301, setA2pc)
+		legs := target.Loadout[inventory.LegArmorKey]
+		legs.Details.Sockets = []domain.Socket{
+			{PlugHash: 3775916472, IsEnabled: new(true), IsVisible: new(true)},
+		}
+		target.Loadout[inventory.LegArmorKey] = legs
+
+		hashes := collectSimilarityItemHashes(target, nil)
+		if !slices.Contains(hashes, 3775916472) {
+			t.Fatalf("expected untyped armor socket plug hash 3775916472 in %v", hashes)
+		}
+	})
+}

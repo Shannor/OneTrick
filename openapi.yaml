@@ -4413,6 +4413,26 @@ components:
           $ref: '#/components/schemas/SlotComparison'
         fragments:
           $ref: '#/components/schemas/SlotComparison'
+    ArmorModComparison:
+      type: object
+      description: Comparison of active armor mods per equipped armor slot
+      required:
+        - helmet
+        - gauntlets
+        - chest
+        - legs
+        - classItem
+      properties:
+        helmet:
+          $ref: '#/components/schemas/SlotComparison'
+        gauntlets:
+          $ref: '#/components/schemas/SlotComparison'
+        chest:
+          $ref: '#/components/schemas/SlotComparison'
+        legs:
+          $ref: '#/components/schemas/SlotComparison'
+        classItem:
+          $ref: '#/components/schemas/SlotComparison'
     SimilarSnapshotItem:
       type: object
       description: A candidate similar snapshot with diff metadata relative to a target snapshot
@@ -4447,6 +4467,8 @@ components:
           $ref: '#/components/schemas/ArmorSetComparison'
         subclass:
           $ref: '#/components/schemas/SubclassComparison'
+        armorMods:
+          $ref: '#/components/schemas/ArmorModComparison'
     ActivityMode:
       type: string
       enum:
