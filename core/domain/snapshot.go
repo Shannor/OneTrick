@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"oneTrick/core/inventory"
+	"oneTrick/set"
 	"oneTrick/utils"
 	"slices"
 	"strconv"
@@ -110,8 +111,9 @@ type MakePrimarySnapshotPlan struct {
 }
 
 // PlanMakePrimary builds the snapshot transitions for promoting newPrimary
-// over oldPrimary. Siblings retain their own MergedAt timestamps and are only
-// returned by ID so callers repoint MergedIntoID without rewriting timestamps.
+// over oldPrimary. Only snapshots directly merged into oldPrimary with matching
+// owner and character are returned as siblings. Callers can repoint them by ID
+// without rewriting their MergedAt timestamps.
 func PlanMakePrimary(
 	oldPrimary, newPrimary CharacterSnapshot,
 	siblings []CharacterSnapshot,
@@ -123,20 +125,23 @@ func PlanMakePrimary(
 	if oldPrimary.IsArchived() || newPrimary.MergedIntoID != oldPrimary.ID {
 		return MakePrimarySnapshotPlan{}, false
 	}
-
-	seen := map[string]struct{}{
-		oldPrimary.ID: {},
-		newPrimary.ID: {},
+	if newPrimary.UserID != oldPrimary.UserID || newPrimary.CharacterID != oldPrimary.CharacterID {
+		return MakePrimarySnapshotPlan{}, false
 	}
+
+	seen := set.FromSlice([]string{oldPrimary.ID, newPrimary.ID})
 	siblingIDs := make([]string, 0, len(siblings))
 	for _, sib := range siblings {
-		if sib.ID == "" {
+		if sib.ID == "" || sib.MergedIntoID != oldPrimary.ID {
 			continue
 		}
-		if _, dup := seen[sib.ID]; dup {
+		if sib.UserID != oldPrimary.UserID || sib.CharacterID != oldPrimary.CharacterID {
 			continue
 		}
-		seen[sib.ID] = struct{}{}
+		if seen.Contains(sib.ID) {
+			continue
+		}
+		seen.Add(sib.ID)
 		siblingIDs = append(siblingIDs, sib.ID)
 	}
 	slices.Sort(siblingIDs)
@@ -145,29 +150,21 @@ func PlanMakePrimary(
 	mergedFrom = append(mergedFrom, oldPrimary.ID)
 	mergedFrom = append(mergedFrom, siblingIDs...)
 
-	transferFocus := oldPrimary.IsActiveFocus()
-	var transferredFocusedAt *time.Time
-	if transferFocus {
-		transferredFocusedAt = oldPrimary.ActiveFocusedAt()
-	}
-
 	updatedNew := newPrimary
 	updatedNew.MergedIntoID = ""
 	updatedNew.MergedAt = nil
 	updatedNew.MergedFromIDs = mergedFrom
-	if transferFocus {
-		updatedNew.IsFocused = true
-		updatedNew.FocusedAt = transferredFocusedAt
-	}
+	updatedNew.IsFocused = oldPrimary.IsActiveFocus()
+	updatedNew.FocusedAt = oldPrimary.ActiveFocusedAt()
+	updatedNew.UpdatedAt = now
 
 	updatedOld := oldPrimary
 	updatedOld.MergedIntoID = newPrimary.ID
 	updatedOld.MergedAt = new(now)
 	updatedOld.MergedFromIDs = nil
-	if transferFocus {
-		updatedOld.IsFocused = false
-		updatedOld.FocusedAt = nil
-	}
+	updatedOld.IsFocused = false
+	updatedOld.FocusedAt = nil
+	updatedOld.UpdatedAt = now
 
 	return MakePrimarySnapshotPlan{
 		NewPrimary: updatedNew,
