@@ -63,6 +63,25 @@ func (s Server) GetMergedLoadouts(ctx context.Context, request api.GetMergedLoad
 	return httpadapter.ToAPIMergedLoadoutsResponse(result), nil
 }
 
+func (s Server) GetMergedSources(ctx context.Context, request api.GetMergedSourcesRequestObject) (api.GetMergedSourcesResponseObject, error) {
+	clog.Group(ctx, "request").Set("snapshotId", request.SnapshotID)
+	access, ok := validator.FromContext(ctx)
+	if !ok {
+		return httpadapter.ToAPIMergedSourcesError(ctx, domain.ErrInvalidCredentials), nil
+	}
+	owner, err := s.AuthWorkflow.VerifyPrincipal(ctx, access.AccessToken)
+	if err != nil {
+		return httpadapter.ToAPIMergedSourcesError(ctx, err), nil
+	}
+	clog.Group(ctx, "actor").Set("userId", owner.ID)
+
+	group, err := s.StatsService.GetMergedSources(ctx, owner, request.SnapshotID)
+	if err != nil {
+		return httpadapter.ToAPIMergedSourcesError(ctx, err), nil
+	}
+	return httpadapter.ToAPIMergedSourcesResponse(group), nil
+}
+
 func (s Server) GetBestPerformingLoadouts(ctx context.Context, request api.GetBestPerformingLoadoutsRequestObject) (api.GetBestPerformingLoadoutsResponseObject, error) {
 	characterID := request.Params.CharacterID
 	count := DefaultLoadoutCount

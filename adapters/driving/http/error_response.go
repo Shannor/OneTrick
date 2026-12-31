@@ -27,7 +27,8 @@ func usesOwnerRouteUnauthorized(c *gin.Context) bool {
 	case "/users/:userId/characters/:characterId/baseline",
 		"/users/:userId/characters/:characterId/equipped-build",
 		"/users/:userId/characters/:characterId/loadout-comparison",
-		"/users/:userId/characters/:characterId/merged-loadouts":
+		"/users/:userId/characters/:characterId/merged-loadouts",
+		"/snapshots/:snapshotId/merged-sources":
 		return c.Request.Method == http.MethodGet
 	case "/users/:userId/characters/:characterId/goals":
 		return c.Request.Method == http.MethodGet || c.Request.Method == http.MethodPost

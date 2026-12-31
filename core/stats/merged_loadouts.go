@@ -37,22 +37,22 @@ type MergedLoadoutsParams struct {
 }
 
 type MergedLoadoutSource struct {
-	Snapshot                    domain.CharacterSnapshot
-	MergedAt                    *time.Time
-	SourcePostMergeMatches      int
-	SourcePostMergeLastPlayedAt *time.Time
-	PrimaryPostMergeMatches     int
+	Snapshot                     domain.CharacterSnapshot
+	MergedAt                     *time.Time
+	SourcePostMergeMatches       int
+	SourcePostMergeLastPlayedAt  *time.Time
+	PrimaryPostMergeMatches      int
 	PrimaryPostMergeLastPlayedAt *time.Time
-	OutpacingPrimary            bool
-	SourceLifetimeMatches       int
-	PrimaryLifetimeMatches      int
-	ExoticArmorMatch            bool
-	PowerWeaponMatch            bool
-	ArmorSetBonusMatch          bool
-	StatDiffs                   map[string]int
-	WeaponTraits                WeaponTraitComparison
-	ArmorSets                   ArmorSetComparison
-	Subclass                    SubclassComparison
+	OutpacingPrimary             bool
+	SourceLifetimeMatches        int
+	PrimaryLifetimeMatches       int
+	ExoticArmorMatch             bool
+	PowerWeaponMatch             bool
+	ArmorSetBonusMatch           bool
+	StatDiffs                    map[string]int
+	WeaponTraits                 WeaponTraitComparison
+	ArmorSets                    ArmorSetComparison
+	Subclass                     SubclassComparison
 }
 
 type MergedLoadoutGroup struct {
@@ -76,6 +76,65 @@ type mergedGroup struct {
 func (s *Service) WithMergedLoadoutMatches(reader MergedLoadoutMatchReader) *Service {
 	s.mergedLoadoutMatches = reader
 	return s
+}
+
+func (s *Service) GetMergedSources(ctx context.Context, owner domain.User, snapshotID string) (MergedLoadoutGroup, error) {
+	if owner.ID == "" {
+		return MergedLoadoutGroup{}, domain.ErrInvalidCredentials
+	}
+	if strings.TrimSpace(snapshotID) == "" || strings.Contains(snapshotID, "/") {
+		return MergedLoadoutGroup{}, domain.ErrSnapshotNotFound
+	}
+	primary, err := s.snapshots.Get(ctx, snapshotID)
+	if err != nil {
+		return MergedLoadoutGroup{}, fmt.Errorf("read primary snapshot: %w", err)
+	}
+	if primary.UserID != owner.ID {
+		return MergedLoadoutGroup{}, ErrMergedLoadoutsForbidden
+	}
+	if primary.IsArchived() {
+		return MergedLoadoutGroup{}, domain.ErrSnapshotNotFound
+	}
+	if !owner.OwnsCharacter(primary.CharacterID) {
+		return MergedLoadoutGroup{}, domain.ErrDestinyCharacterNotFound
+	}
+
+	log := clog.Group(ctx, "statsService.getMergedSources")
+	log.Fields(clog.Fields{
+		"userId": owner.ID, "characterId": primary.CharacterID, "snapshotId": snapshotID,
+	})
+
+	sources, err := s.readMergedSources(ctx, primary)
+	if err != nil {
+		return MergedLoadoutGroup{}, fmt.Errorf("read merged source snapshots: %w", err)
+	}
+	groups, err := s.buildMergedLoadoutGroups(ctx, primary.CharacterID, []mergedGroup{{primary: primary, sources: sources}}, log)
+	if err != nil {
+		return MergedLoadoutGroup{}, err
+	}
+	return groups[0], nil
+}
+
+func (s *Service) readMergedSources(ctx context.Context, primary domain.CharacterSnapshot) ([]domain.CharacterSnapshot, error) {
+	var sources []domain.CharacterSnapshot
+	seen := set.FromSlice([]string{primary.ID})
+	for targets := []string{primary.ID}; len(targets) > 0; {
+		children, err := s.snapshots.ListMergedInto(ctx, targets)
+		if err != nil {
+			return nil, err
+		}
+		targets = make([]string, 0, len(children))
+		for _, child := range children {
+			if child.ID == "" || seen.Contains(child.ID) || !child.IsArchived() ||
+				child.UserID != primary.UserID || child.CharacterID != primary.CharacterID {
+				continue
+			}
+			seen.Add(child.ID)
+			sources = append(sources, child)
+			targets = append(targets, child.ID)
+		}
+	}
+	return sources, nil
 }
 
 func (s *Service) GetMergedLoadouts(
@@ -110,8 +169,18 @@ func (s *Service) GetMergedLoadouts(
 		log.Fields(clog.Fields{"groupCount": 0, "sourceCount": 0})
 		return MergedLoadoutsResult{Groups: []MergedLoadoutGroup{}}, nil
 	}
+	groups, err := s.buildMergedLoadoutGroups(ctx, params.CharacterID, resolved, log)
+	if err != nil {
+		return MergedLoadoutsResult{}, err
+	}
+	return MergedLoadoutsResult{Groups: groups}, nil
+}
+
+func (s *Service) buildMergedLoadoutGroups(
+	ctx context.Context, characterID string, resolved []mergedGroup, log clog.GroupScope,
+) ([]MergedLoadoutGroup, error) {
 	if s.mergedLoadoutMatches == nil {
-		return MergedLoadoutsResult{}, errMergedLoadoutMatchesMissing
+		return nil, errMergedLoadoutMatchesMissing
 	}
 
 	relevantIDs := make([]string, 0, len(resolved)*2)
@@ -182,7 +251,7 @@ func (s *Service) GetMergedLoadouts(
 	}
 
 	matchedCount := 0
-	err = s.mergedLoadoutMatches.StreamMergedLoadoutMatches(ctx, params.CharacterID, relevantIDs, func(match MergedLoadoutMatch) {
+	err := s.mergedLoadoutMatches.StreamMergedLoadoutMatches(ctx, characterID, relevantIDs, func(match MergedLoadoutMatch) {
 		if match.SnapshotID == "" {
 			return
 		}
@@ -232,10 +301,13 @@ func (s *Service) GetMergedLoadouts(
 		}
 	})
 	if err != nil {
-		return MergedLoadoutsResult{}, fmt.Errorf("read merged loadout matches: %w", err)
+		return nil, fmt.Errorf("read merged loadout matches: %w", err)
 	}
 
-	simOpts := s.resolveSimilarityOptions(ctx, &allSnaps[0], allSnaps[1:], "statsService.getMergedLoadouts", false)
+	var simOpts SimilarityOptions
+	if len(allSnaps) > len(resolved) {
+		simOpts = s.resolveSimilarityOptions(ctx, &allSnaps[0], allSnaps[1:], log, false)
+	}
 
 	totalSources := 0
 	for gi := range groups {
@@ -283,7 +355,7 @@ func (s *Service) GetMergedLoadouts(
 		"sourceCount":  totalSources,
 		"matchedCount": matchedCount,
 	})
-	return MergedLoadoutsResult{Groups: groups}, nil
+	return groups, nil
 }
 
 func countMergedGroups(snapshots []domain.CharacterSnapshot) int {

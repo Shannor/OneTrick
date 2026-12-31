@@ -278,6 +278,10 @@ func (f *fakeV2SnapshotReader) ListRecent(_ context.Context, _ int) ([]domain.Ch
 	return f.all, nil
 }
 
+func (f *fakeV2SnapshotReader) ListMergedInto(context.Context, []string) ([]domain.CharacterSnapshot, error) {
+	return nil, nil
+}
+
 type fakeV2ItemManifestReader struct {
 	items    map[int64]domain.ItemManifest
 	failHash int64

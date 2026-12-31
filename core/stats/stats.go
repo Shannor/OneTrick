@@ -69,6 +69,7 @@ type Queries interface {
 	GetSimilarSnapshots(ctx context.Context, params SimilarSnapshotsParams) (domain.CharacterSnapshot, []SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error)
 	GetLoadoutComparison(ctx context.Context, owner domain.User, params LoadoutComparisonParams) (LoadoutComparison, error)
 	GetMergedLoadouts(ctx context.Context, owner domain.User, params MergedLoadoutsParams) (MergedLoadoutsResult, error)
+	GetMergedSources(ctx context.Context, owner domain.User, snapshotID string) (MergedLoadoutGroup, error)
 	GetSnapshotSessions(ctx context.Context, params LoadoutSessionsParams) (LoadoutSessionsResult, error)
 }
 
@@ -93,6 +94,8 @@ type SnapshotReader interface {
 	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
 	ListByCharacter(ctx context.Context, userID, characterID string) ([]domain.CharacterSnapshot, error)
 	ListRecent(ctx context.Context, limit int) ([]domain.CharacterSnapshot, error)
+	// ListMergedInto reads snapshots whose merge target is one of the supplied IDs.
+	ListMergedInto(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
 }
 
 type UserReader interface {
@@ -496,7 +499,7 @@ func (s *Service) GetSimilarSnapshots(
 		candidates = append(candidates, *cand)
 	}
 
-	simOpts := s.resolveSimilarityOptions(ctx, &target, candidates, "statsService.getSimilarSnapshots", true)
+	simOpts := s.resolveSimilarityOptions(ctx, &target, candidates, clog.Group(ctx, "statsService.getSimilarSnapshots"), true)
 
 	items := make([]SimilarSnapshot, 0, len(candidates))
 	for i := range candidates {
@@ -555,17 +558,17 @@ func (s *Service) resolveSimilarityOptions(
 	ctx context.Context,
 	target *domain.CharacterSnapshot,
 	candidates []domain.CharacterSnapshot,
-	logGroup string,
+	log clog.GroupScope,
 	includeArmorMods bool,
 ) SimilarityOptions {
-	itemDefs := s.batchResolveItemDefs(ctx, target, candidates, logGroup, includeArmorMods)
+	itemDefs := s.batchResolveItemDefs(ctx, target, candidates, log, includeArmorMods)
 	var tierLookup func(int64) int32
 	if len(itemDefs) > 0 {
 		tierLookup = func(itemHash int64) int32 {
 			return itemDefs[itemHash].TierType
 		}
 	}
-	setIdx, perkDefs := s.batchResolveArmorSetManifest(ctx, target, candidates, itemDefs, logGroup)
+	setIdx, perkDefs := s.batchResolveArmorSetManifest(ctx, target, candidates, itemDefs, log)
 	return SimilarityOptions{
 		EnableV2:         s.enableSimilarityV2,
 		IncludeArmorMods: includeArmorMods,
@@ -580,7 +583,7 @@ func (s *Service) batchResolveItemDefs(
 	ctx context.Context,
 	target *domain.CharacterSnapshot,
 	candidates []domain.CharacterSnapshot,
-	logGroup string,
+	log clog.GroupScope,
 	includeArmorMods bool,
 ) map[int64]domain.ItemManifest {
 	if len(candidates) == 0 || s.itemManifest == nil {
@@ -592,7 +595,7 @@ func (s *Service) batchResolveItemDefs(
 	}
 	defs, err := s.itemManifest.GetItemsByIDs(ctx, missingHashes)
 	if err != nil {
-		clog.Group(ctx, logGroup).Warning("manifestLookupFailed", clog.Fields{
+		log.Warning("manifestLookupFailed", clog.Fields{
 			"err": err.Error(),
 		})
 		tierHashes := collectMissingArmorTierHashes(target, candidates)
@@ -606,7 +609,7 @@ func (s *Service) batchResolveItemDefs(
 			if fallbackErr == nil {
 				return fallbackDefs
 			}
-			clog.Group(ctx, logGroup).Warning("manifestSimilarityFallbackFailed", clog.Fields{
+			log.Warning("manifestSimilarityFallbackFailed", clog.Fields{
 				"err": fallbackErr.Error(),
 			})
 		}
@@ -615,7 +618,7 @@ func (s *Service) batchResolveItemDefs(
 		}
 		fallbackDefs, fallbackErr := s.itemManifest.GetItemsByIDs(ctx, tierHashes)
 		if fallbackErr != nil {
-			clog.Group(ctx, logGroup).Warning("manifestTierFallbackFailed", clog.Fields{
+			log.Warning("manifestTierFallbackFailed", clog.Fields{
 				"err": fallbackErr.Error(),
 			})
 			return nil
@@ -630,14 +633,14 @@ func (s *Service) batchResolveArmorSetManifest(
 	target *domain.CharacterSnapshot,
 	candidates []domain.CharacterSnapshot,
 	itemDefs map[int64]domain.ItemManifest,
-	logGroup string,
+	log clog.GroupScope,
 ) (domain.ItemSetIndex, map[int64]domain.PerkManifest) {
 	if len(candidates) == 0 || s.equipableItemSets == nil || !anyNeedsArmorSetFallback(target, candidates) {
 		return domain.ItemSetIndex{}, nil
 	}
 	sets, err := s.equipableItemSets.GetEquipableItemSets(ctx)
 	if err != nil {
-		clog.Group(ctx, logGroup).Warning("armorSetManifestFailed", clog.Fields{
+		log.Warning("armorSetManifestFailed", clog.Fields{
 			"err": err.Error(),
 		})
 		return domain.ItemSetIndex{}, nil
@@ -652,7 +655,7 @@ func (s *Service) batchResolveArmorSetManifest(
 	}
 	perkDefs, err := s.perkManifest.GetPerksByIDs(ctx, perkIDs)
 	if err != nil {
-		clog.Group(ctx, logGroup).Warning("armorSetPerkManifestFailed", clog.Fields{
+		log.Warning("armorSetPerkManifestFailed", clog.Fields{
 			"err": err.Error(),
 		})
 		return setIdx, nil

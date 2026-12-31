@@ -113,6 +113,10 @@ jobs:
             --format pkgname-and-test-fails \
             --junitfile test-results/go-e2e.xml \
             -- make -s test-e2e E2E_TEST_EXTRA_FLAGS=-json
+      - name: Run merged source Firestore regression test
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8081
+        run: go test -v -count=1 -run '^TestFirestoreEmulatorListMergedInto$' ./adapters/driven/firestore
       - name: Upload E2E test report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
