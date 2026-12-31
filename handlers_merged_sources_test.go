@@ -79,6 +79,7 @@ func TestGetMergedSourcesRoute(t *testing.T) {
 		{"non-owner", "primary", domain.User{ID: "other"}, http.StatusForbidden},
 		{"missing snapshot", "missing", owner, http.StatusNotFound},
 		{"archived snapshot", "archived", owner, http.StatusNotFound},
+		{"primary character not owned", "primary", domain.User{ID: owner.ID, CharacterIDs: []string{"67890"}}, http.StatusNotFound},
 		{"standalone primary", "standalone", owner, http.StatusOK},
 		{"primary with archived sources", "primary", owner, http.StatusOK},
 	} {
