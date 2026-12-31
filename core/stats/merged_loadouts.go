@@ -109,8 +109,8 @@ func (s *Service) GetMergedSources(ctx context.Context, owner domain.User, snaps
 		return MergedLoadoutGroup{}, domain.ErrDestinyCharacterNotFound
 	}
 
-	const logGroup = "statsService.getMergedSources"
-	clog.Group(ctx, logGroup).Fields(clog.Fields{
+	log := clog.Group(ctx, "statsService.getMergedSources")
+	log.Fields(clog.Fields{
 		"userId": owner.ID, "characterId": primary.CharacterID, "snapshotId": snapshotID,
 	})
 
@@ -118,7 +118,7 @@ func (s *Service) GetMergedSources(ctx context.Context, owner domain.User, snaps
 	if err != nil {
 		return MergedLoadoutGroup{}, fmt.Errorf("read merged source snapshots: %w", err)
 	}
-	groups, err := s.buildMergedLoadoutGroups(ctx, primary.CharacterID, []mergedGroup{{primary: primary, sources: sources}}, logGroup)
+	groups, err := s.buildMergedLoadoutGroups(ctx, primary.CharacterID, []mergedGroup{{primary: primary, sources: sources}}, log)
 	if err != nil {
 		return MergedLoadoutGroup{}, err
 	}
@@ -166,8 +166,7 @@ func (s *Service) GetMergedLoadouts(
 		return MergedLoadoutsResult{}, domain.ErrDestinyCharacterNotFound
 	}
 
-	const logGroup = "statsService.getMergedLoadouts"
-	log := clog.Group(ctx, logGroup)
+	log := clog.Group(ctx, "statsService.getMergedLoadouts")
 	log.Fields(clog.Fields{
 		"userId":      params.UserID,
 		"characterId": params.CharacterID,
@@ -183,7 +182,7 @@ func (s *Service) GetMergedLoadouts(
 		log.Fields(clog.Fields{"groupCount": 0, "sourceCount": 0})
 		return MergedLoadoutsResult{Groups: []MergedLoadoutGroup{}}, nil
 	}
-	groups, err := s.buildMergedLoadoutGroups(ctx, params.CharacterID, resolved, logGroup)
+	groups, err := s.buildMergedLoadoutGroups(ctx, params.CharacterID, resolved, log)
 	if err != nil {
 		return MergedLoadoutsResult{}, err
 	}
@@ -191,7 +190,7 @@ func (s *Service) GetMergedLoadouts(
 }
 
 func (s *Service) buildMergedLoadoutGroups(
-	ctx context.Context, characterID string, resolved []mergedGroup, logGroup string,
+	ctx context.Context, characterID string, resolved []mergedGroup, log clog.GroupScope,
 ) ([]MergedLoadoutGroup, error) {
 	if s.mergedLoadoutMatches == nil {
 		return nil, errMergedLoadoutMatchesMissing
@@ -320,7 +319,7 @@ func (s *Service) buildMergedLoadoutGroups(
 
 	var simOpts SimilarityOptions
 	if len(allSnaps) > len(resolved) {
-		simOpts = s.resolveSimilarityOptions(ctx, &allSnaps[0], allSnaps[1:], logGroup, false)
+		simOpts = s.resolveSimilarityOptions(ctx, &allSnaps[0], allSnaps[1:], log, false)
 	}
 
 	totalSources := 0
@@ -364,7 +363,7 @@ func (s *Service) buildMergedLoadoutGroups(
 	}
 
 	slices.SortFunc(groups, compareMergedLoadoutGroups)
-	clog.Group(ctx, logGroup).Fields(clog.Fields{
+	log.Fields(clog.Fields{
 		"groupCount":   len(groups),
 		"sourceCount":  totalSources,
 		"matchedCount": matchedCount,
