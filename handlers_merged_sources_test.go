@@ -67,7 +67,6 @@ func TestGetMergedSourcesRoute(t *testing.T) {
 		},
 	}
 	service := stats.NewService(nil, nil, fixture, nil, nil).
-		WithMergedSourceSnapshots(fixture).
 		WithMergedLoadoutMatches(fixture)
 
 	for _, tc := range []struct {

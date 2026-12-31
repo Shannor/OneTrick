@@ -185,7 +185,6 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userStore, manifestCache).
 		WithSnapshotSessions(statsStore, sessionStore).
 		WithMergedLoadoutMatches(statsStore).
-		WithMergedSourceSnapshots(snapshotStore).
 		WithSimilarityV2(cfg.enableSimilarityV2).
 		WithArmorSetManifest(manifestCache, manifestCache)
 	var activityReports activity.CarnageReportGateway = carnageGateway

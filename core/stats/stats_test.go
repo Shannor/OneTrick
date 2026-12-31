@@ -734,6 +734,10 @@ func (f *fakeSnapshotService) ListRecent(_ context.Context, limit int) ([]domain
 	return slices.Clone(src), nil
 }
 
+func (f *fakeSnapshotService) ListMergedInto(context.Context, []string) ([]domain.CharacterSnapshot, error) {
+	return nil, nil
+}
+
 func TestGetBestPerformingLoadoutsEmpty(t *testing.T) {
 	s := NewService(&fakeStatsStore{}, nil, nil, nil, nil)
 	loadouts, perfStats, counts, err := s.GetBestPerformingLoadouts(context.Background(), "char-1", "", 3, 10)

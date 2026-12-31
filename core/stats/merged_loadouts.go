@@ -31,11 +31,6 @@ type MergedLoadoutMatchReader interface {
 	StreamMergedLoadoutMatches(ctx context.Context, characterID string, snapshotIDs []string, visit func(MergedLoadoutMatch)) error
 }
 
-// MergedSourceReader reads snapshots whose merge target is one of the supplied IDs.
-type MergedSourceReader interface {
-	ListMergedInto(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
-}
-
 type MergedLoadoutsParams struct {
 	UserID      string
 	CharacterID string
@@ -83,11 +78,6 @@ func (s *Service) WithMergedLoadoutMatches(reader MergedLoadoutMatchReader) *Ser
 	return s
 }
 
-func (s *Service) WithMergedSourceSnapshots(reader MergedSourceReader) *Service {
-	s.mergedSourceSnapshots = reader
-	return s
-}
-
 func (s *Service) GetMergedSources(ctx context.Context, owner domain.User, snapshotID string) (MergedLoadoutGroup, error) {
 	if owner.ID == "" {
 		return MergedLoadoutGroup{}, domain.ErrInvalidCredentials
@@ -126,13 +116,10 @@ func (s *Service) GetMergedSources(ctx context.Context, owner domain.User, snaps
 }
 
 func (s *Service) readMergedSources(ctx context.Context, primary domain.CharacterSnapshot) ([]domain.CharacterSnapshot, error) {
-	if s.mergedSourceSnapshots == nil {
-		return nil, errors.New("merged source snapshot reader is not configured")
-	}
 	var sources []domain.CharacterSnapshot
 	seen := set.FromSlice([]string{primary.ID})
 	for targets := []string{primary.ID}; len(targets) > 0; {
-		children, err := s.mergedSourceSnapshots.ListMergedInto(ctx, targets)
+		children, err := s.snapshots.ListMergedInto(ctx, targets)
 		if err != nil {
 			return nil, err
 		}

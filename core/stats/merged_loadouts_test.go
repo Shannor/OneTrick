@@ -37,12 +37,13 @@ func (f *fakeMergedLoadoutMatchReader) StreamMergedLoadoutMatches(
 	return nil
 }
 
-type fakeMergedSourceReader struct {
+type fakeMergedSnapshotReader struct {
+	*fakeSnapshotService
 	childrenByTarget map[string][]domain.CharacterSnapshot
 	requested        [][]string
 }
 
-func (f *fakeMergedSourceReader) ListMergedInto(_ context.Context, targets []string) ([]domain.CharacterSnapshot, error) {
+func (f *fakeMergedSnapshotReader) ListMergedInto(_ context.Context, targets []string) ([]domain.CharacterSnapshot, error) {
 	f.requested = append(f.requested, slices.Clone(targets))
 	var children []domain.CharacterSnapshot
 	for _, target := range targets {
@@ -332,11 +333,13 @@ func TestGetMergedLoadoutsMultiSourceDormantAndDiffs(t *testing.T) {
 		},
 	}
 
-	snaps := &fakeSnapshotService{
-		all: []domain.CharacterSnapshot{
-			dormantPrimary, dormantSource,
-			legacyNoTimestampPrimary, legacyNoTimestampSource,
-			primaryB, sourceA1, sourceA2,
+	snaps := &fakeMergedSnapshotReader{
+		fakeSnapshotService: &fakeSnapshotService{
+			all: []domain.CharacterSnapshot{
+				dormantPrimary, dormantSource,
+				legacyNoTimestampPrimary, legacyNoTimestampSource,
+				primaryB, sourceA1, sourceA2,
+			},
 		},
 	}
 	svc := NewService(&fakeStatsStore{}, nil, snaps, nil, manifest).
@@ -444,12 +447,9 @@ func TestGetMergedLoadoutsMultiSourceDormantAndDiffs(t *testing.T) {
 
 	t.Run("single primary matches the character-wide group", func(t *testing.T) {
 		snaps.byID = map[string]*domain.CharacterSnapshot{primaryB.ID: &primaryB}
-		sourceReader := &fakeMergedSourceReader{
-			childrenByTarget: map[string][]domain.CharacterSnapshot{
-				primaryB.ID: {sourceA1, sourceA2},
-			},
+		snaps.childrenByTarget = map[string][]domain.CharacterSnapshot{
+			primaryB.ID: {sourceA1, sourceA2},
 		}
-		svc.WithMergedSourceSnapshots(sourceReader)
 		manifest.getItemsByIDsCalls = 0
 		got, err := svc.GetMergedSources(t.Context(), owner, primaryB.ID)
 		if err != nil {
@@ -461,8 +461,8 @@ func TestGetMergedLoadoutsMultiSourceDormantAndDiffs(t *testing.T) {
 		if snaps.getAllHits.Load() != 1 {
 			t.Fatal("single primary request listed all snapshots for the character")
 		}
-		if want := [][]string{{primaryB.ID}, {sourceA1.ID, sourceA2.ID}}; !reflect.DeepEqual(sourceReader.requested, want) {
-			t.Fatalf("merge traversal queried %v, want %v", sourceReader.requested, want)
+		if want := [][]string{{primaryB.ID}, {sourceA1.ID, sourceA2.ID}}; !reflect.DeepEqual(snaps.requested, want) {
+			t.Fatalf("merge traversal queried %v, want %v", snaps.requested, want)
 		}
 		if want := []string{primaryB.ID, sourceA1.ID, sourceA2.ID}; !slices.Equal(reader.capturedSnapshots, want) {
 			t.Fatalf("match query selected %v, want %v", reader.capturedSnapshots, want)

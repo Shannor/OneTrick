@@ -94,6 +94,8 @@ type SnapshotReader interface {
 	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
 	ListByCharacter(ctx context.Context, userID, characterID string) ([]domain.CharacterSnapshot, error)
 	ListRecent(ctx context.Context, limit int) ([]domain.CharacterSnapshot, error)
+	// ListMergedInto reads snapshots whose merge target is one of the supplied IDs.
+	ListMergedInto(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
 }
 
 type UserReader interface {
@@ -101,18 +103,17 @@ type UserReader interface {
 }
 
 type Service struct {
-	store                 Store
-	aggregates            AggregateReader
-	snapshots             SnapshotReader
-	users                 UserReader
-	itemManifest          ItemManifestReader
-	equipableItemSets     EquipableItemSetReader
-	perkManifest          PerkManifestReader
-	sessionMatches        SnapshotSessionMatchReader
-	sessions              SessionBatchReader
-	mergedLoadoutMatches  MergedLoadoutMatchReader
-	mergedSourceSnapshots MergedSourceReader
-	enableSimilarityV2    bool
+	store                Store
+	aggregates           AggregateReader
+	snapshots            SnapshotReader
+	users                UserReader
+	itemManifest         ItemManifestReader
+	equipableItemSets    EquipableItemSetReader
+	perkManifest         PerkManifestReader
+	sessionMatches       SnapshotSessionMatchReader
+	sessions             SessionBatchReader
+	mergedLoadoutMatches MergedLoadoutMatchReader
+	enableSimilarityV2   bool
 }
 
 func NewService(store Store, aggregates AggregateReader, snapshots SnapshotReader, users UserReader, itemManifest ItemManifestReader) *Service {
