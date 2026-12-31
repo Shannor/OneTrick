@@ -1,0 +1,55 @@
+get:
+  operationId: GetMergedSources
+  description: Returns the authenticated owner's requested primary loadout and its merged archived sources, with match counts, dates, and structured gear diffs. The sources list is empty when the primary has no merged sources.
+  security:
+    - bearerAuth: []
+  parameters:
+    - in: path
+      name: snapshotId
+      x-go-name: SnapshotID
+      required: true
+      schema:
+        type: string
+        minLength: 1
+  responses:
+    '200':
+      description: The requested primary loadout and its merged sources.
+      headers:
+        Cache-Control:
+          required: true
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/MergedLoadoutGroup.yaml
+    '400':
+      description: Invalid request.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '401':
+      description: Authentication required.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '403':
+      description: Only the snapshot owner can view merged sources.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '404':
+      description: Primary snapshot, user, or character not found.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml
+    '500':
+      description: Internal server error.
+      content:
+        application/json:
+          schema:
+            $ref: ../components/schemas/OneTrickError.yaml

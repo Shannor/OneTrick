@@ -5,6 +5,7 @@ import (
 	"errors"
 	"oneTrick/core/domain"
 	"oneTrick/core/inventory"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -34,6 +35,20 @@ func (f *fakeMergedLoadoutMatchReader) StreamMergedLoadoutMatches(
 		visit(m)
 	}
 	return nil
+}
+
+type fakeMergedSourceReader struct {
+	childrenByTarget map[string][]domain.CharacterSnapshot
+	requested        [][]string
+}
+
+func (f *fakeMergedSourceReader) ListMergedInto(_ context.Context, targets []string) ([]domain.CharacterSnapshot, error) {
+	f.requested = append(f.requested, slices.Clone(targets))
+	var children []domain.CharacterSnapshot
+	for _, target := range targets {
+		children = append(children, f.childrenByTarget[target]...)
+	}
+	return children, nil
 }
 
 func makeMergedTestLoadout(kinHash, enHash, powHash, subHash, helmHash int64, kinTrait, enTrait int) domain.Loadout {
@@ -272,12 +287,12 @@ func TestGetMergedLoadoutsMultiSourceDormantAndDiffs(t *testing.T) {
 		Loadout:      makeMergedTestLoadout(100, 200, 300, 400, 500, 10, 20),
 	}
 	legacyNoTimestampPrimary := domain.CharacterSnapshot{
-		ID:            "snap-legacy-b",
-		UserID:        userID,
-		CharacterID:   charID,
-		Name:          "Legacy Primary",
-		CreatedAt:     t0.Add(-5 * time.Hour),
-		Loadout:       makeMergedTestLoadout(100, 200, 300, 400, 500, 10, 20),
+		ID:          "snap-legacy-b",
+		UserID:      userID,
+		CharacterID: charID,
+		Name:        "Legacy Primary",
+		CreatedAt:   t0.Add(-5 * time.Hour),
+		Loadout:     makeMergedTestLoadout(100, 200, 300, 400, 500, 10, 20),
 		// Intentionally omit MergedFromIDs to verify MergedIntoID fallback discovery.
 	}
 	legacyNoTimestampSource := domain.CharacterSnapshot{
@@ -426,6 +441,36 @@ func TestGetMergedLoadoutsMultiSourceDormantAndDiffs(t *testing.T) {
 	if ls.SourceLifetimeMatches != 1 || ls.PrimaryLifetimeMatches != 1 || legacy.TotalBoundMatches != 2 {
 		t.Fatalf("expected lifetime counts preserved for nil mergedAt, got src=%d prim=%d total=%d", ls.SourceLifetimeMatches, ls.PrimaryLifetimeMatches, legacy.TotalBoundMatches)
 	}
+
+	t.Run("single primary matches the character-wide group", func(t *testing.T) {
+		snaps.byID = map[string]*domain.CharacterSnapshot{primaryB.ID: &primaryB}
+		sourceReader := &fakeMergedSourceReader{
+			childrenByTarget: map[string][]domain.CharacterSnapshot{
+				primaryB.ID: {sourceA1, sourceA2},
+			},
+		}
+		svc.WithMergedSourceSnapshots(sourceReader)
+		manifest.getItemsByIDsCalls = 0
+		got, err := svc.GetMergedSources(t.Context(), owner, primaryB.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, activeGroup) {
+			t.Fatalf("single primary group differs from the character-wide group:\ngot  %+v\nwant %+v", got, activeGroup)
+		}
+		if snaps.getAllHits.Load() != 1 {
+			t.Fatal("single primary request listed all snapshots for the character")
+		}
+		if want := [][]string{{primaryB.ID}, {sourceA1.ID, sourceA2.ID}}; !reflect.DeepEqual(sourceReader.requested, want) {
+			t.Fatalf("merge traversal queried %v, want %v", sourceReader.requested, want)
+		}
+		if want := []string{primaryB.ID, sourceA1.ID, sourceA2.ID}; !slices.Equal(reader.capturedSnapshots, want) {
+			t.Fatalf("match query selected %v, want %v", reader.capturedSnapshots, want)
+		}
+		if manifest.getItemsByIDsCalls != 1 {
+			t.Fatalf("expected one manifest batch for the selected group, got %d", manifest.getItemsByIDsCalls)
+		}
+	})
 }
 
 func TestGetMergedLoadoutsTieNotOutpacingAndChainAndCycleGuard(t *testing.T) {

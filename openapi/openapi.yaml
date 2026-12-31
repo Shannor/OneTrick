@@ -83,6 +83,8 @@ paths:
     $ref: paths/users_{userId}_characters_{characterId}_loadout-comparison.yaml
   /users/{userId}/characters/{characterId}/merged-loadouts:
     $ref: paths/users_{userId}_characters_{characterId}_merged-loadouts.yaml
+  /snapshots/{snapshotId}/merged-sources:
+    $ref: paths/snapshots_{snapshotId}_merged-sources.yaml
 components:
   securitySchemes:
     bearerAuth:

@@ -225,6 +225,24 @@ func (s *SnapshotStore) ListByCharacterWithMeta(ctx context.Context, userID, cha
 	return metas, nil
 }
 
+func (s *SnapshotStore) ListMergedInto(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error) {
+	var snapshots []domain.CharacterSnapshot
+	for _, ids := range utils.Chunk(snapshotIDs, snapshotInBatchSize) {
+		docs, err := s.db.Collection(snapshotsCollection).
+			Where("mergedIntoId", "in", ids).
+			Documents(ctx).GetAll()
+		if err != nil {
+			return nil, fmt.Errorf("query merged source snapshots: %w", err)
+		}
+		children, err := decodeSnapshotDocs(docs)
+		if err != nil {
+			return nil, fmt.Errorf("decode merged source snapshots: %w", err)
+		}
+		snapshots = append(snapshots, children...)
+	}
+	return snapshots, nil
+}
+
 func (s *SnapshotStore) ListAll(ctx context.Context) ([]domain.CharacterSnapshot, error) {
 	docs, err := s.db.Collection(snapshotsCollection).Documents(ctx).GetAll()
 	if err != nil {

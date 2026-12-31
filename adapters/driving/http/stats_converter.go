@@ -173,46 +173,70 @@ func ToMergedLoadoutsParams(request api.GetMergedLoadoutsRequestObject) stats.Me
 func ToAPIMergedLoadoutsResponse(result stats.MergedLoadoutsResult) api.GetMergedLoadouts200JSONResponse {
 	groups := make([]api.MergedLoadoutGroup, len(result.Groups))
 	for i, group := range result.Groups {
-		sources := make([]api.MergedLoadoutSource, len(group.Sources))
-		for j, src := range group.Sources {
-			sources[j] = api.MergedLoadoutSource{
-				Snapshot:                     ToAPICharacterSnapshot(src.Snapshot),
-				MergedAt:                     src.MergedAt,
-				SourcePostMergeMatches:       src.SourcePostMergeMatches,
-				SourcePostMergeLastPlayedAt:  src.SourcePostMergeLastPlayedAt,
-				PrimaryPostMergeMatches:      src.PrimaryPostMergeMatches,
-				PrimaryPostMergeLastPlayedAt: src.PrimaryPostMergeLastPlayedAt,
-				OutpacingPrimary:             src.OutpacingPrimary,
-				SourceLifetimeMatches:        src.SourceLifetimeMatches,
-				PrimaryLifetimeMatches:       src.PrimaryLifetimeMatches,
-				ExoticArmorMatch:             src.ExoticArmorMatch,
-				PowerWeaponMatch:             src.PowerWeaponMatch,
-				ArmorSetBonusMatch:           src.ArmorSetBonusMatch,
-				StatDiffs:                    optionalMap(src.StatDiffs),
-				WeaponTraits: &api.WeaponTraitComparison{
-					Kinetic: toAPISlotComparison(src.WeaponTraits.Kinetic),
-					Energy:  toAPISlotComparison(src.WeaponTraits.Energy),
-				},
-				ArmorSets: toAPIArmorSetComparison(src.ArmorSets),
-				Subclass: &api.SubclassComparison{
-					Super:     toAPISlotComparison(src.Subclass.Super),
-					Aspects:   toAPISlotComparison(src.Subclass.Aspects),
-					Fragments: toAPISlotComparison(src.Subclass.Fragments),
-				},
-			}
-		}
-		groups[i] = api.MergedLoadoutGroup{
-			Primary:                ToAPICharacterSnapshot(group.Primary),
-			PrimaryLifetimeMatches: group.PrimaryLifetimeMatches,
-			TotalBoundMatches:      group.TotalBoundMatches,
-			HasPostMergeActivity:   group.HasPostMergeActivity,
-			HasOutpacingSource:     group.HasOutpacingSource,
-			Sources:                sources,
-		}
+		groups[i] = toAPIMergedLoadoutGroup(group)
 	}
 	return api.GetMergedLoadouts200JSONResponse{
 		Body:    api.MergedLoadoutsResponse{Groups: groups},
 		Headers: api.GetMergedLoadouts200ResponseHeaders{CacheControl: "private, no-store"},
+	}
+}
+
+func ToAPIMergedSourcesResponse(group stats.MergedLoadoutGroup) api.GetMergedSources200JSONResponse {
+	return api.GetMergedSources200JSONResponse{
+		Body:    toAPIMergedLoadoutGroup(group),
+		Headers: api.GetMergedSources200ResponseHeaders{CacheControl: "private, no-store"},
+	}
+}
+
+func toAPIMergedLoadoutGroup(group stats.MergedLoadoutGroup) api.MergedLoadoutGroup {
+	sources := make([]api.MergedLoadoutSource, len(group.Sources))
+	for j, src := range group.Sources {
+		sources[j] = api.MergedLoadoutSource{
+			Snapshot:                     ToAPICharacterSnapshot(src.Snapshot),
+			MergedAt:                     src.MergedAt,
+			SourcePostMergeMatches:       src.SourcePostMergeMatches,
+			SourcePostMergeLastPlayedAt:  src.SourcePostMergeLastPlayedAt,
+			PrimaryPostMergeMatches:      src.PrimaryPostMergeMatches,
+			PrimaryPostMergeLastPlayedAt: src.PrimaryPostMergeLastPlayedAt,
+			OutpacingPrimary:             src.OutpacingPrimary,
+			SourceLifetimeMatches:        src.SourceLifetimeMatches,
+			PrimaryLifetimeMatches:       src.PrimaryLifetimeMatches,
+			ExoticArmorMatch:             src.ExoticArmorMatch,
+			PowerWeaponMatch:             src.PowerWeaponMatch,
+			ArmorSetBonusMatch:           src.ArmorSetBonusMatch,
+			StatDiffs:                    optionalMap(src.StatDiffs),
+			WeaponTraits: &api.WeaponTraitComparison{
+				Kinetic: toAPISlotComparison(src.WeaponTraits.Kinetic),
+				Energy:  toAPISlotComparison(src.WeaponTraits.Energy),
+			},
+			ArmorSets: toAPIArmorSetComparison(src.ArmorSets),
+			Subclass: &api.SubclassComparison{
+				Super:     toAPISlotComparison(src.Subclass.Super),
+				Aspects:   toAPISlotComparison(src.Subclass.Aspects),
+				Fragments: toAPISlotComparison(src.Subclass.Fragments),
+			},
+		}
+	}
+	return api.MergedLoadoutGroup{
+		Primary:                ToAPICharacterSnapshot(group.Primary),
+		PrimaryLifetimeMatches: group.PrimaryLifetimeMatches,
+		TotalBoundMatches:      group.TotalBoundMatches,
+		HasPostMergeActivity:   group.HasPostMergeActivity,
+		HasOutpacingSource:     group.HasOutpacingSource,
+		Sources:                sources,
+	}
+}
+
+func ToAPIMergedSourcesError(ctx context.Context, err error) api.GetMergedSourcesResponseObject {
+	switch {
+	case errors.Is(err, domain.ErrInvalidCredentials):
+		return api.GetMergedSources401JSONResponse{Message: "Authentication required", Status: api.ErrUnknownError}
+	case errors.Is(err, stats.ErrMergedLoadoutsForbidden):
+		return api.GetMergedSources403JSONResponse{Message: err.Error(), Status: api.ErrUnknownError}
+	case errors.Is(err, domain.ErrSnapshotNotFound), errors.Is(err, domain.ErrUserNotFound), errors.Is(err, domain.ErrDestinyCharacterNotFound):
+		return api.GetMergedSources404JSONResponse{Message: "Primary snapshot, user, or character not found", Status: api.ErrUnknownError}
+	default:
+		return api.GetMergedSources500JSONResponse(ToAPIInternalError(ctx, err))
 	}
 }
 
@@ -452,14 +476,14 @@ func ToAPISnapshotsResponse(result stats.SnapshotsWithMetricsResult) api.GetSnap
 		UnfilteredTotalCount: new(result.UnfilteredTotalCount),
 		MergedGroupCount:     new(result.MergedGroupCount),
 		Facets: &api.SnapshotLibraryFacets{
-			Kinetic:        toAPIFacetOptions(facets.Kinetic),
-			KineticType:    toAPIFacetOptions(facets.KineticType),
-			Energy:         toAPIFacetOptions(facets.Energy),
-			EnergyType:     toAPIFacetOptions(facets.EnergyType),
-			Power:          toAPIFacetOptions(facets.Power),
-			PowerType:      toAPIFacetOptions(facets.PowerType),
-			Exotic:         toAPIFacetOptions(facets.Exotic),
-			Perk:           toAPIFacetOptions(facets.Perk),
+			Kinetic:           toAPIFacetOptions(facets.Kinetic),
+			KineticType:       toAPIFacetOptions(facets.KineticType),
+			Energy:            toAPIFacetOptions(facets.Energy),
+			EnergyType:        toAPIFacetOptions(facets.EnergyType),
+			Power:             toAPIFacetOptions(facets.Power),
+			PowerType:         toAPIFacetOptions(facets.PowerType),
+			Exotic:            toAPIFacetOptions(facets.Exotic),
+			Perk:              toAPIFacetOptions(facets.Perk),
 			KineticFrame:      new(toAPIFacetOptions(facets.KineticFrame)),
 			EnergyFrame:       new(toAPIFacetOptions(facets.EnergyFrame)),
 			PowerFrame:        new(toAPIFacetOptions(facets.PowerFrame)),

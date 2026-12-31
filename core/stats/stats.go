@@ -69,6 +69,7 @@ type Queries interface {
 	GetSimilarSnapshots(ctx context.Context, params SimilarSnapshotsParams) (domain.CharacterSnapshot, []SimilarSnapshot, map[string]domain.PlayerStats, map[string]int, error)
 	GetLoadoutComparison(ctx context.Context, owner domain.User, params LoadoutComparisonParams) (LoadoutComparison, error)
 	GetMergedLoadouts(ctx context.Context, owner domain.User, params MergedLoadoutsParams) (MergedLoadoutsResult, error)
+	GetMergedSources(ctx context.Context, owner domain.User, snapshotID string) (MergedLoadoutGroup, error)
 	GetSnapshotSessions(ctx context.Context, params LoadoutSessionsParams) (LoadoutSessionsResult, error)
 }
 
@@ -100,17 +101,18 @@ type UserReader interface {
 }
 
 type Service struct {
-	store                Store
-	aggregates           AggregateReader
-	snapshots            SnapshotReader
-	users                UserReader
-	itemManifest         ItemManifestReader
-	equipableItemSets    EquipableItemSetReader
-	perkManifest         PerkManifestReader
-	sessionMatches       SnapshotSessionMatchReader
-	sessions             SessionBatchReader
-	mergedLoadoutMatches MergedLoadoutMatchReader
-	enableSimilarityV2   bool
+	store                 Store
+	aggregates            AggregateReader
+	snapshots             SnapshotReader
+	users                 UserReader
+	itemManifest          ItemManifestReader
+	equipableItemSets     EquipableItemSetReader
+	perkManifest          PerkManifestReader
+	sessionMatches        SnapshotSessionMatchReader
+	sessions              SessionBatchReader
+	mergedLoadoutMatches  MergedLoadoutMatchReader
+	mergedSourceSnapshots MergedSourceReader
+	enableSimilarityV2    bool
 }
 
 func NewService(store Store, aggregates AggregateReader, snapshots SnapshotReader, users UserReader, itemManifest ItemManifestReader) *Service {
