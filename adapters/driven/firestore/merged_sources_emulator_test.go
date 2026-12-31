@@ -29,15 +29,16 @@ func TestFirestoreEmulatorListMergedInto(t *testing.T) {
 	}
 	// The first and last targets fall in different Firestore query batches.
 	firstTarget, lastTarget := targetIDs[0], targetIDs[len(targetIDs)-1]
+	targetIDs = append(targetIDs, firstTarget, "")
 	unrelatedTarget := col.NewDoc().ID
 	wantByID := make(map[string]string, 2)
-	for _, target := range []string{firstTarget, lastTarget, unrelatedTarget} {
+	for _, target := range []string{firstTarget, lastTarget, unrelatedTarget, ""} {
 		ref := col.NewDoc()
 		if _, err := ref.Set(ctx, map[string]any{"mergedIntoId": target}); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _, _ = ref.Delete(context.Background()) })
-		if target != unrelatedTarget {
+		if target == firstTarget || target == lastTarget {
 			wantByID[ref.ID] = target
 		}
 	}
@@ -51,7 +52,7 @@ func TestFirestoreEmulatorListMergedInto(t *testing.T) {
 	}
 	seenIDs := make([]string, 0, len(got))
 	for _, source := range got {
-		if wantByID[source.ID] != source.MergedIntoID || slices.Contains(seenIDs, source.ID) {
+		if target, ok := wantByID[source.ID]; !ok || target != source.MergedIntoID || slices.Contains(seenIDs, source.ID) {
 			t.Fatalf("unexpected source %s merged into %s", source.ID, source.MergedIntoID)
 		}
 		seenIDs = append(seenIDs, source.ID)

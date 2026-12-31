@@ -226,8 +226,9 @@ func (s *SnapshotStore) ListByCharacterWithMeta(ctx context.Context, userID, cha
 }
 
 func (s *SnapshotStore) ListMergedInto(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error) {
+	uniqueIDs := utils.UniqueNonZero(snapshotIDs)
 	var snapshots []domain.CharacterSnapshot
-	for _, ids := range utils.Chunk(snapshotIDs, snapshotInBatchSize) {
+	for _, ids := range utils.Chunk(uniqueIDs, snapshotInBatchSize) {
 		docs, err := s.db.Collection(snapshotsCollection).
 			Where("mergedIntoId", "in", ids).
 			Documents(ctx).GetAll()
