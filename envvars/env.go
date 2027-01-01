@@ -1,6 +1,7 @@
 package envvars
 
 import (
+	"cmp"
 	"log"
 	"log/slog"
 	"os"
@@ -113,8 +114,8 @@ func GetEvn() Env {
 			Epoch:        strings.TrimSpace(os.Getenv(SnapshotMetricsEpoch)),
 			DisableReads: reads != "true" && (hosted || reads != ""),
 		},
-		TelemetryCacheTTL: parseTelemetryCacheTTL(os.Getenv(TelemetryCacheTTL)),
-		EnableSimilarityV2: strings.TrimSpace(os.Getenv(EnableSimilarityV2)) == "true",
+		TelemetryCacheTTL:  parseTelemetryCacheTTL(os.Getenv(TelemetryCacheTTL)),
+		EnableSimilarityV2: cmp.Or(strings.TrimSpace(os.Getenv(EnableSimilarityV2)), "true") == "true",
 	}
 }
 
