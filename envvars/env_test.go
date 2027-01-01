@@ -18,7 +18,7 @@ func TestGetEvn(t *testing.T) {
 		}
 	}()
 
-	t.Run("all env vars set", func(t *testing.T) {
+	t.Run("production configuration defaults similarity v2 on", func(t *testing.T) {
 		os.Clearenv()
 		os.Setenv(D2ApiKey, "test_api_key")
 		os.Setenv(D2ClientID, "test_client_id")
@@ -38,6 +38,7 @@ func TestGetEvn(t *testing.T) {
 			ManifestDatabaseID:  "(default)",
 			SnapshotMetrics:     SnapshotMetrics{DisableReads: true},
 			TelemetryCacheTTL:   DefaultTelemetryCacheTTL,
+			EnableSimilarityV2:  true,
 		}
 
 		if got := GetEvn(); !reflect.DeepEqual(got, expected) {
@@ -175,8 +176,10 @@ func TestEnableSimilarityV2Settings(t *testing.T) {
 		raw  string
 		want bool
 	}{
-		{name: "unset defaults to false", raw: "", want: false},
-		{name: "false stays false", raw: "false", want: false},
+		{name: "empty defaults to true", raw: "", want: true},
+		{name: "whitespace defaults to true", raw: " \t", want: true},
+		{name: "false disables v2", raw: "false", want: false},
+		{name: "trimmed false disables v2", raw: " false ", want: false},
 		{name: "true enables v2", raw: "true", want: true},
 		{name: "trimmed true enables v2", raw: " true ", want: true},
 		{name: "non-true stays false", raw: "1", want: false},
