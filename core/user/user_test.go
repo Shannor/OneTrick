@@ -331,23 +331,32 @@ func TestGetProfileCharacterRefreshAndFallback(t *testing.T) {
 					},
 				},
 			}
+			const customTimeout = 2 * time.Second
+			expectedDeadline := now.Add(customTimeout)
+			var observedDeadline atomic.Pointer[time.Time]
 			var gotErr atomic.Value
 			chars := &fakeCharacterGateway{
 				getFn: func(ctx context.Context, _ int64, _ int64) ([]domain.Character, error) {
+					if deadline, ok := ctx.Deadline(); ok {
+						observedDeadline.Store(new(deadline))
+					}
 					<-ctx.Done()
 					gotErr.Store(ctx.Err())
 					return nil, ctx.Err()
 				},
 			}
-			svc := NewService(store, chars, nil).(*service)
+			svc := NewService(store, chars, nil, WithTimeouts(Timeouts{BackgroundRefreshTimeout: customTimeout})).(*service)
 
 			if _, err := svc.GetProfile(context.Background(), "u-stall"); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
-			time.Sleep(defaultBackgroundRefreshTimeout)
+			time.Sleep(customTimeout)
 			synctest.Wait()
 
+			if gotDeadline := observedDeadline.Load(); gotDeadline == nil || !gotDeadline.Equal(expectedDeadline) {
+				t.Fatalf("expected background refresh deadline %v, got %v", expectedDeadline, gotDeadline)
+			}
 			if err, _ := gotErr.Load().(error); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("expected background refresh to fail with DeadlineExceeded, got %v", err)
 			}

@@ -521,6 +521,9 @@ func TestLoginWorkflow_ErrorsAndRefreshToken(t *testing.T) {
 
 func TestLoginWorkflow_WithSearchBackfillTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		const customTimeout = 2 * time.Second
+		expectedDeadline := time.Now().Add(customTimeout)
+		var observedDeadline atomic.Pointer[time.Time]
 		var ctxErr atomic.Value
 		users := &fakeUserAccounts{
 			user: domain.User{
@@ -530,6 +533,9 @@ func TestLoginWorkflow_WithSearchBackfillTimeout(t *testing.T) {
 				DisplayName:         "CustomTimeout",
 			},
 			updateSearchFn: func(ctx context.Context, _, _, _ string) error {
+				if deadline, ok := ctx.Deadline(); ok {
+					observedDeadline.Store(new(deadline))
+				}
 				<-ctx.Done()
 				ctxErr.Store(ctx.Err())
 				return ctx.Err()
@@ -539,7 +545,6 @@ func TestLoginWorkflow_WithSearchBackfillTimeout(t *testing.T) {
 			exchangeToken: domain.OAuthToken{AccessToken: "acc", MembershipID: "bnet-custom-timeout"},
 		}
 
-		const customTimeout = 2 * time.Second
 		wf := NewLoginWorkflow(oauth, &fakeCharacterGateway{}, users, WithSearchBackfillTimeout(customTimeout))
 		if _, err := wf.Login(t.Context(), "valid-code"); err != nil {
 			t.Fatalf("expected login to succeed, got: %v", err)
@@ -548,6 +553,9 @@ func TestLoginWorkflow_WithSearchBackfillTimeout(t *testing.T) {
 		time.Sleep(customTimeout)
 		synctest.Wait()
 
+		if gotDeadline := observedDeadline.Load(); gotDeadline == nil || !gotDeadline.Equal(expectedDeadline) {
+			t.Fatalf("expected backfill deadline %v, got %v", expectedDeadline, gotDeadline)
+		}
 		if got, _ := ctxErr.Load().(error); !errors.Is(got, context.DeadlineExceeded) {
 			t.Fatalf("expected backfill goroutine context to expire after %v, got %v", customTimeout, got)
 		}
