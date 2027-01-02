@@ -3048,3 +3048,66 @@ func TestSaveSessionCheckInPreservesPerMatchItemStateAndGearTier(t *testing.T) {
 		}
 	})
 }
+
+func TestFindBestFitDoesNotBorrowItemMetaAcrossDistinctInstances(t *testing.T) {
+	ctx := t.Context()
+	matchTime := time.Date(2026, 4, 10, 18, 10, 0, 0, time.UTC)
+
+	makeSnap := func(id, kinInstanceID string, state, tier int32) domain.CharacterSnapshot {
+		l := makeLoadout(kinInstanceID, 111, "en-1", 222, 333, "pow-1", 401)
+		kin := l[inventory.KineticKey]
+		kin.Details.BaseInfo.State = new(state)
+		kin.Details.BaseInfo.GearTier = new(tier)
+		l[inventory.KineticKey] = kin
+		return domain.CharacterSnapshot{
+			ID:          id,
+			UserID:      "u1",
+			CharacterID: "c1",
+			Loadout:     l,
+		}
+	}
+
+	copyA := makeSnap("snap-copy-a", "kin-instance-a", domain.ItemStateNone, 2)
+	copyB := makeSnap("snap-copy-b", "kin-instance-b", domain.ItemStateMasterwork, 5)
+	store := newMemSnapshotStore(copyA, copyB)
+	store.histories["snap-copy-a"] = []domain.HistoryEntry{
+		{
+			ID:          "h-copy-a",
+			ParentID:    "snap-copy-a",
+			UserID:      "u1",
+			CharacterID: "c1",
+			Timestamp:   matchTime.Add(-5 * time.Minute),
+			Meta:        copyA.Loadout.HistoryMeta(),
+		},
+	}
+	store.histories["snap-copy-b"] = []domain.HistoryEntry{
+		{
+			ID:          "h-copy-b",
+			ParentID:    "snap-copy-b",
+			UserID:      "u1",
+			CharacterID: "c1",
+			Timestamp:   matchTime.Add(time.Minute),
+			Meta:        copyB.Loadout.HistoryMeta(),
+		},
+	}
+
+	svc := snapshot.NewService(store, nil, nil, nil, nil)
+	weapons := makeWeaponsMap(111, 222, 401)
+
+	gotSnap, link, err := svc.FindBestFit(ctx, "u1", "c1", matchTime, weapons)
+	if err != nil || gotSnap == nil {
+		t.Fatalf("FindBestFit failed: snap=%v err=%v", gotSnap, err)
+	}
+	if gotSnap.ID != "snap-copy-b" || link.SnapshotID != "snap-copy-b" || link.ConfidenceLevel != domain.ConfidenceHigh {
+		t.Fatalf("expected bestFit snap-copy-b with High confidence, got snap=%q link=%+v", gotSnap.ID, link)
+	}
+
+	enriched := gotSnap.EnrichPerformance(domain.Performance{Weapons: weapons})
+	base := enriched.Weapons["111"].Properties.BaseInfo
+	if base.InstanceID != "kin-instance-b" {
+		t.Fatalf("expected instance kin-instance-b, got %q", base.InstanceID)
+	}
+	if !base.IsMasterwork() || base.GearTier == nil || *base.GearTier != 5 {
+		t.Fatalf("expected snap-copy-b metadata preserved without borrowing from snap-copy-a, got state=%v gearTier=%v", base.State, base.GearTier)
+	}
+}

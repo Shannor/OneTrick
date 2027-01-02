@@ -590,15 +590,17 @@ func MatchBestFitHistory(
 
 // SelectHistoryMeta returns the metadata to apply for a matched history entry.
 // When bestFit was captured after activityPeriod, it prefers the latest
-// compatible capture (same weapon match score and non-empty Items) recorded at
-// or before activityPeriod so later upgrades do not leak into earlier matches.
+// compatible capture from the same snapshot parent (same weapon match score and
+// non-empty Items) recorded at or before activityPeriod so later upgrades do
+// not leak into earlier matches without borrowing metadata from a different
+// snapshot or weapon instance.
 func SelectHistoryMeta(
 	histories []HistoryEntry,
 	bestFit HistoryEntry,
 	activityPeriod time.Time,
 	weapons map[string]WeaponMetrics,
 ) HistoryMeta {
-	if !bestFit.Timestamp.After(activityPeriod) {
+	if bestFit.ParentID == "" || !bestFit.Timestamp.After(activityPeriod) {
 		return bestFit.Meta
 	}
 	weaponSet := historyWeaponSet(weapons)
@@ -612,15 +614,16 @@ func SelectHistoryMeta(
 		hasSelected bool
 	)
 	for _, h := range histories {
+		if h.ParentID != bestFit.ParentID {
+			continue
+		}
 		if h.Timestamp.After(activityPeriod) || len(h.Meta.Items) == 0 {
 			continue
 		}
 		if scoreHistoryWeapons(h.Meta, weaponSet) != bestScore {
 			continue
 		}
-		if !hasSelected ||
-			h.Timestamp.After(selected.Timestamp) ||
-			(h.Timestamp.Equal(selected.Timestamp) && h.ParentID == bestFit.ParentID && selected.ParentID != bestFit.ParentID) {
+		if !hasSelected || h.Timestamp.After(selected.Timestamp) {
 			selected = h
 			hasSelected = true
 		}

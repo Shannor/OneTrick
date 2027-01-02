@@ -350,14 +350,29 @@ func TestSelectHistoryMeta(t *testing.T) {
 		}
 	})
 
-	t.Run("breaks equal-timestamp ties in favor of bestFit parent", func(t *testing.T) {
-		other := domain.HistoryEntry{ID: "h-other", ParentID: "s-other", Timestamp: base, Meta: metaWith("100", "200", "300", 0, 2)}
-		same := domain.HistoryEntry{ID: "h-same", ParentID: "s-1", Timestamp: base, Meta: metaWith("100", "200", "300", 0, 4)}
-		post := domain.HistoryEntry{ID: "h-post", ParentID: "s-1", Timestamp: matchTime.Add(time.Minute), Meta: metaWith("100", "200", "300", 5, 5)}
+	t.Run("ignores captures from a different snapshot parent even with equal weapon score", func(t *testing.T) {
+		otherCloser := domain.HistoryEntry{ID: "h-other", ParentID: "s-other", Timestamp: matchTime.Add(-2 * time.Minute), Meta: metaWith("100", "200", "300", 0, 2)}
+		sameEarlier := domain.HistoryEntry{ID: "h-same", ParentID: "s-best", Timestamp: base, Meta: metaWith("100", "200", "300", 0, 4)}
+		post := domain.HistoryEntry{ID: "h-post", ParentID: "s-best", Timestamp: matchTime.Add(time.Minute), Meta: metaWith("100", "200", "300", 5, 5)}
 
-		got := domain.SelectHistoryMeta([]domain.HistoryEntry{other, same, post}, post, matchTime, weapons)
-		if got.Items["100"].GearTier == nil || *got.Items["100"].GearTier != 4 {
-			t.Fatalf("expected same-parent tie-break gearTier=4, got %+v", got.Items["100"])
+		gotWithSameParent := domain.SelectHistoryMeta([]domain.HistoryEntry{otherCloser, sameEarlier, post}, post, matchTime, weapons)
+		if gotWithSameParent.Items["100"].GearTier == nil || *gotWithSameParent.Items["100"].GearTier != 4 {
+			t.Fatalf("expected same-parent pre-match gearTier=4, got %+v", gotWithSameParent.Items["100"])
+		}
+
+		gotWithoutSameParent := domain.SelectHistoryMeta([]domain.HistoryEntry{otherCloser, post}, post, matchTime, weapons)
+		if gotWithoutSameParent.Items["100"].GearTier == nil || *gotWithoutSameParent.Items["100"].GearTier != 5 {
+			t.Fatalf("expected bestFit meta gearTier=5 instead of borrowing from s-other, got %+v", gotWithoutSameParent.Items["100"])
+		}
+	})
+
+	t.Run("does not cross-match empty parent IDs", func(t *testing.T) {
+		otherEmpty := domain.HistoryEntry{ID: "h-empty-pre", Timestamp: base, Meta: metaWith("100", "200", "300", 0, 2)}
+		postEmpty := domain.HistoryEntry{ID: "h-empty-post", Timestamp: matchTime.Add(time.Minute), Meta: metaWith("100", "200", "300", 5, 5)}
+
+		got := domain.SelectHistoryMeta([]domain.HistoryEntry{otherEmpty, postEmpty}, postEmpty, matchTime, weapons)
+		if got.Items["100"].GearTier == nil || *got.Items["100"].GearTier != 5 {
+			t.Fatalf("expected bestFit meta gearTier=5 when ParentID is empty, got %+v", got.Items["100"])
 		}
 	})
 
