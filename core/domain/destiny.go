@@ -156,6 +156,16 @@ type DamageInfo struct {
 	Color           Color
 }
 
+const (
+	ItemStateNone                 int32 = 0
+	ItemStateLocked               int32 = 1
+	ItemStateTracked              int32 = 2
+	ItemStateMasterwork           int32 = 4
+	ItemStateCrafted              int32 = 8
+	ItemStateHighlightedObjective int32 = 16
+	ItemStateEnhanced             int32 = 32
+)
+
 type BaseItemInfo struct {
 	Name                       string
 	Icon                       string
@@ -169,6 +179,28 @@ type BaseItemInfo struct {
 	StyleBasicInfo             *BaseItemInfo
 	Damage                     *DamageInfo
 	EquipableItemSetHash       *int64
+	State                      *int32
+	GearTier                   *int32
+}
+
+func (info BaseItemInfo) hasStateBit(bit int32) bool {
+	return info.State != nil && (*info.State&bit) != 0
+}
+
+func (info BaseItemInfo) IsMasterwork() bool {
+	return info.hasStateBit(ItemStateMasterwork)
+}
+
+func (info BaseItemInfo) IsCrafted() bool {
+	return info.hasStateBit(ItemStateCrafted)
+}
+
+func (info BaseItemInfo) IsHighlightedObjective() bool {
+	return info.hasStateBit(ItemStateHighlightedObjective)
+}
+
+func (info BaseItemInfo) IsEnhanced() bool {
+	return info.hasStateBit(ItemStateEnhanced)
 }
 
 type Perk struct {

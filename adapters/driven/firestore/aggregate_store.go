@@ -155,12 +155,14 @@ type baseItemInfoDoc struct {
 	BucketHash                 int64            `firestore:"bucketHash"`
 	DamageInfo                 *damageInfoDoc   `firestore:"damageInfo"`
 	EquipableItemSetHash       *int64           `firestore:"equipableItemSetHash,omitempty"`
+	GearTier                   *int32           `firestore:"gearTier,omitempty"`
 	Icon                       *string          `firestore:"icon"`
 	InstanceID                 string           `firestore:"instanceId"`
 	ItemHash                   int64            `firestore:"itemHash"`
 	ItemTypeAndTierDisplayName string           `firestore:"itemTypeAndTierDisplayName"`
 	ItemTypeDisplayName        string           `firestore:"itemTypeDisplayName"`
 	Name                       string           `firestore:"name"`
+	State                      *int32           `firestore:"state,omitempty"`
 	StyleBasicInfo             *baseItemInfoDoc `firestore:"styleBasicInfo"`
 	TierType                   int32            `firestore:"tierType"`
 	TierTypeName               string           `firestore:"tierTypeName"`
@@ -1837,6 +1839,12 @@ func toBaseItemInfoDoc(b domain.BaseItemInfo) baseItemInfoDoc {
 		TierType:                   b.TierType,
 		EquipableItemSetHash:       b.EquipableItemSetHash,
 	}
+	if b.State != nil {
+		doc.State = new(*b.State)
+	}
+	if b.GearTier != nil {
+		doc.GearTier = new(*b.GearTier)
+	}
 	if b.StyleBasicInfo != nil {
 		style := toBaseItemInfoDoc(*b.StyleBasicInfo)
 		doc.StyleBasicInfo = &style
@@ -1869,6 +1877,12 @@ func fromBaseItemInfoDoc(raw baseItemInfoDoc) domain.BaseItemInfo {
 		TierTypeName:               raw.TierTypeName,
 		TierType:                   raw.TierType,
 		EquipableItemSetHash:       raw.EquipableItemSetHash,
+	}
+	if raw.State != nil {
+		out.State = new(*raw.State)
+	}
+	if raw.GearTier != nil {
+		out.GearTier = new(*raw.GearTier)
 	}
 	if raw.StyleBasicInfo != nil {
 		style := fromBaseItemInfoDoc(*raw.StyleBasicInfo)

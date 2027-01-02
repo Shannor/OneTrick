@@ -521,8 +521,13 @@ func cloneItemProperties(p ItemProperties) ItemProperties {
 func cloneBaseItemInfo(b BaseItemInfo) BaseItemInfo {
 	cp := b
 	if b.EquipableItemSetHash != nil {
-		h := *b.EquipableItemSetHash
-		cp.EquipableItemSetHash = &h
+		cp.EquipableItemSetHash = new(*b.EquipableItemSetHash)
+	}
+	if b.State != nil {
+		cp.State = new(*b.State)
+	}
+	if b.GearTier != nil {
+		cp.GearTier = new(*b.GearTier)
 	}
 	if b.Damage != nil {
 		d := *b.Damage

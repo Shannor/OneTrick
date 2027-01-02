@@ -171,6 +171,38 @@ func TestAggregateDocRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBaseItemInfoDocStateAndGearTierRoundTrip(t *testing.T) {
+	t.Run("preserves non-zero state and gearTier with independent pointers", func(t *testing.T) {
+		orig := domain.BaseItemInfo{
+			Name:     "Rose",
+			State:    new(domain.ItemStateMasterwork | domain.ItemStateEnhanced),
+			GearTier: new(int32(4)),
+		}
+		doc := toBaseItemInfoDoc(orig)
+		if doc.State == orig.State || doc.GearTier == orig.GearTier {
+			t.Fatal("expected copied pointers on baseItemInfoDoc")
+		}
+		got := fromBaseItemInfoDoc(doc)
+		if got.State == nil || *got.State != *orig.State {
+			t.Fatalf("expected State=%d, got %v", *orig.State, got.State)
+		}
+		if got.GearTier == nil || *got.GearTier != *orig.GearTier {
+			t.Fatalf("expected GearTier=%d, got %v", *orig.GearTier, got.GearTier)
+		}
+	})
+
+	t.Run("distinguishes explicit zero state from legacy nil state", func(t *testing.T) {
+		zero := fromBaseItemInfoDoc(toBaseItemInfoDoc(domain.BaseItemInfo{State: new(domain.ItemStateNone)}))
+		if zero.State == nil || *zero.State != 0 {
+			t.Fatalf("expected explicit zero State preserved, got %v", zero.State)
+		}
+		legacy := fromBaseItemInfoDoc(baseItemInfoDoc{Name: "Legacy Weapon"})
+		if legacy.State != nil || legacy.GearTier != nil {
+			t.Fatalf("expected nil State and GearTier on legacy doc, got state=%v gearTier=%v", legacy.State, legacy.GearTier)
+		}
+	})
+}
+
 func TestFromStatValuePairDocPtrNullFields(t *testing.T) {
 	zero := 0.0
 	tests := []struct {

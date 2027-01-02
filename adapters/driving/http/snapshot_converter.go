@@ -158,6 +158,16 @@ func ToAPIBaseItemInfo(b domain.BaseItemInfo) api.BaseItemInfo {
 		TierType:                   b.TierType,
 		EquipableItemSetHash:       b.EquipableItemSetHash,
 	}
+	if b.State != nil {
+		out.State = new(*b.State)
+		out.IsMasterwork = new(b.IsMasterwork())
+		out.IsCrafted = new(b.IsCrafted())
+		out.IsHighlightedObjective = new(b.IsHighlightedObjective())
+		out.IsEnhanced = new(b.IsEnhanced())
+	}
+	if b.GearTier != nil {
+		out.GearTier = new(*b.GearTier)
+	}
 	if b.StyleBasicInfo != nil {
 		style := ToAPIBaseItemInfo(*b.StyleBasicInfo)
 		out.StyleBasicInfo = &style

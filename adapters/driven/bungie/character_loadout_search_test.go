@@ -489,6 +489,107 @@ func (f *fakeSearchBungieClient) Destiny2SearchDestinyPlayerByBungieNameWithResp
 	return f.exactResp, nil
 }
 
+func TestGenerateBaseInfoItemStateAndGearTier(t *testing.T) {
+	bucket := uint32(inventory.Kinetic)
+	itemHash := uint32(1001)
+	ornamentHash := uint32(9001)
+	items := map[int64]domain.ItemManifest{
+		1001: {Hash: 1001, Name: "Rose", IconURL: "https://www.bungie.net/img/rose.png", TierType: 5},
+		9001: {Hash: 9001, Name: "Ornament", IconURL: "https://www.bungie.net/img/orn.png", TierType: 5},
+	}
+
+	tests := []struct {
+		name         string
+		state        *int32
+		gearTier     *int32
+		wantState    *int32
+		wantGearTier *int32
+		wantMW       bool
+		wantCrafted  bool
+		wantEnhanced bool
+	}{
+		{
+			name:         "masterwork crafted enhanced with tier 5",
+			state:        new(domain.ItemStateMasterwork | domain.ItemStateCrafted | domain.ItemStateEnhanced),
+			gearTier:     new(int32(5)),
+			wantState:    new(domain.ItemStateMasterwork | domain.ItemStateCrafted | domain.ItemStateEnhanced),
+			wantGearTier: new(int32(5)),
+			wantMW:       true,
+			wantCrafted:  true,
+			wantEnhanced: true,
+		},
+		{
+			name:         "explicit zero state preserved and zero gearTier omitted",
+			state:        new(domain.ItemStateNone),
+			gearTier:     new(int32(0)),
+			wantState:    new(domain.ItemStateNone),
+			wantGearTier: nil,
+		},
+		{
+			name:         "nil state and nil gearTier omitted",
+			state:        nil,
+			gearTier:     nil,
+			wantState:    nil,
+			wantGearTier: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fetchedItem{
+				instanceID: "inst-1",
+				detail: &bungie.DestinyItem{
+					Item: &bungie.SingleComponentResponseOfDestinyItemComponent{
+						ItemComponent: &bungie.ItemComponent{
+							ItemHash:              &itemHash,
+							BucketHash:            &bucket,
+							ItemInstanceId:        new("inst-1"),
+							State:                 tc.state,
+							OverrideStyleItemHash: &ornamentHash,
+						},
+					},
+					Instance: &bungie.SingleComponentResponseOfDestinyItemInstanceComponent{
+						ItemInstanceComponent: &bungie.ItemInstanceComponent{
+							GearTier: tc.gearTier,
+						},
+					},
+				},
+			}
+
+			got := generateBaseInfo(f, items, nil)
+			if tc.wantState == nil {
+				if got.State != nil {
+					t.Fatalf("expected nil State, got %d", *got.State)
+				}
+			} else if got.State == nil || *got.State != *tc.wantState {
+				t.Fatalf("expected State=%d, got %v", *tc.wantState, got.State)
+			} else if got.State == tc.state {
+				t.Fatal("expected State pointer to be copied rather than aliased")
+			}
+
+			if tc.wantGearTier == nil {
+				if got.GearTier != nil {
+					t.Fatalf("expected nil GearTier, got %d", *got.GearTier)
+				}
+			} else if got.GearTier == nil || *got.GearTier != *tc.wantGearTier {
+				t.Fatalf("expected GearTier=%d, got %v", *tc.wantGearTier, got.GearTier)
+			} else if got.GearTier == tc.gearTier {
+				t.Fatal("expected GearTier pointer to be copied rather than aliased")
+			}
+
+			if got.IsMasterwork() != tc.wantMW || got.IsCrafted() != tc.wantCrafted || got.IsEnhanced() != tc.wantEnhanced {
+				t.Fatalf("unexpected state helpers: mw=%v crafted=%v enhanced=%v", got.IsMasterwork(), got.IsCrafted(), got.IsEnhanced())
+			}
+			if got.StyleBasicInfo == nil || got.StyleBasicInfo.ItemHash != int64(ornamentHash) {
+				t.Fatalf("expected StyleBasicInfo ornament %d preserved, got %+v", ornamentHash, got.StyleBasicInfo)
+			}
+			if got.StyleBasicInfo.State != nil || got.StyleBasicInfo.GearTier != nil {
+				t.Fatalf("expected ornament StyleBasicInfo not to inherit instance state or gearTier, got %+v", got.StyleBasicInfo)
+			}
+		})
+	}
+}
+
 func TestUserSearchGateway(t *testing.T) {
 	t.Run("prefix search resolves cross-save primary membership and filters empty memberships", func(t *testing.T) {
 		cli := &fakeSearchBungieClient{

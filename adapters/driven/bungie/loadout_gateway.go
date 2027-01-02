@@ -603,6 +603,9 @@ func generateBaseInfo(
 		TierType:                   def.TierType,
 		EquipableItemSetHash:       def.EquipableItemSetHash,
 	}
+	if c.State != nil {
+		base.State = new(*c.State)
+	}
 
 	if styleHash, ok := f.effectiveOverrideStyleHash(); ok {
 		if styleDef, found := items[styleHash]; found {
@@ -622,6 +625,9 @@ func generateBaseInfo(
 
 	if f.detail != nil && f.detail.Instance != nil && f.detail.Instance.ItemInstanceComponent != nil {
 		instance := f.detail.Instance.ItemInstanceComponent
+		if instance.GearTier != nil && *instance.GearTier > 0 {
+			base.GearTier = new(*instance.GearTier)
+		}
 		if instance.DamageTypeHash != nil {
 			if dmgDef, ok := damages[int64(*instance.DamageTypeHash)]; ok {
 				base.Damage = &domain.DamageInfo{

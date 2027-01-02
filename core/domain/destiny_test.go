@@ -89,3 +89,75 @@ func TestBungieAccountResolveUser(t *testing.T) {
 		}
 	})
 }
+
+func TestBaseItemInfoStateHelpers(t *testing.T) {
+	tests := []struct {
+		name               string
+		state              *int32
+		wantMasterwork     bool
+		wantCrafted        bool
+		wantHighlightedObj bool
+		wantEnhanced       bool
+	}{
+		{name: "nil state", state: nil},
+		{name: "none", state: new(ItemStateNone)},
+		{name: "locked only", state: new(ItemStateLocked)},
+		{name: "masterwork", state: new(ItemStateMasterwork), wantMasterwork: true},
+		{name: "crafted", state: new(ItemStateCrafted), wantCrafted: true},
+		{name: "highlighted objective", state: new(ItemStateHighlightedObjective), wantHighlightedObj: true},
+		{name: "enhanced", state: new(ItemStateEnhanced), wantEnhanced: true},
+		{
+			name:               "combined bitmask",
+			state:              new(ItemStateLocked | ItemStateMasterwork | ItemStateCrafted | ItemStateHighlightedObjective | ItemStateEnhanced),
+			wantMasterwork:     true,
+			wantCrafted:        true,
+			wantHighlightedObj: true,
+			wantEnhanced:       true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			info := BaseItemInfo{State: tc.state}
+			if info.IsMasterwork() != tc.wantMasterwork ||
+				info.IsCrafted() != tc.wantCrafted ||
+				info.IsHighlightedObjective() != tc.wantHighlightedObj ||
+				info.IsEnhanced() != tc.wantEnhanced {
+				t.Fatalf(
+					"state=%v got (mw=%v crafted=%v hl=%v enh=%v), want (mw=%v crafted=%v hl=%v enh=%v)",
+					tc.state,
+					info.IsMasterwork(), info.IsCrafted(), info.IsHighlightedObjective(), info.IsEnhanced(),
+					tc.wantMasterwork, tc.wantCrafted, tc.wantHighlightedObj, tc.wantEnhanced,
+				)
+			}
+		})
+	}
+}
+
+func TestCloneBaseItemInfoCopiesStateAndGearTier(t *testing.T) {
+	orig := BaseItemInfo{
+		Name:     "Rose",
+		State:    new(ItemStateMasterwork | ItemStateEnhanced),
+		GearTier: new(int32(5)),
+		StyleBasicInfo: &BaseItemInfo{
+			Name:     "Ornament",
+			State:    new(ItemStateCrafted),
+			GearTier: new(int32(3)),
+		},
+	}
+	cp := cloneBaseItemInfo(orig)
+	if cp.State == orig.State || *cp.State != *orig.State {
+		t.Fatalf("expected cloned State pointer with value %d, got %p/%v", *orig.State, cp.State, cp.State)
+	}
+	if cp.GearTier == orig.GearTier || *cp.GearTier != *orig.GearTier {
+		t.Fatalf("expected cloned GearTier pointer with value %d, got %p/%v", *orig.GearTier, cp.GearTier, cp.GearTier)
+	}
+	*cp.State = ItemStateNone
+	*cp.GearTier = 1
+	if *orig.State != (ItemStateMasterwork|ItemStateEnhanced) || *orig.GearTier != 5 {
+		t.Fatal("mutating clone modified original pointers")
+	}
+	if cp.StyleBasicInfo == nil || cp.StyleBasicInfo.State == orig.StyleBasicInfo.State || *cp.StyleBasicInfo.GearTier != 3 {
+		t.Fatalf("expected nested StyleBasicInfo pointers cloned, got %+v", cp.StyleBasicInfo)
+	}
+}
