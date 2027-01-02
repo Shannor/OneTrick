@@ -29,6 +29,9 @@ type CharacterSnapshot struct {
 	ArmorSetBonuses []ArmorSetBonus
 	IsFocused       bool
 	FocusedAt       *time.Time
+
+	// PendingRebindSourceIDs tracks aggregate link updates that follow a committed merge.
+	PendingRebindSourceIDs []string
 }
 
 type Snapshot = CharacterSnapshot

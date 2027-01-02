@@ -248,6 +248,10 @@ func (s *invalidatingSnapshotStore) ApplyMergeBatch(ctx context.Context, batch s
 	return err
 }
 
+func (s *invalidatingSnapshotStore) ClearPendingRebindsIfUnchanged(ctx context.Context, targetSnapshotID string, revision time.Time) error {
+	return s.inner.ClearPendingRebindsIfUnchanged(ctx, targetSnapshotID, revision)
+}
+
 func (s *invalidatingSnapshotStore) ApplyRestoreBatch(ctx context.Context, batch snapshot.RestoreBatchWrite) error {
 	err := s.inner.ApplyRestoreBatch(ctx, batch)
 	if err == nil {

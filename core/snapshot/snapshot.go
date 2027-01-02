@@ -26,6 +26,8 @@ type Service interface {
 	ListRecent(ctx context.Context, limit int) ([]domain.CharacterSnapshot, error)
 	GetByIDs(ctx context.Context, snapshotIDs []string) ([]domain.CharacterSnapshot, error)
 	Merge(ctx context.Context, userID, targetSnapshotID string, sourceSnapshotIDs []string) (domain.CharacterSnapshot, error)
+	// RetryPendingRebinds completes pending aggregate link rebinding for a committed merge.
+	RetryPendingRebinds(ctx context.Context, targetSnapshotID string) error
 	Restore(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error)
 	// MakePrimary returns the promoted snapshot alongside ErrMakePrimaryRebindFailed if rebinding fails after commit.
 	MakePrimary(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error)
@@ -931,23 +933,23 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	mergedTarget, focusTransferred, repointedChildIDs, err := s.commitMergeWithRetry(ctx, userID, targetSnapshotID, uniqueSources, targetMeta, sourceMetas, now)
+	mergedTarget, focusTransferred, err := s.commitMergeWithRetry(ctx, userID, targetSnapshotID, uniqueSources, targetMeta, sourceMetas, now)
 	if err != nil {
 		return domain.CharacterSnapshot{}, err
 	}
 
 	totalUpdatedAggregates := 0
 	if s.aggregates != nil {
-		rebindIDs := utils.UnionNonZero(uniqueSources, repointedChildIDs)
-		updated, err := s.aggregates.RebindSnapshotLinks(ctx, mergedTarget.CharacterID, rebindIDs, targetSnapshotID)
+		updated, err := s.retryPendingRebinds(ctx, targetSnapshotID)
 		if err != nil {
 			clog.Group(ctx, "snapshotService.merge").Warning("aggregateLinksRebindFailed", clog.Fields{
 				"targetSnapshotId":  targetSnapshotID,
-				"sourceSnapshotIds": rebindIDs,
+				"sourceSnapshotIds": mergedTarget.PendingRebindSourceIDs,
 			})
 			return domain.CharacterSnapshot{}, err
 		}
 		totalUpdatedAggregates = updated
+		mergedTarget.PendingRebindSourceIDs = nil
 	}
 
 	clog.Group(ctx, "snapshotService.merge").Fields(clog.Fields{
@@ -958,6 +960,40 @@ func (s *service) Merge(ctx context.Context, userID, targetSnapshotID string, so
 	})
 
 	return mergedTarget, nil
+}
+
+func (s *service) RetryPendingRebinds(ctx context.Context, targetSnapshotID string) error {
+	_, err := s.retryPendingRebinds(ctx, targetSnapshotID)
+	return err
+}
+
+func (s *service) retryPendingRebinds(ctx context.Context, targetSnapshotID string) (int, error) {
+	totalUpdated := 0
+	for range maxSnapshotCASAttempts {
+		meta, err := s.store.GetWithMeta(ctx, targetSnapshotID)
+		if err != nil {
+			return totalUpdated, err
+		}
+		target := meta.Snapshot
+		if len(target.PendingRebindSourceIDs) == 0 {
+			return totalUpdated, nil
+		}
+		if s.aggregates == nil {
+			return totalUpdated, errors.New("aggregate link updater is unavailable")
+		}
+
+		updated, err := s.aggregates.RebindSnapshotLinks(ctx, target.CharacterID, target.PendingRebindSourceIDs, targetSnapshotID)
+		totalUpdated += updated
+		if err != nil {
+			return totalUpdated, err
+		}
+		// A newer merge may have added pending sources while rebinding was in progress.
+		err = s.store.ClearPendingRebindsIfUnchanged(ctx, targetSnapshotID, meta.Revision)
+		if !errors.Is(err, ErrRevisionConflict) {
+			return totalUpdated, err
+		}
+	}
+	return totalUpdated, ErrRevisionConflict
 }
 
 func (s *service) loadAndValidateMergeInputs(
@@ -1003,13 +1039,13 @@ func (s *service) commitMergeWithRetry(
 	targetMeta domain.SnapshotWithMeta,
 	sourceMetas []domain.SnapshotWithMeta,
 	mergedAt time.Time,
-) (domain.CharacterSnapshot, bool, []string, error) {
+) (domain.CharacterSnapshot, bool, error) {
 	for attempt := range maxSnapshotCASAttempts {
 		if attempt > 0 {
 			var err error
 			targetMeta, sourceMetas, err = s.loadAndValidateMergeInputs(ctx, userID, targetSnapshotID, sourceSnapshotIDs)
 			if err != nil {
-				return domain.CharacterSnapshot{}, false, nil, err
+				return domain.CharacterSnapshot{}, false, err
 			}
 		}
 
@@ -1036,13 +1072,15 @@ func (s *service) commitMergeWithRetry(
 		}
 
 		var repointChildren []SnapshotRevision
+		rebindIDs := slices.Clone(sourceSnapshotIDs)
 		if uniqueChildren := utils.UniqueNonZero(candidateChildren); len(uniqueChildren) > 0 {
 			childMetas, err := s.store.GetByIDsWithMeta(ctx, uniqueChildren)
 			if err != nil {
-				return domain.CharacterSnapshot{}, false, nil, err
+				return domain.CharacterSnapshot{}, false, err
 			}
 			repointChildren = make([]SnapshotRevision, 0, len(childMetas))
 			for _, cm := range childMetas {
+				rebindIDs = append(rebindIDs, cm.Snapshot.ID)
 				repointChildren = append(repointChildren, SnapshotRevision{
 					ID:       cm.Snapshot.ID,
 					Revision: cm.Revision,
@@ -1057,7 +1095,7 @@ func (s *service) commitMergeWithRetry(
 		if anySourceFocused && !targetMeta.Snapshot.IsFocused && targetMeta.Snapshot.UserID == userID && !targetMeta.Snapshot.IsArchived() {
 			peerMetas, err := s.store.ListByCharacterWithMeta(ctx, userID, targetMeta.Snapshot.CharacterID)
 			if err != nil {
-				return domain.CharacterSnapshot{}, false, nil, err
+				return domain.CharacterSnapshot{}, false, err
 			}
 			peers, guard = buildCharacterSnapshotGuard(userID, targetMeta.Snapshot.CharacterID, peerMetas)
 		}
@@ -1068,9 +1106,10 @@ func (s *service) commitMergeWithRetry(
 			maxFocused: MaxFocusedSnapshotsPerCharacter,
 		})
 		if err != nil {
-			return domain.CharacterSnapshot{}, false, nil, err
+			return domain.CharacterSnapshot{}, false, err
 		}
 
+		plan.target.PendingRebindSourceIDs = utils.UnionNonZero(targetMeta.Snapshot.PendingRebindSourceIDs, rebindIDs)
 		err = s.store.ApplyMergeBatch(ctx, MergeBatchWrite{
 			TargetID:            targetMeta.Snapshot.ID,
 			TargetRevision:      targetMeta.Revision,
@@ -1080,20 +1119,18 @@ func (s *service) commitMergeWithRetry(
 			Sources:             sourceRevisions,
 			RepointChildren:     repointChildren,
 			MergedAt:            mergedAt,
+
+			PendingRebindSourceIDs: plan.target.PendingRebindSourceIDs,
 		}, guard)
 		if err == nil {
-			repointedChildIDs := make([]string, 0, len(repointChildren))
-			for _, child := range repointChildren {
-				repointedChildIDs = append(repointedChildIDs, child.ID)
-			}
-			return plan.target, plan.transferFocus, repointedChildIDs, nil
+			return plan.target, plan.transferFocus, nil
 		}
 		if errors.Is(err, ErrRevisionConflict) {
 			continue
 		}
-		return domain.CharacterSnapshot{}, false, nil, err
+		return domain.CharacterSnapshot{}, false, err
 	}
-	return domain.CharacterSnapshot{}, false, nil, ErrRevisionConflict
+	return domain.CharacterSnapshot{}, false, ErrRevisionConflict
 }
 
 func (s *service) Restore(ctx context.Context, userID, snapshotID string) (domain.CharacterSnapshot, error) {

@@ -10,6 +10,7 @@ import (
 	"oneTrick/ptr"
 	"oneTrick/set"
 	"oneTrick/utils"
+	"slices"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -59,6 +60,8 @@ type snapshotDoc struct {
 	IsFocused       bool                       `firestore:"isFocused,omitempty"`
 	FocusedAt       *time.Time                 `firestore:"focusedAt,omitempty"`
 	DeletingUntil   *time.Time                 `firestore:"deletingUntil,omitempty"`
+
+	PendingRebindSourceIDs []string `firestore:"pendingRebindSourceIds,omitempty"`
 }
 
 func (d snapshotDoc) isDeleteFenced(now time.Time) bool {
@@ -847,6 +850,9 @@ func txApplyMergeBatch(
 		{Path: "mergedFromIds", Value: batch.TargetMergedFromIDs},
 		{Path: "updatedAt", Value: batch.MergedAt},
 	}
+	if len(batch.PendingRebindSourceIDs) > 0 {
+		targetUpdates = append(targetUpdates, firestore.Update{Path: "pendingRebindSourceIds", Value: batch.PendingRebindSourceIDs})
+	}
 	if batch.TargetSetFocus && batch.TargetFocusedAt != nil {
 		targetUpdates = append(targetUpdates,
 			firestore.Update{Path: "isFocused", Value: true},
@@ -854,6 +860,18 @@ func txApplyMergeBatch(
 		)
 	}
 	return tx.Update(col.Doc(batch.TargetID), targetUpdates)
+}
+
+func (s *SnapshotStore) ClearPendingRebindsIfUnchanged(ctx context.Context, targetSnapshotID string, revision time.Time) error {
+	if s.db == nil || targetSnapshotID == "" {
+		return domain.ErrSnapshotNotFound
+	}
+	if revision.IsZero() {
+		return domain.ErrSnapshotRevisionConflict
+	}
+	_, err := s.db.Collection(snapshotsCollection).Doc(targetSnapshotID).Update(ctx,
+		[]firestore.Update{{Path: "pendingRebindSourceIds", Value: firestore.Delete}}, firestore.LastUpdateTime(revision))
+	return mapSnapshotWriteError(err)
 }
 
 func (s *SnapshotStore) ApplyRestoreBatch(
@@ -1176,6 +1194,8 @@ func toSnapshotDoc(snap domain.CharacterSnapshot) snapshotDoc {
 		MergedAt:     snap.MergedAt,
 		IsFocused:    snap.IsActiveFocus(),
 		FocusedAt:    snap.ActiveFocusedAt(),
+
+		PendingRebindSourceIDs: slices.Clone(snap.PendingRebindSourceIDs),
 	}
 	if snap.Stats != nil {
 		stats := make(map[string]classStatDoc, len(snap.Stats))
@@ -1218,6 +1238,8 @@ func fromSnapshotDoc(raw snapshotDoc) domain.CharacterSnapshot {
 		MergedIntoID: ptr.Deref(raw.MergedIntoID),
 		MergedAt:     raw.MergedAt,
 		IsFocused:    raw.IsFocused,
+
+		PendingRebindSourceIDs: slices.Clone(raw.PendingRebindSourceIDs),
 	}
 	if raw.FocusedAt != nil {
 		snap.FocusedAt = new(*raw.FocusedAt)

@@ -78,6 +78,7 @@ func cloneSnap(s domain.CharacterSnapshot) domain.CharacterSnapshot {
 		cp.FocusedAt = &t
 	}
 	cp.MergedFromIDs = slices.Clone(s.MergedFromIDs)
+	cp.PendingRebindSourceIDs = slices.Clone(s.PendingRebindSourceIDs)
 	cp.Stats = maps.Clone(s.Stats)
 	if s.Loadout != nil {
 		cp.Loadout = maps.Clone(s.Loadout)
@@ -500,6 +501,9 @@ func (m *memSnapshotStore) ApplyMergeBatch(
 	}
 	target := m.docs[batch.TargetID]
 	target.MergedFromIDs = slices.Clone(batch.TargetMergedFromIDs)
+	if len(batch.PendingRebindSourceIDs) > 0 {
+		target.PendingRebindSourceIDs = slices.Clone(batch.PendingRebindSourceIDs)
+	}
 	target.UpdatedAt = batch.MergedAt
 	if batch.TargetSetFocus && batch.TargetFocusedAt != nil {
 		target.IsFocused = true
@@ -507,6 +511,19 @@ func (m *memSnapshotStore) ApplyMergeBatch(
 	}
 	m.docs[batch.TargetID] = target
 	m.bumpRevisionLocked(batch.TargetID)
+	return nil
+}
+
+func (m *memSnapshotStore) ClearPendingRebindsIfUnchanged(_ context.Context, targetSnapshotID string, revision time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.verifyRevisionLocked(targetSnapshotID, revision, snapshot.ErrNotFound); err != nil {
+		return err
+	}
+	target := m.docs[targetSnapshotID]
+	target.PendingRebindSourceIDs = nil
+	m.docs[targetSnapshotID] = target
+	m.bumpRevisionLocked(targetSnapshotID)
 	return nil
 }
 
@@ -699,6 +716,7 @@ type mockAggregateLinkUpdater struct {
 	rebindCalls             int
 	restoreCalls            int
 	beforeMakePrimaryRebind func() error
+	beforeRebind            func() error
 }
 
 func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
@@ -709,6 +727,11 @@ func newMockAggregateLinkUpdater() *mockAggregateLinkUpdater {
 
 func (m *mockAggregateLinkUpdater) RebindSnapshotLinks(_ context.Context, characterID string, sourceSnapshotIDs []string, targetSnapshotID string) (int, error) {
 	m.rebindCalls++
+	if m.beforeRebind != nil {
+		if err := m.beforeRebind(); err != nil {
+			return 0, err
+		}
+	}
 	updated := 0
 	for id, agg := range m.aggs {
 		for _, sourceSnapshotID := range sourceSnapshotIDs {

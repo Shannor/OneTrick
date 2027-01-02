@@ -75,6 +75,8 @@ type MergeBatchWrite struct {
 	Sources             []SnapshotRevision
 	RepointChildren     []SnapshotRevision
 	MergedAt            time.Time
+
+	PendingRebindSourceIDs []string
 }
 
 type RestoreTargetWrite struct {
@@ -120,6 +122,7 @@ type Store interface {
 	UpdateLoadout(ctx context.Context, snapshotID string, loadout domain.Loadout, updatedAt time.Time) error
 	UpdateArmorSetBonuses(ctx context.Context, snapshotID string, bonuses []domain.ArmorSetBonus, updatedAt time.Time) error
 	ApplyMergeBatch(ctx context.Context, batch MergeBatchWrite, guard *CharacterSnapshotSetGuard) error
+	ClearPendingRebindsIfUnchanged(ctx context.Context, targetSnapshotID string, revision time.Time) error
 	ApplyRestoreBatch(ctx context.Context, batch RestoreBatchWrite) error
 	ApplyMakePrimaryBatch(ctx context.Context, batch MakePrimaryBatchWrite) error
 	ClearMergeArchiveFields(ctx context.Context, snapshotID string, updatedAt time.Time) error
