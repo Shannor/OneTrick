@@ -564,8 +564,14 @@ func TestFirestoreEmulatorSnapshotRevisionCASAndConcurrentMerges(t *testing.T) {
 			TargetMergedFromIDs: []string{snapID},
 			Sources:             []coresnapshot.SnapshotRevision{{ID: snapID, Revision: meta.Revision}},
 			MergedAt:            now.Add(3 * time.Second),
+
+			PendingRebindSourceIDs: []string{snapID},
 		}, nil); !errors.Is(err, domain.ErrSnapshotRevisionConflict) {
 			t.Fatalf("expected ErrSnapshotRevisionConflict for stale source revision in ApplyMergeBatch, got %v", err)
+		}
+		unchanged, err := snapStore.GetWithMeta(ctx, targetID)
+		if err != nil || !unchanged.Revision.Equal(targetMeta.Revision) || len(unchanged.Snapshot.PendingRebindSourceIDs) != 0 {
+			t.Fatalf("rejected merge changed target: %+v, %v", unchanged, err)
 		}
 
 		// Clean up so subsequent subtests start with exact focus counts.
