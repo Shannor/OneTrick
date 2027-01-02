@@ -302,6 +302,97 @@ func TestMatchBestFitHistory(t *testing.T) {
 	}
 }
 
+func TestSelectHistoryMeta(t *testing.T) {
+	base := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	matchTime := base.Add(10 * time.Minute)
+	weapons := map[string]domain.WeaponMetrics{
+		"100": {ReferenceID: 100},
+		"200": {ReferenceID: 200},
+		"300": {ReferenceID: 300},
+	}
+
+	metaWith := func(kin, en, pow string, state, tier int32) domain.HistoryMeta {
+		return domain.HistoryMeta{
+			KineticID: kin,
+			EnergyID:  en,
+			PowerID:   pow,
+			Items: map[string]domain.ItemStateMeta{
+				kin: {State: new(state), GearTier: new(tier)},
+			},
+		}
+	}
+
+	t.Run("prefers latest compatible capture at or before match when later capture is closer", func(t *testing.T) {
+		oldest := domain.HistoryEntry{ID: "h-oldest", ParentID: "s-1", Timestamp: base.Add(-10 * time.Minute), Meta: metaWith("100", "200", "300", 0, 2)}
+		pre := domain.HistoryEntry{ID: "h-pre", ParentID: "s-1", Timestamp: base, Meta: metaWith("100", "200", "300", 0, 3)}
+		post := domain.HistoryEntry{ID: "h-post", ParentID: "s-1", Timestamp: matchTime.Add(time.Minute), Meta: metaWith("100", "200", "300", 5, 5)}
+		histories := []domain.HistoryEntry{oldest, pre, post}
+
+		best, _, ok := domain.MatchBestFitHistory(histories, matchTime, weapons)
+		if !ok || best.ID != "h-post" {
+			t.Fatalf("expected MatchBestFitHistory to pick closer h-post, got id=%q ok=%v", best.ID, ok)
+		}
+
+		got := domain.SelectHistoryMeta(histories, best, matchTime, weapons)
+		if got.Items["100"].GearTier == nil || *got.Items["100"].GearTier != 3 {
+			t.Fatalf("expected latest pre-match gearTier=3, got %+v", got.Items["100"])
+		}
+	})
+
+	t.Run("ignores weaker-score and empty-Items pre-match captures", func(t *testing.T) {
+		weaker := domain.HistoryEntry{ID: "h-weak", ParentID: "s-old", Timestamp: matchTime.Add(-2 * time.Minute), Meta: metaWith("100", "999", "998", 0, 2)}
+		legacy := domain.HistoryEntry{ID: "h-legacy", ParentID: "s-1", Timestamp: matchTime.Add(-time.Minute), Meta: domain.HistoryMeta{KineticID: "100", EnergyID: "200", PowerID: "300"}}
+		post := domain.HistoryEntry{ID: "h-post", ParentID: "s-1", Timestamp: matchTime.Add(time.Minute), Meta: metaWith("100", "200", "300", 5, 5)}
+
+		got := domain.SelectHistoryMeta([]domain.HistoryEntry{weaker, legacy, post}, post, matchTime, weapons)
+		if got.Items["100"].GearTier == nil || *got.Items["100"].GearTier != 5 {
+			t.Fatalf("expected fallback to bestFit gearTier=5, got %+v", got.Items["100"])
+		}
+	})
+
+	t.Run("ignores captures from a different snapshot parent even with equal weapon score", func(t *testing.T) {
+		otherCloser := domain.HistoryEntry{ID: "h-other", ParentID: "s-other", Timestamp: matchTime.Add(-2 * time.Minute), Meta: metaWith("100", "200", "300", 0, 2)}
+		sameEarlier := domain.HistoryEntry{ID: "h-same", ParentID: "s-best", Timestamp: base, Meta: metaWith("100", "200", "300", 0, 4)}
+		post := domain.HistoryEntry{ID: "h-post", ParentID: "s-best", Timestamp: matchTime.Add(time.Minute), Meta: metaWith("100", "200", "300", 5, 5)}
+
+		gotWithSameParent := domain.SelectHistoryMeta([]domain.HistoryEntry{otherCloser, sameEarlier, post}, post, matchTime, weapons)
+		if gotWithSameParent.Items["100"].GearTier == nil || *gotWithSameParent.Items["100"].GearTier != 4 {
+			t.Fatalf("expected same-parent pre-match gearTier=4, got %+v", gotWithSameParent.Items["100"])
+		}
+
+		gotWithoutSameParent := domain.SelectHistoryMeta([]domain.HistoryEntry{otherCloser, post}, post, matchTime, weapons)
+		if gotWithoutSameParent.Items["100"].GearTier == nil || *gotWithoutSameParent.Items["100"].GearTier != 5 {
+			t.Fatalf("expected bestFit meta gearTier=5 instead of borrowing from s-other, got %+v", gotWithoutSameParent.Items["100"])
+		}
+	})
+
+	t.Run("does not cross-match empty parent IDs", func(t *testing.T) {
+		otherEmpty := domain.HistoryEntry{ID: "h-empty-pre", Timestamp: base, Meta: metaWith("100", "200", "300", 0, 2)}
+		postEmpty := domain.HistoryEntry{ID: "h-empty-post", Timestamp: matchTime.Add(time.Minute), Meta: metaWith("100", "200", "300", 5, 5)}
+
+		got := domain.SelectHistoryMeta([]domain.HistoryEntry{otherEmpty, postEmpty}, postEmpty, matchTime, weapons)
+		if got.Items["100"].GearTier == nil || *got.Items["100"].GearTier != 5 {
+			t.Fatalf("expected bestFit meta gearTier=5 when ParentID is empty, got %+v", got.Items["100"])
+		}
+	})
+
+	t.Run("returns bestFit meta when bestFit is at or before match time", func(t *testing.T) {
+		atMatch := domain.HistoryEntry{ID: "h-at", ParentID: "s-1", Timestamp: matchTime, Meta: metaWith("100", "200", "300", 5, 5)}
+		got := domain.SelectHistoryMeta([]domain.HistoryEntry{atMatch}, atMatch, matchTime, weapons)
+		if got.Items["100"].GearTier == nil || *got.Items["100"].GearTier != 5 {
+			t.Fatalf("expected at-match gearTier=5, got %+v", got.Items["100"])
+		}
+	})
+
+	t.Run("falls back to bestFit meta when no pre-match capture exists", func(t *testing.T) {
+		post := domain.HistoryEntry{ID: "h-post", ParentID: "s-1", Timestamp: matchTime.Add(time.Minute), Meta: metaWith("100", "200", "300", 5, 5)}
+		got := domain.SelectHistoryMeta([]domain.HistoryEntry{post}, post, matchTime, weapons)
+		if got.Items["100"].GearTier == nil || *got.Items["100"].GearTier != 5 {
+			t.Fatalf("expected post-match fallback gearTier=5, got %+v", got.Items["100"])
+		}
+	})
+}
+
 func TestCharacterSnapshotIsRestoreEligible(t *testing.T) {
 	tests := []struct {
 		name         string

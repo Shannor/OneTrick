@@ -54,6 +54,7 @@ const (
 	CurrentActivityModeTypeIronBannerSalvage       CurrentActivityModeType = 68
 	CurrentActivityModeTypeIronBannerSupremacy     CurrentActivityModeType = 45
 	CurrentActivityModeTypeIronBannerZoneControl   CurrentActivityModeType = 91
+	CurrentActivityModeTypeLawlessFrontier         CurrentActivityModeType = 93
 	CurrentActivityModeTypeLockdown                CurrentActivityModeType = 60
 	CurrentActivityModeTypeLostSector              CurrentActivityModeType = 87
 	CurrentActivityModeTypeMenagerie               CurrentActivityModeType = 77
@@ -108,192 +109,6 @@ const (
 	CurrentActivityModeTypeTrialsSurvival          CurrentActivityModeType = 42
 	CurrentActivityModeTypeVexOffensive            CurrentActivityModeType = 78
 	CurrentActivityModeTypeZoneControl             CurrentActivityModeType = 89
-)
-
-// Defines values for DestinyEntitiesItemsDestinyItemInstanceComponentBreakerType.
-const (
-	DestinyEntitiesItemsDestinyItemInstanceComponentBreakerTypeN0 DestinyEntitiesItemsDestinyItemInstanceComponentBreakerType = 0
-	DestinyEntitiesItemsDestinyItemInstanceComponentBreakerTypeN1 DestinyEntitiesItemsDestinyItemInstanceComponentBreakerType = 1
-	DestinyEntitiesItemsDestinyItemInstanceComponentBreakerTypeN2 DestinyEntitiesItemsDestinyItemInstanceComponentBreakerType = 2
-	DestinyEntitiesItemsDestinyItemInstanceComponentBreakerTypeN3 DestinyEntitiesItemsDestinyItemInstanceComponentBreakerType = 3
-)
-
-// Defines values for DestinyMilestonesDestinyMilestoneActivityActivityModeType.
-const (
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN0  DestinyMilestonesDestinyMilestoneActivityActivityModeType = 0
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN10 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 10
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN11 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 11
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN12 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 12
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN13 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 13
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN15 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 15
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN16 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 16
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN17 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 17
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN18 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 18
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN19 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 19
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN2  DestinyMilestonesDestinyMilestoneActivityActivityModeType = 2
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN20 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 20
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN21 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 21
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN22 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 22
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN24 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 24
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN25 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 25
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN26 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 26
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN27 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 27
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN28 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 28
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN29 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 29
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN3  DestinyMilestonesDestinyMilestoneActivityActivityModeType = 3
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN30 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 30
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN31 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 31
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN32 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 32
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN37 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 37
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN38 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 38
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN39 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 39
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN4  DestinyMilestonesDestinyMilestoneActivityActivityModeType = 4
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN40 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 40
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN41 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 41
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN42 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 42
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN43 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 43
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN44 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 44
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN45 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 45
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN46 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 46
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN47 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 47
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN48 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 48
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN49 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 49
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN5  DestinyMilestonesDestinyMilestoneActivityActivityModeType = 5
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN50 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 50
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN51 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 51
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN52 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 52
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN53 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 53
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN54 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 54
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN55 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 55
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN56 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 56
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN57 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 57
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN58 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 58
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN59 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 59
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN6  DestinyMilestonesDestinyMilestoneActivityActivityModeType = 6
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN60 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 60
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN61 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 61
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN62 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 62
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN63 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 63
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN64 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 64
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN65 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 65
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN66 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 66
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN67 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 67
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN68 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 68
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN69 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 69
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN7  DestinyMilestonesDestinyMilestoneActivityActivityModeType = 7
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN70 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 70
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN71 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 71
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN72 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 72
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN73 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 73
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN74 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 74
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN75 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 75
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN76 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 76
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN77 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 77
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN78 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 78
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN79 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 79
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN80 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 80
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN81 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 81
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN82 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 82
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN83 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 83
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN84 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 84
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN85 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 85
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN86 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 86
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN87 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 87
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN88 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 88
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN89 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 89
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN9  DestinyMilestonesDestinyMilestoneActivityActivityModeType = 9
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN90 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 90
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN91 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 91
-	DestinyMilestonesDestinyMilestoneActivityActivityModeTypeN92 DestinyMilestonesDestinyMilestoneActivityActivityModeType = 92
-)
-
-// Defines values for DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType.
-const (
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN0  DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 0
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN10 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 10
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN11 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 11
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN12 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 12
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN13 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 13
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN15 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 15
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN16 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 16
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN17 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 17
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN18 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 18
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN19 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 19
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN2  DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 2
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN20 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 20
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN21 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 21
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN22 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 22
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN24 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 24
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN25 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 25
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN26 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 26
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN27 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 27
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN28 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 28
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN29 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 29
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN3  DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 3
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN30 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 30
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN31 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 31
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN32 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 32
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN37 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 37
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN38 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 38
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN39 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 39
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN4  DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 4
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN40 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 40
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN41 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 41
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN42 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 42
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN43 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 43
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN44 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 44
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN45 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 45
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN46 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 46
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN47 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 47
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN48 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 48
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN49 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 49
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN5  DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 5
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN50 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 50
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN51 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 51
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN52 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 52
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN53 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 53
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN54 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 54
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN55 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 55
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN56 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 56
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN57 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 57
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN58 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 58
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN59 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 59
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN6  DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 6
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN60 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 60
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN61 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 61
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN62 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 62
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN63 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 63
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN64 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 64
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN65 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 65
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN66 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 66
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN67 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 67
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN68 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 68
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN69 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 69
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN7  DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 7
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN70 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 70
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN71 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 71
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN72 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 72
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN73 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 73
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN74 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 74
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN75 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 75
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN76 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 76
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN77 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 77
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN78 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 78
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN79 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 79
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN80 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 80
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN81 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 81
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN82 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 82
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN83 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 83
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN84 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 84
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN85 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 85
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN86 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 86
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN87 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 87
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN88 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 88
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN89 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 89
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN9  DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 9
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN90 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 90
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN91 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 91
-	DestinyMilestonesDestinyMilestoneActivityVariantActivityModeTypeN92 DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType = 92
 )
 
 // CommonModelsCoreSetting defines model for Common.Models.CoreSetting.
@@ -843,6 +658,19 @@ type DestinyComponentsStringVariablesDestinyStringVariablesComponent struct {
 	IntegerValuesByHash *map[string]int32 `json:"integerValuesByHash,omitempty"`
 }
 
+// DestinyDefinitionsDestinyActivityRewardItem defines model for Destiny.Definitions.DestinyActivityRewardItem.
+type DestinyDefinitionsDestinyActivityRewardItem struct {
+	// ItemQuantity Used in a number of Destiny contracts to return data about an item stack and its quantity. Can optionally return an itemInstanceId if the item is instanced - in which case, the quantity returned will be 1. If it's not... uh, let me know okay? Thanks.
+	ItemQuantity *DestinyDestinyItemQuantity `json:"itemQuantity,omitempty"`
+	UiStyle      *string                     `json:"uiStyle,omitempty"`
+}
+
+// DestinyDefinitionsDestinyActivityRewardMapping defines model for Destiny.Definitions.DestinyActivityRewardMapping.
+type DestinyDefinitionsDestinyActivityRewardMapping struct {
+	DisplayBehavior *int32                                         `json:"displayBehavior,omitempty"`
+	RewardItems     *[]DestinyDefinitionsDestinyActivityRewardItem `json:"rewardItems,omitempty"`
+}
+
 // DestinyDefinitionsDestinyMaterialRequirement Many actions relating to items require you to expend materials: - Activating a talent node - Inserting a plug into a socket The items will refer to material requirements by a materialRequirementsHash in these cases, and this is the definition for those requirements in terms of the item required, how much of it is required and other interesting info. This is one of the rare/strange times where a single contract class is used both in definitions *and* in live data response contracts. I'm not sure yet whether I regret that.
 type DestinyDefinitionsDestinyMaterialRequirement struct {
 	// Count The amount of the material required.
@@ -878,7 +706,7 @@ type DestinyDestinyActivity struct {
 
 	// BooleanActivityOptions The set of activity options for this activity, keyed by an identifier that's unique for this activity (not guaranteed to be unique between or across all activities, though should be unique for every *variant* of a given *conceptual* activity: for instance, the original D2 Raid has many variant DestinyActivityDefinitions. While other activities could potentially have the same option hashes, for any given D2 base Raid variant the hash will be unique).
 	// As a concrete example of this data, the hashes you get for Raids will correspond to the currently active "Challenge Mode".
-	// We don't have any human readable information for these, but saavy 3rd party app users could manually associate the key (a hash identifier for the "option" that is enabled/disabled) and the value (whether it's enabled or disabled presently)
+	// We don't have any human readable information for these, but savvy 3rd party app users could manually associate the key (a hash identifier for the "option" that is enabled/disabled) and the value (whether it's enabled or disabled presently)
 	// On our side, we don't necessarily even know what these are used for (the game designers know, but we don't), and we have no human readable data for them. In order to use them, you will have to do some experimentation.
 	BooleanActivityOptions *map[string]bool `json:"booleanActivityOptions,omitempty"`
 
@@ -895,8 +723,14 @@ type DestinyDestinyActivity struct {
 	// DisplayLevel The difficulty level of the activity, if applicable.
 	DisplayLevel *int32 `json:"displayLevel"`
 
+	// FireteamRequirementFailureIndices Indexes of failure if this activity is inaccessible as a fireteam member
+	FireteamRequirementFailureIndices *[]int32 `json:"fireteamRequirementFailureIndices,omitempty"`
+
 	// IsCompleted If true, we both have the ability to know that the user has completed this activity and they have completed it. Unfortunately, we can't necessarily know this for all activities. As such, this should probably only be used if you already know in advance which specific activities you wish to check.
 	IsCompleted *bool `json:"isCompleted,omitempty"`
+
+	// IsFocusedActivity Whether or not this activity is currently in the "featured" carousel of the Portal
+	IsFocusedActivity *bool `json:"isFocusedActivity,omitempty"`
 
 	// IsNew If true, then the activity should have a "new" indicator in the Director UI.
 	IsNew *bool `json:"isNew,omitempty"`
@@ -904,15 +738,46 @@ type DestinyDestinyActivity struct {
 	// IsVisible If true, the user should be able to see this activity.
 	IsVisible *bool `json:"isVisible,omitempty"`
 
+	// LeaderRequirementFailureIndices Indexes of failure if this activity is inaccessible as a fireteam leader
+	LeaderRequirementFailureIndices *[]int32 `json:"leaderRequirementFailureIndices,omitempty"`
+
 	// LoadoutRequirementIndex If returned, this is the index into the DestinyActivityDefinition's "loadouts" property, indicating the currently active loadout requirements.
 	LoadoutRequirementIndex *int32 `json:"loadoutRequirementIndex"`
 
 	// ModifierHashes If the activity has modifiers, this will be the list of modifiers that all variants have in common. Perform lookups against DestinyActivityModifierDefinition which defines the modifier being applied to get at the modifier data.
-	// Note that, in the DestiyActivityDefinition, you will see many more modifiers than this being referred to: those are all *possible* modifiers for the activity, not the active ones. Use only the active ones to match what's really live.
+	// Note that, in the DestinyActivityDefinition, you will see many more modifiers than this being referred to: those are all *possible* modifiers for the activity, not the active ones. Use only the active ones to match what's really live.
 	ModifierHashes *[]uint32 `json:"modifierHashes,omitempty"`
 
 	// RecommendedLight The recommended light level for the activity, if applicable.
 	RecommendedLight *int32 `json:"recommendedLight"`
+
+	// VisibleRewards A filtered list of reward mappings with only the currently visible reward items.
+	VisibleRewards *[]DestinyDefinitionsDestinyActivityRewardMapping `json:"visibleRewards,omitempty"`
+}
+
+// DestinyDestinyActivityDifficultyTierCollectionComponent defines model for Destiny.DestinyActivityDifficultyTierCollectionComponent.
+type DestinyDestinyActivityDifficultyTierCollectionComponent struct {
+	DifficultyTierCollectionHash *uint32                                          `json:"difficultyTierCollectionHash,omitempty"`
+	DifficultyTiers              *[]DestinyDestinyActivityDifficultyTierComponent `json:"difficultyTiers,omitempty"`
+}
+
+// DestinyDestinyActivityDifficultyTierComponent defines model for Destiny.DestinyActivityDifficultyTierComponent.
+type DestinyDestinyActivityDifficultyTierComponent struct {
+	DifficultyTierIndex *int32                                  `json:"difficultyTierIndex,omitempty"`
+	FixedActivitySkulls *[]DestinyDestinyActivitySkullComponent `json:"fixedActivitySkulls,omitempty"`
+}
+
+// DestinyDestinyActivitySelectableSkullCollectionComponent defines model for Destiny.DestinyActivitySelectableSkullCollectionComponent.
+type DestinyDestinyActivitySelectableSkullCollectionComponent struct {
+	SelectableSkullCollectionHash *uint32                                 `json:"selectableSkullCollectionHash,omitempty"`
+	SelectableSkulls              *[]DestinyDestinyActivitySkullComponent `json:"selectableSkulls,omitempty"`
+}
+
+// DestinyDestinyActivitySkullComponent defines model for Destiny.DestinyActivitySkullComponent.
+type DestinyDestinyActivitySkullComponent struct {
+	Hash                *uint32 `json:"hash,omitempty"`
+	IsEnabled           *bool   `json:"isEnabled,omitempty"`
+	SkullIdentifierHash *uint32 `json:"skullIdentifierHash,omitempty"`
 }
 
 // DestinyDestinyItemQuantity Used in a number of Destiny contracts to return data about an item stack and its quantity. Can optionally return an itemInstanceId if the item is instanced - in which case, the quantity returned will be 1. If it's not... uh, let me know okay? Thanks.
@@ -1087,8 +952,14 @@ type CharacterActivitiesComponent struct {
 	// DateActivityStarted The last date that the user started playing an activity.
 	DateActivityStarted *time.Time `json:"dateActivityStarted,omitempty"`
 
+	// DifficultyTierCollections The activity difficulty tier states for this character.
+	DifficultyTierCollections *map[string]DestinyDestinyActivityDifficultyTierCollectionComponent `json:"difficultyTierCollections,omitempty"`
+
 	// LastCompletedStoryHash This will have the activity hash of the last completed story/campaign mission, in case you care about that.
 	LastCompletedStoryHash *uint32 `json:"lastCompletedStoryHash,omitempty"`
+
+	// SelectableSkullCollections The selectable activity skulls states for this character.
+	SelectableSkullCollections *map[string]DestinyDestinyActivitySelectableSkullCollectionComponent `json:"selectableSkullCollections,omitempty"`
 }
 
 // CharacterComponent This component contains base properties of the character. You'll probably want to always request this component, but hey you do you.
@@ -1188,6 +1059,9 @@ type DestinyEntitiesCharactersDestinyCharacterProgressionComponent struct {
 	// SeasonalArtifact Data related to your progress on the current season's artifact that can vary per character.
 	SeasonalArtifact *DestinyArtifactsDestinyArtifactCharacterScoped `json:"seasonalArtifact,omitempty"`
 
+	// UnclaimedOrderRewards Unclaimed rewards earned by completing Orders.
+	UnclaimedOrderRewards *map[string]int32 `json:"unclaimedOrderRewards,omitempty"`
+
 	// UninstancedItemObjectives Sometimes, you have items in your inventory that don't have instances, but still have Objective information. This provides you that objective information for uninstanced items.
 	// This dictionary is keyed by the item's hash: which you can use to look up the name and description for the overall task(s) implied by the objective. The value is the list of objectives for this item, and their statuses.
 	UninstancedItemObjectives *map[string][]DestinyQuestsDestinyObjectiveProgress `json:"uninstancedItemObjectives,omitempty"`
@@ -1281,7 +1155,7 @@ type ItemComponent struct {
 // You can tell from an item's definition whether it will be instanced or not by looking at the DestinyInventoryItemDefinition's definition.inventory.isInstanceItem property.
 type ItemInstanceComponent struct {
 	// BreakerType If populated, this item has a breaker type corresponding to the given value. See DestinyBreakerTypeDefinition for more details.
-	BreakerType *DestinyEntitiesItemsDestinyItemInstanceComponentBreakerType `json:"breakerType"`
+	BreakerType *int32 `json:"breakerType"`
 
 	// BreakerTypeHash If populated, this is the hash identifier for the item's breaker type. See DestinyBreakerTypeDefinition for more details.
 	BreakerTypeHash *uint32 `json:"breakerTypeHash"`
@@ -1304,6 +1178,9 @@ type ItemInstanceComponent struct {
 	// EquipRequiredLevel If the item cannot be equipped until you reach a certain level, that level will be reflected here.
 	EquipRequiredLevel *int32 `json:"equipRequiredLevel,omitempty"`
 
+	// GearTier Gear Tier, if applicable, fished up from the unlock value items.gear_tier
+	GearTier *int32 `json:"gearTier"`
+
 	// IsEquipped Is the item currently equipped on the given character?
 	IsEquipped *bool `json:"isEquipped,omitempty"`
 
@@ -1320,9 +1197,6 @@ type ItemInstanceComponent struct {
 	// This is a list of flags that they need in order to equip the item that the character has not met. Use these to look up the descriptions to show in your UI by looking up the relevant DestinyUnlockDefinitions for the hashes.
 	UnlockHashesRequiredToEquip *[]uint32 `json:"unlockHashesRequiredToEquip,omitempty"`
 }
-
-// DestinyEntitiesItemsDestinyItemInstanceComponentBreakerType If populated, this item has a breaker type corresponding to the given value. See DestinyBreakerTypeDefinition for more details.
-type DestinyEntitiesItemsDestinyItemInstanceComponentBreakerType int32
 
 // DestinyEntitiesItemsDestinyItemInstanceEnergy defines model for Destiny.Entities.Items.DestinyItemInstanceEnergy.
 type DestinyEntitiesItemsDestinyItemInstanceEnergy struct {
@@ -1446,6 +1320,9 @@ type DestinyEntitiesProfilesDestinyProfileComponent struct {
 	// CurrentSeasonHash If populated, this is a reference to the season that is currently active.
 	CurrentSeasonHash *uint32 `json:"currentSeasonHash"`
 
+	// CurrentSeasonPassHash If populated, this is a reference to the season pass that is currently active.
+	CurrentSeasonPassHash *uint32 `json:"currentSeasonPassHash"`
+
 	// CurrentSeasonRewardPowerCap If populated, this is the reward power cap for the current season.
 	CurrentSeasonRewardPowerCap *int32 `json:"currentSeasonRewardPowerCap"`
 
@@ -1464,6 +1341,9 @@ type DestinyEntitiesProfilesDestinyProfileComponent struct {
 	// SeasonHashes A list of seasons that this profile owns. Unlike versionsOwned, these stay with the profile across Platforms, and thus will be valid.
 	//  It turns out that Stadia Pro subscriptions will give access to seasons but only while playing on Stadia and with an active subscription. So some users (users who have Stadia Pro but choose to play on some other platform) won't see these as available: it will be whatever seasons are available for the platform on which they last played.
 	SeasonHashes *[]uint32 `json:"seasonHashes,omitempty"`
+
+	// SeasonPassHashes A list of season passes aka reward passes that this profile owns. Unlike versionsOwned, these stay with the profile across Platforms, and thus will be valid.
+	SeasonPassHashes *[]uint32 `json:"seasonPassHashes,omitempty"`
 
 	// UserInfo If you need to render the Profile (their platform name, icon, etc...) somewhere, this property contains that information.
 	UserInfo *UserUserInfoCard `json:"userInfo,omitempty"`
@@ -1597,6 +1477,9 @@ type PostGameCarnageReportData struct {
 	// ActivityDetails Details about the activity.
 	ActivityDetails *HistoricalStatsActivity `json:"activityDetails,omitempty"`
 
+	// ActivityDifficultyTier Difficulty tier index value for the activity.
+	ActivityDifficultyTier *int32 `json:"activityDifficultyTier"`
+
 	// ActivityWasStartedFromBeginning True if the activity was started from the beginning, if that information is available and the activity was played post Witch Queen release.
 	ActivityWasStartedFromBeginning *bool `json:"activityWasStartedFromBeginning"`
 
@@ -1605,6 +1488,9 @@ type PostGameCarnageReportData struct {
 
 	// Period Date and time for the activity.
 	Period *time.Time `json:"period,omitempty"`
+
+	// SelectedSkullHashes Collection of player-selected skull hashes active for the activity.
+	SelectedSkullHashes *[]uint32 `json:"selectedSkullHashes,omitempty"`
 
 	// StartingPhaseIndex If this activity has "phases", this is the phase at which the activity was started. This value is only valid for activities before the Beyond Light expansion shipped. Subsequent activities will not have a valid value here.
 	StartingPhaseIndex *int32 `json:"startingPhaseIndex"`
@@ -1636,6 +1522,9 @@ type PostGameCarnageReportEntry struct {
 
 // PostGameCarnageReportExtendedData defines model for Destiny.HistoricalStats.DestinyPostGameCarnageReportExtendedData.
 type PostGameCarnageReportExtendedData struct {
+	// ScoreboardValues Collection of stats from the player scoreboard in this activity.
+	ScoreboardValues *map[string]HistoricalStatsValue `json:"scoreboardValues,omitempty"`
+
 	// Values Collection of stats for the player in this activity.
 	Values *map[string]HistoricalStatsValue `json:"values,omitempty"`
 
@@ -1702,17 +1591,14 @@ type DestinyMilestonesDestinyMilestoneActivity struct {
 	ActivityModeHash *uint32 `json:"activityModeHash"`
 
 	// ActivityModeType The enumeration equivalent of the most specific Activity Mode under which this activity is played.
-	ActivityModeType *DestinyMilestonesDestinyMilestoneActivityActivityModeType `json:"activityModeType"`
+	ActivityModeType *int32 `json:"activityModeType"`
 
-	// ModifierHashes If the activity has modifiers, this will be the list of modifiers that all variants have in common. Perform lookups against DestinyActivityModifierDefinition which defines the modifier being applied to get at the modifier data. Note that, in the DestiyActivityDefinition, you will see many more modifiers than this being referred to: those are all *possible* modifiers for the activity, not the active ones. Use only the active ones to match what's really live.
+	// ModifierHashes If the activity has modifiers, this will be the list of modifiers that all variants have in common. Perform lookups against DestinyActivityModifierDefinition which defines the modifier being applied to get at the modifier data. Note that, in the DestinyActivityDefinition, you will see many more modifiers than this being referred to: those are all *possible* modifiers for the activity, not the active ones. Use only the active ones to match what's really live.
 	ModifierHashes *[]uint32 `json:"modifierHashes,omitempty"`
 
 	// Variants If you want more than just name/location/etc... you're going to have to dig into and show the variants of the conceptual activity. These will differ in seemingly arbitrary ways, like difficulty level and modifiers applied. Show it in whatever way tickles your fancy.
 	Variants *[]DestinyMilestonesDestinyMilestoneActivityVariant `json:"variants,omitempty"`
 }
-
-// DestinyMilestonesDestinyMilestoneActivityActivityModeType The enumeration equivalent of the most specific Activity Mode under which this activity is played.
-type DestinyMilestonesDestinyMilestoneActivityActivityModeType int32
 
 // DestinyMilestonesDestinyMilestoneActivityCompletionStatus Represents this player's personal completion status for the Activity under a Milestone, if the activity has trackable completion and progress information. (most activities won't, or the concept won't apply. For instance, it makes sense to talk about a tier of a raid as being Completed or having progress, but it doesn't make sense to talk about a Crucible Playlist in those terms.
 type DestinyMilestonesDestinyMilestoneActivityCompletionStatus struct {
@@ -1741,14 +1627,11 @@ type DestinyMilestonesDestinyMilestoneActivityVariant struct {
 	ActivityModeHash *uint32 `json:"activityModeHash"`
 
 	// ActivityModeType The enumeration equivalent of the most specific Activity Mode under which this activity is played.
-	ActivityModeType *DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType `json:"activityModeType"`
+	ActivityModeType *int32 `json:"activityModeType"`
 
 	// CompletionStatus An OPTIONAL component: if it makes sense to talk about this activity variant in terms of whether or not it has been completed or what progress you have made in it, this will be returned. Otherwise, this will be NULL.
 	CompletionStatus *DestinyMilestonesDestinyMilestoneActivityCompletionStatus `json:"completionStatus,omitempty"`
 }
-
-// DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType The enumeration equivalent of the most specific Activity Mode under which this activity is played.
-type DestinyMilestonesDestinyMilestoneActivityVariantActivityModeType int32
 
 // DestinyMilestonesDestinyMilestoneChallengeActivity defines model for Destiny.Milestones.DestinyMilestoneChallengeActivity.
 type DestinyMilestonesDestinyMilestoneChallengeActivity struct {
@@ -1756,7 +1639,7 @@ type DestinyMilestonesDestinyMilestoneChallengeActivity struct {
 
 	// BooleanActivityOptions The set of activity options for this activity, keyed by an identifier that's unique for this activity (not guaranteed to be unique between or across all activities, though should be unique for every *variant* of a given *conceptual* activity: for instance, the original D2 Raid has many variant DestinyActivityDefinitions. While other activities could potentially have the same option hashes, for any given D2 base Raid variant the hash will be unique).
 	// As a concrete example of this data, the hashes you get for Raids will correspond to the currently active "Challenge Mode".
-	// We don't have any human readable information for these, but saavy 3rd party app users could manually associate the key (a hash identifier for the "option" that is enabled/disabled) and the value (whether it's enabled or disabled presently)
+	// We don't have any human readable information for these, but savvy 3rd party app users could manually associate the key (a hash identifier for the "option" that is enabled/disabled) and the value (whether it's enabled or disabled presently)
 	// On our side, we don't necessarily even know what these are used for (the game designers know, but we don't), and we have no human readable data for them. In order to use them, you will have to do some experimentation.
 	BooleanActivityOptions *map[string]bool                           `json:"booleanActivityOptions,omitempty"`
 	Challenges             *[]DestinyChallengesDestinyChallengeStatus `json:"challenges,omitempty"`
@@ -1765,7 +1648,7 @@ type DestinyMilestonesDestinyMilestoneChallengeActivity struct {
 	LoadoutRequirementIndex *int32 `json:"loadoutRequirementIndex"`
 
 	// ModifierHashes If the activity has modifiers, this will be the list of modifiers that all variants have in common. Perform lookups against DestinyActivityModifierDefinition which defines the modifier being applied to get at the modifier data.
-	// Note that, in the DestiyActivityDefinition, you will see many more modifiers than this being referred to: those are all *possible* modifiers for the activity, not the active ones. Use only the active ones to match what's really live.
+	// Note that, in the DestinyActivityDefinition, you will see many more modifiers than this being referred to: those are all *possible* modifiers for the activity, not the active ones. Use only the active ones to match what's really live.
 	ModifierHashes *[]uint32 `json:"modifierHashes,omitempty"`
 
 	// Phases If the Activity has discrete "phases" that we can track, that info will be here. Otherwise, this value will be NULL. Note that this is a list and not a dictionary: the order implies the ascending order of phases or progression in this activity.
@@ -3031,6 +2914,10 @@ type MembershipData struct {
 
 	// DestinyMemberships this allows you to see destiny memberships that are visible and linked to this account (regardless of whether or not they have characters on the world server)
 	DestinyMemberships *[]GroupsV2GroupUserInfoCard `json:"destinyMemberships,omitempty"`
+
+	// MarathonMembershipId If this property is populated, it will have the membershipId for the Marathon Membership on this user's account
+	//  If null, this user has no Marathon (i.e. "GoliathGame") membership.
+	MarathonMembershipId *FlexibleMembershipID `json:"marathonMembershipId"`
 
 	// PrimaryMembershipId If this property is populated, it will have the membership ID of the account considered to be "primary" in this user's cross save relationship.
 	//  If null, this user has no cross save relationship, nor primary account.

@@ -92,6 +92,7 @@ type completeFinalizeTask struct {
 	characterID            string
 	lastSnapshotID         string
 	lastSnapshotHash       string
+	lastSnapshotMetaHash   string
 	lastSnapshotRecordedAt time.Time
 	runLoadoutCheckIn      bool
 	runCompFinalize        bool
@@ -124,6 +125,7 @@ func buildCompleteFinalizeTask(sessionID string, cand domain.SessionWithMeta, ru
 		characterID:            cand.Session.CharacterID,
 		lastSnapshotID:         cand.LastSnapshotID,
 		lastSnapshotHash:       cand.LastSnapshotHash,
+		lastSnapshotMetaHash:   cand.LastSnapshotMetaHash,
 		lastSnapshotRecordedAt: cand.LastSnapshotRecordedAt,
 		runLoadoutCheckIn:      runLoadoutCheckIn,
 		runCompFinalize:        runCompFinalize,
@@ -275,6 +277,7 @@ func (w *completionWorkflow) recordFinalLoadoutCheckIn(ctx context.Context, task
 		MembershipType:         membershipType,
 		LastSnapshotID:         task.lastSnapshotID,
 		LastSnapshotHash:       task.lastSnapshotHash,
+		LastSnapshotMetaHash:   task.lastSnapshotMetaHash,
 		LastSnapshotRecordedAt: task.lastSnapshotRecordedAt,
 		HeartbeatInterval:      SnapshotHeartbeatPeriod,
 	})
@@ -290,7 +293,7 @@ func (w *completionWorkflow) recordFinalLoadoutCheckIn(ctx context.Context, task
 		}
 	}
 	writeCtx, writeCancel := context.WithTimeout(ctx, w.storeWriteTimeout())
-	metaErr := w.store.SetLastSnapshot(writeCtx, task.sessionID, res.SnapshotID, res.SnapshotHash, res.RecordedAt)
+	metaErr := w.store.SetLastSnapshot(writeCtx, task.sessionID, res)
 	writeCancel()
 	return loadoutCheckInOutcome{
 		status:     "saved",

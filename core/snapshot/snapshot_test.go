@@ -2928,3 +2928,186 @@ func TestRestoreAggregateLinksPolicy(t *testing.T) {
 		}
 	})
 }
+
+func TestSaveSessionCheckInPreservesPerMatchItemStateAndGearTier(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		makeWithState := func(state, gearTier *int32) domain.Loadout {
+			l := makeLoadout("kin-1", 111, "en-1", 222, 333, "pow-1", 401)
+			kin := l[inventory.KineticKey]
+			if state != nil {
+				kin.Details.BaseInfo.State = new(*state)
+			}
+			if gearTier != nil {
+				kin.Details.BaseInfo.GearTier = new(*gearTier)
+			}
+			l[inventory.KineticKey] = kin
+			return l
+		}
+
+		t0 := time.Now()
+		beforeLoadout := makeWithState(new(domain.ItemStateNone), new(int32(3)))
+		afterLoadout := makeWithState(new(domain.ItemStateMasterwork|domain.ItemStateEnhanced), new(int32(5)))
+
+		store := newMemSnapshotStore()
+		live := &fakeLiveLoadoutReader{loadout: beforeLoadout, ts: &t0}
+		svc := snapshot.NewService(store, &fakeUserReader{membershipType: 3}, live, newMockAggregateLinkUpdater(), nil)
+
+		opts := snapshot.SessionCheckInOptions{
+			MembershipType:    3,
+			HeartbeatInterval: 30 * time.Minute,
+		}
+		first, err := svc.SaveSessionCheckIn(ctx, "user-1", "4611686018467484863", "char-1", opts)
+		if err != nil {
+			t.Fatalf("first SaveSessionCheckIn failed: %v", err)
+		}
+		if !first.HistoryRecorded || first.SnapshotID == "" || first.SnapshotMetaHash == "" {
+			t.Fatalf("unexpected first check-in result: %+v", first)
+		}
+
+		time.Sleep(5 * time.Minute)
+		t1 := time.Now()
+		live.loadout = afterLoadout
+		live.ts = &t1
+		opts.LastSnapshotID = first.SnapshotID
+		opts.LastSnapshotHash = first.SnapshotHash
+		opts.LastSnapshotMetaHash = first.SnapshotMetaHash
+		opts.LastSnapshotRecordedAt = first.RecordedAt
+
+		second, err := svc.SaveSessionCheckIn(ctx, "user-1", "4611686018467484863", "char-1", opts)
+		if err != nil {
+			t.Fatalf("second SaveSessionCheckIn failed: %v", err)
+		}
+		if !second.HistoryRecorded {
+			t.Fatalf("expected state/gearTier change to bypass heartbeat throttle, got %+v", second)
+		}
+		if second.SnapshotID != first.SnapshotID || second.SnapshotHash != first.SnapshotHash {
+			t.Fatalf("expected single reused loadout snapshot: first=%+v second=%+v", first, second)
+		}
+		if second.SnapshotMetaHash == first.SnapshotMetaHash {
+			t.Fatalf("expected distinct SnapshotMetaHash after state/gearTier change, got %q", second.SnapshotMetaHash)
+		}
+		if len(store.docs) != 1 {
+			t.Fatalf("expected 1 snapshot document, got %d", len(store.docs))
+		}
+		if len(store.histories[first.SnapshotID]) != 2 {
+			t.Fatalf("expected 2 history entries on reused snapshot, got %d", len(store.histories[first.SnapshotID]))
+		}
+
+		// A third capture with unchanged state/gearTier inside the heartbeat window is throttled.
+		time.Sleep(5 * time.Minute)
+		t2 := time.Now()
+		live.ts = &t2
+		opts.LastSnapshotID = second.SnapshotID
+		opts.LastSnapshotHash = second.SnapshotHash
+		opts.LastSnapshotMetaHash = second.SnapshotMetaHash
+		opts.LastSnapshotRecordedAt = second.RecordedAt
+
+		third, err := svc.SaveSessionCheckIn(ctx, "user-1", "4611686018467484863", "char-1", opts)
+		if err != nil {
+			t.Fatalf("third SaveSessionCheckIn failed: %v", err)
+		}
+		if third.HistoryRecorded {
+			t.Fatalf("expected unchanged state/gearTier check-in to be throttled, got %+v", third)
+		}
+
+		// Earlier match sees pre-upgrade metadata; later match sees post-upgrade metadata.
+		weapons := makeWeaponsMap(111, 222, 401)
+		earlySnap, _, err := svc.FindBestFit(ctx, "user-1", "char-1", t0.Add(time.Minute), weapons)
+		if err != nil || earlySnap == nil {
+			t.Fatalf("early FindBestFit failed: snap=%v err=%v", earlySnap, err)
+		}
+		earlyPerf := earlySnap.EnrichPerformance(domain.Performance{Weapons: weapons})
+		earlyBase := earlyPerf.Weapons["111"].Properties.BaseInfo
+		if earlyBase.IsMasterwork() || earlyBase.IsEnhanced() || earlyBase.GearTier == nil || *earlyBase.GearTier != 3 {
+			t.Fatalf("expected early match to preserve pre-upgrade metadata, got state=%v gearTier=%v", earlyBase.State, earlyBase.GearTier)
+		}
+
+		// A match played before the upgrade still sees pre-upgrade metadata even when the later capture is closer.
+		preUpgradeCloserToPostSnap, _, err := svc.FindBestFit(ctx, "user-1", "char-1", t1.Add(-time.Minute), weapons)
+		if err != nil || preUpgradeCloserToPostSnap == nil {
+			t.Fatalf("pre-upgrade closer-to-post FindBestFit failed: snap=%v err=%v", preUpgradeCloserToPostSnap, err)
+		}
+		if preUpgradeCloserToPostSnap.ID != first.SnapshotID {
+			t.Fatalf("expected snapshot attribution %q, got %q", first.SnapshotID, preUpgradeCloserToPostSnap.ID)
+		}
+		preUpgradeCloserToPostPerf := preUpgradeCloserToPostSnap.EnrichPerformance(domain.Performance{Weapons: weapons})
+		preUpgradeBase := preUpgradeCloserToPostPerf.Weapons["111"].Properties.BaseInfo
+		if preUpgradeBase.IsMasterwork() || preUpgradeBase.IsEnhanced() || preUpgradeBase.GearTier == nil || *preUpgradeBase.GearTier != 3 {
+			t.Fatalf("expected match before upgrade (closer to later capture) to keep pre-upgrade metadata, got state=%v gearTier=%v", preUpgradeBase.State, preUpgradeBase.GearTier)
+		}
+
+		lateSnap, _, err := svc.FindBestFit(ctx, "user-1", "char-1", t1.Add(time.Minute), weapons)
+		if err != nil || lateSnap == nil {
+			t.Fatalf("late FindBestFit failed: snap=%v err=%v", lateSnap, err)
+		}
+		latePerf := lateSnap.EnrichPerformance(domain.Performance{Weapons: weapons})
+		lateBase := latePerf.Weapons["111"].Properties.BaseInfo
+		if !lateBase.IsMasterwork() || !lateBase.IsEnhanced() || lateBase.GearTier == nil || *lateBase.GearTier != 5 {
+			t.Fatalf("expected late match to reflect upgraded metadata, got state=%v gearTier=%v", lateBase.State, lateBase.GearTier)
+		}
+	})
+}
+
+func TestFindBestFitDoesNotBorrowItemMetaAcrossDistinctInstances(t *testing.T) {
+	ctx := t.Context()
+	matchTime := time.Date(2026, 4, 10, 18, 10, 0, 0, time.UTC)
+
+	makeSnap := func(id, kinInstanceID string, state, tier int32) domain.CharacterSnapshot {
+		l := makeLoadout(kinInstanceID, 111, "en-1", 222, 333, "pow-1", 401)
+		kin := l[inventory.KineticKey]
+		kin.Details.BaseInfo.State = new(state)
+		kin.Details.BaseInfo.GearTier = new(tier)
+		l[inventory.KineticKey] = kin
+		return domain.CharacterSnapshot{
+			ID:          id,
+			UserID:      "u1",
+			CharacterID: "c1",
+			Loadout:     l,
+		}
+	}
+
+	copyA := makeSnap("snap-copy-a", "kin-instance-a", domain.ItemStateNone, 2)
+	copyB := makeSnap("snap-copy-b", "kin-instance-b", domain.ItemStateMasterwork, 5)
+	store := newMemSnapshotStore(copyA, copyB)
+	store.histories["snap-copy-a"] = []domain.HistoryEntry{
+		{
+			ID:          "h-copy-a",
+			ParentID:    "snap-copy-a",
+			UserID:      "u1",
+			CharacterID: "c1",
+			Timestamp:   matchTime.Add(-5 * time.Minute),
+			Meta:        copyA.Loadout.HistoryMeta(),
+		},
+	}
+	store.histories["snap-copy-b"] = []domain.HistoryEntry{
+		{
+			ID:          "h-copy-b",
+			ParentID:    "snap-copy-b",
+			UserID:      "u1",
+			CharacterID: "c1",
+			Timestamp:   matchTime.Add(time.Minute),
+			Meta:        copyB.Loadout.HistoryMeta(),
+		},
+	}
+
+	svc := snapshot.NewService(store, nil, nil, nil, nil)
+	weapons := makeWeaponsMap(111, 222, 401)
+
+	gotSnap, link, err := svc.FindBestFit(ctx, "u1", "c1", matchTime, weapons)
+	if err != nil || gotSnap == nil {
+		t.Fatalf("FindBestFit failed: snap=%v err=%v", gotSnap, err)
+	}
+	if gotSnap.ID != "snap-copy-b" || link.SnapshotID != "snap-copy-b" || link.ConfidenceLevel != domain.ConfidenceHigh {
+		t.Fatalf("expected bestFit snap-copy-b with High confidence, got snap=%q link=%+v", gotSnap.ID, link)
+	}
+
+	enriched := gotSnap.EnrichPerformance(domain.Performance{Weapons: weapons})
+	base := enriched.Weapons["111"].Properties.BaseInfo
+	if base.InstanceID != "kin-instance-b" {
+		t.Fatalf("expected instance kin-instance-b, got %q", base.InstanceID)
+	}
+	if !base.IsMasterwork() || base.GearTier == nil || *base.GearTier != 5 {
+		t.Fatalf("expected snap-copy-b metadata preserved without borrowing from snap-copy-a, got state=%v gearTier=%v", base.State, base.GearTier)
+	}
+}

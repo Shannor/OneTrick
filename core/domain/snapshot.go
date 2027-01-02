@@ -40,10 +40,47 @@ type SnapshotWithMeta struct {
 	Snapshot CharacterSnapshot
 }
 
+type ItemStateMeta struct {
+	State    *int32
+	GearTier *int32
+}
+
 type HistoryMeta struct {
 	KineticID string
 	EnergyID  string
 	PowerID   string
+	Items     map[string]ItemStateMeta
+}
+
+// MetadataHash returns a stable hash of captured weapon State and GearTier values,
+// or an empty string when no weapon carries State or GearTier.
+func (m HistoryMeta) MetadataHash() (string, error) {
+	if len(m.Items) == 0 {
+		return "", nil
+	}
+	keys := slices.Sorted(maps.Keys(m.Items))
+	parts := make([]string, 0, len(keys))
+	hasAny := false
+	for _, key := range keys {
+		item := m.Items[key]
+		if item.State == nil && item.GearTier == nil {
+			continue
+		}
+		hasAny = true
+		state := "nil"
+		if item.State != nil {
+			state = strconv.FormatInt(int64(*item.State), 10)
+		}
+		gearTier := "nil"
+		if item.GearTier != nil {
+			gearTier = strconv.FormatInt(int64(*item.GearTier), 10)
+		}
+		parts = append(parts, fmt.Sprintf("%s:%s:%s", key, state, gearTier))
+	}
+	if !hasAny {
+		return "", nil
+	}
+	return utils.HashMap(parts)
 }
 
 type HistoryEntry struct {
@@ -343,11 +380,53 @@ func (l Loadout) hashWithOptions(perkPrefix func(ItemSnapshot) string, includeWe
 }
 
 func (l Loadout) HistoryMeta() HistoryMeta {
-	return HistoryMeta{
+	meta := HistoryMeta{
 		KineticID: strconv.FormatInt(l[inventory.KineticKey].ItemHash, 10),
 		EnergyID:  strconv.FormatInt(l[inventory.EnergyKey].ItemHash, 10),
 		PowerID:   strconv.FormatInt(l[inventory.PowerKey].ItemHash, 10),
 	}
+	for _, key := range [...]string{inventory.KineticKey, inventory.EnergyKey, inventory.PowerKey} {
+		item, ok := l[key]
+		if !ok || item.ItemHash == 0 {
+			continue
+		}
+		if meta.Items == nil {
+			meta.Items = make(map[string]ItemStateMeta, 3)
+		}
+		meta.Items[strconv.FormatInt(item.ItemHash, 10)] = ItemStateMeta{
+			State:    cloneInt32Ptr(item.Details.BaseInfo.State),
+			GearTier: cloneInt32Ptr(item.Details.BaseInfo.GearTier),
+		}
+	}
+	return meta
+}
+
+// WithHistoryMeta returns a copy of s with per-match weapon State and GearTier
+// values from meta applied. Legacy history entries without Items leave s unchanged.
+func (s CharacterSnapshot) WithHistoryMeta(meta HistoryMeta) CharacterSnapshot {
+	if len(meta.Items) == 0 || len(s.Loadout) == 0 {
+		return s
+	}
+	loadout := make(Loadout, len(s.Loadout))
+	for k, item := range s.Loadout {
+		cp := cloneItemSnapshot(item)
+		if item.ItemHash != 0 {
+			if itemMeta, ok := meta.Items[strconv.FormatInt(item.ItemHash, 10)]; ok {
+				cp.Details.BaseInfo.State = cloneInt32Ptr(itemMeta.State)
+				cp.Details.BaseInfo.GearTier = cloneInt32Ptr(itemMeta.GearTier)
+			}
+		}
+		loadout[k] = cp
+	}
+	s.Loadout = loadout
+	return s
+}
+
+func cloneInt32Ptr(p *int32) *int32 {
+	if p == nil {
+		return nil
+	}
+	return new(*p)
 }
 
 func (l Loadout) WithManifestInfo(lookup func(itemHash int64) (ItemManifest, bool)) (Loadout, int) {
@@ -433,6 +512,30 @@ func (s CharacterSnapshot) EnrichPerformance(perf Performance) Performance {
 	return result
 }
 
+func historyWeaponSet(weapons map[string]WeaponMetrics) map[string]bool {
+	weaponSet := make(map[string]bool, len(weapons))
+	for _, weapon := range weapons {
+		if weapon.ReferenceID != 0 {
+			weaponSet[strconv.FormatInt(weapon.ReferenceID, 10)] = true
+		}
+	}
+	return weaponSet
+}
+
+func scoreHistoryWeapons(meta HistoryMeta, weaponSet map[string]bool) int {
+	weight := 0
+	if weaponSet[meta.KineticID] {
+		weight += 2
+	}
+	if weaponSet[meta.EnergyID] {
+		weight += 2
+	}
+	if weaponSet[meta.PowerID] {
+		weight++
+	}
+	return weight
+}
+
 // MatchBestFitHistory scores candidate histories by weapon matches (Kinetic +2, Energy +2, Power +1),
 // breaking ties by smallest absolute distance to activityPeriod.
 func MatchBestFitHistory(
@@ -444,12 +547,7 @@ func MatchBestFitHistory(
 		return HistoryEntry{}, ConfidenceNotFound, false
 	}
 
-	weaponSet := make(map[string]bool, len(weapons))
-	for _, weapon := range weapons {
-		if weapon.ReferenceID != 0 {
-			weaponSet[strconv.FormatInt(weapon.ReferenceID, 10)] = true
-		}
-	}
+	weaponSet := historyWeaponSet(weapons)
 
 	var (
 		bestFit      HistoryEntry
@@ -457,16 +555,7 @@ func MatchBestFitHistory(
 		bestFitScore int
 	)
 	for _, h := range histories {
-		weight := 0
-		if weaponSet[h.Meta.KineticID] {
-			weight += 2
-		}
-		if weaponSet[h.Meta.EnergyID] {
-			weight += 2
-		}
-		if weaponSet[h.Meta.PowerID] {
-			weight++
-		}
+		weight := scoreHistoryWeapons(h.Meta, weaponSet)
 		if weight == 0 {
 			continue
 		}
@@ -499,6 +588,52 @@ func MatchBestFitHistory(
 	return bestFit, level, true
 }
 
+// SelectHistoryMeta returns the metadata to apply for a matched history entry.
+// When bestFit was captured after activityPeriod, it prefers the latest
+// compatible capture from the same snapshot parent (same weapon match score and
+// non-empty Items) recorded at or before activityPeriod so later upgrades do
+// not leak into earlier matches without borrowing metadata from a different
+// snapshot or weapon instance.
+func SelectHistoryMeta(
+	histories []HistoryEntry,
+	bestFit HistoryEntry,
+	activityPeriod time.Time,
+	weapons map[string]WeaponMetrics,
+) HistoryMeta {
+	if bestFit.ParentID == "" || !bestFit.Timestamp.After(activityPeriod) {
+		return bestFit.Meta
+	}
+	weaponSet := historyWeaponSet(weapons)
+	bestScore := scoreHistoryWeapons(bestFit.Meta, weaponSet)
+	if bestScore == 0 {
+		return bestFit.Meta
+	}
+
+	var (
+		selected    HistoryEntry
+		hasSelected bool
+	)
+	for _, h := range histories {
+		if h.ParentID != bestFit.ParentID {
+			continue
+		}
+		if h.Timestamp.After(activityPeriod) || len(h.Meta.Items) == 0 {
+			continue
+		}
+		if scoreHistoryWeapons(h.Meta, weaponSet) != bestScore {
+			continue
+		}
+		if !hasSelected || h.Timestamp.After(selected.Timestamp) {
+			selected = h
+			hasSelected = true
+		}
+	}
+	if !hasSelected {
+		return bestFit.Meta
+	}
+	return selected.Meta
+}
+
 func cloneItemSnapshot(item ItemSnapshot) ItemSnapshot {
 	cp := item
 	if item.BucketHash != nil {
@@ -521,8 +656,13 @@ func cloneItemProperties(p ItemProperties) ItemProperties {
 func cloneBaseItemInfo(b BaseItemInfo) BaseItemInfo {
 	cp := b
 	if b.EquipableItemSetHash != nil {
-		h := *b.EquipableItemSetHash
-		cp.EquipableItemSetHash = &h
+		cp.EquipableItemSetHash = new(*b.EquipableItemSetHash)
+	}
+	if b.State != nil {
+		cp.State = new(*b.State)
+	}
+	if b.GearTier != nil {
+		cp.GearTier = new(*b.GearTier)
 	}
 	if b.Damage != nil {
 		d := *b.Damage

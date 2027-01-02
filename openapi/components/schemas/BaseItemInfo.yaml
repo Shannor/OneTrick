@@ -39,3 +39,23 @@ properties:
   equipableItemSetHash:
     type: integer
     format: int64
+  state:
+    type: integer
+    format: int32
+    description: Bungie Destiny.ItemState bitmask captured for the item instance (4=Masterwork, 8=Crafted, 16=HighlightedObjective, 32=Enhanced). Omitted on legacy snapshots captured before item state persistence.
+  isMasterwork:
+    type: boolean
+    description: True when item state includes the Masterwork bit (state & 4). Omitted when item state was not captured.
+  isCrafted:
+    type: boolean
+    description: True when item state includes the Crafted/Shaped bit (state & 8). Omitted when item state was not captured.
+  isHighlightedObjective:
+    type: boolean
+    description: True when item state includes the HighlightedObjective/Deepsight bit (state & 16). Omitted when item state was not captured.
+  isEnhanced:
+    type: boolean
+    description: True when item state includes the Enhanced bit (state & 32). Omitted when item state was not captured.
+  gearTier:
+    type: integer
+    format: int32
+    description: Bungie DestinyItemInstanceComponent.gearTier (1-5) when present for tiered gear.

@@ -105,7 +105,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 			clog.Group(ctx, "snapshotService.create").Set("matchedLegacyHash", true)
 		}
 		if existingSnapshot.IsArchived() {
-			resolvedSnap, recorded, err := s.recordArchivedCheckIn(ctx, *existingSnapshot)
+			resolvedSnap, recorded, err := s.recordArchivedCheckIn(ctx, *existingSnapshot, snap.Loadout)
 			if err != nil {
 				return domain.CharacterSnapshot{}, err
 			}
@@ -130,7 +130,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 			"snapshotId": existingSnapshot.ID,
 			"isExisting": true,
 		})
-		return s.createHistoryEntry(ctx, *existingSnapshot)
+		return s.createHistoryEntry(ctx, *existingSnapshot, snap.Loadout)
 	}
 
 	snap.UserID = userID
@@ -148,7 +148,7 @@ func (s *service) create(ctx context.Context, userID string, snap domain.Charact
 		"snapshotId": created.ID,
 		"isExisting": false,
 	})
-	return s.createHistoryEntry(ctx, created)
+	return s.createHistoryEntry(ctx, created, created.Loadout)
 }
 
 func (s *service) resolveAutoForwardTarget(ctx context.Context, group string, archived *domain.CharacterSnapshot) (*domain.CharacterSnapshot, error) {
@@ -198,7 +198,11 @@ func (s *service) readMergeTarget(ctx context.Context, targetID string) (domain.
 
 const archivedHistoryPreservationWindow = 24 * time.Hour
 
-func (s *service) recordArchivedCheckIn(ctx context.Context, existingSnapshot domain.CharacterSnapshot) (domain.CharacterSnapshot, bool, error) {
+func (s *service) recordArchivedCheckIn(ctx context.Context, existingSnapshot domain.CharacterSnapshot, capturedLoadout domain.Loadout) (domain.CharacterSnapshot, bool, error) {
+	metaLoadout := capturedLoadout
+	if len(metaLoadout) == 0 {
+		metaLoadout = existingSnapshot.Loadout
+	}
 	for range maxSnapshotCASAttempts {
 		targetSnap, err := s.resolveAutoForwardTarget(ctx, "snapshotService.create", &existingSnapshot)
 		if err != nil {
@@ -214,7 +218,7 @@ func (s *service) recordArchivedCheckIn(ctx context.Context, existingSnapshot do
 			UserID:      existingSnapshot.UserID,
 			CharacterID: existingSnapshot.CharacterID,
 			Timestamp:   now,
-			Meta:        existingSnapshot.Loadout.HistoryMeta(),
+			Meta:        metaLoadout.HistoryMeta(),
 		}
 		historyID, err := s.store.CreateHistoryForArchived(ctx, history, targetSnap.ID, now)
 		if err == nil {
@@ -245,14 +249,18 @@ func (s *service) recordArchivedCheckIn(ctx context.Context, existingSnapshot do
 	return domain.CharacterSnapshot{}, false, ErrRevisionConflict
 }
 
-func (s *service) createHistoryEntry(ctx context.Context, og domain.CharacterSnapshot) (domain.CharacterSnapshot, error) {
+func (s *service) createHistoryEntry(ctx context.Context, og domain.CharacterSnapshot, capturedLoadout domain.Loadout) (domain.CharacterSnapshot, error) {
+	metaLoadout := capturedLoadout
+	if len(metaLoadout) == 0 {
+		metaLoadout = og.Loadout
+	}
 	now := time.Now()
 	history := domain.HistoryEntry{
 		ParentID:    og.ID,
 		UserID:      og.UserID,
 		CharacterID: og.CharacterID,
 		Timestamp:   now,
-		Meta:        og.Loadout.HistoryMeta(),
+		Meta:        metaLoadout.HistoryMeta(),
 	}
 	historyID, err := s.store.CreateHistory(ctx, history, now)
 	if err != nil {
@@ -723,6 +731,8 @@ func (s *service) FindBestFit(
 	if err != nil {
 		return nil, domain.SnapshotLink{}, err
 	}
+	meta := domain.SelectHistoryMeta(histories, bestFit, activityPeriod, weapons)
+	snap = snap.WithHistoryMeta(meta)
 
 	resolvedID := bestFit.ParentID
 	originalSnapshotID := ""
@@ -823,11 +833,11 @@ func (s *service) Save(ctx context.Context, userID, membershipID, characterID st
 	return saved, nil
 }
 
-func shouldThrottleCheckIn(opts SessionCheckInOptions, currentHash string, now time.Time) bool {
+func shouldThrottleCheckIn(opts SessionCheckInOptions, currentHash, currentMetaHash string, now time.Time) bool {
 	if opts.HeartbeatInterval <= 0 || opts.LastSnapshotID == "" || opts.LastSnapshotHash == "" || opts.LastSnapshotRecordedAt.IsZero() {
 		return false
 	}
-	if opts.LastSnapshotHash != currentHash {
+	if opts.LastSnapshotHash != currentHash || opts.LastSnapshotMetaHash != currentMetaHash {
 		return false
 	}
 	elapsed := now.Sub(opts.LastSnapshotRecordedAt)
@@ -853,10 +863,14 @@ func (s *service) SaveSessionCheckIn(ctx context.Context, userID, membershipID, 
 	if err != nil {
 		return SessionCheckInResult{}, fmt.Errorf("failed to hash loadout: %w", err)
 	}
+	metaHash, err := data.Loadout.HistoryMeta().MetadataHash()
+	if err != nil {
+		return SessionCheckInResult{}, fmt.Errorf("failed to hash loadout metadata: %w", err)
+	}
 	data.Hash = hash
 
 	now := time.Now()
-	if shouldThrottleCheckIn(opts, hash, now) {
+	if shouldThrottleCheckIn(opts, hash, metaHash, now) {
 		clog.Group(ctx, "snapshotService.saveSessionCheckIn").Fields(clog.Fields{
 			"snapshotId":             opts.LastSnapshotID,
 			"hash":                   hash,
@@ -864,10 +878,11 @@ func (s *service) SaveSessionCheckIn(ctx context.Context, userID, membershipID, 
 			"sinceLastRecordSeconds": int64(now.Sub(opts.LastSnapshotRecordedAt).Seconds()),
 		})
 		return SessionCheckInResult{
-			SnapshotID:      opts.LastSnapshotID,
-			SnapshotHash:    hash,
-			HistoryRecorded: false,
-			RecordedAt:      opts.LastSnapshotRecordedAt,
+			SnapshotID:       opts.LastSnapshotID,
+			SnapshotHash:     hash,
+			SnapshotMetaHash: metaHash,
+			HistoryRecorded:  false,
+			RecordedAt:       opts.LastSnapshotRecordedAt,
 		}, nil
 	}
 
@@ -881,10 +896,11 @@ func (s *service) SaveSessionCheckIn(ctx context.Context, userID, membershipID, 
 		"historyRecorded": true,
 	})
 	return SessionCheckInResult{
-		SnapshotID:      saved.ID,
-		SnapshotHash:    hash,
-		HistoryRecorded: true,
-		RecordedAt:      now,
+		SnapshotID:       saved.ID,
+		SnapshotHash:     hash,
+		SnapshotMetaHash: metaHash,
+		HistoryRecorded:  true,
+		RecordedAt:       now,
 	}, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"oneTrick/api"
 	"oneTrick/core/activity"
+	"oneTrick/core/domain"
 	"testing"
 	"time"
 )
@@ -56,6 +57,14 @@ func TestToAPIActivityResponse(t *testing.T) {
 							Display:             activity.WeaponDisplay{Name: "Rose", Description: "Legendary Hand Cannon", Icon: "https://www.bungie.net/img/rose.png", HasIcon: true},
 							BucketHash:          1498876634,
 							ItemTypeDisplayName: "Hand Cannon",
+							Properties: &activity.ItemProperties{
+								BaseInfo: activity.BaseItemInfo{
+									Name:     "Rose",
+									ItemHash: 1001,
+									State:    new(domain.ItemStateMasterwork | domain.ItemStateEnhanced),
+									GearTier: new(int32(4)),
+								},
+							},
 						},
 					},
 				},
@@ -91,6 +100,14 @@ func TestToAPIActivityResponse(t *testing.T) {
 	rose := p0.Performance.Weapons["1001"]
 	if rose.BucketHash == nil || *rose.BucketHash != 1498876634 || rose.ItemTypeDisplayName == nil || *rose.ItemTypeDisplayName != "Hand Cannon" {
 		t.Fatalf("unexpected mapped weapon metadata: %+v", rose)
+	}
+	if rose.ItemProperties == nil ||
+		rose.ItemProperties.BaseInfo.State == nil || *rose.ItemProperties.BaseInfo.State != (domain.ItemStateMasterwork|domain.ItemStateEnhanced) ||
+		rose.ItemProperties.BaseInfo.IsMasterwork == nil || !*rose.ItemProperties.BaseInfo.IsMasterwork ||
+		rose.ItemProperties.BaseInfo.IsEnhanced == nil || !*rose.ItemProperties.BaseInfo.IsEnhanced ||
+		rose.ItemProperties.BaseInfo.IsCrafted == nil || *rose.ItemProperties.BaseInfo.IsCrafted ||
+		rose.ItemProperties.BaseInfo.GearTier == nil || *rose.ItemProperties.BaseInfo.GearTier != 4 {
+		t.Fatalf("unexpected mapped weapon BaseInfo item state/gearTier: %+v", rose.ItemProperties)
 	}
 
 	p1 := resp.Participants[1]

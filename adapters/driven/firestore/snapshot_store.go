@@ -97,10 +97,16 @@ type historyDoc struct {
 	Meta        historyMetaDoc `firestore:"meta"`
 }
 
+type itemStateMetaDoc struct {
+	State    *int32 `firestore:"state,omitempty"`
+	GearTier *int32 `firestore:"gearTier,omitempty"`
+}
+
 type historyMetaDoc struct {
-	KineticID string `firestore:"kineticId"`
-	EnergyID  string `firestore:"energyId"`
-	PowerID   string `firestore:"powerId"`
+	KineticID string                      `firestore:"kineticId"`
+	EnergyID  string                      `firestore:"energyId"`
+	PowerID   string                      `firestore:"powerId"`
+	Items     map[string]itemStateMetaDoc `firestore:"items,omitempty"`
 }
 
 func (s *SnapshotStore) Create(ctx context.Context, snap domain.CharacterSnapshot) (domain.CharacterSnapshot, error) {
@@ -1327,6 +1333,20 @@ func fromArmorSetBonusDocs(raw []armorSetBonusDoc) []domain.ArmorSetBonus {
 }
 
 func toHistoryDoc(h domain.HistoryEntry) historyDoc {
+	var items map[string]itemStateMetaDoc
+	if len(h.Meta.Items) > 0 {
+		items = make(map[string]itemStateMetaDoc, len(h.Meta.Items))
+		for k, v := range h.Meta.Items {
+			var doc itemStateMetaDoc
+			if v.State != nil {
+				doc.State = new(*v.State)
+			}
+			if v.GearTier != nil {
+				doc.GearTier = new(*v.GearTier)
+			}
+			items[k] = doc
+		}
+	}
 	return historyDoc{
 		ID:          h.ID,
 		UserID:      h.UserID,
@@ -1337,11 +1357,26 @@ func toHistoryDoc(h domain.HistoryEntry) historyDoc {
 			KineticID: h.Meta.KineticID,
 			EnergyID:  h.Meta.EnergyID,
 			PowerID:   h.Meta.PowerID,
+			Items:     items,
 		},
 	}
 }
 
 func fromHistoryDoc(raw historyDoc) domain.HistoryEntry {
+	var items map[string]domain.ItemStateMeta
+	if len(raw.Meta.Items) > 0 {
+		items = make(map[string]domain.ItemStateMeta, len(raw.Meta.Items))
+		for k, v := range raw.Meta.Items {
+			var meta domain.ItemStateMeta
+			if v.State != nil {
+				meta.State = new(*v.State)
+			}
+			if v.GearTier != nil {
+				meta.GearTier = new(*v.GearTier)
+			}
+			items[k] = meta
+		}
+	}
 	return domain.HistoryEntry{
 		ID:          raw.ID,
 		UserID:      raw.UserID,
@@ -1352,6 +1387,7 @@ func fromHistoryDoc(raw historyDoc) domain.HistoryEntry {
 			KineticID: raw.Meta.KineticID,
 			EnergyID:  raw.Meta.EnergyID,
 			PowerID:   raw.Meta.PowerID,
+			Items:     items,
 		},
 	}
 }

@@ -142,6 +142,7 @@ type StagedHandover struct {
 	DetectedAt             time.Time
 	LastSnapshotID         string
 	LastSnapshotHash       string
+	LastSnapshotMetaHash   string
 	LastSnapshotRecordedAt time.Time
 	TargetSessionID        string
 	CompRankAtSwap         *CompRankSnapshot
@@ -164,6 +165,7 @@ type SessionWithMeta struct {
 	UpdatedAt              *time.Time
 	LastSnapshotID         string
 	LastSnapshotHash       string
+	LastSnapshotMetaHash   string
 	LastSnapshotRecordedAt time.Time
 	StagedHandover         *StagedHandover
 }
@@ -180,16 +182,18 @@ type SessionCheckInOptions struct {
 	MembershipType         int64
 	LastSnapshotID         string
 	LastSnapshotHash       string
+	LastSnapshotMetaHash   string
 	LastSnapshotRecordedAt time.Time
 	HeartbeatInterval      time.Duration
 	LiveProfile            *LiveProfile
 }
 
 type SessionCheckInResult struct {
-	SnapshotID      string
-	SnapshotHash    string
-	HistoryRecorded bool
-	RecordedAt      time.Time
+	SnapshotID       string
+	SnapshotHash     string
+	SnapshotMetaHash string
+	HistoryRecorded  bool
+	RecordedAt       time.Time
 }
 
 func (s Session) Key() SessionKey {

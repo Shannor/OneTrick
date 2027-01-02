@@ -602,3 +602,78 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
+
+func TestMembershipDataMarathonMembershipID(t *testing.T) {
+	tests := []struct {
+		name    string
+		payload string
+		want    string
+		wantNil bool
+		wantErr bool
+	}{
+		{
+			name:    "quoted string id",
+			payload: `{"Response":{"primaryMembershipId":"4611686018467484863","marathonMembershipId":"4611686018467484864"}}`,
+			want:    "4611686018467484864",
+		},
+		{
+			name:    "json integer id",
+			payload: `{"Response":{"primaryMembershipId":"4611686018467484863","marathonMembershipId":4611686018467484864}}`,
+			want:    "4611686018467484864",
+		},
+		{
+			name:    "null id",
+			payload: `{"Response":{"primaryMembershipId":"4611686018467484863","marathonMembershipId":null}}`,
+			wantNil: true,
+		},
+		{
+			name:    "omitted id",
+			payload: `{"Response":{"primaryMembershipId":"4611686018467484863"}}`,
+			wantNil: true,
+		},
+		{
+			name:    "invalid object",
+			payload: `{"Response":{"marathonMembershipId":{}}}`,
+			wantErr: true,
+		},
+		{
+			name:    "invalid boolean",
+			payload: `{"Response":{"marathonMembershipId":true}}`,
+			wantErr: true,
+		},
+		{
+			name:    "invalid float",
+			payload: `{"Response":{"marathonMembershipId":12.34}}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var parsed bungie.UserUserMembershipData
+			err := json.Unmarshal([]byte(tc.payload), &parsed)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %s, got nil", tc.payload)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected unmarshal error for %s: %v", tc.payload, err)
+			}
+			if parsed.MembershipData == nil {
+				t.Fatal("expected non-nil MembershipData")
+			}
+			got := parsed.MembershipData.MarathonMembershipId
+			if tc.wantNil {
+				if got != nil {
+					t.Fatalf("expected nil MarathonMembershipId, got %q", *got)
+				}
+				return
+			}
+			if got == nil || string(*got) != tc.want {
+				t.Fatalf("expected MarathonMembershipId=%q, got %v", tc.want, got)
+			}
+		})
+	}
+}

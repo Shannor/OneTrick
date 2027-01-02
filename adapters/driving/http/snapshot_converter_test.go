@@ -91,6 +91,53 @@ func TestToAPICharacterSnapshotMapsLoadoutAndMetadata(t *testing.T) {
 	}
 }
 
+func TestToAPIBaseItemInfoStateAndGearTier(t *testing.T) {
+	t.Run("maps bitmask flags and gearTier when populated", func(t *testing.T) {
+		state := domain.ItemStateMasterwork | domain.ItemStateCrafted | domain.ItemStateHighlightedObjective | domain.ItemStateEnhanced
+		got := ToAPIBaseItemInfo(domain.BaseItemInfo{
+			Name:           "Rose",
+			State:          new(state),
+			GearTier:       new(int32(5)),
+			StyleBasicInfo: &domain.BaseItemInfo{Name: "Ornament"},
+		})
+		if got.State == nil || *got.State != state {
+			t.Fatalf("expected State=%d, got %v", state, got.State)
+		}
+		if got.IsMasterwork == nil || !*got.IsMasterwork ||
+			got.IsCrafted == nil || !*got.IsCrafted ||
+			got.IsHighlightedObjective == nil || !*got.IsHighlightedObjective ||
+			got.IsEnhanced == nil || !*got.IsEnhanced {
+			t.Fatalf("expected all state booleans true, got %+v", got)
+		}
+		if got.GearTier == nil || *got.GearTier != 5 {
+			t.Fatalf("expected GearTier=5, got %v", got.GearTier)
+		}
+		if got.StyleBasicInfo == nil || got.StyleBasicInfo.State != nil || got.StyleBasicInfo.IsMasterwork != nil || got.StyleBasicInfo.GearTier != nil {
+			t.Fatalf("expected StyleBasicInfo without instance state/gearTier, got %+v", got.StyleBasicInfo)
+		}
+	})
+
+	t.Run("maps explicit zero state to false booleans", func(t *testing.T) {
+		got := ToAPIBaseItemInfo(domain.BaseItemInfo{Name: "Plain", State: new(domain.ItemStateNone)})
+		if got.State == nil || *got.State != 0 {
+			t.Fatalf("expected State=0, got %v", got.State)
+		}
+		if got.IsMasterwork == nil || *got.IsMasterwork ||
+			got.IsCrafted == nil || *got.IsCrafted ||
+			got.IsHighlightedObjective == nil || *got.IsHighlightedObjective ||
+			got.IsEnhanced == nil || *got.IsEnhanced {
+			t.Fatalf("expected all state booleans false, got %+v", got)
+		}
+	})
+
+	t.Run("omits state and derived booleans when nil on legacy snapshot", func(t *testing.T) {
+		got := ToAPIBaseItemInfo(domain.BaseItemInfo{Name: "Legacy"})
+		if got.State != nil || got.IsMasterwork != nil || got.IsCrafted != nil || got.IsHighlightedObjective != nil || got.IsEnhanced != nil || got.GearTier != nil {
+			t.Fatalf("expected all optional state/gearTier fields nil, got %+v", got)
+		}
+	})
+}
+
 func TestSnapshotErrorConverters(t *testing.T) {
 	if _, ok := ToAPIDeleteSnapshotError(fmt.Errorf("wrap: %w", snapshot.ErrNotFound)).(api.DeleteSnapshot404JSONResponse); !ok {
 		t.Fatal("expected DeleteSnapshot404JSONResponse")

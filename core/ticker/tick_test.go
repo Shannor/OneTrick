@@ -27,6 +27,7 @@ import (
 type lastSnapshotRecord struct {
 	snapshotID string
 	hash       string
+	metaHash   string
 	recordedAt time.Time
 }
 
@@ -144,6 +145,7 @@ func (m *memorySessionStore) GetWithMeta(_ context.Context, sessionID string) (d
 		UpdatedAt:              upd,
 		LastSnapshotID:         rec.snapshotID,
 		LastSnapshotHash:       rec.hash,
+		LastSnapshotMetaHash:   rec.metaHash,
 		LastSnapshotRecordedAt: rec.recordedAt,
 		StagedHandover:         stagedPtr,
 	}, nil
@@ -202,6 +204,7 @@ func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince
 			UpdatedAt:              upd,
 			LastSnapshotID:         rec.snapshotID,
 			LastSnapshotHash:       rec.hash,
+			LastSnapshotMetaHash:   rec.metaHash,
 			LastSnapshotRecordedAt: rec.recordedAt,
 			StagedHandover:         stagedPtr,
 		})
@@ -372,7 +375,7 @@ func (m *memorySessionStore) TouchLastSeen(_ context.Context, sessionID string, 
 	return nil
 }
 
-func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error {
+func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID string, capture domain.SessionCheckInResult) error {
 	_, hasDeadline := ctx.Deadline()
 	m.lastSnapshotWriteHasDeadline.Store(hasDeadline)
 	m.mu.Lock()
@@ -382,9 +385,10 @@ func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID, sna
 		return domain.ErrSessionNotFound
 	}
 	m.lastSnapshots[sessionID] = lastSnapshotRecord{
-		snapshotID: snapshotID,
-		hash:       snapshotHash,
-		recordedAt: recordedAt,
+		snapshotID: capture.SnapshotID,
+		hash:       capture.SnapshotHash,
+		metaHash:   capture.SnapshotMetaHash,
+		recordedAt: capture.RecordedAt,
 	}
 	m.bumpRevisionLocked(sessionID)
 	return nil
@@ -475,6 +479,7 @@ func (m *memorySessionStore) CreateHandoverSession(
 		m.lastSnapshots[created.ID] = lastSnapshotRecord{
 			snapshotID: initialSnapshot.SnapshotID,
 			hash:       initialSnapshot.SnapshotHash,
+			metaHash:   initialSnapshot.SnapshotMetaHash,
 			recordedAt: initialSnapshot.RecordedAt,
 		}
 	}
@@ -1898,6 +1903,7 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 		}
 
 		currentHash := "hash-loadout-a"
+		currentMetaHash := "meta-a"
 		currentSnapID := "snap-a"
 		var seenOpts []domain.SessionCheckInOptions
 
@@ -1906,20 +1912,23 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 				seenOpts = append(seenOpts, opts)
 				if opts.LastSnapshotID != "" &&
 					opts.LastSnapshotHash == currentHash &&
+					opts.LastSnapshotMetaHash == currentMetaHash &&
 					!opts.LastSnapshotRecordedAt.IsZero() &&
 					time.Since(opts.LastSnapshotRecordedAt) < opts.HeartbeatInterval {
 					return domain.SessionCheckInResult{
-						SnapshotID:      opts.LastSnapshotID,
-						SnapshotHash:    currentHash,
-						HistoryRecorded: false,
-						RecordedAt:      opts.LastSnapshotRecordedAt,
+						SnapshotID:       opts.LastSnapshotID,
+						SnapshotHash:     currentHash,
+						SnapshotMetaHash: currentMetaHash,
+						HistoryRecorded:  false,
+						RecordedAt:       opts.LastSnapshotRecordedAt,
 					}, nil
 				}
 				return domain.SessionCheckInResult{
-					SnapshotID:      currentSnapID,
-					SnapshotHash:    currentHash,
-					HistoryRecorded: true,
-					RecordedAt:      time.Now(),
+					SnapshotID:       currentSnapID,
+					SnapshotHash:     currentHash,
+					SnapshotMetaHash: currentMetaHash,
+					HistoryRecorded:  true,
+					RecordedAt:       time.Now(),
 				}, nil
 			},
 		}
@@ -1947,14 +1956,14 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 		if v, ok := findIntAttr(clog.BagFromContext(ctx1).Attrs(), "loadoutsThrottled"); !ok || v != 0 {
 			t.Fatalf("Tick 1 expected loadoutsThrottled=0 in wide event, got ok=%v v=%d", ok, v)
 		}
-		if seenOpts[0].HeartbeatInterval != snapshotHeartbeatPeriod || seenOpts[0].LastSnapshotHash != "" {
+		if seenOpts[0].HeartbeatInterval != snapshotHeartbeatPeriod || seenOpts[0].LastSnapshotHash != "" || seenOpts[0].LastSnapshotMetaHash != "" {
 			t.Fatalf("Tick 1 unexpected checkIn options: %+v", seenOpts[0])
 		}
-		if rec := store.lastSnapshots["ses-throttle"]; rec.snapshotID != "snap-a" || rec.hash != "hash-loadout-a" || !rec.recordedAt.Equal(t0) {
+		if rec := store.lastSnapshots["ses-throttle"]; rec.snapshotID != "snap-a" || rec.hash != "hash-loadout-a" || rec.metaHash != "meta-a" || !rec.recordedAt.Equal(t0) {
 			t.Fatalf("Tick 1 expected persisted lastSnapshot metadata, got %+v", rec)
 		}
 
-		// Tick 2 (t=10m, unchanged loadout): skips history, skips session store writes, and logs loadoutsThrottled=1.
+		// Tick 2 (t=10m, unchanged loadout and metadata): skips history, skips session store writes, and logs loadoutsThrottled=1.
 		time.Sleep(time.Until(t0.Add(10 * time.Minute)))
 		ctx2 := clog.NewContext(t.Context())
 		resp2, err := svc.Run(ctx2, Options{})
@@ -1967,40 +1976,76 @@ func TestRunTick_SnapshotHistoryThrottling(t *testing.T) {
 		if v, ok := findIntAttr(clog.BagFromContext(ctx2).Attrs(), "loadoutsThrottled"); !ok || v != 1 {
 			t.Fatalf("Tick 2 expected loadoutsThrottled=1 in wide event, got ok=%v v=%d", ok, v)
 		}
-		if seenOpts[1].LastSnapshotID != "snap-a" || seenOpts[1].LastSnapshotHash != "hash-loadout-a" || !seenOpts[1].LastSnapshotRecordedAt.Equal(t0) {
+		if seenOpts[1].LastSnapshotID != "snap-a" || seenOpts[1].LastSnapshotHash != "hash-loadout-a" || seenOpts[1].LastSnapshotMetaHash != "meta-a" || !seenOpts[1].LastSnapshotRecordedAt.Equal(t0) {
 			t.Fatalf("Tick 2 expected prior snapshot metadata passed in, got %+v", seenOpts[1])
 		}
 
-		// Tick 3 (t=15m, loadout hash changes): immediately records new history and updates metadata.
-		time.Sleep(time.Until(t0.Add(15 * time.Minute)))
-		currentHash = "hash-loadout-b"
-		currentSnapID = "snap-b"
-		resp3, err := svc.Run(clog.NewContext(t.Context()), Options{})
+		// Tick 3 (t=12m, metadata-only change): bypasses heartbeat throttle and persists the new metaHash.
+		time.Sleep(time.Until(t0.Add(12 * time.Minute)))
+		currentMetaHash = "meta-b"
+		ctx3 := clog.NewContext(t.Context())
+		resp3, err := svc.Run(ctx3, Options{})
 		if err != nil {
 			t.Fatalf("Tick 3 failed: %v", err)
 		}
 		if resp3.LoadoutsSaved != 1 || snapSvc.writes.Load() != 2 || store.writes.Load() != 2 {
-			t.Fatalf("Tick 3 expected immediate save on hash change, got resp=%+v snapWrites=%d storeWrites=%d", resp3, snapSvc.writes.Load(), store.writes.Load())
+			t.Fatalf("Tick 3 expected immediate save on metadata-only change, got resp=%+v snapWrites=%d storeWrites=%d", resp3, snapSvc.writes.Load(), store.writes.Load())
 		}
-		if rec := store.lastSnapshots["ses-throttle"]; rec.snapshotID != "snap-b" || rec.hash != "hash-loadout-b" || !rec.recordedAt.Equal(time.Now()) {
-			t.Fatalf("Tick 3 expected updated lastSnapshot metadata, got %+v", rec)
+		if v, ok := findIntAttr(clog.BagFromContext(ctx3).Attrs(), "loadoutsThrottled"); !ok || v != 0 {
+			t.Fatalf("Tick 3 expected loadoutsThrottled=0 on metadata-only change, got ok=%v v=%d", ok, v)
+		}
+		if rec := store.lastSnapshots["ses-throttle"]; rec.snapshotID != "snap-a" || rec.hash != "hash-loadout-a" || rec.metaHash != "meta-b" || !rec.recordedAt.Equal(time.Now()) {
+			t.Fatalf("Tick 3 expected updated metaHash persisted, got %+v", rec)
 		}
 
-		// Tick 4 (t=44m58s, 29m58s after Tick 3): 28m cushion absorbs cron dispatch jitter so Tick 6 emits heartbeat.
-		time.Sleep(time.Until(t0.Add(45*time.Minute - 2*time.Second)))
+		// Tick 4 (t=13m, unchanged after metadata update): receives the new metaHash and throttles.
+		time.Sleep(time.Until(t0.Add(13 * time.Minute)))
 		ctx4 := clog.NewContext(t.Context())
 		resp4, err := svc.Run(ctx4, Options{})
 		if err != nil {
 			t.Fatalf("Tick 4 failed: %v", err)
 		}
-		if resp4.LoadoutsSaved != 1 || snapSvc.writes.Load() != 3 || store.writes.Load() != 3 {
-			t.Fatalf("Tick 4 expected heartbeat save with cron jitter cushion, got resp=%+v snapWrites=%d storeWrites=%d", resp4, snapSvc.writes.Load(), store.writes.Load())
+		if resp4.LoadoutsSaved != 0 || snapSvc.writes.Load() != 2 || store.writes.Load() != 2 {
+			t.Fatalf("Tick 4 expected throttled skip after metadata update, got resp=%+v snapWrites=%d storeWrites=%d", resp4, snapSvc.writes.Load(), store.writes.Load())
 		}
-		if v, ok := findIntAttr(clog.BagFromContext(ctx4).Attrs(), "loadoutsThrottled"); !ok || v != 0 {
-			t.Fatalf("Tick 4 expected loadoutsThrottled=0 on heartbeat tick, got ok=%v v=%d", ok, v)
+		if v, ok := findIntAttr(clog.BagFromContext(ctx4).Attrs(), "loadoutsThrottled"); !ok || v != 1 {
+			t.Fatalf("Tick 4 expected loadoutsThrottled=1 in wide event, got ok=%v v=%d", ok, v)
 		}
-		if rec := store.lastSnapshots["ses-throttle"]; !rec.recordedAt.Equal(time.Now()) {
-			t.Fatalf("Tick 4 expected updated recordedAt=%v, got %+v", time.Now(), rec)
+		if seenOpts[3].LastSnapshotMetaHash != "meta-b" {
+			t.Fatalf("Tick 4 expected LastSnapshotMetaHash=meta-b passed in, got %+v", seenOpts[3])
+		}
+
+		// Tick 5 (t=15m, loadout hash changes): immediately records new history and updates metadata.
+		time.Sleep(time.Until(t0.Add(15 * time.Minute)))
+		currentHash = "hash-loadout-b"
+		currentMetaHash = "meta-c"
+		currentSnapID = "snap-b"
+		resp5, err := svc.Run(clog.NewContext(t.Context()), Options{})
+		if err != nil {
+			t.Fatalf("Tick 5 failed: %v", err)
+		}
+		if resp5.LoadoutsSaved != 1 || snapSvc.writes.Load() != 3 || store.writes.Load() != 3 {
+			t.Fatalf("Tick 5 expected immediate save on hash change, got resp=%+v snapWrites=%d storeWrites=%d", resp5, snapSvc.writes.Load(), store.writes.Load())
+		}
+		if rec := store.lastSnapshots["ses-throttle"]; rec.snapshotID != "snap-b" || rec.hash != "hash-loadout-b" || rec.metaHash != "meta-c" || !rec.recordedAt.Equal(time.Now()) {
+			t.Fatalf("Tick 5 expected updated lastSnapshot metadata, got %+v", rec)
+		}
+
+		// Tick 6 (t=44m58s, 29m58s after Tick 5): 28m cushion absorbs cron dispatch jitter so Tick 6 emits heartbeat.
+		time.Sleep(time.Until(t0.Add(45*time.Minute - 2*time.Second)))
+		ctx6 := clog.NewContext(t.Context())
+		resp6, err := svc.Run(ctx6, Options{})
+		if err != nil {
+			t.Fatalf("Tick 6 failed: %v", err)
+		}
+		if resp6.LoadoutsSaved != 1 || snapSvc.writes.Load() != 4 || store.writes.Load() != 4 {
+			t.Fatalf("Tick 6 expected heartbeat save with cron jitter cushion, got resp=%+v snapWrites=%d storeWrites=%d", resp6, snapSvc.writes.Load(), store.writes.Load())
+		}
+		if v, ok := findIntAttr(clog.BagFromContext(ctx6).Attrs(), "loadoutsThrottled"); !ok || v != 0 {
+			t.Fatalf("Tick 6 expected loadoutsThrottled=0 on heartbeat tick, got ok=%v v=%d", ok, v)
+		}
+		if rec := store.lastSnapshots["ses-throttle"]; rec.metaHash != "meta-c" || !rec.recordedAt.Equal(time.Now()) {
+			t.Fatalf("Tick 6 expected updated recordedAt=%v and metaHash=meta-c, got %+v", time.Now(), rec)
 		}
 	})
 }
