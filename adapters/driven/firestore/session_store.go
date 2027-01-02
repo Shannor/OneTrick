@@ -902,25 +902,25 @@ func (s *SessionStore) SetInitialSnapshot(ctx context.Context, sessionID string,
 		if session.LastSnapshotID != "" || session.Status == nil || *session.Status != string(domain.SessionStatusPending) {
 			return nil
 		}
-		return tx.Update(ref, sessionSnapshotUpdates(capture.SnapshotID, capture.SnapshotHash, capture.SnapshotMetaHash, capture.RecordedAt))
+		return tx.Update(ref, sessionSnapshotUpdates(capture))
 	})
 	return mapSessionNotFound(err)
 }
 
-func (s *SessionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash, snapshotMetaHash string, recordedAt time.Time) error {
+func (s *SessionStore) SetLastSnapshot(ctx context.Context, sessionID string, capture domain.SessionCheckInResult) error {
 	if s.db == nil || sessionID == "" {
 		return domain.ErrSessionNotFound
 	}
-	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, sessionSnapshotUpdates(snapshotID, snapshotHash, snapshotMetaHash, recordedAt))
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, sessionSnapshotUpdates(capture))
 	return mapSessionNotFound(err)
 }
 
-func sessionSnapshotUpdates(snapshotID, snapshotHash, snapshotMetaHash string, recordedAt time.Time) []firestore.Update {
+func sessionSnapshotUpdates(capture domain.SessionCheckInResult) []firestore.Update {
 	return []firestore.Update{
-		{Path: "lastSnapshotId", Value: snapshotID},
-		{Path: "lastSnapshotHash", Value: snapshotHash},
-		{Path: "lastSnapshotMetaHash", Value: snapshotMetaHash},
-		{Path: "lastSnapshotRecordedAt", Value: recordedAt},
+		{Path: "lastSnapshotId", Value: capture.SnapshotID},
+		{Path: "lastSnapshotHash", Value: capture.SnapshotHash},
+		{Path: "lastSnapshotMetaHash", Value: capture.SnapshotMetaHash},
+		{Path: "lastSnapshotRecordedAt", Value: capture.RecordedAt},
 	}
 }
 

@@ -293,7 +293,7 @@ func (w *completionWorkflow) recordFinalLoadoutCheckIn(ctx context.Context, task
 		}
 	}
 	writeCtx, writeCancel := context.WithTimeout(ctx, w.storeWriteTimeout())
-	metaErr := w.store.SetLastSnapshot(writeCtx, task.sessionID, res.SnapshotID, res.SnapshotHash, res.SnapshotMetaHash, res.RecordedAt)
+	metaErr := w.store.SetLastSnapshot(writeCtx, task.sessionID, res)
 	writeCancel()
 	return loadoutCheckInOutcome{
 		status:     "saved",

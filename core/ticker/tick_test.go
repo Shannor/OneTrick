@@ -204,6 +204,7 @@ func (m *memorySessionStore) GetTickCandidates(_ context.Context, completedSince
 			UpdatedAt:              upd,
 			LastSnapshotID:         rec.snapshotID,
 			LastSnapshotHash:       rec.hash,
+			LastSnapshotMetaHash:   rec.metaHash,
 			LastSnapshotRecordedAt: rec.recordedAt,
 			StagedHandover:         stagedPtr,
 		})
@@ -374,7 +375,7 @@ func (m *memorySessionStore) TouchLastSeen(_ context.Context, sessionID string, 
 	return nil
 }
 
-func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash, snapshotMetaHash string, recordedAt time.Time) error {
+func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID string, capture domain.SessionCheckInResult) error {
 	_, hasDeadline := ctx.Deadline()
 	m.lastSnapshotWriteHasDeadline.Store(hasDeadline)
 	m.mu.Lock()
@@ -384,10 +385,10 @@ func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID, sna
 		return domain.ErrSessionNotFound
 	}
 	m.lastSnapshots[sessionID] = lastSnapshotRecord{
-		snapshotID: snapshotID,
-		hash:       snapshotHash,
-		metaHash:   snapshotMetaHash,
-		recordedAt: recordedAt,
+		snapshotID: capture.SnapshotID,
+		hash:       capture.SnapshotHash,
+		metaHash:   capture.SnapshotMetaHash,
+		recordedAt: capture.RecordedAt,
 	}
 	m.bumpRevisionLocked(sessionID)
 	return nil
@@ -478,6 +479,7 @@ func (m *memorySessionStore) CreateHandoverSession(
 		m.lastSnapshots[created.ID] = lastSnapshotRecord{
 			snapshotID: initialSnapshot.SnapshotID,
 			hash:       initialSnapshot.SnapshotHash,
+			metaHash:   initialSnapshot.SnapshotMetaHash,
 			recordedAt: initialSnapshot.RecordedAt,
 		}
 	}

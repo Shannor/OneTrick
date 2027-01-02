@@ -731,7 +731,8 @@ func (s *service) FindBestFit(
 	if err != nil {
 		return nil, domain.SnapshotLink{}, err
 	}
-	snap = snap.WithHistoryMeta(bestFit.Meta)
+	meta := domain.SelectHistoryMeta(histories, bestFit, activityPeriod, weapons)
+	snap = snap.WithHistoryMeta(meta)
 
 	resolvedID := bestFit.ParentID
 	originalSnapshotID := ""

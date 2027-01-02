@@ -512,6 +512,30 @@ func (s CharacterSnapshot) EnrichPerformance(perf Performance) Performance {
 	return result
 }
 
+func historyWeaponSet(weapons map[string]WeaponMetrics) map[string]bool {
+	weaponSet := make(map[string]bool, len(weapons))
+	for _, weapon := range weapons {
+		if weapon.ReferenceID != 0 {
+			weaponSet[strconv.FormatInt(weapon.ReferenceID, 10)] = true
+		}
+	}
+	return weaponSet
+}
+
+func scoreHistoryWeapons(meta HistoryMeta, weaponSet map[string]bool) int {
+	weight := 0
+	if weaponSet[meta.KineticID] {
+		weight += 2
+	}
+	if weaponSet[meta.EnergyID] {
+		weight += 2
+	}
+	if weaponSet[meta.PowerID] {
+		weight++
+	}
+	return weight
+}
+
 // MatchBestFitHistory scores candidate histories by weapon matches (Kinetic +2, Energy +2, Power +1),
 // breaking ties by smallest absolute distance to activityPeriod.
 func MatchBestFitHistory(
@@ -523,12 +547,7 @@ func MatchBestFitHistory(
 		return HistoryEntry{}, ConfidenceNotFound, false
 	}
 
-	weaponSet := make(map[string]bool, len(weapons))
-	for _, weapon := range weapons {
-		if weapon.ReferenceID != 0 {
-			weaponSet[strconv.FormatInt(weapon.ReferenceID, 10)] = true
-		}
-	}
+	weaponSet := historyWeaponSet(weapons)
 
 	var (
 		bestFit      HistoryEntry
@@ -536,16 +555,7 @@ func MatchBestFitHistory(
 		bestFitScore int
 	)
 	for _, h := range histories {
-		weight := 0
-		if weaponSet[h.Meta.KineticID] {
-			weight += 2
-		}
-		if weaponSet[h.Meta.EnergyID] {
-			weight += 2
-		}
-		if weaponSet[h.Meta.PowerID] {
-			weight++
-		}
+		weight := scoreHistoryWeapons(h.Meta, weaponSet)
 		if weight == 0 {
 			continue
 		}
@@ -576,6 +586,49 @@ func MatchBestFitHistory(
 		level = ConfidenceMedium
 	}
 	return bestFit, level, true
+}
+
+// SelectHistoryMeta returns the metadata to apply for a matched history entry.
+// When bestFit was captured after activityPeriod, it prefers the latest
+// compatible capture (same weapon match score and non-empty Items) recorded at
+// or before activityPeriod so later upgrades do not leak into earlier matches.
+func SelectHistoryMeta(
+	histories []HistoryEntry,
+	bestFit HistoryEntry,
+	activityPeriod time.Time,
+	weapons map[string]WeaponMetrics,
+) HistoryMeta {
+	if !bestFit.Timestamp.After(activityPeriod) {
+		return bestFit.Meta
+	}
+	weaponSet := historyWeaponSet(weapons)
+	bestScore := scoreHistoryWeapons(bestFit.Meta, weaponSet)
+	if bestScore == 0 {
+		return bestFit.Meta
+	}
+
+	var (
+		selected    HistoryEntry
+		hasSelected bool
+	)
+	for _, h := range histories {
+		if h.Timestamp.After(activityPeriod) || len(h.Meta.Items) == 0 {
+			continue
+		}
+		if scoreHistoryWeapons(h.Meta, weaponSet) != bestScore {
+			continue
+		}
+		if !hasSelected ||
+			h.Timestamp.After(selected.Timestamp) ||
+			(h.Timestamp.Equal(selected.Timestamp) && h.ParentID == bestFit.ParentID && selected.ParentID != bestFit.ParentID) {
+			selected = h
+			hasSelected = true
+		}
+	}
+	if !hasSelected {
+		return bestFit.Meta
+	}
+	return selected.Meta
 }
 
 func cloneItemSnapshot(item ItemSnapshot) ItemSnapshot {

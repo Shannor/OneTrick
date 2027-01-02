@@ -3023,6 +3023,20 @@ func TestSaveSessionCheckInPreservesPerMatchItemStateAndGearTier(t *testing.T) {
 			t.Fatalf("expected early match to preserve pre-upgrade metadata, got state=%v gearTier=%v", earlyBase.State, earlyBase.GearTier)
 		}
 
+		// A match played before the upgrade still sees pre-upgrade metadata even when the later capture is closer.
+		preUpgradeCloserToPostSnap, _, err := svc.FindBestFit(ctx, "user-1", "char-1", t1.Add(-time.Minute), weapons)
+		if err != nil || preUpgradeCloserToPostSnap == nil {
+			t.Fatalf("pre-upgrade closer-to-post FindBestFit failed: snap=%v err=%v", preUpgradeCloserToPostSnap, err)
+		}
+		if preUpgradeCloserToPostSnap.ID != first.SnapshotID {
+			t.Fatalf("expected snapshot attribution %q, got %q", first.SnapshotID, preUpgradeCloserToPostSnap.ID)
+		}
+		preUpgradeCloserToPostPerf := preUpgradeCloserToPostSnap.EnrichPerformance(domain.Performance{Weapons: weapons})
+		preUpgradeBase := preUpgradeCloserToPostPerf.Weapons["111"].Properties.BaseInfo
+		if preUpgradeBase.IsMasterwork() || preUpgradeBase.IsEnhanced() || preUpgradeBase.GearTier == nil || *preUpgradeBase.GearTier != 3 {
+			t.Fatalf("expected match before upgrade (closer to later capture) to keep pre-upgrade metadata, got state=%v gearTier=%v", preUpgradeBase.State, preUpgradeBase.GearTier)
+		}
+
 		lateSnap, _, err := svc.FindBestFit(ctx, "user-1", "char-1", t1.Add(time.Minute), weapons)
 		if err != nil || lateSnap == nil {
 			t.Fatalf("late FindBestFit failed: snap=%v err=%v", lateSnap, err)

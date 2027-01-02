@@ -583,7 +583,9 @@ func TestFirestoreEmulatorSessionStore_ListAndCRUD(t *testing.T) {
 			t.Fatalf("SetLastActivity failed: %v", err)
 		}
 		snapAt := base.Add(11 * time.Minute)
-		if err := store.SetLastSnapshot(ctx, s5Pending, "snap-55", "hash-55", "meta-55", snapAt); err != nil {
+		if err := store.SetLastSnapshot(ctx, s5Pending, domain.SessionCheckInResult{
+			SnapshotID: "snap-55", SnapshotHash: "hash-55", SnapshotMetaHash: "meta-55", RecordedAt: snapAt,
+		}); err != nil {
 			t.Fatalf("SetLastSnapshot failed: %v", err)
 		}
 		if err := store.SetInitialSnapshot(ctx, s5Pending, domain.SessionCheckInResult{

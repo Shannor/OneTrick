@@ -447,7 +447,7 @@ func (r *tickRunner) saveCharacterLoadout(
 	if !res.HistoryRecorded {
 		return cand, sessionTickOutcome{loadoutsThrottled: 1}, nil
 	}
-	if err := r.workflow.store.SetLastSnapshot(ctx, cand.Session.ID, res.SnapshotID, res.SnapshotHash, res.SnapshotMetaHash, res.RecordedAt); err != nil {
+	if err := r.workflow.store.SetLastSnapshot(ctx, cand.Session.ID, res); err != nil {
 		clog.Group(ctx, "sessionService.saveLoadout").Warning("lastSnapshotMetadataPersistFailed", clog.Fields{
 			"sessionId": cand.Session.ID,
 			"err":       err.Error(),
