@@ -20,20 +20,38 @@ type LoginWorkflow interface {
 	RefreshToken(ctx context.Context, refreshToken string) (Result, error)
 }
 
+type Option func(*loginWorkflow)
+
+func WithSearchBackfillTimeout(timeout time.Duration) Option {
+	return func(w *loginWorkflow) {
+		if timeout > 0 {
+			w.searchBackfillTimeout = timeout
+		}
+	}
+}
+
 type loginWorkflow struct {
-	oauth      OAuthGateway
-	characters CharacterGateway
-	users      UserAccounts
+	oauth                 OAuthGateway
+	characters            CharacterGateway
+	users                 UserAccounts
+	searchBackfillTimeout time.Duration
 }
 
 var _ LoginWorkflow = (*loginWorkflow)(nil)
 
-func NewLoginWorkflow(oauth OAuthGateway, characters CharacterGateway, users UserAccounts) LoginWorkflow {
-	return &loginWorkflow{
-		oauth:      oauth,
-		characters: characters,
-		users:      users,
+func NewLoginWorkflow(oauth OAuthGateway, characters CharacterGateway, users UserAccounts, opts ...Option) LoginWorkflow {
+	wf := &loginWorkflow{
+		oauth:                 oauth,
+		characters:            characters,
+		users:                 users,
+		searchBackfillTimeout: defaultSearchBackfillTimeout,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(wf)
+		}
+	}
+	return wf
 }
 
 func (w *loginWorkflow) VerifyPrincipal(ctx context.Context, accessToken string) (domain.User, error) {
@@ -194,7 +212,7 @@ func (w *loginWorkflow) backfillSearchFieldsAsync(ctx context.Context, u domain.
 	dName := u.DisplayName
 	uName := u.UniqueName
 	clog.Go(ctx, "backfill-user-search-fields-bg", func(bgCtx context.Context) error {
-		backfillCtx, cancel := context.WithTimeout(bgCtx, defaultSearchBackfillTimeout)
+		backfillCtx, cancel := context.WithTimeout(bgCtx, w.searchBackfillTimeout)
 		defer cancel()
 		clog.Group(backfillCtx, "authWorkflow.backfillSearchFields").Set("userId", uID)
 		return w.users.UpdateSearchFields(backfillCtx, uID, dName, uName)

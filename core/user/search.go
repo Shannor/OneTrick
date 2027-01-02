@@ -14,13 +14,6 @@ import (
 
 const defaultBungieSearchTimeout = 4 * time.Second
 
-func (s *service) bungieSearchTimeout() time.Duration {
-	if s.bungieTimeout > 0 {
-		return s.bungieTimeout
-	}
-	return defaultBungieSearchTimeout
-}
-
 func (s *service) Search(ctx context.Context, query string, page int) ([]SearchResult, bool, error) {
 	trimmed := strings.TrimSpace(query)
 	qLower := strings.ToLower(trimmed)
@@ -58,7 +51,7 @@ func (s *service) Search(ctx context.Context, query string, page int) ([]SearchR
 		bungieErr     error
 	)
 	if s.searcher != nil {
-		bungieCtx, cancel := context.WithTimeout(ctx, s.bungieSearchTimeout())
+		bungieCtx, cancel := context.WithTimeout(ctx, s.timeouts.SearchTimeout)
 		var domainHits []domain.BungieUserSearchResult
 		domainHits, hasMore, bungieErr = s.searcher.SearchUsers(bungieCtx, trimmed, int32(page))
 		cancel()

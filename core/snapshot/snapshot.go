@@ -36,12 +36,23 @@ type Service interface {
 	BackfillSnapshotInfo(ctx context.Context) (BackfillResult, error)
 }
 
+type Option func(*service)
+
+func WithEquippedMatchTimeout(timeout time.Duration) Option {
+	return func(s *service) {
+		if timeout > 0 {
+			s.equippedMatchTimeout = timeout
+		}
+	}
+}
+
 type service struct {
-	store        Store
-	users        UserReader
-	liveLoadout  LiveLoadoutReader
-	aggregates   AggregateLinkUpdater
-	itemManifest ItemDefinitionReader
+	store                Store
+	users                UserReader
+	liveLoadout          LiveLoadoutReader
+	aggregates           AggregateLinkUpdater
+	itemManifest         ItemDefinitionReader
+	equippedMatchTimeout time.Duration
 }
 
 var _ Service = (*service)(nil)
@@ -52,14 +63,22 @@ func NewService(
 	liveLoadout LiveLoadoutReader,
 	aggregates AggregateLinkUpdater,
 	itemManifest ItemDefinitionReader,
+	opts ...Option,
 ) Service {
-	return &service{
-		store:        store,
-		users:        users,
-		liveLoadout:  liveLoadout,
-		aggregates:   aggregates,
-		itemManifest: itemManifest,
+	svc := &service{
+		store:                store,
+		users:                users,
+		liveLoadout:          liveLoadout,
+		aggregates:           aggregates,
+		itemManifest:         itemManifest,
+		equippedMatchTimeout: defaultEquippedMatchTimeout,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
+	}
+	return svc
 }
 
 func (s *service) create(ctx context.Context, userID string, snap domain.CharacterSnapshot) (domain.CharacterSnapshot, error) {

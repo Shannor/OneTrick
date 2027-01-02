@@ -791,7 +791,7 @@ func TestFireteamServiceStartSession(t *testing.T) {
 			users := &fakeUserReader{playersByID: map[string]Player{"u-caller": caller}}
 			party := &fakePartyReader{err: errors.New("should not be called for self")}
 			store := &fakeSessionStore{}
-			svc := &service{users: users, party: party, sessions: store}
+			svc := NewService(users, party, nil, store, nil)
 
 			startedAt := time.Now()
 			created, err := svc.StartSession(clog.NewContext(t.Context()), "u-caller", StartSessionTarget{UserID: "u-caller", CharacterID: "char-1"}, false)
@@ -927,11 +927,7 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 			membershipIDs: []string{caller.PrimaryMembershipID, mate1.PrimaryMembershipID, mate2.PrimaryMembershipID},
 		}
 		store := &fakeSessionStore{activeDocs: []Session{existing}}
-		svc := &service{
-			users:    users,
-			party:    party,
-			sessions: store,
-		}
+		svc := NewService(users, party, nil, store, nil)
 
 		results, err := svc.StartSessions(
 			clog.NewContext(context.Background()),
@@ -981,7 +977,7 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 		users := &fakeUserReader{playersByID: map[string]Player{caller.ID: caller}, partyPlayers: []Player{mate1}}
 		party := &fakePartyReader{membershipIDs: []string{caller.PrimaryMembershipID, mate1.PrimaryMembershipID}}
 		store := &fakeSessionStore{activeDocs: []Session{existing}}
-		svc := &service{users: users, party: party, sessions: store}
+		svc := NewService(users, party, nil, store, nil)
 		ctx := clog.NewContext(t.Context())
 		upgrade := StartSessionTarget{UserID: mate1.ID, CharacterID: existing.CharacterID, ExpectedSessionID: existing.ID}
 		results, err := svc.StartSessions(ctx, caller.ID, []StartSessionTarget{
@@ -1017,11 +1013,7 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 		completed.CompletedAt = new(fixedNow.Add(2 * time.Minute))
 		store := &fakeSessionStore{activeDocs: []Session{pending, completed}}
 		ranks := &fakeCompRankReader{}
-		svc := &service{
-			users:     &fakeUserReader{playersByID: map[string]Player{caller.ID: caller}},
-			sessions:  store,
-			compRanks: ranks,
-		}
+		svc := NewService(&fakeUserReader{playersByID: map[string]Player{caller.ID: caller}}, nil, nil, store, ranks)
 		results, err := svc.StartSessions(clog.NewContext(t.Context()), caller.ID, []StartSessionTarget{
 			{UserID: caller.ID, CharacterID: pending.CharacterID, ExpectedSessionID: pending.ID},
 		}, false)
@@ -1052,10 +1044,7 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 			}
 			return nil
 		}
-		svc := &service{
-			users:    &fakeUserReader{playersByID: map[string]Player{caller.ID: caller}},
-			sessions: store,
-		}
+		svc := NewService(&fakeUserReader{playersByID: map[string]Player{caller.ID: caller}}, nil, nil, store, nil)
 		targets := []StartSessionTarget{
 			{UserID: caller.ID, CharacterID: "new-guardian"},
 			{UserID: caller.ID, CharacterID: first.CharacterID, ExpectedSessionID: first.ID},
@@ -1108,10 +1097,7 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 					store.activeDocs = tt.atWrite
 					return nil
 				}
-				svc := &service{
-					users:    &fakeUserReader{playersByID: map[string]Player{caller.ID: caller}},
-					sessions: store,
-				}
+				svc := NewService(&fakeUserReader{playersByID: map[string]Player{caller.ID: caller}}, nil, nil, store, nil)
 				results, err := svc.StartSessions(clog.NewContext(t.Context()), caller.ID, []StartSessionTarget{
 					{UserID: caller.ID, CharacterID: existing.CharacterID, ExpectedSessionID: existing.ID},
 				}, true)
@@ -1130,10 +1116,7 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 
 	t.Run("conflicting start and upgrade intents are rejected", func(t *testing.T) {
 		store := &fakeSessionStore{}
-		svc := &service{
-			users:    &fakeUserReader{playersByID: map[string]Player{caller.ID: caller}},
-			sessions: store,
-		}
+		svc := NewService(&fakeUserReader{playersByID: map[string]Player{caller.ID: caller}}, nil, nil, store, nil)
 		_, err := svc.StartSessions(clog.NewContext(t.Context()), caller.ID, []StartSessionTarget{
 			{UserID: caller.ID, CharacterID: "guardian"},
 			{UserID: caller.ID, CharacterID: "guardian", ExpectedSessionID: "expected"},
@@ -1335,12 +1318,14 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 				return PartySnapshot{}, ctx.Err()
 			},
 		}
-		svcTimeout := &service{
-			users:        users,
-			party:        partyTimeout,
-			sessions:     store,
-			partyTimeout: 20 * time.Millisecond,
-		}
+		svcTimeout := NewService(
+			users,
+			partyTimeout,
+			nil,
+			store,
+			nil,
+			WithTimeouts(Timeouts{StartResolveTimeout: 20 * time.Millisecond}),
+		)
 		_, err = svcTimeout.StartSessions(
 			clog.NewContext(context.Background()),
 			"u-caller",
@@ -1404,7 +1389,7 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 		}
 		party := &fakePartyReader{err: errors.New("should not call Bungie for self alias")}
 		store := &fakeSessionStore{activeDocs: []Session{existing}}
-		svc := &service{users: users, party: party, sessions: store}
+		svc := NewService(users, party, nil, store, nil)
 
 		if _, err := svc.StartSession(
 			clog.NewContext(context.Background()),
@@ -1466,13 +1451,14 @@ func TestFireteamServiceStartSessions(t *testing.T) {
 					return CompRankSnapshot{}, false, ctx.Err()
 				},
 			}
-			svc := &service{
-				users:        users,
-				party:        &fakePartyReader{},
-				sessions:     store,
-				compRanks:    hangingComp,
-				partyTimeout: 20 * time.Millisecond,
-			}
+			svc := NewService(
+				users,
+				&fakePartyReader{},
+				nil,
+				store,
+				hangingComp,
+				WithTimeouts(Timeouts{PartyTimeout: 20 * time.Millisecond}),
+			)
 
 			ses, err := svc.StartSession(
 				clog.NewContext(t.Context()),

@@ -27,22 +27,50 @@ type Service interface {
 	Search(ctx context.Context, query string, page int) ([]SearchResult, bool, error)
 }
 
+type Timeouts struct {
+	SearchTimeout            time.Duration
+	BackgroundRefreshTimeout time.Duration
+}
+
+type Option func(*service)
+
+func WithTimeouts(timeouts Timeouts) Option {
+	return func(s *service) {
+		if timeouts.SearchTimeout > 0 {
+			s.timeouts.SearchTimeout = timeouts.SearchTimeout
+		}
+		if timeouts.BackgroundRefreshTimeout > 0 {
+			s.timeouts.BackgroundRefreshTimeout = timeouts.BackgroundRefreshTimeout
+		}
+	}
+}
+
 type service struct {
 	store                    Store
 	characters               CharacterGateway
 	searcher                 UserSearcher
-	bungieTimeout            time.Duration
+	timeouts                 Timeouts
 	inFlightCharacterUpdates sync.Map
 }
 
 var _ Service = (*service)(nil)
 
-func NewService(store Store, characters CharacterGateway, searcher UserSearcher) Service {
-	return &service{
+func NewService(store Store, characters CharacterGateway, searcher UserSearcher, opts ...Option) Service {
+	svc := &service{
 		store:      store,
 		characters: characters,
 		searcher:   searcher,
+		timeouts: Timeouts{
+			SearchTimeout:            defaultBungieSearchTimeout,
+			BackgroundRefreshTimeout: defaultBackgroundRefreshTimeout,
+		},
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
+	}
+	return svc
 }
 
 func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User, error) {
@@ -79,7 +107,7 @@ func (s *service) GetProfile(ctx context.Context, lookupID string) (domain.User,
 			userSnapshot := u
 			clog.Go(ctx, "update-user-characters-bg", func(bgCtx context.Context) error {
 				defer s.inFlightCharacterUpdates.Delete(userSnapshot.ID)
-				refreshCtx, cancel := context.WithTimeout(bgCtx, defaultBackgroundRefreshTimeout)
+				refreshCtx, cancel := context.WithTimeout(bgCtx, s.timeouts.BackgroundRefreshTimeout)
 				defer cancel()
 				clog.Group(refreshCtx, "userService.refreshCharacters").Fields(clog.Fields{
 					"userId":              userSnapshot.ID,

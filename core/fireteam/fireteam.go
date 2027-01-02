@@ -28,14 +28,35 @@ type Service interface {
 	StartSessions(ctx context.Context, actorUserID string, targets []StartSessionTarget, trackComp bool) ([]StartSessionResult, error)
 }
 
+type Timeouts struct {
+	ReadTimeout         time.Duration
+	PartyTimeout        time.Duration
+	StartResolveTimeout time.Duration
+}
+
+type Option func(*service)
+
+func WithTimeouts(timeouts Timeouts) Option {
+	return func(s *service) {
+		if timeouts.ReadTimeout > 0 {
+			s.timeouts.ReadTimeout = timeouts.ReadTimeout
+		}
+		if timeouts.PartyTimeout > 0 {
+			s.timeouts.PartyTimeout = timeouts.PartyTimeout
+		}
+		if timeouts.StartResolveTimeout > 0 {
+			s.timeouts.StartResolveTimeout = timeouts.StartResolveTimeout
+		}
+	}
+}
+
 type service struct {
-	users               UserStore
-	party               PartyReader
-	profiles            CurrentCharacterReader
-	sessions            SessionStore
-	compRanks           CompRankReader
-	partyTimeout        time.Duration
-	startResolveTimeout time.Duration
+	users     UserStore
+	party     PartyReader
+	profiles  CurrentCharacterReader
+	sessions  SessionStore
+	compRanks CompRankReader
+	timeouts  Timeouts
 }
 
 var _ Service = (*service)(nil)
@@ -46,31 +67,26 @@ func NewService(
 	profiles CurrentCharacterReader,
 	sessions SessionStore,
 	compRanks CompRankReader,
+	opts ...Option,
 ) Service {
-	return &service{
+	svc := &service{
 		users:     users,
 		party:     party,
 		profiles:  profiles,
 		sessions:  sessions,
 		compRanks: compRanks,
+		timeouts: Timeouts{
+			ReadTimeout:         defaultBungieFireteamReadTimeout,
+			PartyTimeout:        defaultBungiePartyTimeout,
+			StartResolveTimeout: defaultBungieStartResolveTimeout,
+		},
 	}
-}
-
-func (s *service) bungiePartyTimeout() time.Duration {
-	if s.partyTimeout > 0 {
-		return s.partyTimeout
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
 	}
-	return defaultBungiePartyTimeout
-}
-
-func (s *service) bungieStartResolveTimeout() time.Duration {
-	if s.startResolveTimeout > 0 {
-		return s.startResolveTimeout
-	}
-	if s.partyTimeout > 0 {
-		return s.partyTimeout
-	}
-	return defaultBungieStartResolveTimeout
+	return svc
 }
 
 func (s *service) GetFireteam(ctx context.Context, userID string, includeUnregistered bool) ([]Member, error) {
@@ -91,7 +107,7 @@ func (s *service) GetFireteam(ctx context.Context, userID string, includeUnregis
 	}
 
 	start := time.Now()
-	partySnap, timedOut, err := fetchPartySnapshot(ctx, s.party, defaultBungieFireteamReadTimeout, pmID, membershipType)
+	partySnap, timedOut, err := fetchPartySnapshot(ctx, s.party, s.timeouts.ReadTimeout, pmID, membershipType)
 	log.Fields(clog.Fields{
 		"partyLookupMs":       time.Since(start).Milliseconds(),
 		"partyLookupTimedOut": timedOut,

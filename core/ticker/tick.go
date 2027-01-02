@@ -21,9 +21,9 @@ import (
 )
 
 const (
-	defaultTickConcurrency = 8
-	tickActivityPageSize   = 5
-	autoCompRankTimeout    = 4 * time.Second
+	defaultTickConcurrency     = 8
+	tickActivityPageSize       = 5
+	defaultAutoCompRankTimeout = 4 * time.Second
 )
 
 type Options struct {
@@ -982,7 +982,7 @@ func (r *tickRunner) fetchAutoCompStart(ctx context.Context, ses domain.Session,
 }
 
 func (r *tickRunner) fetchCompRank(ctx context.Context, characterID string, membership tickMembership) (*domain.CompRankSnapshot, error) {
-	rankCtx, cancel := context.WithTimeout(ctx, autoCompRankTimeout)
+	rankCtx, cancel := context.WithTimeout(ctx, r.workflow.autoCompRankTimeout)
 	defer cancel()
 	snap, ok, err := r.workflow.compRanks.GetCompetitiveRank(rankCtx, membership.primaryID, membership.membershipType, characterID)
 	if err != nil || !ok {

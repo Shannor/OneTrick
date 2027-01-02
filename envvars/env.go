@@ -21,13 +21,61 @@ const (
 	ManifestDatabaseID   = "MANIFEST_DATABASE_ID"
 	SnapshotMetricsReads = "SNAPSHOT_METRICS_READS"
 	SnapshotMetricsEpoch = "SNAPSHOT_METRICS_EPOCH"
-	TelemetryCacheTTL    = "TELEMETRY_CACHE_TTL"
-	EnableSimilarityV2   = "ENABLE_SIMILARITY_V2"
+	TelemetryCacheTTL            = "TELEMETRY_CACHE_TTL"
+	EnableSimilarityV2           = "ENABLE_SIMILARITY_V2"
+	FireteamReadTimeout          = "FIRETEAM_READ_TIMEOUT"
+	FireteamPartyTimeout         = "FIRETEAM_PARTY_TIMEOUT"
+	FireteamStartResolveTimeout  = "FIRETEAM_START_RESOLVE_TIMEOUT"
+	UserSearchTimeout            = "USER_SEARCH_TIMEOUT"
+	UserBackgroundRefreshTimeout = "USER_BACKGROUND_REFRESH_TIMEOUT"
+	AuthSearchBackfillTimeout    = "AUTH_SEARCH_BACKFILL_TIMEOUT"
+	BaselineLoadTimeout          = "BASELINE_LOAD_TIMEOUT"
+	SnapshotEquippedMatchTimeout = "SNAPSHOT_EQUIPPED_MATCH_TIMEOUT"
+	SessionStartLoadoutTimeout   = "SESSION_START_LOADOUT_TIMEOUT"
+	TickerAutoCompRankTimeout    = "TICKER_AUTO_COMP_RANK_TIMEOUT"
 
-	DefaultGCPProjectID        = "gruntt-destiny"
-	DefaultFirestoreDatabaseID = "(default)"
-	DefaultTelemetryCacheTTL   = 60 * time.Second
+	DefaultGCPProjectID                 = "gruntt-destiny"
+	DefaultFirestoreDatabaseID          = "(default)"
+	DefaultTelemetryCacheTTL            = 60 * time.Second
+	DefaultFireteamReadTimeout          = 6 * time.Second
+	DefaultFireteamPartyTimeout         = 4 * time.Second
+	DefaultFireteamStartResolveTimeout  = 8 * time.Second
+	DefaultUserSearchTimeout            = 4 * time.Second
+	DefaultUserBackgroundRefreshTimeout = 15 * time.Second
+	DefaultAuthSearchBackfillTimeout    = 15 * time.Second
+	DefaultBaselineLoadTimeout          = 15 * time.Second
+	DefaultSnapshotEquippedMatchTimeout = 750 * time.Millisecond
+	DefaultSessionStartLoadoutTimeout   = 5 * time.Second
+	DefaultTickerAutoCompRankTimeout    = 4 * time.Second
 )
+
+type ServiceTimeouts struct {
+	FireteamRead          time.Duration
+	FireteamParty         time.Duration
+	FireteamStartResolve  time.Duration
+	UserSearch            time.Duration
+	UserBackgroundRefresh time.Duration
+	AuthSearchBackfill    time.Duration
+	BaselineLoad          time.Duration
+	SnapshotEquippedMatch time.Duration
+	SessionStartLoadout   time.Duration
+	TickerAutoCompRank    time.Duration
+}
+
+func DefaultServiceTimeouts() ServiceTimeouts {
+	return ServiceTimeouts{
+		FireteamRead:          DefaultFireteamReadTimeout,
+		FireteamParty:         DefaultFireteamPartyTimeout,
+		FireteamStartResolve:  DefaultFireteamStartResolveTimeout,
+		UserSearch:            DefaultUserSearchTimeout,
+		UserBackgroundRefresh: DefaultUserBackgroundRefreshTimeout,
+		AuthSearchBackfill:    DefaultAuthSearchBackfillTimeout,
+		BaselineLoad:          DefaultBaselineLoadTimeout,
+		SnapshotEquippedMatch: DefaultSnapshotEquippedMatchTimeout,
+		SessionStartLoadout:   DefaultSessionStartLoadoutTimeout,
+		TickerAutoCompRank:    DefaultTickerAutoCompRankTimeout,
+	}
+}
 
 type Env struct {
 	ApiKey              string
@@ -43,6 +91,7 @@ type Env struct {
 	SnapshotMetrics     SnapshotMetrics
 	TelemetryCacheTTL   time.Duration
 	EnableSimilarityV2  bool
+	Timeouts            ServiceTimeouts
 }
 
 type SnapshotMetrics struct {
@@ -116,21 +165,45 @@ func GetEvn() Env {
 		},
 		TelemetryCacheTTL:  parseTelemetryCacheTTL(os.Getenv(TelemetryCacheTTL)),
 		EnableSimilarityV2: cmp.Or(strings.TrimSpace(os.Getenv(EnableSimilarityV2)), "true") == "true",
+		Timeouts: ServiceTimeouts{
+			FireteamRead:          parsePositiveDuration(FireteamReadTimeout, os.Getenv(FireteamReadTimeout), DefaultFireteamReadTimeout),
+			FireteamParty:         parsePositiveDuration(FireteamPartyTimeout, os.Getenv(FireteamPartyTimeout), DefaultFireteamPartyTimeout),
+			FireteamStartResolve:  parsePositiveDuration(FireteamStartResolveTimeout, os.Getenv(FireteamStartResolveTimeout), DefaultFireteamStartResolveTimeout),
+			UserSearch:            parsePositiveDuration(UserSearchTimeout, os.Getenv(UserSearchTimeout), DefaultUserSearchTimeout),
+			UserBackgroundRefresh: parsePositiveDuration(UserBackgroundRefreshTimeout, os.Getenv(UserBackgroundRefreshTimeout), DefaultUserBackgroundRefreshTimeout),
+			AuthSearchBackfill:    parsePositiveDuration(AuthSearchBackfillTimeout, os.Getenv(AuthSearchBackfillTimeout), DefaultAuthSearchBackfillTimeout),
+			BaselineLoad:          parsePositiveDuration(BaselineLoadTimeout, os.Getenv(BaselineLoadTimeout), DefaultBaselineLoadTimeout),
+			SnapshotEquippedMatch: parsePositiveDuration(SnapshotEquippedMatchTimeout, os.Getenv(SnapshotEquippedMatchTimeout), DefaultSnapshotEquippedMatchTimeout),
+			SessionStartLoadout:   parsePositiveDuration(SessionStartLoadoutTimeout, os.Getenv(SessionStartLoadoutTimeout), DefaultSessionStartLoadoutTimeout),
+			TickerAutoCompRank:    parsePositiveDuration(TickerAutoCompRankTimeout, os.Getenv(TickerAutoCompRankTimeout), DefaultTickerAutoCompRankTimeout),
+		},
 	}
 }
 
 func parseTelemetryCacheTTL(raw string) time.Duration {
+	return parseDuration(TelemetryCacheTTL, raw, DefaultTelemetryCacheTTL, true)
+}
+
+func parsePositiveDuration(envKey, raw string, defaultValue time.Duration) time.Duration {
+	return parseDuration(envKey, raw, defaultValue, false)
+}
+
+func parseDuration(envKey, raw string, defaultValue time.Duration, allowZero bool) time.Duration {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return DefaultTelemetryCacheTTL
+		return defaultValue
 	}
 	if trimmed == "0" {
-		return 0
+		if allowZero {
+			return 0
+		}
+		slog.Warn("Invalid "+envKey+", using default", "value", trimmed, "default", defaultValue.String())
+		return defaultValue
 	}
 	d, err := time.ParseDuration(trimmed)
-	if err != nil || d < 0 {
-		slog.Warn("Invalid TELEMETRY_CACHE_TTL, using default", "value", trimmed, "default", DefaultTelemetryCacheTTL.String())
-		return DefaultTelemetryCacheTTL
+	if err != nil || d < 0 || (!allowZero && d == 0) {
+		slog.Warn("Invalid "+envKey+", using default", "value", trimmed, "default", defaultValue.String())
+		return defaultValue
 	}
 	return d
 }

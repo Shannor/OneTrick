@@ -263,3 +263,31 @@ func TestServiceCanceledCallerDoesNotFailSharedLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type deadlineHistoryStub struct {
+	remaining time.Duration
+	hasLimit  bool
+}
+
+func (s *deadlineHistoryStub) CrucibleHistory(ctx context.Context, _ Character, _ int) ([]Match, error) {
+	deadline, ok := ctx.Deadline()
+	s.hasLimit = ok
+	if ok {
+		s.remaining = time.Until(deadline)
+	}
+	return nil, nil
+}
+
+func TestServiceWithLoadTimeout(t *testing.T) {
+	store := &memoryStore{reports: make(map[Key]Report)}
+	history := &deadlineHistoryStub{}
+	const customTimeout = 2 * time.Second
+	svc := NewService(store, history, WithLoadTimeout(customTimeout), WithLoadTimeout(0))
+
+	if _, err := svc.Get(t.Context(), testOwner, "owner", "123", false); err != nil {
+		t.Fatal(err)
+	}
+	if !history.hasLimit || history.remaining <= customTimeout-500*time.Millisecond || history.remaining > customTimeout {
+		t.Fatalf("expected load deadline near %v, got hasLimit=%t remaining=%v", customTimeout, history.hasLimit, history.remaining)
+	}
+}

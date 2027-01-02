@@ -39,6 +39,7 @@ func TestGetEvn(t *testing.T) {
 			SnapshotMetrics:     SnapshotMetrics{DisableReads: true},
 			TelemetryCacheTTL:   DefaultTelemetryCacheTTL,
 			EnableSimilarityV2:  true,
+			Timeouts:            DefaultServiceTimeouts(),
 		}
 
 		if got := GetEvn(); !reflect.DeepEqual(got, expected) {
@@ -161,6 +162,63 @@ func TestTelemetryCacheTTLSettings(t *testing.T) {
 			t.Setenv(TelemetryCacheTTL, tt.raw)
 			if got := GetEvn().TelemetryCacheTTL; got != tt.want {
 				t.Fatalf("TelemetryCacheTTL = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestServiceTimeoutsSettings(t *testing.T) {
+	t.Setenv(D2ApiKey, "test")
+	t.Setenv(D2ClientID, "test")
+	t.Setenv(D2ClientSecret, "test")
+
+	cases := []struct {
+		name   string
+		envKey string
+		def    time.Duration
+		get    func(Env) time.Duration
+	}{
+		{name: "fireteam read", envKey: FireteamReadTimeout, def: DefaultFireteamReadTimeout, get: func(e Env) time.Duration { return e.Timeouts.FireteamRead }},
+		{name: "fireteam party", envKey: FireteamPartyTimeout, def: DefaultFireteamPartyTimeout, get: func(e Env) time.Duration { return e.Timeouts.FireteamParty }},
+		{name: "fireteam start resolve", envKey: FireteamStartResolveTimeout, def: DefaultFireteamStartResolveTimeout, get: func(e Env) time.Duration { return e.Timeouts.FireteamStartResolve }},
+		{name: "user search", envKey: UserSearchTimeout, def: DefaultUserSearchTimeout, get: func(e Env) time.Duration { return e.Timeouts.UserSearch }},
+		{name: "user background refresh", envKey: UserBackgroundRefreshTimeout, def: DefaultUserBackgroundRefreshTimeout, get: func(e Env) time.Duration { return e.Timeouts.UserBackgroundRefresh }},
+		{name: "auth search backfill", envKey: AuthSearchBackfillTimeout, def: DefaultAuthSearchBackfillTimeout, get: func(e Env) time.Duration { return e.Timeouts.AuthSearchBackfill }},
+		{name: "baseline load", envKey: BaselineLoadTimeout, def: DefaultBaselineLoadTimeout, get: func(e Env) time.Duration { return e.Timeouts.BaselineLoad }},
+		{name: "snapshot equipped match", envKey: SnapshotEquippedMatchTimeout, def: DefaultSnapshotEquippedMatchTimeout, get: func(e Env) time.Duration { return e.Timeouts.SnapshotEquippedMatch }},
+		{name: "session start loadout", envKey: SessionStartLoadoutTimeout, def: DefaultSessionStartLoadoutTimeout, get: func(e Env) time.Duration { return e.Timeouts.SessionStartLoadout }},
+		{name: "ticker auto comp rank", envKey: TickerAutoCompRankTimeout, def: DefaultTickerAutoCompRankTimeout, get: func(e Env) time.Duration { return e.Timeouts.TickerAutoCompRank }},
+	}
+
+	values := []struct {
+		name     string
+		raw      string
+		override bool
+		want     time.Duration
+	}{
+		{name: "unset uses default", raw: ""},
+		{name: "whitespace uses default", raw: "  \t "},
+		{name: "valid override", raw: "2500ms", override: true, want: 2500 * time.Millisecond},
+		{name: "trimmed valid override", raw: " 12s ", override: true, want: 12 * time.Second},
+		{name: "zero falls back to default", raw: "0"},
+		{name: "zero duration falls back to default", raw: "0s"},
+		{name: "negative falls back to default", raw: "-5s"},
+		{name: "invalid falls back to default", raw: "not-a-duration"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, v := range values {
+				t.Run(v.name, func(t *testing.T) {
+					t.Setenv(tc.envKey, v.raw)
+					want := tc.def
+					if v.override {
+						want = v.want
+					}
+					if got := tc.get(GetEvn()); got != want {
+						t.Fatalf("%s = %v, want %v (raw=%q)", tc.envKey, got, want, v.raw)
+					}
+				})
 			}
 		})
 	}
