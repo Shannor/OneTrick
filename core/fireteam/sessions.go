@@ -202,7 +202,7 @@ func (s *service) StartSessions(
 		}
 	}
 
-	party, err := s.authorizeMembersWithTimeout(ctx, actorID, uniqueUserIDs, s.bungieStartResolveTimeout(), hasAutoTarget)
+	party, err := s.authorizeMembersWithTimeout(ctx, actorID, uniqueUserIDs, s.timeouts.StartResolveTimeout, hasAutoTarget)
 	if err != nil {
 		return nil, withFireteamRetryAfter(err)
 	}
@@ -361,7 +361,7 @@ func (s *service) resolveAutoStartTargets(
 	profiles := make([]LiveCharacterProfile, len(userIDs))
 	resolveErrs := make([]error, len(userIDs))
 
-	resolveCtx, cancel := context.WithTimeout(ctx, s.bungieStartResolveTimeout())
+	resolveCtx, cancel := context.WithTimeout(ctx, s.timeouts.StartResolveTimeout)
 	defer cancel()
 
 	g, gCtx := errgroup.WithContext(resolveCtx)
@@ -699,7 +699,7 @@ func buildStartSessionResults(
 }
 
 func (s *service) authorizeMembers(ctx context.Context, actorUserID string, targetUserIDs []string) (authorizedParty, error) {
-	return s.authorizeMembersWithTimeout(ctx, actorUserID, targetUserIDs, s.bungiePartyTimeout(), false)
+	return s.authorizeMembersWithTimeout(ctx, actorUserID, targetUserIDs, s.timeouts.PartyTimeout, false)
 }
 
 // authorizeMembersWithTimeout verifies that every non-self target user is present in the
@@ -839,7 +839,7 @@ func (s *service) fetchStartingCompRank(ctx context.Context, member Player, char
 	if err != nil {
 		return CompRankSnapshot{}, false, fmt.Errorf("failed to resolve primary membership: %w", err)
 	}
-	rankCtx, cancel := context.WithTimeout(ctx, s.bungiePartyTimeout())
+	rankCtx, cancel := context.WithTimeout(ctx, s.timeouts.PartyTimeout)
 	defer cancel()
 	snap, ok, err := s.compRanks.GetCompetitiveRank(rankCtx, pmID, membershipType, characterID)
 	if err != nil {

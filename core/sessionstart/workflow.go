@@ -10,7 +10,7 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
-const startingLoadoutTimeout = 5 * time.Second
+const defaultStartingLoadoutTimeout = 5 * time.Second
 
 type Workflow interface {
 	Start(ctx context.Context, actorID string, target fireteam.StartSessionTarget, trackComp bool, verifiedOwner domain.User) (domain.Session, error)
@@ -28,14 +28,36 @@ type startingSnapshotStore interface {
 	SetInitialSnapshot(ctx context.Context, sessionID string, snapshot domain.SessionCheckInResult) error
 }
 
-type startWorkflow struct {
-	sessions sessionStarter
-	loadouts loadoutRecorder
-	store    startingSnapshotStore
+type Option func(*startWorkflow)
+
+func WithStartingLoadoutTimeout(timeout time.Duration) Option {
+	return func(w *startWorkflow) {
+		if timeout > 0 {
+			w.startingLoadoutTimeout = timeout
+		}
+	}
 }
 
-func NewWorkflow(sessions sessionStarter, loadouts loadoutRecorder, store startingSnapshotStore) Workflow {
-	return &startWorkflow{sessions: sessions, loadouts: loadouts, store: store}
+type startWorkflow struct {
+	sessions               sessionStarter
+	loadouts               loadoutRecorder
+	store                  startingSnapshotStore
+	startingLoadoutTimeout time.Duration
+}
+
+func NewWorkflow(sessions sessionStarter, loadouts loadoutRecorder, store startingSnapshotStore, opts ...Option) Workflow {
+	wf := &startWorkflow{
+		sessions:               sessions,
+		loadouts:               loadouts,
+		store:                  store,
+		startingLoadoutTimeout: defaultStartingLoadoutTimeout,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(wf)
+		}
+	}
+	return wf
 }
 
 func (w *startWorkflow) Start(ctx context.Context, actorID string, target fireteam.StartSessionTarget, trackComp bool, owner domain.User) (domain.Session, error) {
@@ -47,7 +69,7 @@ func (w *startWorkflow) Start(ctx context.Context, actorID string, target firete
 		return started, nil
 	}
 
-	captureCtx, cancel := context.WithTimeout(ctx, startingLoadoutTimeout)
+	captureCtx, cancel := context.WithTimeout(ctx, w.startingLoadoutTimeout)
 	defer cancel()
 	if err := w.captureStartingLoadout(captureCtx, owner, started); err != nil {
 		clog.Group(ctx, "sessionWorkflow.start").Set("loadoutCaptureError", err.Error())

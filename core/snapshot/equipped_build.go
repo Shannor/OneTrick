@@ -12,7 +12,7 @@ import (
 	clog "github.com/Shannor/canonical-logger"
 )
 
-const equippedMatchTimeout = 750 * time.Millisecond
+const defaultEquippedMatchTimeout = 750 * time.Millisecond
 
 func (s *service) GetEquippedBuild(ctx context.Context, owner domain.User, userID, characterID string) (EquippedBuild, error) {
 	if owner.ID == "" || owner.ID != userID {
@@ -43,7 +43,7 @@ func (s *service) GetEquippedBuild(ctx context.Context, owner domain.User, userI
 		return build, nil
 	}
 
-	matchCtx, cancel := context.WithTimeout(ctx, equippedMatchTimeout)
+	matchCtx, cancel := context.WithTimeout(ctx, s.equippedMatchTimeout)
 	defer cancel()
 	matchID, err := s.findTrackedBuild(matchCtx, userID, characterID, loadout)
 	if err != nil {

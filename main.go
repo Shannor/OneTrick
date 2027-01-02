@@ -55,6 +55,7 @@ type appConfig struct {
 	snapshotMetrics    envvars.SnapshotMetrics
 	telemetryCacheTTL  time.Duration
 	enableSimilarityV2 bool
+	timeouts           envvars.ServiceTimeouts
 }
 
 func buildRouter(cfg appConfig) (*gin.Engine, error) {
@@ -121,7 +122,15 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		cfg.telemetryCacheTTL,
 	)
 	invalidatingUserStore := cachedriven.WrapUserStoreTelemetryInvalidation(telemetryCache, userStore)
-	userService := user.NewService(invalidatingUserStore, characterGateway, userSearchGateway)
+	userService := user.NewService(
+		invalidatingUserStore,
+		characterGateway,
+		userSearchGateway,
+		user.WithTimeouts(user.Timeouts{
+			SearchTimeout:            cfg.timeouts.UserSearch,
+			BackgroundRefreshTimeout: cfg.timeouts.UserBackgroundRefresh,
+		}),
+	)
 	aggregateService := aggregate.NewService(aggregateStore, aggregateStore, aggregateStore)
 	wrappedSnapshot := cachedriven.WrapSnapshotTelemetryInvalidation(telemetryCache, snapshotStore, aggregateStore)
 	snapshotService := snapshot.NewService(
@@ -130,6 +139,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		liveLoadoutGateway,
 		wrappedSnapshot.Aggregates,
 		manifestCache,
+		snapshot.WithEquippedMatchTimeout(cfg.timeouts.SnapshotEquippedMatch),
 	)
 	sessionService := coresession.NewService(
 		sessionStore,
@@ -174,6 +184,7 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		sessionMaintenanceWorkflow,
 		goals,
 		liveLoadoutGateway,
+		ticker.WithAutoCompRankTimeout(cfg.timeouts.TickerAutoCompRank),
 	)
 	fireteamService := fireteam.NewService(
 		invalidatingUserStore,
@@ -181,6 +192,11 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		partyGateway,
 		sessionStore,
 		compRankGateway,
+		fireteam.WithTimeouts(fireteam.Timeouts{
+			ReadTimeout:         cfg.timeouts.FireteamRead,
+			PartyTimeout:        cfg.timeouts.FireteamParty,
+			StartResolveTimeout: cfg.timeouts.FireteamStartResolve,
+		}),
 	)
 	statsService := stats.NewService(statsStore, aggregateStore, snapshotStore, userStore, manifestCache).
 		WithSnapshotSessions(statsStore, sessionStore).
@@ -200,8 +216,8 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		userStore,
 	)
 	baselineGateway := bungiedriven.NewBaselineGateway(bungieClient)
-	baselineService := baseline.NewService(baselineStore, baselineGateway)
-	authWorkflow := auth.NewLoginWorkflow(oauthGateway, characterGateway, userService)
+	baselineService := baseline.NewService(baselineStore, baselineGateway, baseline.WithLoadTimeout(cfg.timeouts.BaselineLoad))
+	authWorkflow := auth.NewLoginWorkflow(oauthGateway, characterGateway, userService, auth.WithSearchBackfillTimeout(cfg.timeouts.AuthSearchBackfill))
 	server := NewServer(
 		authWorkflow,
 		userService,
@@ -209,7 +225,12 @@ func buildRouter(cfg appConfig) (*gin.Engine, error) {
 		aggregateService,
 		sessionService,
 		sessionCompletionWorkflow,
-		sessionstart.NewWorkflow(fireteamService, snapshotService, sessionStore),
+		sessionstart.NewWorkflow(
+			fireteamService,
+			snapshotService,
+			sessionStore,
+			sessionstart.WithStartingLoadoutTimeout(cfg.timeouts.SessionStartLoadout),
+		),
 		compFinalizationWorkflow,
 		sessionMaintenanceWorkflow,
 		sessionTicker,
@@ -320,6 +341,7 @@ func main() {
 		snapshotMetrics:    env.SnapshotMetrics,
 		telemetryCacheTTL:  env.TelemetryCacheTTL,
 		enableSimilarityV2: env.EnableSimilarityV2,
+		timeouts:           env.Timeouts,
 	})
 	if err != nil {
 		slog.Error("failed to initialize HTTP router", "error", err)

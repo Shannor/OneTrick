@@ -302,7 +302,7 @@ func TestGetProfileCharacterRefreshAndFallback(t *testing.T) {
 			chars := &fakeCharacterGateway{
 				chars: []domain.Character{{ID: "char-new", Class: "Warlock", Light: 2020}},
 			}
-			svc := &service{store: store, characters: chars}
+			svc := NewService(store, chars, nil).(*service)
 			svc.inFlightCharacterUpdates.Store("u-inflight", struct{}{})
 			defer svc.inFlightCharacterUpdates.Delete("u-inflight")
 
@@ -339,7 +339,7 @@ func TestGetProfileCharacterRefreshAndFallback(t *testing.T) {
 					return nil, ctx.Err()
 				},
 			}
-			svc := &service{store: store, characters: chars}
+			svc := NewService(store, chars, nil).(*service)
 
 			if _, err := svc.GetProfile(context.Background(), "u-stall"); err != nil {
 				t.Fatalf("unexpected error: %v", err)
@@ -693,11 +693,12 @@ func TestUserServiceSearch(t *testing.T) {
 				return nil, false, ctx.Err()
 			},
 		}
-		svc := &service{
-			searcher:      d2,
-			store:         store,
-			bungieTimeout: 30 * time.Millisecond,
-		}
+		svc := NewService(
+			store,
+			nil,
+			d2,
+			WithTimeouts(Timeouts{SearchTimeout: 30 * time.Millisecond}),
+		)
 
 		ctx := clog.NewContext(context.Background())
 		start := time.Now()

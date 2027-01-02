@@ -13,10 +13,10 @@ import (
 )
 
 const (
-	lookback        = 180 * 24 * time.Hour
-	refreshCooldown = 24 * time.Hour
-	loadTimeout     = 15 * time.Second
-	MatchLimit      = 50
+	lookback           = 180 * 24 * time.Hour
+	refreshCooldown    = 24 * time.Hour
+	defaultLoadTimeout = 15 * time.Second
+	MatchLimit         = 50
 )
 
 var (
@@ -51,15 +51,37 @@ type Character struct {
 	ID             int64
 }
 
-type Service struct {
-	store     Store
-	history   HistoryReader
-	now       func() time.Time
-	refreshes singleflight.Group
+type Option func(*Service)
+
+func WithLoadTimeout(timeout time.Duration) Option {
+	return func(s *Service) {
+		if timeout > 0 {
+			s.loadTimeout = timeout
+		}
+	}
 }
 
-func NewService(store Store, history HistoryReader) *Service {
-	return &Service{store: store, history: history, now: time.Now}
+type Service struct {
+	store       Store
+	history     HistoryReader
+	now         func() time.Time
+	loadTimeout time.Duration
+	refreshes   singleflight.Group
+}
+
+func NewService(store Store, history HistoryReader, opts ...Option) *Service {
+	svc := &Service{
+		store:       store,
+		history:     history,
+		now:         time.Now,
+		loadTimeout: defaultLoadTimeout,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
+	}
+	return svc
 }
 
 func (s *Service) Get(ctx context.Context, owner domain.User, userID, characterID string, refresh bool) (Report, error) {
@@ -86,7 +108,7 @@ func (s *Service) Get(ctx context.Context, owner domain.User, userID, characterI
 	target := Character{MembershipID: membershipID, MembershipType: membershipType, ID: id}
 	result := s.refreshes.DoChan(key.UserID+"/"+key.MembershipID+"/"+key.CharacterID, func() (any, error) {
 		// Share the load without tying it to any single caller's connection.
-		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loadTimeout)
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.loadTimeout)
 		defer cancel()
 		// Another request can finish between the first read and joining the refresh.
 		cached, usable, err := s.readCached(loadCtx, key, refresh)

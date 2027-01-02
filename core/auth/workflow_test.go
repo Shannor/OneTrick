@@ -518,3 +518,38 @@ func TestLoginWorkflow_ErrorsAndRefreshToken(t *testing.T) {
 		}
 	})
 }
+
+func TestLoginWorkflow_WithSearchBackfillTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var ctxErr atomic.Value
+		users := &fakeUserAccounts{
+			user: domain.User{
+				ID:                  "u-custom-timeout",
+				MemberID:            "bnet-custom-timeout",
+				PrimaryMembershipID: "4611686018499886480",
+				DisplayName:         "CustomTimeout",
+			},
+			updateSearchFn: func(ctx context.Context, _, _, _ string) error {
+				<-ctx.Done()
+				ctxErr.Store(ctx.Err())
+				return ctx.Err()
+			},
+		}
+		oauth := &fakeOAuthGateway{
+			exchangeToken: domain.OAuthToken{AccessToken: "acc", MembershipID: "bnet-custom-timeout"},
+		}
+
+		const customTimeout = 2 * time.Second
+		wf := NewLoginWorkflow(oauth, &fakeCharacterGateway{}, users, WithSearchBackfillTimeout(customTimeout))
+		if _, err := wf.Login(t.Context(), "valid-code"); err != nil {
+			t.Fatalf("expected login to succeed, got: %v", err)
+		}
+
+		time.Sleep(customTimeout)
+		synctest.Wait()
+
+		if got, _ := ctxErr.Load().(error); !errors.Is(got, context.DeadlineExceeded) {
+			t.Fatalf("expected backfill goroutine context to expire after %v, got %v", customTimeout, got)
+		}
+	})
+}

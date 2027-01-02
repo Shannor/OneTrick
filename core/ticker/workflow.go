@@ -139,22 +139,33 @@ const (
 	incompletePerformanceRetryWindow = 30 * time.Minute
 )
 
+type Option func(*TickWorkflow)
+
+func WithAutoCompRankTimeout(timeout time.Duration) Option {
+	return func(t *TickWorkflow) {
+		if timeout > 0 {
+			t.autoCompRankTimeout = timeout
+		}
+	}
+}
+
 // TickWorkflow checks active and recently completed sessions for new activity.
 type TickWorkflow struct {
-	store           SessionTickStore
-	maintenance     SessionMaintenanceStore
-	aggregates      AggregateTickStore
-	activityLinker  ActivityLinker
-	users           UserReader
-	activityHistory ActivityHistoryReader
-	performances    CarnageReportGateway
-	snapshots       SnapshotTracker
-	summaries       SummaryComputer
-	compRanks       CompRankReader
-	compFinalizer   CompFinalizer
-	cleaner         EmptySessionCleaner
-	goals           GoalProgressRefresher
-	liveProfiles    LiveProfileReader
+	store               SessionTickStore
+	maintenance         SessionMaintenanceStore
+	aggregates          AggregateTickStore
+	activityLinker      ActivityLinker
+	users               UserReader
+	activityHistory     ActivityHistoryReader
+	performances        CarnageReportGateway
+	snapshots           SnapshotTracker
+	summaries           SummaryComputer
+	compRanks           CompRankReader
+	compFinalizer       CompFinalizer
+	cleaner             EmptySessionCleaner
+	goals               GoalProgressRefresher
+	liveProfiles        LiveProfileReader
+	autoCompRankTimeout time.Duration
 }
 
 func NewTickWorkflow(
@@ -172,21 +183,29 @@ func NewTickWorkflow(
 	cleaner EmptySessionCleaner,
 	goals GoalProgressRefresher,
 	liveProfiles LiveProfileReader,
+	opts ...Option,
 ) *TickWorkflow {
-	return &TickWorkflow{
-		store:           store,
-		maintenance:     maintenance,
-		aggregates:      aggregates,
-		activityLinker:  activityLinker,
-		users:           users,
-		activityHistory: activityHistory,
-		performances:    performances,
-		snapshots:       snapshots,
-		summaries:       summaries,
-		compRanks:       compRanks,
-		compFinalizer:   compFinalizer,
-		cleaner:         cleaner,
-		goals:           goals,
-		liveProfiles:    liveProfiles,
+	wf := &TickWorkflow{
+		store:               store,
+		maintenance:         maintenance,
+		aggregates:          aggregates,
+		activityLinker:      activityLinker,
+		users:               users,
+		activityHistory:     activityHistory,
+		performances:        performances,
+		snapshots:           snapshots,
+		summaries:           summaries,
+		compRanks:           compRanks,
+		compFinalizer:       compFinalizer,
+		cleaner:             cleaner,
+		goals:               goals,
+		liveProfiles:        liveProfiles,
+		autoCompRankTimeout: defaultAutoCompRankTimeout,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(wf)
+		}
+	}
+	return wf
 }

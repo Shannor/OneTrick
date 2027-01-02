@@ -3906,3 +3906,36 @@ func TestTickEnrichesFromArchivedSnapshotWhileCreditingPrimary(t *testing.T) {
 		t.Fatalf("expected performance.Weapons[401] enriched from archived snap-a, got %+v", weapon)
 	}
 }
+
+type deadlineCompRankReader struct {
+	remaining time.Duration
+	hasLimit  bool
+}
+
+func (r *deadlineCompRankReader) GetCompetitiveRank(ctx context.Context, _, _ int64, _ string) (domain.CompRankSnapshot, bool, error) {
+	deadline, ok := ctx.Deadline()
+	r.hasLimit = ok
+	if ok {
+		r.remaining = time.Until(deadline)
+	}
+	return domain.CompRankSnapshot{}, false, nil
+}
+
+func TestTickWorkflowWithAutoCompRankTimeout(t *testing.T) {
+	ranks := &deadlineCompRankReader{}
+	const customTimeout = 2 * time.Second
+	wf := NewTickWorkflow(
+		nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		ranks,
+		nil, nil, nil, nil,
+		WithAutoCompRankTimeout(customTimeout),
+		WithAutoCompRankTimeout(-time.Second),
+	)
+	runner := newTickRunner(wf, Options{})
+	if _, err := runner.fetchCompRank(t.Context(), "char-1", tickMembership{primaryID: 1234, membershipType: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if !ranks.hasLimit || ranks.remaining <= customTimeout-500*time.Millisecond || ranks.remaining > customTimeout {
+		t.Fatalf("expected auto comp rank deadline near %v, got hasLimit=%t remaining=%v", customTimeout, ranks.hasLimit, ranks.remaining)
+	}
+}

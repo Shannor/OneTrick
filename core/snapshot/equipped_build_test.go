@@ -172,3 +172,47 @@ func TestEquippedBuildReturnsGearWhenMatchLookupTimesOut(t *testing.T) {
 		t.Fatalf("optional lookup exhausted request deadline: request=%v err=%v gear=%d", ctx.Err(), err, len(got.Loadout))
 	}
 }
+
+type deadlineCaptureStore struct {
+	*memSnapshotStore
+	remaining time.Duration
+	hasLimit  bool
+}
+
+func (s *deadlineCaptureStore) GetByCharacterHashes(ctx context.Context, _, _ string, _ []string) (*domain.CharacterSnapshot, error) {
+	deadline, ok := ctx.Deadline()
+	s.hasLimit = ok
+	if ok {
+		s.remaining = time.Until(deadline)
+	}
+	return nil, nil
+}
+
+func TestEquippedBuildWithEquippedMatchTimeout(t *testing.T) {
+	owner := domain.User{
+		ID: "player", PrimaryMembershipID: "1234",
+		Memberships: []domain.Membership{{ID: "1234", Type: 3}}, CharacterIDs: []string{"100"},
+	}
+	loadout := domain.Loadout{
+		inventory.KineticKey: {InstanceID: "10001", ItemHash: 101, Details: domain.ItemProperties{
+			BaseInfo: domain.BaseItemInfo{InstanceID: "10001", Name: "Rose"},
+		}},
+	}
+	const customTimeout = 2 * time.Second
+	store := &deadlineCaptureStore{memSnapshotStore: newMemSnapshotStore()}
+	svc := snapshot.NewService(
+		store,
+		nil,
+		&fakeLiveLoadoutReader{loadout: loadout},
+		nil,
+		nil,
+		snapshot.WithEquippedMatchTimeout(customTimeout),
+		snapshot.WithEquippedMatchTimeout(-time.Second),
+	)
+	if _, err := svc.GetEquippedBuild(t.Context(), owner, owner.ID, "100"); err != nil {
+		t.Fatal(err)
+	}
+	if !store.hasLimit || store.remaining <= customTimeout-500*time.Millisecond || store.remaining > customTimeout {
+		t.Fatalf("expected match lookup deadline near %v, got hasLimit=%t remaining=%v", customTimeout, store.hasLimit, store.remaining)
+	}
+}
