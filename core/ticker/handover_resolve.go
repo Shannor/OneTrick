@@ -394,6 +394,7 @@ func buildTargetStagedHandover(
 	if staged.LastSnapshotID == "" && initialSnapshot != nil && initialSnapshot.SnapshotID != "" {
 		staged.LastSnapshotID = initialSnapshot.SnapshotID
 		staged.LastSnapshotHash = initialSnapshot.SnapshotHash
+		staged.LastSnapshotMetaHash = initialSnapshot.SnapshotMetaHash
 		staged.LastSnapshotRecordedAt = initialSnapshot.RecordedAt
 	}
 	if swapRank != nil {

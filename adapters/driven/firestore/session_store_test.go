@@ -583,11 +583,11 @@ func TestFirestoreEmulatorSessionStore_ListAndCRUD(t *testing.T) {
 			t.Fatalf("SetLastActivity failed: %v", err)
 		}
 		snapAt := base.Add(11 * time.Minute)
-		if err := store.SetLastSnapshot(ctx, s5Pending, "snap-55", "hash-55", snapAt); err != nil {
+		if err := store.SetLastSnapshot(ctx, s5Pending, "snap-55", "hash-55", "meta-55", snapAt); err != nil {
 			t.Fatalf("SetLastSnapshot failed: %v", err)
 		}
 		if err := store.SetInitialSnapshot(ctx, s5Pending, domain.SessionCheckInResult{
-			SnapshotID: "start-snapshot", SnapshotHash: "start-hash", RecordedAt: snapAt.Add(-time.Minute),
+			SnapshotID: "start-snapshot", SnapshotHash: "start-hash", SnapshotMetaHash: "start-meta", RecordedAt: snapAt.Add(-time.Minute),
 		}); err != nil {
 			t.Fatalf("SetInitialSnapshot failed: %v", err)
 		}
@@ -614,7 +614,7 @@ func TestFirestoreEmulatorSessionStore_ListAndCRUD(t *testing.T) {
 		if withMeta.Session.LastSeenActivityID != "act-55" || !slices.Equal(withMeta.Session.AggregateIDs, []string{"agg-55"}) {
 			t.Fatalf("activity/aggregate update mismatch: %+v", withMeta.Session)
 		}
-		if withMeta.LastSnapshotID != "snap-55" || withMeta.LastSnapshotHash != "hash-55" || !withMeta.LastSnapshotRecordedAt.Equal(snapAt) {
+		if withMeta.LastSnapshotID != "snap-55" || withMeta.LastSnapshotHash != "hash-55" || withMeta.LastSnapshotMetaHash != "meta-55" || !withMeta.LastSnapshotRecordedAt.Equal(snapAt) {
 			t.Fatalf("snapshot meta mismatch: %+v", withMeta)
 		}
 		if withMeta.Session.CompTracking == nil || withMeta.Session.CompTracking.End == nil || withMeta.Session.CompTracking.End.Points != 6100 {

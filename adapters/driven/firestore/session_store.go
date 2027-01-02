@@ -118,6 +118,7 @@ type stagedHandoverDoc struct {
 	TargetSessionID        string               `firestore:"targetSessionId,omitempty"`
 	LastSnapshotID         string               `firestore:"lastSnapshotId,omitempty"`
 	LastSnapshotHash       string               `firestore:"lastSnapshotHash,omitempty"`
+	LastSnapshotMetaHash   string               `firestore:"lastSnapshotMetaHash,omitempty"`
 	LastSnapshotRecordedAt *time.Time           `firestore:"lastSnapshotRecordedAt,omitempty"`
 	CompRankAtSwap         *compRankSnapshotDoc `firestore:"compRankAtSwap,omitempty"`
 }
@@ -141,6 +142,7 @@ type sessionDoc struct {
 	UpdatedAt              *time.Time         `firestore:"updatedAt,omitempty"`
 	LastSnapshotID         string             `firestore:"lastSnapshotId,omitempty"`
 	LastSnapshotHash       string             `firestore:"lastSnapshotHash,omitempty"`
+	LastSnapshotMetaHash   string             `firestore:"lastSnapshotMetaHash,omitempty"`
 	LastSnapshotRecordedAt *time.Time         `firestore:"lastSnapshotRecordedAt,omitempty"`
 	StagedHandover         *stagedHandoverDoc `firestore:"stagedHandover,omitempty"`
 }
@@ -661,6 +663,7 @@ func toSessionDocWithInitialSnapshot(ses domain.Session, initialSnapshot *domain
 	if initialSnapshot != nil && initialSnapshot.SnapshotID != "" {
 		doc.LastSnapshotID = initialSnapshot.SnapshotID
 		doc.LastSnapshotHash = initialSnapshot.SnapshotHash
+		doc.LastSnapshotMetaHash = initialSnapshot.SnapshotMetaHash
 		if !initialSnapshot.RecordedAt.IsZero() {
 			doc.LastSnapshotRecordedAt = new(initialSnapshot.RecordedAt)
 		}
@@ -899,23 +902,24 @@ func (s *SessionStore) SetInitialSnapshot(ctx context.Context, sessionID string,
 		if session.LastSnapshotID != "" || session.Status == nil || *session.Status != string(domain.SessionStatusPending) {
 			return nil
 		}
-		return tx.Update(ref, sessionSnapshotUpdates(capture.SnapshotID, capture.SnapshotHash, capture.RecordedAt))
+		return tx.Update(ref, sessionSnapshotUpdates(capture.SnapshotID, capture.SnapshotHash, capture.SnapshotMetaHash, capture.RecordedAt))
 	})
 	return mapSessionNotFound(err)
 }
 
-func (s *SessionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error {
+func (s *SessionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash, snapshotMetaHash string, recordedAt time.Time) error {
 	if s.db == nil || sessionID == "" {
 		return domain.ErrSessionNotFound
 	}
-	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, sessionSnapshotUpdates(snapshotID, snapshotHash, recordedAt))
+	_, err := s.db.Collection(sessionsCollection).Doc(sessionID).Update(ctx, sessionSnapshotUpdates(snapshotID, snapshotHash, snapshotMetaHash, recordedAt))
 	return mapSessionNotFound(err)
 }
 
-func sessionSnapshotUpdates(snapshotID, snapshotHash string, recordedAt time.Time) []firestore.Update {
+func sessionSnapshotUpdates(snapshotID, snapshotHash, snapshotMetaHash string, recordedAt time.Time) []firestore.Update {
 	return []firestore.Update{
 		{Path: "lastSnapshotId", Value: snapshotID},
 		{Path: "lastSnapshotHash", Value: snapshotHash},
+		{Path: "lastSnapshotMetaHash", Value: snapshotMetaHash},
 		{Path: "lastSnapshotRecordedAt", Value: recordedAt},
 	}
 }
@@ -1073,11 +1077,12 @@ func fromSessionDoc(doc sessionDoc) domain.Session {
 
 func fromSessionWithMetaDoc(doc sessionDoc) domain.SessionWithMeta {
 	meta := domain.SessionWithMeta{
-		Session:          fromSessionDoc(doc),
-		UpdatedAt:        doc.UpdatedAt,
-		LastSnapshotID:   doc.LastSnapshotID,
-		LastSnapshotHash: doc.LastSnapshotHash,
-		StagedHandover:   fromStagedHandoverDoc(doc.StagedHandover),
+		Session:              fromSessionDoc(doc),
+		UpdatedAt:            doc.UpdatedAt,
+		LastSnapshotID:       doc.LastSnapshotID,
+		LastSnapshotHash:     doc.LastSnapshotHash,
+		LastSnapshotMetaHash: doc.LastSnapshotMetaHash,
+		StagedHandover:       fromStagedHandoverDoc(doc.StagedHandover),
 	}
 	if doc.LastSnapshotRecordedAt != nil {
 		meta.LastSnapshotRecordedAt = *doc.LastSnapshotRecordedAt
@@ -1090,12 +1095,13 @@ func toStagedHandoverDoc(staged *domain.StagedHandover) *stagedHandoverDoc {
 		return nil
 	}
 	doc := &stagedHandoverDoc{
-		CharacterID:      staged.CharacterID,
-		DetectedAt:       staged.DetectedAt,
-		TargetSessionID:  staged.TargetSessionID,
-		LastSnapshotID:   staged.LastSnapshotID,
-		LastSnapshotHash: staged.LastSnapshotHash,
-		CompRankAtSwap:   toCompRankSnapshotDoc(staged.CompRankAtSwap),
+		CharacterID:          staged.CharacterID,
+		DetectedAt:           staged.DetectedAt,
+		TargetSessionID:      staged.TargetSessionID,
+		LastSnapshotID:       staged.LastSnapshotID,
+		LastSnapshotHash:     staged.LastSnapshotHash,
+		LastSnapshotMetaHash: staged.LastSnapshotMetaHash,
+		CompRankAtSwap:       toCompRankSnapshotDoc(staged.CompRankAtSwap),
 	}
 	if !staged.LastSnapshotRecordedAt.IsZero() {
 		doc.LastSnapshotRecordedAt = new(staged.LastSnapshotRecordedAt)
@@ -1108,12 +1114,13 @@ func fromStagedHandoverDoc(doc *stagedHandoverDoc) *domain.StagedHandover {
 		return nil
 	}
 	staged := &domain.StagedHandover{
-		CharacterID:      doc.CharacterID,
-		DetectedAt:       doc.DetectedAt,
-		TargetSessionID:  doc.TargetSessionID,
-		LastSnapshotID:   doc.LastSnapshotID,
-		LastSnapshotHash: doc.LastSnapshotHash,
-		CompRankAtSwap:   fromCompRankSnapshotDoc(doc.CompRankAtSwap),
+		CharacterID:          doc.CharacterID,
+		DetectedAt:           doc.DetectedAt,
+		TargetSessionID:      doc.TargetSessionID,
+		LastSnapshotID:       doc.LastSnapshotID,
+		LastSnapshotHash:     doc.LastSnapshotHash,
+		LastSnapshotMetaHash: doc.LastSnapshotMetaHash,
+		CompRankAtSwap:       fromCompRankSnapshotDoc(doc.CompRankAtSwap),
 	}
 	if doc.LastSnapshotRecordedAt != nil {
 		staged.LastSnapshotRecordedAt = *doc.LastSnapshotRecordedAt

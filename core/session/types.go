@@ -100,7 +100,7 @@ type CompletionStore interface {
 	GetWithMeta(ctx context.Context, sessionID string) (domain.SessionWithMeta, error)
 	Complete(ctx context.Context, sessionID string, completedAt time.Time) error
 	UpdateCompTrackingEnd(ctx context.Context, sessionID string, end domain.CompRankSnapshot, pointDelta *int) error
-	SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error
+	SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash, snapshotMetaHash string, recordedAt time.Time) error
 }
 
 type CompFinalizationStore interface {

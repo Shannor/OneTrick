@@ -2917,7 +2917,7 @@ type MembershipData struct {
 
 	// MarathonMembershipId If this property is populated, it will have the membershipId for the Marathon Membership on this user's account
 	//  If null, this user has no Marathon (i.e. "GoliathGame") membership.
-	MarathonMembershipId *int64 `json:"marathonMembershipId"`
+	MarathonMembershipId *FlexibleMembershipID `json:"marathonMembershipId"`
 
 	// PrimaryMembershipId If this property is populated, it will have the membership ID of the account considered to be "primary" in this user's cross save relationship.
 	//  If null, this user has no cross save relationship, nor primary account.

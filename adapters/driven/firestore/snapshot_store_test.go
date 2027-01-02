@@ -8,6 +8,7 @@ import (
 	"oneTrick/core/inventory"
 	coresnapshot "oneTrick/core/snapshot"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -120,7 +121,7 @@ func TestSnapshotAndHistoryDocRoundTrip(t *testing.T) {
 		Meta:        domain.HistoryMeta{KineticID: "111", EnergyID: "222", PowerID: "444"},
 	}
 	gotHist := fromHistoryDoc(toHistoryDoc(hist))
-	if gotHist != hist {
+	if !reflect.DeepEqual(gotHist, hist) {
 		t.Fatalf("history round-trip mismatch: got %+v, want %+v", gotHist, hist)
 	}
 }
@@ -806,4 +807,54 @@ func TestFirestoreEmulatorSnapshotRevisionCASAndConcurrentMerges(t *testing.T) {
 			t.Fatalf("expected normal peer focused, got %+v", focused)
 		}
 	})
+}
+
+func TestHistoryDocItemStateMetaRoundTrip(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	entry := domain.HistoryEntry{
+		ID:          "hist-1",
+		UserID:      "u1",
+		CharacterID: "c1",
+		ParentID:    "snap-1",
+		Timestamp:   now,
+		Meta: domain.HistoryMeta{
+			KineticID: "111",
+			EnergyID:  "222",
+			PowerID:   "333",
+			Items: map[string]domain.ItemStateMeta{
+				"111": {State: new(domain.ItemStateNone), GearTier: new(int32(3))},
+				"222": {State: new(domain.ItemStateMasterwork | domain.ItemStateEnhanced), GearTier: new(int32(5))},
+				"333": {},
+			},
+		},
+	}
+
+	doc := toHistoryDoc(entry)
+	got := fromHistoryDoc(doc)
+	if len(got.Meta.Items) != 3 {
+		t.Fatalf("expected 3 items in round-tripped meta, got %+v", got.Meta.Items)
+	}
+	kin := got.Meta.Items["111"]
+	if kin.State == nil || *kin.State != domain.ItemStateNone || kin.GearTier == nil || *kin.GearTier != 3 {
+		t.Fatalf("unexpected kinetic meta: %+v", kin)
+	}
+	if kin.State == entry.Meta.Items["111"].State || kin.GearTier == entry.Meta.Items["111"].GearTier {
+		t.Fatal("expected copied pointers on round-tripped kinetic meta")
+	}
+	en := got.Meta.Items["222"]
+	if en.State == nil || *en.State != (domain.ItemStateMasterwork|domain.ItemStateEnhanced) || en.GearTier == nil || *en.GearTier != 5 {
+		t.Fatalf("unexpected energy meta: %+v", en)
+	}
+	pow := got.Meta.Items["333"]
+	if pow.State != nil || pow.GearTier != nil {
+		t.Fatalf("expected nil state/gearTier on power meta, got %+v", pow)
+	}
+
+	legacy := fromHistoryDoc(historyDoc{
+		ID:   "hist-legacy",
+		Meta: historyMetaDoc{KineticID: "111", EnergyID: "222", PowerID: "333"},
+	})
+	if legacy.Meta.Items != nil {
+		t.Fatalf("expected nil Items for legacy historyDoc, got %+v", legacy.Meta.Items)
+	}
 }

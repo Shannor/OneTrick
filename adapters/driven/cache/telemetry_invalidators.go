@@ -478,8 +478,8 @@ func (s *invalidatingCompletionStore) UpdateCompTrackingEnd(ctx context.Context,
 	return s.inner.UpdateCompTrackingEnd(ctx, sessionID, end, pointDelta)
 }
 
-func (s *invalidatingCompletionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error {
-	return s.inner.SetLastSnapshot(ctx, sessionID, snapshotID, snapshotHash, recordedAt)
+func (s *invalidatingCompletionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash, snapshotMetaHash string, recordedAt time.Time) error {
+	return s.inner.SetLastSnapshot(ctx, sessionID, snapshotID, snapshotHash, snapshotMetaHash, recordedAt)
 }
 
 type invalidatingActivityLinker struct {

@@ -16,6 +16,7 @@ import (
 type lastSnapshotRecord struct {
 	snapshotID string
 	hash       string
+	metaHash   string
 	recordedAt time.Time
 }
 
@@ -107,6 +108,7 @@ func (f *fakeSessionStore) GetWithMeta(_ context.Context, sessionID string) (dom
 		UpdatedAt:              upd,
 		LastSnapshotID:         rec.snapshotID,
 		LastSnapshotHash:       rec.hash,
+		LastSnapshotMetaHash:   rec.metaHash,
 		LastSnapshotRecordedAt: rec.recordedAt,
 	}, nil
 }
@@ -268,7 +270,7 @@ func (f *fakeSessionStore) UpdateCompTrackingEnd(ctx context.Context, sessionID 
 	return nil
 }
 
-func (f *fakeSessionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error {
+func (f *fakeSessionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash, snapshotMetaHash string, recordedAt time.Time) error {
 	_, hasDeadline := ctx.Deadline()
 	f.lastSnapshotWriteHasDeadline.Store(hasDeadline)
 	f.mu.Lock()
@@ -280,6 +282,7 @@ func (f *fakeSessionStore) SetLastSnapshot(ctx context.Context, sessionID, snaps
 	f.lastSnapshots[sessionID] = lastSnapshotRecord{
 		snapshotID: snapshotID,
 		hash:       snapshotHash,
+		metaHash:   snapshotMetaHash,
 		recordedAt: recordedAt,
 	}
 	return nil

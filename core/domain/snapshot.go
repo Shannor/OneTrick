@@ -40,10 +40,47 @@ type SnapshotWithMeta struct {
 	Snapshot CharacterSnapshot
 }
 
+type ItemStateMeta struct {
+	State    *int32
+	GearTier *int32
+}
+
 type HistoryMeta struct {
 	KineticID string
 	EnergyID  string
 	PowerID   string
+	Items     map[string]ItemStateMeta
+}
+
+// MetadataHash returns a stable hash of captured weapon State and GearTier values,
+// or an empty string when no weapon carries State or GearTier.
+func (m HistoryMeta) MetadataHash() (string, error) {
+	if len(m.Items) == 0 {
+		return "", nil
+	}
+	keys := slices.Sorted(maps.Keys(m.Items))
+	parts := make([]string, 0, len(keys))
+	hasAny := false
+	for _, key := range keys {
+		item := m.Items[key]
+		if item.State == nil && item.GearTier == nil {
+			continue
+		}
+		hasAny = true
+		state := "nil"
+		if item.State != nil {
+			state = strconv.FormatInt(int64(*item.State), 10)
+		}
+		gearTier := "nil"
+		if item.GearTier != nil {
+			gearTier = strconv.FormatInt(int64(*item.GearTier), 10)
+		}
+		parts = append(parts, fmt.Sprintf("%s:%s:%s", key, state, gearTier))
+	}
+	if !hasAny {
+		return "", nil
+	}
+	return utils.HashMap(parts)
 }
 
 type HistoryEntry struct {
@@ -343,11 +380,53 @@ func (l Loadout) hashWithOptions(perkPrefix func(ItemSnapshot) string, includeWe
 }
 
 func (l Loadout) HistoryMeta() HistoryMeta {
-	return HistoryMeta{
+	meta := HistoryMeta{
 		KineticID: strconv.FormatInt(l[inventory.KineticKey].ItemHash, 10),
 		EnergyID:  strconv.FormatInt(l[inventory.EnergyKey].ItemHash, 10),
 		PowerID:   strconv.FormatInt(l[inventory.PowerKey].ItemHash, 10),
 	}
+	for _, key := range [...]string{inventory.KineticKey, inventory.EnergyKey, inventory.PowerKey} {
+		item, ok := l[key]
+		if !ok || item.ItemHash == 0 {
+			continue
+		}
+		if meta.Items == nil {
+			meta.Items = make(map[string]ItemStateMeta, 3)
+		}
+		meta.Items[strconv.FormatInt(item.ItemHash, 10)] = ItemStateMeta{
+			State:    cloneInt32Ptr(item.Details.BaseInfo.State),
+			GearTier: cloneInt32Ptr(item.Details.BaseInfo.GearTier),
+		}
+	}
+	return meta
+}
+
+// WithHistoryMeta returns a copy of s with per-match weapon State and GearTier
+// values from meta applied. Legacy history entries without Items leave s unchanged.
+func (s CharacterSnapshot) WithHistoryMeta(meta HistoryMeta) CharacterSnapshot {
+	if len(meta.Items) == 0 || len(s.Loadout) == 0 {
+		return s
+	}
+	loadout := make(Loadout, len(s.Loadout))
+	for k, item := range s.Loadout {
+		cp := cloneItemSnapshot(item)
+		if item.ItemHash != 0 {
+			if itemMeta, ok := meta.Items[strconv.FormatInt(item.ItemHash, 10)]; ok {
+				cp.Details.BaseInfo.State = cloneInt32Ptr(itemMeta.State)
+				cp.Details.BaseInfo.GearTier = cloneInt32Ptr(itemMeta.GearTier)
+			}
+		}
+		loadout[k] = cp
+	}
+	s.Loadout = loadout
+	return s
+}
+
+func cloneInt32Ptr(p *int32) *int32 {
+	if p == nil {
+		return nil
+	}
+	return new(*p)
 }
 
 func (l Loadout) WithManifestInfo(lookup func(itemHash int64) (ItemManifest, bool)) (Loadout, int) {

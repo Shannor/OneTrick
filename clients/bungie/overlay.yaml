@@ -30,6 +30,9 @@ actions:
       type: string
   - target: '$.components.schemas["User.UserMembershipData"].properties["primaryMembershipId"]["format"]'
     remove: true
+  - target: '$.components.schemas["User.UserMembershipData"].properties["marathonMembershipId"]'
+    update:
+      x-go-type: FlexibleMembershipID
   - target: '$.components.schemas["GroupsV2.GroupUserInfoCard"].properties["membershipId"]'
     update:
       type: string

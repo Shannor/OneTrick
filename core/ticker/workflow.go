@@ -18,7 +18,7 @@ type SessionTickStore interface {
 	GetTickCandidates(ctx context.Context, completedSince time.Time) ([]domain.SessionWithMeta, error)
 	SetLastActivity(ctx context.Context, sessionID, activityID string, seenAt time.Time) error
 	TouchLastSeen(ctx context.Context, sessionID string, seenAt time.Time) error
-	SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error
+	SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash, snapshotMetaHash string, recordedAt time.Time) error
 	SetStagedHandover(ctx context.Context, sessionID string, staged *domain.StagedHandover) error
 	SetStagedHandoverIfUnchanged(ctx context.Context, sessionID string, staged *domain.StagedHandover, revision time.Time) error
 	CreateHandoverSession(

@@ -27,6 +27,7 @@ import (
 type lastSnapshotRecord struct {
 	snapshotID string
 	hash       string
+	metaHash   string
 	recordedAt time.Time
 }
 
@@ -144,6 +145,7 @@ func (m *memorySessionStore) GetWithMeta(_ context.Context, sessionID string) (d
 		UpdatedAt:              upd,
 		LastSnapshotID:         rec.snapshotID,
 		LastSnapshotHash:       rec.hash,
+		LastSnapshotMetaHash:   rec.metaHash,
 		LastSnapshotRecordedAt: rec.recordedAt,
 		StagedHandover:         stagedPtr,
 	}, nil
@@ -372,7 +374,7 @@ func (m *memorySessionStore) TouchLastSeen(_ context.Context, sessionID string, 
 	return nil
 }
 
-func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash string, recordedAt time.Time) error {
+func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID, snapshotID, snapshotHash, snapshotMetaHash string, recordedAt time.Time) error {
 	_, hasDeadline := ctx.Deadline()
 	m.lastSnapshotWriteHasDeadline.Store(hasDeadline)
 	m.mu.Lock()
@@ -384,6 +386,7 @@ func (m *memorySessionStore) SetLastSnapshot(ctx context.Context, sessionID, sna
 	m.lastSnapshots[sessionID] = lastSnapshotRecord{
 		snapshotID: snapshotID,
 		hash:       snapshotHash,
+		metaHash:   snapshotMetaHash,
 		recordedAt: recordedAt,
 	}
 	m.bumpRevisionLocked(sessionID)

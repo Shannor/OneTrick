@@ -374,6 +374,7 @@ func (r *tickRunner) stageAndCheckInCharacter(
 			MembershipType:         membership.membershipType,
 			LastSnapshotID:         staged.LastSnapshotID,
 			LastSnapshotHash:       staged.LastSnapshotHash,
+			LastSnapshotMetaHash:   staged.LastSnapshotMetaHash,
 			LastSnapshotRecordedAt: staged.LastSnapshotRecordedAt,
 			HeartbeatInterval:      snapshotHeartbeatPeriod,
 			LiveProfile:            liveProfile,
@@ -397,6 +398,7 @@ func (r *tickRunner) stageAndCheckInCharacter(
 		loadoutOut.loadoutsSaved = 1
 		staged.LastSnapshotID = res.SnapshotID
 		staged.LastSnapshotHash = res.SnapshotHash
+		staged.LastSnapshotMetaHash = res.SnapshotMetaHash
 		staged.LastSnapshotRecordedAt = res.RecordedAt
 		stageChanged = true
 	} else {
@@ -431,6 +433,7 @@ func (r *tickRunner) saveCharacterLoadout(
 		MembershipType:         membership.membershipType,
 		LastSnapshotID:         cand.LastSnapshotID,
 		LastSnapshotHash:       cand.LastSnapshotHash,
+		LastSnapshotMetaHash:   cand.LastSnapshotMetaHash,
 		LastSnapshotRecordedAt: cand.LastSnapshotRecordedAt,
 		HeartbeatInterval:      snapshotHeartbeatPeriod,
 		LiveProfile:            liveProfile,
@@ -444,7 +447,7 @@ func (r *tickRunner) saveCharacterLoadout(
 	if !res.HistoryRecorded {
 		return cand, sessionTickOutcome{loadoutsThrottled: 1}, nil
 	}
-	if err := r.workflow.store.SetLastSnapshot(ctx, cand.Session.ID, res.SnapshotID, res.SnapshotHash, res.RecordedAt); err != nil {
+	if err := r.workflow.store.SetLastSnapshot(ctx, cand.Session.ID, res.SnapshotID, res.SnapshotHash, res.SnapshotMetaHash, res.RecordedAt); err != nil {
 		clog.Group(ctx, "sessionService.saveLoadout").Warning("lastSnapshotMetadataPersistFailed", clog.Fields{
 			"sessionId": cand.Session.ID,
 			"err":       err.Error(),
@@ -452,6 +455,7 @@ func (r *tickRunner) saveCharacterLoadout(
 	} else {
 		cand.LastSnapshotID = res.SnapshotID
 		cand.LastSnapshotHash = res.SnapshotHash
+		cand.LastSnapshotMetaHash = res.SnapshotMetaHash
 		cand.LastSnapshotRecordedAt = res.RecordedAt
 	}
 	return cand, sessionTickOutcome{loadoutsSaved: 1}, nil
@@ -768,10 +772,11 @@ func (r *tickRunner) tryCommitHandover(
 	var initialSnap *domain.SessionCheckInResult
 	if staged.LastSnapshotID != "" {
 		initialSnap = &domain.SessionCheckInResult{
-			SnapshotID:      staged.LastSnapshotID,
-			SnapshotHash:    staged.LastSnapshotHash,
-			HistoryRecorded: true,
-			RecordedAt:      staged.LastSnapshotRecordedAt,
+			SnapshotID:       staged.LastSnapshotID,
+			SnapshotHash:     staged.LastSnapshotHash,
+			SnapshotMetaHash: staged.LastSnapshotMetaHash,
+			HistoryRecorded:  true,
+			RecordedAt:       staged.LastSnapshotRecordedAt,
 		}
 	}
 
@@ -839,6 +844,7 @@ func (r *tickRunner) tryCommitHandover(
 				Session:                s2,
 				LastSnapshotID:         staged.LastSnapshotID,
 				LastSnapshotHash:       staged.LastSnapshotHash,
+				LastSnapshotMetaHash:   staged.LastSnapshotMetaHash,
 				LastSnapshotRecordedAt: staged.LastSnapshotRecordedAt,
 			}
 			bProgressOut, persistBErr := r.persistSessionProgress(iterCtx, s2Meta, destMembership, latestBID, bLinkRes)
